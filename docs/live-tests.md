@@ -1,6 +1,6 @@
 # Live tests and measurements
 
-The measurements behind the README. Run on 2026-10-21 with Pi 1.3.0 in RPC mode, with a logger recording each request's cache fields and the cache usage the provider reported.
+Nico Bailon ran these measurements for pi-cached-compaction. The final two items under “Not yet tested live” describe checks for pi-cache-keeper. Run on 2026-10-21 with Pi 1.3.0 in RPC mode, with a logger recording each request's cache fields and the cache usage the provider reported.
 
 ## Compaction across models
 
@@ -85,7 +85,7 @@ The earlier wording quoted the first kept message and said to summarize only wha
 | Tools, then `/compact` twice, with the flag (12h prefix, shared key) | 83, 85% / 84, 86%; countdown `⏱ 29m` |
 | Pi's own compaction with the flag | 0 tokens written to the cache, where it used to write its whole prompt at 1.25× |
 
-The flag is `supportsExplicitPromptCacheMode` (see the README).
+The flag is `supportsExplicitPromptCacheMode` (see [Providers](providers.md#providers), opencode-go).
 
 ## `tool_choice`
 

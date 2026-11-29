@@ -556,7 +556,7 @@ After each: `npm run typecheck` and `npm test` pass.
 
 **README.**
 
-- *Commands*, a row after `/cache-keeper-warm`: `/cache-keeper-stop` | stops keeping idle caches warm in every Pi window that uses the same settings, until the next message you send each window: the extension sends no further refresh and Pi's own idle warming is told to stop when it next asks; compacting before expiry still runs; it changes no setting and can't be taken back (see [Keeping the cache warm](#keeping-the-cache-warm))
+- *Commands*, a row after `/cache-keeper-warm`: `/cache-keeper-stop` | stops keeping idle caches warm in every Pi window that uses the same settings, until the next message you send each window: the extension sends no further refresh and Pi's own idle warming is told to stop when it next asks; compacting before expiry still runs; it changes no setting and can't be taken back (see [Keeping the cache warm](keep-warm.md#keeping-the-cache-warm))
 - `/cache-keeper-warm`'s row gains: it does not lift a `/cache-keeper-stop`.
 - *Common tasks*, a row: Stop the idle spending in every window before a long break | `/cache-keeper-stop`
 - *The footer*, after "Where the extension stepped back", one more short table, **A stop**: `warming stopped until your next message` | `/cache-keeper-stop` was given, in this window or another, since your last message here: nothing is sent to keep this window's cache warm, with keep-warm on or off, until the answer to your next message. In the place of keep-warm's own note; keep-warm's warnings stay beside it. Narrower: `warming stopped`

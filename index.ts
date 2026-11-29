@@ -2344,7 +2344,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		decision = undefined;
 		compactionTrigger = undefined;
 	});
-	// A proxy extension says where its models come from (see the README): at its start, and when its list changes.
+	// A proxy extension says where its models come from (see docs/proxies.md): at its start, and when its list changes.
 	pi.events.on(UPSTREAMS_EVENT, (payload) => {
 		const event = parseUpstreamsEvent(payload);
 		// The gateway's figures, kept in memory for what is shown; they decide nothing. Where the routes are the same, only
