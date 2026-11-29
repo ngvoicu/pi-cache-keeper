@@ -115,11 +115,85 @@ Cached compaction, the footer's countdown and the model data are three separate 
 | Other Responses and Chat Completions APIs | yes | with a lifetime from providers.dev or your own, or the write an Anthropic Messages answer reports | yes, with a countdown | the provider's own |
 | Google and others | no: Pi's compaction runs | when a lifetime is declared and the answer reports cache use | no cached pre-expiry summary on this API | no |
 
-**Model data** covers more than this table: providers.dev has entries for many providers and logins, and what it has varies by model. The lookup follows the login where its model has a matching entry. For ChatGPT through Pi's `openai` route, the extension checks both possible entries: where they differ it uses the smaller input limit or cache lifetime, a value only one has is not used, and prices that differ are left out. Through a gateway, the last answer's displayed figures can differ from the countdown. The site's [Works with](https://pi-cache-keeper.providers.dev/#works-with) list names the providers and logins.
+**Model data** covers more than this table: providers.dev has entries for many providers and logins, and what it has varies by model. Which providers.dev provider each Pi provider is, with an API key and with a login, comes from providers.dev's own match, and the lookup follows the login where its model has a matching entry. For ChatGPT through Pi's `openai` route, the extension checks both possible entries: where they differ it uses the smaller input limit or cache lifetime, a value only one has is not used, and prices that differ are left out. Through a gateway, the last answer's displayed figures can differ from the countdown. [Works with](#works-with) lists every provider and login, and the providers.dev provider it is looked up at.
 
 Details, and the opencode-go flag: [Providers](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/providers.md).
 
 **Using a proxy** such as Provimux or CLIProxyAPI? The footer can say which account really answered, with its price and cache lifetimes: [Through a proxy](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/proxies.md).
+
+## Works with
+
+<!-- Generated from https://providers.dev/api/v1/pi-providers, dataset d251763aee797354 of 2026-11-29. -->
+
+pi-cache-keeper reads providers.dev for 41 of Pi's 42 providers that take an API key, and for 6 of its 7 subscription logins. Which providers.dev provider each one is comes from providers.dev's own match ([/api/v1/pi-providers](https://providers.dev/api/v1/pi-providers)).
+
+### Subscription logins
+
+| Pi provider | providers.dev provider | How it is known |
+|---|---|---|
+| `anthropic` | [Claude Code](https://providers.dev/providers/claude-subscription/) (`claude-subscription`) | stated, with sources |
+| `github-copilot` | [GitHub Copilot](https://providers.dev/providers/github-copilot/) (`github-copilot`) | stated, with sources |
+| `kimi-coding` | [Kimi For Coding (kimi.com)](https://providers.dev/providers/kimi-code-plan-cn/) (`kimi-code-plan-cn`) | stated, with sources |
+| `meta` | [Muse Code](https://providers.dev/providers/meta-subscription/) (`meta-subscription`) | stated, with sources |
+| `openai` | [OpenAI Codex (ChatGPT plan)](https://providers.dev/providers/openai-codex/) (`openai-codex`) or [OpenAI](https://providers.dev/providers/openai/) (`openai`) | stated, with sources |
+| `openai-codex` | [OpenAI Codex (ChatGPT plan)](https://providers.dev/providers/openai-codex/) (`openai-codex`) | same id |
+| `xai` | not on providers.dev | stated, with sources |
+
+### API keys
+
+| Pi provider | providers.dev provider | How it is known |
+|---|---|---|
+| `amazon-bedrock` | [Amazon Bedrock](https://providers.dev/providers/amazon-bedrock/) (`amazon-bedrock`) | same id |
+| `ant-ling` | [Bailing](https://providers.dev/providers/bailing/) (`bailing`) | paired by base URL |
+| `anthropic` | [Anthropic](https://providers.dev/providers/anthropic/) (`anthropic`) | same id |
+| `azure` | [Azure](https://providers.dev/providers/azure/) (`azure`) | same id |
+| `baseten` | [Baseten](https://providers.dev/providers/baseten/) (`baseten`) | same id |
+| `cerebras` | [Cerebras](https://providers.dev/providers/cerebras/) (`cerebras`) | same id |
+| `cloudflare-ai-gateway` | [Cloudflare AI Gateway](https://providers.dev/providers/cloudflare-ai-gateway/) (`cloudflare-ai-gateway`) | same id |
+| `cloudflare-workers-ai` | [Cloudflare Workers AI](https://providers.dev/providers/cloudflare-workers-ai/) (`cloudflare-workers-ai`) | same id |
+| `deepseek` | [DeepSeek](https://providers.dev/providers/deepseek/) (`deepseek`) | same id |
+| `fireworks` | [Fireworks AI](https://providers.dev/providers/fireworks-ai/) (`fireworks-ai`) | paired by base URL |
+| `github-copilot` | [GitHub Copilot](https://providers.dev/providers/github-copilot/) (`github-copilot`) | same id |
+| `google` | [Google](https://providers.dev/providers/google/) (`google`) | same id |
+| `google-vertex` | [Vertex](https://providers.dev/providers/google-vertex/) (`google-vertex`) | same id |
+| `groq` | [Groq](https://providers.dev/providers/groq/) (`groq`) | same id |
+| `huggingface` | [Hugging Face](https://providers.dev/providers/huggingface/) (`huggingface`) | same id |
+| `kimi-coding` | [Kimi For Coding (kimi.com)](https://providers.dev/providers/kimi-code-plan-cn/) (`kimi-code-plan-cn`) | paired by base URL |
+| `meta` | [Meta](https://providers.dev/providers/meta/) (`meta`) | same id |
+| `minimax` | [MiniMax (minimax.io)](https://providers.dev/providers/minimax/) (`minimax`) or [MiniMax Token Plan (minimax.io)](https://providers.dev/providers/minimax-coding-plan/) (`minimax-coding-plan`) | stated, with sources |
+| `minimax-cn` | [MiniMax (minimax.cn)](https://providers.dev/providers/minimax-cn/) (`minimax-cn`) or [MiniMax Token Plan (minimax.cn)](https://providers.dev/providers/minimax-cn-coding-plan/) (`minimax-cn-coding-plan`) | stated, with sources |
+| `mistral` | [Mistral](https://providers.dev/providers/mistral/) (`mistral`) | same id |
+| `moonshotai` | [Moonshot AI](https://providers.dev/providers/moonshotai/) (`moonshotai`) | same id |
+| `moonshotai-cn` | [Moonshot AI (China)](https://providers.dev/providers/moonshotai-cn/) (`moonshotai-cn`) | same id |
+| `nvidia` | [Nvidia](https://providers.dev/providers/nvidia/) (`nvidia`) | same id |
+| `openai` | [OpenAI](https://providers.dev/providers/openai/) (`openai`) | same id |
+| `opencode` | [OpenCode](https://providers.dev/providers/opencode/) (`opencode`) | same id |
+| `opencode-go` | [OpenCode Go](https://providers.dev/providers/opencode-go/) (`opencode-go`) | same id |
+| `openrouter` | [OpenRouter](https://providers.dev/providers/openrouter/) (`openrouter`) | same id |
+| `qwen-token-plan` | [Alibaba Token Plan](https://providers.dev/providers/alibaba-token-plan/) (`alibaba-token-plan`) | paired by base URL |
+| `qwen-token-plan-cn` | [Alibaba Token Plan (China)](https://providers.dev/providers/alibaba-token-plan-cn/) (`alibaba-token-plan-cn`) | paired by base URL |
+| `qwen-token-plan-individual` | [Alibaba Token Plan](https://providers.dev/providers/alibaba-token-plan/) (`alibaba-token-plan`) | stated, with sources |
+| `qwen-token-plan-individual-cn` | [Alibaba Token Plan (China)](https://providers.dev/providers/alibaba-token-plan-cn/) (`alibaba-token-plan-cn`) | stated, with sources |
+| `radius` | not on providers.dev | stated, with sources |
+| `together` | [Together AI](https://providers.dev/providers/togetherai/) (`togetherai`) | paired by base URL |
+| `typesafe` | [TypeSafe](https://providers.dev/providers/typesafe/) (`typesafe`) | same id |
+| `vercel-ai-gateway` | [Vercel AI Gateway](https://providers.dev/providers/vercel/) (`vercel`) | paired by base URL |
+| `xai` | [xAI](https://providers.dev/providers/xai/) (`xai`) | same id |
+| `xiaomi` | [Xiaomi](https://providers.dev/providers/xiaomi/) (`xiaomi`) | same id |
+| `xiaomi-token-plan-ams` | [Xiaomi Token Plan (Europe)](https://providers.dev/providers/xiaomi-token-plan-ams/) (`xiaomi-token-plan-ams`) | same id |
+| `xiaomi-token-plan-cn` | [Xiaomi Token Plan (China)](https://providers.dev/providers/xiaomi-token-plan-cn/) (`xiaomi-token-plan-cn`) | same id |
+| `xiaomi-token-plan-sgp` | [Xiaomi Token Plan (Singapore)](https://providers.dev/providers/xiaomi-token-plan-sgp/) (`xiaomi-token-plan-sgp`) | same id |
+| `zai` | [Z.AI Coding Plan](https://providers.dev/providers/zai-coding-plan/) (`zai-coding-plan`) | stated, with sources |
+| `zai-coding-cn` | [Zhipu AI Coding Plan](https://providers.dev/providers/zhipuai-coding-plan/) (`zhipuai-coding-plan`) | paired by base URL |
+
+Where two providers are named, the same key reaches either at the same address (a pay-as-you-go API or a coding plan), and pi-cache-keeper takes the values they share, or the smaller.
+
+### Not on providers.dev
+
+- `radius` (API key): Pi's own gateway. providers.dev has no provider for it.
+- `xai` (login): Pi's SuperGrok or X Premium sign-in. providers.dev has no provider for a Grok subscription; xai is the API, paid per token.
+
+Where providers.dev's match can't be read and none was saved, and for a provider it doesn't list (one of your `models.json`, say), the extension's own table stands in.
 
 ## Documentation
 

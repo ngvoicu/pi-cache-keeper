@@ -2,7 +2,17 @@
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-11-29
+
+**Models are looked up where providers.dev says Pi's provider is, and the README is shorter, with a Works with list.** providers.dev now publishes which of its providers each of Pi's providers is, with an API key and with a subscription login, and the extension looks your models up there: several providers Pi names differently from providers.dev now get model data. The README is cut to the essentials, with every longer explanation in `docs/`.
+
+### Added
+- **providers.dev's match of Pi's providers** — At each refresh the extension also reads providers.dev's match of Pi's providers ([/api/v1/pi-providers](https://providers.dev/api/v1/pi-providers), providers.dev API 1.11.0) and saves it with the data. It decides which providers are fetched and where a model is looked up: Pi's `kimi-coding` at `kimi-code-plan-cn`, the four Qwen Token Plans at the Alibaba Token Plans, `zai-coding-cn` at `zhipuai-coding-plan`, `zai` at `zai-coding-plan`, `minimax` and `minimax-cn` at their API or their Token Plan (one of the two, so the values they share, or the smaller). Where the match was never read, and for a provider it doesn't list, the extension's own table stands in as before; a match that can't be read leaves the saved one in use. Data saved by 0.10.9 is read again once.
+- **`/cache-keeper` names the provider** — For a model Pi uses directly, the model data line says which providers.dev provider it was looked up at and where that comes from (`Pi's zai with an API key is zai-coding-plan on providers.dev`), and when the match could not be read at the last refresh.
+- **Works with** — The README lists every Pi provider and login with the providers.dev provider it is looked up at, generated from providers.dev's match: 41 of Pi's 42 API-key providers and 6 of its 7 subscription logins.
+
 ### Changed
+- **A Grok login is no longer looked up as xAI's API** — providers.dev has no provider for Pi's SuperGrok or X Premium sign-in, so it gets no model data, instead of the API's values.
 - **A shorter README** — The README is cut to about 200 lines: what you get, install, what this fork adds to pi-cached-compaction, the commands and settings in short tables, and the measured numbers with whose they are. Every longer explanation moved, word for word where it could, to one file per topic in `docs/` (commands, footer, settings, compaction, fallback model, keep-warm, model data, proxies, providers, costs, limitations). The release notes that 0.10.9 put into the README body are here, under 0.10.9. Images and `docs/` links use absolute GitHub URLs, so they show on npm and pi.dev, where the package holds neither.
 - **package.json** — A description under npm's 255-character cut (285 characters were cut to "…Based on pi-ca"), `homepage` https://pi-cache-keeper.providers.dev, more keywords, and `pi.image` for the Pi package gallery. No code changed.
 
