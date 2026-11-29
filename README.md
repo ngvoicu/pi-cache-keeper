@@ -1,5 +1,7 @@
 # pi-cache-keeper
 
+**Summarize long Pi chats for less.**
+
 When a [Pi](https://pi.dev) chat gets long, Pi replaces older messages with a summary. On supported providers, pi-cache-keeper can lower the cost of that summary by reusing the conversation your provider has temporarily saved. It gives the summarizer the tool text the model saw during the chat, including long test logs. This fork of Nico Bailon's pi-cached-compaction also lets you choose how early to summarize and which model can take over.
 
 ![A sample session, drawn for this README. The compaction card reads "cached compaction (ctrl+o for details). 15:05:52 compact when full: cached, 99% of 904k from cache, 5k out, 41.6s, summary 9840 chars. vs Pi's compaction: 75% less, $0.59 instead of ~$2.4 (it sends ~451k tokens, none from cache). 15:06:34 saved, 903k tokens summarized." Below the editor, Pi's footer ends with "cache warm · 59m left · long 1h (in use) · short 5m · sent 1h · sub, counted at $4/$20 per M".](https://raw.githubusercontent.com/ngvoicu/pi-cache-keeper/main/media/overview.png)
