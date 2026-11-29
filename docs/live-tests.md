@@ -1,6 +1,6 @@
 # Live tests and measurements
 
-The measurements behind the README. Run on 2026-10-21 with Pi 1.3.0 in RPC mode, with a logger recording each request's cache fields and the cache usage the provider reported.
+Nico Bailon ran these measurements for pi-cached-compaction. The final two items under “Not yet tested live” describe checks for pi-cache-keeper. Run on 2026-10-21 with Pi 1.3.0 in RPC mode, with a logger recording each request's cache fields and the cache usage the provider reported.
 
 ## Compaction across models
 

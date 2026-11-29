@@ -16,14 +16,14 @@ This extension keeps the system prompt, the tools, and the messages as they are,
 
 ![What each compaction sends. Pi's compaction: a summarizer prompt, then the older messages as text with tool output cut; nothing from cache. pi-cache-keeper: the tools, the system prompt and messages 1 to N, the same bytes as your last turn, plus a new "summarize this" instruction; about 99% from cache.](../media/what-it-sends.png)
 
-The provider reads nearly all of it from the cache at about a tenth of the input price, and the model writing the summary sees the whole conversation, tool output included. The result looks like Pi's: its checkpoint format, its window of recent messages kept as they are, and the read and modified file lists carried forward.
+The provider reads nearly all of it from the cache at its cache-read price (often about a tenth of the input price), and the model writing the summary sees the whole conversation, tool output included. The result looks like Pi's: its checkpoint format, its window of recent messages kept as they are, and the read and modified file lists carried forward.
 
 | | Pi's compaction | pi-cache-keeper |
 |---|---|---|
 | What it sends | the older messages as text, under its own system prompt | your conversation as it is, plus one instruction |
 | Prompt cache | not used | about 99% read from it at normal compaction sizes |
 | Tool output the summary sees | the first 2,000 characters of each result | all of it, read from the cache |
-| Cost | full price, for the older messages only | 0.1× for the whole session: less once there's a lot to summarize, more on small sessions ([numbers](costs.md#what-it-costs)) |
+| Cost | full price, for the older messages only | the cache-read price for nearly the whole session: less once there's a lot to summarize, more on small sessions ([numbers](costs.md#what-it-costs)) |
 | After a long break | your next message rewrites the whole expired cache | it compacts just before the cache expires, so there's much less to rewrite |
 | Cache lifetime | Pi's default (5 minutes on Anthropic) | 1 hour in interactive sessions, which Anthropic bills at 2× per write instead of 1.25× ([why](#compacting-before-the-cache-expires)) |
 | What you see | the summary | the summary, a card comparing the cost with Pi's compaction, and a cache countdown in the footer |

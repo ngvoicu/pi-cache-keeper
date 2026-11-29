@@ -1,7 +1,7 @@
 {
   "name": "pi-cache-keeper",
   "version": "0.10.9",
-  "description": "Cheaper, better compaction for Pi: the summary is read from the warm prompt cache, with full tool output. Compacts before the window fills or the cache expires, and keeps the cache warm through breaks. Fork of pi-cached-compaction.",
+  "description": "Pi can summarize long chats for less by reusing the conversation your provider saved. This fork of pi-cached-compaction adds early summaries, a model you can choose for fallback, and optional cache warming during breaks.",
   "type": "module",
   "keywords": [
     "pi-package",
