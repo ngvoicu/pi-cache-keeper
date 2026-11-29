@@ -592,10 +592,11 @@ test(`the coverage document (docs/keep-warm-coverage.md) is the one this sweep w
 	assert.equal(readFileSync(COVERAGE, "utf8"), written, `docs/keep-warm-coverage.md is out of date (another pi version, or the extension changed): ${REGENERATE}`);
 });
 
-// The README's table "Which sessions it keeps warm", row by row, against the sweep.
-test("the README's table of who keeps a session warm holds for the models it names, and points to the coverage document", () => {
-	const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
-	assert.match(readme, /\[docs\/keep-warm-coverage\.md\]\(docs\/keep-warm-coverage\.md\)/);
+// The table "Which sessions it keeps warm" (docs/keep-warm.md), row by row, against the sweep.
+test("the table of who keeps a session warm (docs/keep-warm.md) holds for the models it names, and points to the coverage document", () => {
+	const readme = readFileSync(new URL("../docs/keep-warm.md", import.meta.url), "utf8");
+	assert.match(readme, /\| Provider and request \| Who keeps it warm \|/);
+	assert.match(readme, /\[docs\/keep-warm-coverage\.md\]\(keep-warm-coverage\.md\)/);
 	const where = (f: (o: Outcome) => boolean) => {
 		const list = main.filter(f);
 		assert.ok(list.length > 0);

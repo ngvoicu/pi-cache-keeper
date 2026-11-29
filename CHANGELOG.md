@@ -2,12 +2,27 @@
 
 ## [Unreleased]
 
+### Changed
+- **A shorter README** — The README is cut to about 200 lines: what you get, install, what this fork adds to pi-cached-compaction, the commands and settings in short tables, and the measured numbers with whose they are. Every longer explanation moved, word for word where it could, to one file per topic in `docs/` (commands, footer, settings, compaction, fallback model, keep-warm, model data, proxies, providers, costs, limitations). The release notes that 0.10.9 put into the README body are here, under 0.10.9. Images and `docs/` links use absolute GitHub URLs, so they show on npm and pi.dev, where the package holds neither.
+- **package.json** — A description under npm's 255-character cut (285 characters were cut to "…Based on pi-ca"), `homepage` https://pi-cache-keeper.providers.dev, more keywords, and `pi.image` for the Pi package gallery. No code changed.
+
 ## [0.10.9] - 2026-11-28
 
 **You see the price and cache lifetimes of what really answered.** Through Provimux, after a fallback to another account, the footer and `/cache-keeper` now show that account's cache lifetimes and price where 0.10.8 said "unknown", and so does a name you set yourself once it has answered. It needs Provimux 8.1.7-pmx.5 and pi-provimux 105.0.9. Display only: what is sent, counted down, kept warm and written into `models.json` is as in 0.10.8.
 
 ### Added
 - **Through Provimux, the price and cache lifetime of what answered** — After a fallback, the footer names the cache lifetime and the price of what really answered, instead of "unknown": `⚠ answered by openrouter (API key) · … · short 5m · long 1h · api $10/$50 per M`, where it said `cache lifetime unknown` and `no data for this model`. A name you set (`opus`) shows `short 1h · long 1h · sub, counted at $4/$20 per M`. `/cache-keeper` shows them as the "last answer", with where they come from, at the price the footer states (a higher price tier included). They follow the model's own last answer on your branch, also after a model switch, `/tree` or a resume, except after a keep-warm refresh that another account answered, or a turn whose tool call and final answer came from different accounts (see Limitations). An entry without values says `no data for <entry>`; nothing is guessed. This release shows no countdown for what answered yet: the countdown is the same as before. It does not change when the cache is kept warm, what a refresh costs or what is written into `models.json`. Pi's own total still uses the model's listed price. With pi-provimux 105.0.8, nothing changes; with a gateway that names no entry, nothing changes except pi-provimux's replay fix.
+
+### Before and after
+These examples were in the README's `/cache-keeper` section; [docs/commands.md](docs/commands.md#cache-keeper) has the current form.
+- `/cache-keeper`'s model data line, keep-warm on, after OpenRouter answered `claude-fable-5-2`. In 0.10.8 it read:
+
+  ```text
+  model data from providers.dev: claude-subscription/claude-fable-5-2: window 1,000,000, short cache 55 min, long cache 1 h, price $8/$40 per million; the last answer came from openrouter (API key), looked up as openrouter/claude-fable-5-2: none for this model (checked 30 s ago; /cache-keeper-refresh fetches it again)
+  ```
+
+  In 0.10.9 it names the configured route and the last answer, each with its values.
+- For `opus`, a name you set, after its answer, 0.10.8 read: `model data from providers.dev: none for this model, so Pi's own values are used; answered by: anthropic (login) (checked 7 min ago; /cache-keeper-refresh fetches it again)`
 
 ## [0.10.8] - 2026-11-27
 
@@ -55,7 +70,7 @@
 ## [0.10.2] - 2026-11-23
 
 ### Changed
-- **On npm** — pi-cache-keeper is published to npm as `pi-cache-keeper`: `pi install npm:pi-cache-keeper`. The code is 0.10.1's; only the packaging changed. The package holds what Pi loads (the extension's `.ts` modules) and the README, this changelog and the licence; the design notes in `docs/` and the tests stay in the repository. `package.json` is no longer private, and names the repository, the issue tracker, the licence and Node 22.19 or newer, as Pi does. The Git install keeps working; README → [Moving from the Git install](README.md#moving-from-the-git-install) says how to switch, and your settings carry over.
+- **On npm** — pi-cache-keeper is published to npm as `pi-cache-keeper`: `pi install npm:pi-cache-keeper`. The code is 0.10.1's; only the packaging changed. The package holds what Pi loads (the extension's `.ts` modules) and the README, this changelog and the licence; the design notes in `docs/` and the tests stay in the repository. `package.json` is no longer private, and names the repository, the issue tracker, the licence and Node 22.19 or newer, as Pi does. The Git install keeps working; README → [Moving from the Git install](https://github.com/ngvoicu/pi-cache-keeper/blob/v0.10.2/README.md#moving-from-the-git-install) (0.10.2's README) says how to switch, and your settings carry over.
 - **Published by GitHub Actions** — `.github/workflows/publish.yml` publishes the version `main` names when npm doesn't have it yet: it checks the package, packs it once, has Pi's own loader load that archive and runs `npm run check`, then publishes that very archive through npm's trusted publishing, with provenance and no token, tags it `v<version>` and makes the GitHub release. A failed publish opens an issue. How it works and the owner's one-time steps: [docs/publishing.md](docs/publishing.md).
 
 ## [0.10.1] - 2026-11-22

@@ -150,16 +150,16 @@ test("review 4b: dense text is counted high enough to be refused where it doesn'
 	assert.equal(fallbackFit({ contextWindow: 50_000, maxTokens: 8_192 }, cjk).fits, false, "a 50k window can't hold 46k tokens of CJK");
 });
 
-// Finding 3 (review, round 1): the README says plainly what reaches the picked model's provider.
-test("review 3: the README's privacy note names the shell output sent in full", async () => {
+// Finding 3 (review, round 1): the docs say plainly what reaches the picked model's provider.
+test("review 3: the fallback model's privacy note (docs/fallback-model.md) names the shell output sent in full", async () => {
 	const { readFileSync } = await import("node:fs");
-	const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+	const readme = readFileSync(new URL("../docs/fallback-model.md", import.meta.url), "utf8");
 	const note = readme.split("\n").find((line) => line.startsWith("**Where your conversation goes.**")) ?? "";
 	assert.match(note, /full output of shell commands you ran with `!`/);
 });
 
 // Review 4b, round 2: ordinary English is counted near its size, so a big cold session can still fit a picked model. The
-// paragraph below (from this README's "Compacting from the cache") is 122 tokens in OpenAI's o200k_base and 121 in
+// paragraph below (from "Compacting from the cache", now in docs/compaction.md) is 122 tokens in OpenAI's o200k_base and 121 in
 // cl100k_base, as gpt-tokenizer 3.4.0 counts it; the mixed count takes it at 155, 1.27 times.
 test("review 4b: ordinary English prose is counted within 1.5 times its real size", () => {
 	const prose =
@@ -200,10 +200,11 @@ test("round 2, blocker 1: one fit; an output limit that can never leave room for
 	assert.deepEqual(orderFallbackChoices([never, small, fits]).map((c) => c.ref), ["b/fits", "c/small", "a/never"]);
 });
 
-// Blocker 2 and the price paragraph: what the README promises.
-test("round 2, the README: the output cap is passed to Pi; the price comparison is for cached compactions only", async () => {
+// Blocker 2 and the price paragraph: what the docs promise (docs/fallback-model.md and docs/compaction.md).
+test("round 2, the docs: the output cap is passed to Pi; the price comparison is for cached compactions only", async () => {
 	const { readFileSync } = await import("node:fs");
-	const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+	const doc = (name: string) => readFileSync(new URL(`../docs/${name}`, import.meta.url), "utf8");
+	const readme = [readFileSync(new URL("../README.md", import.meta.url), "utf8"), doc("fallback-model.md"), doc("compaction.md")].join("\n");
 	const fit = readme.split("\n").find((line) => line.startsWith("- The conversation and the summary don't fit it.")) ?? "";
 	assert.match(fit, /That room is the output limit passed to Pi with the request; Pi's adapter sends it to the provider\./);
 	assert.match(fit, /A request the provider then rejects falls back as any failed reply does\./);

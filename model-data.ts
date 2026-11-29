@@ -296,7 +296,7 @@ export interface GatewayFigures {
 
  /**
  * Where a model reached through a proxy really comes from. An extension that serves models through a proxy says it with
- * the UPSTREAMS_EVENT event (see the README); this extension knows no proxy itself.
+ * the UPSTREAMS_EVENT event (see docs/proxies.md); this extension knows no proxy itself.
  */
 export interface Upstream {
 	/**

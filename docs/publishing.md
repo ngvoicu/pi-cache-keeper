@@ -17,6 +17,11 @@ upstream to follow, so no `follow.yml`, no merge, no guard on someone else's cha
 `files` in `package.json`: the top-level `.ts` modules (what Pi loads; `index.ts` is the one `pi.extensions` names,
 and it imports the others), `README.md`, `CHANGELOG.md` and `LICENSE`; npm adds `package.json`. Not shipped: the
 tests and their fixtures, `docs/`, `design/`, `media/`, `tsconfig.json`. `npm pack --dry-run` lists 17 files.
+So the README links its images and the `docs/` pages by absolute GitHub URLs
+(`raw.githubusercontent.com/ngvoicu/pi-cache-keeper/main/media/…`, `github.com/ngvoicu/pi-cache-keeper/blob/main/docs/…`):
+npm and pi.dev show the README from the package, and pi.dev resolves a relative link against the package's own files
+on jsDelivr, where `media/` and `docs/` are not. Shipping them instead would add about 1.3 MB of images and 0.3 MB of docs, and needs the publish
+guard's file list widened.
 
 The package has no runtime dependencies: Pi provides everything it imports (`@earendil-works/pi-*`, as
 `peerDependencies`). It has no install scripts.
