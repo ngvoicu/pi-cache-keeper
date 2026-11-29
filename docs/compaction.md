@@ -14,15 +14,15 @@ It also cuts every tool result down to its first 2,000 characters, and the bigge
 
 This extension keeps the system prompt, the tools, and the messages as they are, and appends one instruction instead, as the next turn of the same conversation:
 
-![What each compaction sends. Pi's compaction: a summarizer prompt, then the older messages as text with tool output cut; nothing from cache. pi-cache-keeper: the tools, the system prompt and messages 1 to N, the same bytes as your last turn, plus a new "summarize this" instruction; about 99% from cache.](../media/what-it-sends.png)
+![What each compaction sends. Pi's compaction: a summarizer prompt, then the older messages as text with tool output cut; nothing from cache. pi-cache-keeper: the tools, the system prompt and messages 1 to N, the same bytes as your last turn, plus a new "summarize this" instruction; the image labels it "about 99% from cache", the share in Nico Bailon's large runs.](../media/what-it-sends.png)
 
-The provider reads nearly all of it from the cache at its cache-read price (often about a tenth of the input price), and the model writing the summary sees the whole conversation, tool output included. The result looks like Pi's: its checkpoint format, its window of recent messages kept as they are, and the read and modified file lists carried forward.
+The provider reads what it still has cached at its cache-read price, and the model writing the summary sees the text present in the conversation, tool output included. How much is read from the cache varies: Nico Bailon's large runs read 99%, and a compaction in the middle of a run through pi-claude-bridge read 76% ([live tests](live-tests.md#mid-run-compaction-and-large-tool-results)). And the conversation holds what the model saw: through the bridge, Claude Code kept a 108 KB file read as a 2 KB preview, so the summary saw the preview. The result looks like Pi's: its checkpoint format, its window of recent messages kept as they are, and the read and modified file lists carried forward.
 
 | | Pi's compaction | pi-cache-keeper |
 |---|---|---|
 | What it sends | the older messages as text, under its own system prompt | your conversation as it is, plus one instruction |
-| Prompt cache | not used | about 99% read from it at normal compaction sizes |
-| Tool output the summary sees | the first 2,000 characters of each result | all of it, read from the cache |
+| Prompt cache | not used | most of the request read from it (76% to 99% in Nico Bailon's runs) |
+| Tool output the summary sees | the first 2,000 characters of each result | the text present in the conversation, read from the cache |
 | Cost | full price, for the older messages only | the cache-read price for nearly the whole session: less once there's a lot to summarize, more on small sessions ([numbers](costs.md#what-it-costs)) |
 | After a long break | your next message rewrites the whole expired cache | it compacts just before the cache expires, so there's much less to rewrite |
 | Cache lifetime | Pi's default (5 minutes on Anthropic) | 1 hour in interactive sessions, which Anthropic bills at 2× per write instead of 1.25× ([why](#compacting-before-the-cache-expires)) |

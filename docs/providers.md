@@ -2,17 +2,17 @@
 
 [pi-cache-keeper](../README.md) · [all docs](README.md)
 
-| Provider | Cached compaction | Countdown and compact before expiry | Longer cache (interactive) |
-|---|---|---|---|
-| Claude via pi-claude-bridge | yes, on a copy of the Claude Code conversation | yes, 1 hour | Claude Code decides |
-| Anthropic API | yes | yes, 1 hour | 1 hour instead of 5 minutes |
-| Claude on opencode-go | yes | yes, 1 hour | 1 hour instead of 5 minutes |
-| GPT-5.6+ on `openai` | yes, not tested live yet | yes, 30 minutes | 12-hour shared system prompt |
-| GPT-5.6+ on opencode-go | yes | after you set the flag in `models.json` (below) | after the flag |
-| Kimi K3 on `moonshotai` and `moonshotai-cn` | yes, not tested live yet | yes, 5 minutes or 1 hour | 1 hour instead of 5 minutes |
-| Other Responses and Chat Completions APIs | yes | with a lifetime from providers.dev, or one you declare (`modelOverrides.promptCache`) | the provider's own |
-| `openai-codex` (ChatGPT sign-in) | yes, not tested live yet | with the lifetime providers.dev has for the model; there's no documented one | no |
-| Google and others | no, Pi's compaction runs | no | no |
+| Provider | Cached compaction | Countdown in the footer | Compact before expiry | Longer cache (interactive) |
+|---|---|---|---|---|
+| Claude via pi-claude-bridge | yes, on a copy of the Claude Code conversation | 1 hour | yes | Claude Code decides |
+| Anthropic API | yes | 1 hour (5 minutes with `"cacheRetention": "short"`) | yes | 1 hour instead of 5 minutes |
+| Claude on opencode-go | yes | 1 hour (5 minutes with `"cacheRetention": "short"`) | yes | 1 hour instead of 5 minutes |
+| GPT-5.6+ on `openai` | yes, not tested live yet | The conversation cache is 30 minutes. The footer can show 12 hours when the model data describes the longer system-prompt cache. | yes, on that countdown | 12-hour shared system prompt |
+| GPT-5.6+ on opencode-go | yes | after you set the flag in `models.json` (below) | after the flag | after the flag |
+| Kimi K3 on `moonshotai` and `moonshotai-cn` | yes, not tested live yet | 5 minutes or 1 hour | yes | 1 hour instead of 5 minutes |
+| Other Responses and Chat Completions APIs | yes | with a lifetime from providers.dev, or one you declare (`modelOverrides.promptCache`), or the write an Anthropic Messages answer reports | yes, with a countdown | the provider's own |
+| `openai-codex` (ChatGPT sign-in) | yes, not tested live yet | with the lifetime providers.dev has for the model; there's no documented one | yes, with that lifetime | no |
+| Google and others | no, Pi's compaction runs | when a lifetime is declared and the answer reports cache use | no cached pre-expiry summary on this API | no |
 
 **Claude through pi-claude-bridge.** These models run in Claude Code, so there's no HTTP payload for the extension to compare. Instead it sends the summary request with the bridge's `x-claude-bridge-fork: 1` header. The bridge runs it on a temporary copy of the live Claude Code conversation, which reads its cache, and then deletes the copy. The live conversation is only read. A bridge without fork support runs the request as a one-shot: the summary still works without the cache hit, and the card shows that. Claude Code keeps any tool result over about 50 KB as a file with a 2 KB preview, so for those the summary sees the preview, the same as the live model did.
 
@@ -22,7 +22,7 @@ Claude Code bills by subscription, so the bridge prices these models at $0. Here
 
 | | Pi alone | With the extension |
 |---|---|---|
-| System prompt and tools | each session writes them at 1.25×, and they last 30 minutes | written once at 2.5× and kept 12 hours; later sessions in the project read them at 0.1× |
+| System prompt and tools | each session writes them at 1.25×, and they last 30 minutes | written once at 2.5× and kept 12 hours; later sessions in the project read them at the cache-read price |
 | Conversation | 30 minutes | 30 minutes (for the countdown, see above) |
 
 The 12-hour write costs an extra 1.25× of that prefix once, and the second session in the project that day earns it back. With a full set of extensions the prefix is around 19k tokens. Pi prices every cache write at the 30-minute rate, so its cost display understates the 12-hour part.
