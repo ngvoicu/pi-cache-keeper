@@ -62,7 +62,7 @@ const SURE_ROUTES = {
 	},
 };
 
-function harness(options: { online?: boolean; extension?: typeof cacheKeeper } = {}) {
+function harness(options: { online?: boolean; extension?: typeof cacheKeeper; piProviders?: unknown } = {}) {
 	const state = { online: options.online ?? true, idle: true };
 	const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
 	const commands = new Map<string, (args: string, ctx: unknown) => Promise<unknown>>();
@@ -97,6 +97,8 @@ function harness(options: { online?: boolean; extension?: typeof cacheKeeper } =
 		// This extension asks nobody but providers.dev.
 		assert.ok(url.startsWith("https://providers.dev/"), `asked ${url}`);
 		if (url === "https://providers.dev/api/v1/meta") return json({ meta: { dataset_version: "d1" }, data: {} });
+		// providers.dev's match of Pi's providers, where the test gives one; else a list without any, as before it existed.
+		if (url.startsWith("https://providers.dev/api/v1/pi-providers?") && options.piProviders) return json(options.piProviders);
 		const provider = new URL(url).searchParams.get("provider");
 		return json({ meta: { dataset_version: "d1" }, next_offset: null, data: fixture.data.filter((entry) => entry.provider === provider) });
 	}) as never;
@@ -244,7 +246,7 @@ test("the next session start asks nothing while the data is fresh; changing the 
 
 test("data saved by 0.8.0 (no `reading`) is fetched again once at the next start, though fresh and of the same dataset; models.json keeps this extension's values as its own", async () => {
 	const saved = JSON.parse(readFileSync(storePath, "utf8"));
-	assert.equal(saved.reading, 2);
+	assert.equal(saved.reading, 3);
 	delete saved.reading;
 	writeFileSync(storePath, JSON.stringify(saved));
 	const before = readFileSync(modelsPath, "utf8");
@@ -255,7 +257,7 @@ test("data saved by 0.8.0 (no `reading`) is fetched again once at the next start
 	assert.equal(h.requests[0]?.url, "https://providers.dev/api/v1/meta");
 	assert.ok(h.requests.some((request) => request.url.includes("/entries?provider=openai-codex")), "the same dataset is downloaded again");
 	const after = JSON.parse(readFileSync(storePath, "utf8"));
-	assert.equal(after.reading, 2);
+	assert.equal(after.reading, 3);
 	assert.deepEqual(after.written, saved.written, "which overrides are this extension's own is kept");
 	assert.equal(readFileSync(modelsPath, "utf8"), before, "the same data: models.json unchanged, no value left behind as the user's");
 
@@ -575,7 +577,11 @@ test("routes said while a refresh runs: what they add is fetched when it ends, o
 	const asked = h.requests.map((request) => new URL(request.url).searchParams.get("provider")).filter(Boolean);
 	assert.ok(asked.includes("devin") && asked.includes("openai"), `fetched: ${asked.join(", ")}`);
 	assert.deepEqual(h.overrides().provimux.modelOverrides["devin/swe-2"], { contextWindow: 300_499 });
-	assert.equal(h.notices.filter((notice) => notice.startsWith("Model data from")).length, 2, "one notice per refresh");
+	// The providers to fetch are worked out once providers.dev's match of Pi's providers is read: routes said by then
+	// are fetched in the same refresh; said later, in one more. Each provider once.
+	const refreshes = h.notices.filter((notice) => notice.startsWith("Model data from")).length;
+	assert.ok(refreshes === 1 || refreshes === 2, `${refreshes} notices: one per refresh`);
+	assert.equal(asked.filter((provider) => provider === "devin").length, 1, "devin is asked for once");
 	// Offline, a refresh that fails is not tried again and again.
 	h.requests.length = 0;
 	h.state.online = false;
@@ -622,4 +628,57 @@ test("providers.dev blocked from the start: the footer says so, and still shows 
 	h.state.online = true;
 	await h.commands.get("cache-keeper-refresh")!("", h.ctx);
 	assert.doesNotMatch(h.statuses.get("cache-keeper")!, /fetch failed|refresh failed/);
+});
+
+test("/cache-keeper names the providers.dev provider a model is looked up at: providers.dev's match of Pi's providers, saved, else this extension's own table", async () => {
+	const match = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "fixtures", "providers-dev-pi-providers.json"), "utf8"));
+	const line = async (h: ReturnType<typeof harness>) => {
+		h.notices.length = 0;
+		await h.commands.get("cache-keeper")!("", h.ctx);
+		return /model data from providers\.dev: (.*)/.exec(h.notices.at(-1)!)![1];
+	};
+	// Never read: the built-in table, said as such.
+	rmSync(storePath, { force: true });
+	writeFileSync(modelsPath, "{}");
+	let h = harness();
+	h.handlers.get("session_start")!({ reason: "startup" }, h.ctx);
+	await h.settle();
+	assert.ok(h.requests.some((request) => request.url === "https://providers.dev/api/v1/pi-providers?limit=200&offset=0"), "the match is asked for with the dataset");
+	h.select("anthropic", "claude-opus-5-5");
+	assert.match(await line(h), /^claude-subscription\/claude-opus-5-5: .*; Pi's anthropic with a subscription login is looked up as claude-subscription \(this extension's own table: providers\.dev's match of Pi's providers has not been read yet\) \(providers\.dev's match of Pi's providers could not be read at the last refresh: providers\.dev listed none of Pi's providers; this extension's own table is used\) \(checked /);
+
+	// Read: saved with the data, and named.
+	h = harness({ piProviders: match });
+	await h.commands.get("cache-keeper-refresh")!("", h.ctx);
+	const saved = JSON.parse(readFileSync(storePath, "utf8"));
+	assert.deepEqual(saved.piProviders.zai, { apiKey: ["zai-coding-plan"], login: null });
+	assert.deepEqual(saved.piProviders.anthropic, { apiKey: ["anthropic"], login: ["claude-subscription"] });
+	h.select("anthropic", "claude-opus-5-5");
+	assert.match(await line(h), /^claude-subscription\/claude-opus-5-5: .*; Pi's anthropic with a subscription login is claude-subscription on providers\.dev \(checked /);
+	// The five Pi providers no providers.dev provider has the id of, and the two whose id is the API's, reached with a key.
+	for (const [provider, named] of [
+		["kimi-coding", "kimi-code-plan-cn"],
+		["qwen-token-plan", "alibaba-token-plan"],
+		["qwen-token-plan-cn", "alibaba-token-plan-cn"],
+		["qwen-token-plan-individual", "alibaba-token-plan"],
+		["qwen-token-plan-individual-cn", "alibaba-token-plan-cn"],
+		["zai-coding-cn", "zhipuai-coding-plan"],
+		["zai", "zai-coding-plan"],
+		["minimax", "minimax or minimax-coding-plan"],
+	] as const) {
+		h.select(provider, "some-model");
+		assert.match(await line(h), new RegExp(`; Pi's ${provider} with an API key is ${named} on providers\\.dev[ ;(]`), provider);
+	}
+	h.select("radius", "some-model");
+	assert.match(await line(h), /; Pi's radius with an API key is not on providers\.dev \(checked /);
+	// A provider the match does not list (one of models.json): Pi's own id.
+	h.select("my-gateway", "some-model");
+	assert.match(await line(h), /; Pi's my-gateway with an API key is looked up as my-gateway: providers\.dev's match of Pi's providers does not list it \(checked /);
+
+	// providers.dev unreachable at the next start: the saved match stays in use.
+	h = harness({ online: false });
+	h.handlers.get("session_start")!({ reason: "startup" }, h.ctx);
+	await h.settle();
+	h.select("zai", "glm-5.4");
+	assert.match(await line(h), /; Pi's zai with an API key is zai-coding-plan on providers\.dev \(checked /);
 });

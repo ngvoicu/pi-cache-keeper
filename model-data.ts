@@ -16,8 +16,9 @@ const MIN_LIFETIME_SECONDS = 60;
 /**
  * How the saved facts were read from providers.dev's answers. Saved facts of another reading (or of none)
  * are fetched again once, even when the dataset has not changed. 2: the safe values of API 1.4.0, without pi's own.
+ * 3: the providers looked up are those of providers.dev's match of Pi's providers (its API 1.11.0).
  */
-export const DATA_READING = 2;
+export const DATA_READING = 3;
 /** The source providers.dev names for a value that is pi's own catalog's, as of its last import. */
 const PI_SOURCE = "pi.dev";
 
@@ -67,8 +68,21 @@ export interface Written {
 	cost?: Cost;
 }
 
+/**
+ * Which providers.dev providers one of Pi's providers is (providers.dev's /api/v1/pi-providers): with an API key, and
+ * with a subscription login. Several: one of them, not known which. Empty: not on providers.dev. null: Pi has no such way in.
+ */
+export interface PiProviderMatch {
+	apiKey: string[] | null;
+	login: string[] | null;
+}
+/** Pi provider id → its match. */
+export type PiProviderMap = Record<string, PiProviderMatch>;
+
 export interface DataStore {
 	version: 1;
+	/** providers.dev's match of Pi's providers, as last read; absent: never read (the built-in table stands in). */
+	piProviders?: PiProviderMap;
 	/** When providers.dev was last asked, and the dataset it answered with. */
 	checkedAt?: number;
 	datasetVersion?: string;
@@ -335,7 +349,10 @@ export interface Access {
 	upstreams?: Upstream[];
 }
 
-/** The providers.dev provider that holds a pi provider's subscription login. */
+/**
+ * The providers.dev provider that holds a pi provider's subscription login, where providers.dev's match of Pi's
+ * providers has not been read (it was never reachable): the table this extension carried before that match existed.
+ */
 const SUBSCRIPTION_PROVIDERS: Record<string, string[]> = {
 	anthropic: ["claude-subscription"],
 	meta: ["meta-subscription"],
@@ -343,10 +360,43 @@ const SUBSCRIPTION_PROVIDERS: Record<string, string[]> = {
 	openai: ["openai-codex", "openai"],
 };
 
+/** Where the providers.dev providers of a Pi provider come from. */
+export type ProvidersFrom = "match" | "table" | "unlisted";
+
+/**
+ * The providers.dev providers a Pi provider is, reached with a subscription login (true) or an API key (false), and
+ * where that comes from: providers.dev's match (`match`); the built-in table, where the match was never read
+ * (`table`); or, where the match does not list the provider or that way in (`unlisted`: a provider of models.json, a
+ * providers.dev provider a proxy names, a way in Pi itself does not offer), the built-in table too. Empty: not on
+ * providers.dev.
+ */
+export function providersOf(provider: string, subscription: boolean, match: PiProviderMap | undefined): { providers: string[]; from: ProvidersFrom } {
+	const table = subscription ? (SUBSCRIPTION_PROVIDERS[provider] ?? [provider]) : [provider];
+	if (!match) return { providers: table, from: "table" };
+	const listed = Object.hasOwn(match, provider) ? match[provider] : undefined;
+	const providers = listed ? (subscription ? listed.login : listed.apiKey) : null;
+	return providers === null ? { providers: table, from: "unlisted" } : { providers, from: "match" };
+}
+
+/**
+ * Which providers.dev provider `/cache-keeper` looked a model up at, and why, for a model Pi uses directly:
+ * "Pi's zai with an API key is zai-coding-plan on providers.dev".
+ */
+export function providerNote(provider: string, subscription: boolean, match: PiProviderMap | undefined): string {
+	const { providers, from } = providersOf(provider, subscription, match);
+	const way = subscription ? "with a subscription login" : "with an API key";
+	const named = providers.join(" or ");
+	if (from === "table") return `Pi's ${provider} ${way} is looked up as ${named} (this extension's own table: providers.dev's match of Pi's providers has not been read yet)`;
+	if (from === "unlisted") return `Pi's ${provider} ${way} is looked up as ${named}: providers.dev's match of Pi's providers does not list it${match && Object.hasOwn(match, provider) ? " that way" : ""}`;
+	if (providers.length === 0) return `Pi's ${provider} ${way} is not on providers.dev`;
+	return `Pi's ${provider} ${way} is ${named} on providers.dev${providers.length > 1 ? " (one of them; which one is not known, so the values they share, or the smaller, are used)" : ""}`;
+}
+
 /** The providers.dev entries for a model used directly: by subscription login, by API key, or (not known) both. */
-function directLookups(provider: string, model: string, subscription: boolean | undefined): Lookup[] {
-	const login = SUBSCRIPTION_PROVIDERS[provider] ?? [provider];
-	const providers = subscription === true ? login : subscription === false ? [provider] : [...new Set([...login, provider])];
+function directLookups(provider: string, model: string, subscription: boolean | undefined, match: PiProviderMap | undefined): Lookup[] {
+	const login = providersOf(provider, true, match).providers;
+	const key = providersOf(provider, false, match).providers;
+	const providers = subscription === true ? login : subscription === false ? key : [...new Set([...login, ...key])];
 	return providers.map((one) => ({ provider: one, model }));
 }
 
@@ -355,11 +405,11 @@ function directLookups(provider: string, model: string, subscription: boolean | 
  * it is one of them (see mergeFacts). A proxy model is looked up where its extension says it comes from; a proxy model
  * whose source is not known has none.
  */
-export function lookupsFor(model: { provider: string; id: string }, access: Access = {}): Lookup[] {
-	if (!access.upstreams) return directLookups(model.provider, model.id, access.subscription === true);
+export function lookupsFor(model: { provider: string; id: string }, access: Access = {}, match?: PiProviderMap): Lookup[] {
+	if (!access.upstreams) return directLookups(model.provider, model.id, access.subscription === true, match);
 	const seen = new Set<string>();
 	return access.upstreams
-		.flatMap((upstream) => (upstream.entry !== undefined ? [entryLookup(upstream.entry)] : directLookups(upstream.provider, upstream.model ?? model.id, upstream.subscription)))
+		.flatMap((upstream) => (upstream.entry !== undefined ? [entryLookup(upstream.entry)] : directLookups(upstream.provider, upstream.model ?? model.id, upstream.subscription, match)))
 		.filter((lookup) => {
 			const key = lookup.entry !== undefined ? `entry\n${lookup.entry ?? ""}` : `${lookup.provider}\n${lookup.model}`;
 			return !seen.has(key) && seen.add(key);
@@ -595,6 +645,7 @@ export function loadStore(): DataStore {
 			checkedAt: positive(parsed.checkedAt),
 			datasetVersion: typeof parsed.datasetVersion === "string" ? parsed.datasetVersion : undefined,
 			reading: positive(parsed.reading),
+			...(isPlainObject(parsed.piProviders) ? { piProviders: readMatchMap(parsed.piProviders) } : {}),
 			providers: part("providers") as DataStore["providers"],
 			upstreams: loadRoutes(parsed.upstreams),
 			written: part("written") as DataStore["written"],
@@ -654,23 +705,92 @@ const datasetVersionOf = (body: unknown): string | undefined => {
 	return typeof meta?.dataset_version === "string" ? meta.dataset_version : undefined;
 };
 
+/** A provider id as providers.dev writes them; anything else in its match is not read. */
+const PROVIDER_ID = /^[a-z0-9][a-z0-9._-]{0,127}$/;
+
+const idList = (value: unknown): string[] | null | undefined => {
+	if (value === null) return null;
+	if (!Array.isArray(value) || !value.every((id) => typeof id === "string" && PROVIDER_ID.test(id))) return undefined;
+	return [...new Set(value as string[])];
+};
+
+/** The saved match: each Pi provider whose two lists read, as saved. */
+function readMatchMap(value: Record<string, unknown>): PiProviderMap {
+	const map: PiProviderMap = {};
+	for (const [id, one] of Object.entries(value)) {
+		if (!PROVIDER_ID.test(id) || !isPlainObject(one)) continue;
+		const apiKey = idList(one.apiKey);
+		const login = idList(one.login);
+		if (apiKey !== undefined && login !== undefined) map[id] = { apiKey, login };
+	}
+	return map;
+}
+
+/** One way in of /api/v1/pi-providers (`{ providers, … }` or null) as a list of ids; undefined when it can't be read. */
+const wayIn = (value: unknown): string[] | null | undefined => (value === null ? null : isPlainObject(value) ? idList(value.providers) : undefined);
+
+/**
+ * providers.dev's match of Pi's providers (/api/v1/pi-providers, since its API 1.11.0), page by page. An item that
+ * can't be read is left out, so its provider is looked up by Pi's id. Throws when the list can't be read.
+ */
+export async function fetchPiProviders(fetchImpl: Fetch, signal?: AbortSignal): Promise<PiProviderMap> {
+	const map: PiProviderMap = {};
+	for (let offset: number | undefined = 0, pages = 0; offset !== undefined && pages < 20; pages += 1) {
+		const body = await getJson(fetchImpl, `${DATA_API}/pi-providers?limit=${PAGE_SIZE}&offset=${offset}`, {}, signal);
+		if (!isPlainObject(body) || !Array.isArray(body.data)) throw new Error("providers.dev answered without a list of Pi's providers");
+		for (const item of body.data) {
+			if (!isPlainObject(item) || typeof item.pi_provider !== "string" || !PROVIDER_ID.test(item.pi_provider)) continue;
+			const apiKey = wayIn(item.api_key);
+			const login = wayIn(item.login);
+			if (apiKey !== undefined && login !== undefined) map[item.pi_provider] = { apiKey, login };
+		}
+		offset = positive(body.next_offset);
+	}
+	// A list without one of Pi's providers is not the match (an answer of something else): the saved one stays.
+	if (Object.keys(map).length === 0) throw new Error("providers.dev listed none of Pi's providers");
+	return map;
+}
+
 export interface Dataset {
 	datasetVersion?: string;
+	/** providers.dev's match of Pi's providers, as read now; undefined when it could not be read (the saved one stays). */
+	piProviders?: PiProviderMap;
+	/** Why the match could not be read, when it could not. */
+	piProvidersError?: string;
 	providers: DataStore["providers"];
 	/** False when the saved data was already this dataset, so nothing was downloaded. */
 	downloaded: boolean;
 }
 
 /**
- * The facts for `providerIds` from providers.dev. One small request tells whether the dataset changed; when it did
- * not and every provider is already saved, as this version reads it (DATA_READING), nothing else is fetched. Throws
- * when providers.dev cannot be read, so the caller keeps what it has. What it returns is read as DATA_READING.
+ * The facts for the providers `providerIds` names, from providers.dev. One small request tells whether the dataset
+ * changed, and one more reads providers.dev's match of Pi's providers, which says which providers that are (a function
+ * `providerIds` is given the match: the one just read, else the saved one, else none). When the dataset did not change
+ * and every provider is already saved, as this version reads it (DATA_READING), nothing else is fetched. Throws when
+ * providers.dev cannot be read, so the caller keeps what it has; a match that can't be read only leaves the saved one
+ * in use. What it returns is read as DATA_READING.
  */
-export async function fetchDataset(providerIds: string[], saved: DataStore, fetchImpl: Fetch, options: { force?: boolean; signal?: AbortSignal } = {}): Promise<Dataset> {
+export async function fetchDataset(
+	providerIds: string[] | ((match: PiProviderMap | undefined) => string[]),
+	saved: DataStore,
+	fetchImpl: Fetch,
+	options: { force?: boolean; signal?: AbortSignal } = {},
+): Promise<Dataset> {
 	const datasetVersion = datasetVersionOf(await getJson(fetchImpl, `${DATA_API}/meta`, {}, options.signal));
-	const complete = saved.reading === DATA_READING && providerIds.every((id) => saved.providers[id] !== undefined);
+	let piProviders: PiProviderMap | undefined;
+	let piProvidersError: string | undefined;
+	try {
+		piProviders = await fetchPiProviders(fetchImpl, options.signal);
+	} catch (error) {
+		// An older providers.dev, or a failure of this one request: the saved match, else the built-in table.
+		if (options.signal?.aborted) throw error;
+		piProvidersError = error instanceof Error ? error.message : String(error);
+	}
+	const matched = piProviders ? { piProviders } : piProvidersError ? { piProvidersError } : {};
+	const ids = typeof providerIds === "function" ? providerIds(piProviders ?? saved.piProviders) : providerIds;
+	const complete = saved.reading === DATA_READING && ids.every((id) => saved.providers[id] !== undefined);
 	if (!options.force && complete && datasetVersion !== undefined && datasetVersion === saved.datasetVersion) {
-		return { datasetVersion, providers: Object.fromEntries(providerIds.map((id) => [id, saved.providers[id]])), downloaded: false };
+		return { datasetVersion, ...matched, providers: Object.fromEntries(ids.map((id) => [id, saved.providers[id]])), downloaded: false };
 	}
 	const providers: DataStore["providers"] = {};
 	const one = async (id: string) => {
@@ -684,11 +804,11 @@ export async function fetchDataset(providerIds: string[], saved: DataStore, fetc
 		providers[id] = models;
 	};
 	// A few at a time: the list is short, and a public API deserves a light touch.
-	const queue = [...providerIds];
+	const queue = [...ids];
 	await Promise.all(Array.from({ length: Math.min(4, queue.length) }, async () => {
 		for (let id = queue.shift(); id !== undefined; id = queue.shift()) await one(id);
 	}));
-	return { datasetVersion, providers, downloaded: true };
+	return { datasetVersion, ...matched, providers, downloaded: true };
 }
 
 

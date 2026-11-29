@@ -1,0 +1,1014 @@
+{
+	"meta": {
+		"dataset_version": "fixture",
+		"generated_at": "2026-11-29T18:00:00.000Z",
+		"upstream_fetched_at": "2026-11-29T16:00:00.000Z"
+	},
+	"total": 43,
+	"limit": 200,
+	"offset": 0,
+	"next_offset": null,
+	"data": [
+		{
+			"pi_provider": "amazon-bedrock",
+			"base_urls": [
+				"https://bedrock-runtime.eu-central-1.amazonaws.com",
+				"https://bedrock-runtime.us-east-1.amazonaws.com"
+			],
+			"models": 204,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"amazon-bedrock"
+				],
+				"match": "same_id",
+				"reason": "providers.dev has a provider with Pi's id.",
+				"evidence": []
+			},
+			"login": null
+		},
+		{
+			"pi_provider": "ant-ling",
+			"base_urls": [
+				"https://api.ant-ling.com/v1"
+			],
+			"models": 5,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"bailing"
+				],
+				"match": "alias",
+				"reason": "Both catalogs give the same base URL for the provider.",
+				"evidence": [
+					{
+						"kind": "listed",
+						"url": "https://pi.dev/api/models",
+						"date": "2026-11-20",
+						"note": "ant-ling: baseUrl \"https://api.ant-ling.com/v1\"."
+					},
+					{
+						"kind": "listed",
+						"url": "https://models.dev/experimental/v2.0/api.json?include=openai-codex",
+						"date": "2026-11-20",
+						"note": "bailing (\"Bailing\"): base_url \"https://api.ant-ling.com/v1\". No model id is in both: Pi lists Ling-2.6-1T, Ling-2.6-flash and Ring-2.6-1T, models.dev the 3.x models."
+					}
+				]
+			},
+			"login": null
+		},
+		{
+			"pi_provider": "anthropic",
+			"base_urls": [
+				"https://api.anthropic.com"
+			],
+			"models": 18,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"anthropic"
+				],
+				"match": "same_id",
+				"reason": "providers.dev has a provider with Pi's id.",
+				"evidence": []
+			},
+			"login": {
+				"providers": [
+					"claude-subscription"
+				],
+				"match": "authored",
+				"reason": "Pi's Claude Pro/Max sign-in (a subscription in Pi's words) is the login of Claude Code, which providers.dev publishes as claude-subscription; the Anthropic API key is anthropic.",
+				"evidence": [
+					{
+						"kind": "documented",
+						"url": "https://github.com/earendil-works/pi/blob/main/packages/ai/src/providers/anthropic.ts",
+						"date": "2026-11-29",
+						"note": "The provider anthropic has an API key and an OAuth sign-in named \"Anthropic (Claude Pro/Max)\"."
+					}
+				]
+			}
+		},
+		{
+			"pi_provider": "azure",
+			"base_urls": [],
+			"models": 42,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"azure"
+				],
+				"match": "same_id",
+				"reason": "providers.dev has a provider with Pi's id.",
+				"evidence": []
+			},
+			"login": null
+		},
+		{
+			"pi_provider": "baseten",
+			"base_urls": [
+				"https://inference.baseten.co/v1"
+			],
+			"models": 18,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"baseten"
+				],
+				"match": "same_id",
+				"reason": "providers.dev has a provider with Pi's id.",
+				"evidence": []
+			},
+			"login": null
+		},
+		{
+			"pi_provider": "cerebras",
+			"base_urls": [
+				"https://api.cerebras.ai/v1"
+			],
+			"models": 2,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"cerebras"
+				],
+				"match": "same_id",
+				"reason": "providers.dev has a provider with Pi's id.",
+				"evidence": []
+			},
+			"login": null
+		},
+		{
+			"pi_provider": "cloudflare-ai-gateway",
+			"base_urls": [
+				"https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/anthropic",
+				"https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/compat",
+				"https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/openai"
+			],
+			"models": 56,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"cloudflare-ai-gateway"
+				],
+				"match": "same_id",
+				"reason": "providers.dev has a provider with Pi's id.",
+				"evidence": []
+			},
+			"login": null
+		},
+		{
+			"pi_provider": "cloudflare-workers-ai",
+			"base_urls": [
+				"https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1"
+			],
+			"models": 13,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"cloudflare-workers-ai"
+				],
+				"match": "same_id",
+				"reason": "providers.dev has a provider with Pi's id.",
+				"evidence": []
+			},
+			"login": null
+		},
+		{
+			"pi_provider": "deepseek",
+			"base_urls": [
+				"https://api.deepseek.com"
+			],
+			"models": 2,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"deepseek"
+				],
+				"match": "same_id",
+				"reason": "providers.dev has a provider with Pi's id.",
+				"evidence": []
+			},
+			"login": null
+		},
+		{
+			"pi_provider": "fireworks",
+			"base_urls": [
+				"https://api.fireworks.ai/inference",
+				"https://api.fireworks.ai/inference/v1"
+			],
+			"models": 42,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"fireworks-ai"
+				],
+				"match": "alias",
+				"reason": "Both catalogs give the same base URL for the provider.",
+				"evidence": [
+					{
+						"kind": "listed",
+						"url": "https://pi.dev/api/models",
+						"date": "2026-11-20",
+						"note": "fireworks: baseUrl \"https://api.fireworks.ai/inference/v1\" (11 models) and \"https://api.fireworks.ai/inference\" (16)."
+					},
+					{
+						"kind": "listed",
+						"url": "https://models.dev/experimental/v2.0/api.json?include=openai-codex",
+						"date": "2026-11-20",
+						"note": "fireworks-ai (\"Fireworks AI\"): base_url \"https://api.fireworks.ai/inference/v1\". All 27 Pi model ids are ids of it."
+					}
+				]
+			},
+			"login": null
+		},
+		{
+			"pi_provider": "github-copilot",
+			"base_urls": [
+				"https://api.individual.githubcopilot.com"
+			],
+			"models": 33,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"github-copilot"
+				],
+				"match": "same_id",
+				"reason": "providers.dev has a provider with Pi's id.",
+				"evidence": []
+			},
+			"login": {
+				"providers": [
+					"github-copilot"
+				],
+				"match": "authored",
+				"reason": "Pi's GitHub Copilot sign-in and its Copilot token reach the same Copilot endpoint, which is github-copilot.",
+				"evidence": [
+					{
+						"kind": "documented",
+						"url": "https://github.com/earendil-works/pi/blob/main/packages/ai/src/providers/github-copilot.ts",
+						"date": "2026-11-29",
+						"note": "baseUrl \"https://api.individual.githubcopilot.com\"; a token from COPILOT_GITHUB_TOKEN, or the OAuth sign-in \"GitHub Copilot\" (isSubscription: true)."
+					}
+				]
+			}
+		},
+		{
+			"pi_provider": "google",
+			"base_urls": [
+				"https://generativelanguage.googleapis.com/v1beta"
+			],
+			"models": 24,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"google"
+				],
+				"match": "same_id",
+				"reason": "providers.dev has a provider with Pi's id.",
+				"evidence": []
+			},
+			"login": null
+		},
+		{
+			"pi_provider": "google-vertex",
+			"base_urls": [
+				"https://{location}-aiplatform.googleapis.com"
+			],
+			"models": 17,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"google-vertex"
+				],
+				"match": "same_id",
+				"reason": "providers.dev has a provider with Pi's id.",
+				"evidence": []
+			},
+			"login": null
+		},
+		{
+			"pi_provider": "groq",
+			"base_urls": [
+				"https://api.groq.com/openai/v1"
+			],
+			"models": 4,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"groq"
+				],
+				"match": "same_id",
+				"reason": "providers.dev has a provider with Pi's id.",
+				"evidence": []
+			},
+			"login": null
+		},
+		{
+			"pi_provider": "huggingface",
+			"base_urls": [
+				"https://router.huggingface.co/v1"
+			],
+			"models": 114,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"huggingface"
+				],
+				"match": "same_id",
+				"reason": "providers.dev has a provider with Pi's id.",
+				"evidence": []
+			},
+			"login": null
+		},
+		{
+			"pi_provider": "kimi-coding",
+			"base_urls": [
+				"https://api.kimi.com/coding/v1"
+			],
+			"models": 6,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"kimi-code-plan-cn"
+				],
+				"match": "alias",
+				"reason": "Both catalogs give the same base URL; models.dev's other Kimi coding plan is on another host.",
+				"evidence": [
+					{
+						"kind": "listed",
+						"url": "https://pi.dev/api/models",
+						"date": "2026-11-20",
+						"note": "kimi-coding: baseUrl \"https://api.kimi.com/coding/v1\"."
+					},
+					{
+						"kind": "listed",
+						"url": "https://models.dev/experimental/v2.0/api.json?include=openai-codex",
+						"date": "2026-11-20",
+						"note": "kimi-code-plan-cn (\"Kimi For Coding (kimi.com)\"): base_url \"https://api.kimi.com/coding/v1\"; kimi-code-plan-global is \"https://api.kimi.ai/coding/v1\". All 6 Pi model ids are ids of it."
+					}
+				]
+			},
+			"login": {
+				"providers": [
+					"kimi-code-plan-cn"
+				],
+				"match": "authored",
+				"reason": "Pi's Kimi Code sign-in sends to the same base URL as its Kimi key, https://api.kimi.com/coding/v1, which is the base URL of kimi-code-plan-cn. kimi-code-plan-global is on api.kimi.ai.",
+				"evidence": [
+					{
+						"kind": "documented",
+						"url": "https://github.com/earendil-works/pi/blob/main/packages/ai/src/providers/kimi-coding.ts",
+						"date": "2026-11-29",
+						"note": "baseUrl \"https://api.kimi.com/coding/v1\"; a key from KIMI_API_KEY, or the OAuth sign-in \"Kimi Code (subscription)\"."
+					}
+				]
+			}
+		},
+		{
+			"pi_provider": "meta",
+			"base_urls": [
+				"https://api.meta.ai/v1"
+			],
+			"models": 7,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"meta"
+				],
+				"match": "same_id",
+				"reason": "providers.dev has a provider with Pi's id.",
+				"evidence": []
+			},
+			"login": {
+				"providers": [
+					"meta-subscription"
+				],
+				"match": "authored",
+				"reason": "Pi's Muse sign-in is Meta's subscription, which providers.dev publishes as meta-subscription; the Meta API key is meta.",
+				"evidence": [
+					{
+						"kind": "documented",
+						"url": "https://github.com/earendil-works/pi/blob/main/packages/ai/src/providers/meta.ts",
+						"date": "2026-11-29",
+						"note": "The provider meta has an API key and an OAuth sign-in named \"Meta (Muse subscription)\"."
+					}
+				]
+			}
+		},
+		{
+			"pi_provider": "minimax",
+			"base_urls": [
+				"https://api.minimax.io/anthropic"
+			],
+			"models": 4,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"minimax",
+					"minimax-coding-plan"
+				],
+				"match": "authored",
+				"reason": "Pi's minimax takes either key MiniMax issues, and both are sent to the same base URL: a pay-as-you-go API key (minimax) or an M Plan subscription key (minimax-coding-plan, \"MiniMax Token Plan\"). Which of the two a request uses is not known from Pi's side. MiniMax's own page for Pi sets it up with an M Plan key.",
+				"evidence": [
+					{
+						"kind": "documented",
+						"url": "https://platform.minimax.io/docs/guides/quickstart",
+						"date": "2026-11-29",
+						"note": "Keys: \"Pay-as-you-go\" API Key or \"M Plan\" Subscription Key; for both, ANTHROPIC_BASE_URL=https://api.minimax.io/anthropic."
+					},
+					{
+						"kind": "documented",
+						"url": "https://platform.minimax.io/docs/m-plan/pi.md",
+						"date": "2026-11-29",
+						"note": "Export your M Plan API key (prefix sk-cp-…): export MINIMAX_API_KEY=sk-cp-... ; pi --provider minimax --model MiniMax-M3.1-Flash."
+					},
+					{
+						"kind": "listed",
+						"url": "https://pi.dev/api/models",
+						"date": "2026-11-29",
+						"note": "minimax: baseUrl \"https://api.minimax.io/anthropic\" on all 4 models."
+					}
+				]
+			},
+			"login": null
+		},
+		{
+			"pi_provider": "minimax-cn",
+			"base_urls": [
+				"https://api.minimaxi.com/anthropic"
+			],
+			"models": 4,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"minimax-cn",
+					"minimax-cn-coding-plan"
+				],
+				"match": "authored",
+				"reason": "As minimax, for MiniMax in China: a pay-as-you-go key (minimax-cn) or an M Plan subscription key (minimax-cn-coding-plan) go to the same address. Which of the two a request uses is not known from Pi's side.",
+				"evidence": [
+					{
+						"kind": "documented",
+						"url": "https://platform.minimaxi.com/docs/guides/quickstart",
+						"date": "2026-11-29",
+						"note": "Keys: 按量付费 API Key or M Plan 订阅 Key; for both, ANTHROPIC_BASE_URL=https://api.minimax.cn/anthropic."
+					},
+					{
+						"kind": "listed",
+						"url": "https://pi.dev/api/models",
+						"date": "2026-11-29",
+						"note": "minimax-cn: baseUrl \"https://api.minimaxi.com/anthropic\" on all 4 models, the host of MiniMax's China platform (platform.minimaxi.com)."
+					}
+				]
+			},
+			"login": null
+		},
+		{
+			"pi_provider": "mistral",
+			"base_urls": [
+				"https://api.mistral.ai"
+			],
+			"models": 23,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"mistral"
+				],
+				"match": "same_id",
+				"reason": "providers.dev has a provider with Pi's id.",
+				"evidence": []
+			},
+			"login": null
+		},
+		{
+			"pi_provider": "moonshotai",
+			"base_urls": [
+				"https://api.moonshot.ai/v1"
+			],
+			"models": 6,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"moonshotai"
+				],
+				"match": "same_id",
+				"reason": "providers.dev has a provider with Pi's id.",
+				"evidence": []
+			},
+			"login": null
+		},
+		{
+			"pi_provider": "moonshotai-cn",
+			"base_urls": [
+				"https://api.moonshot.cn/v1"
+			],
+			"models": 6,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"moonshotai-cn"
+				],
+				"match": "same_id",
+				"reason": "providers.dev has a provider with Pi's id.",
+				"evidence": []
+			},
+			"login": null
+		},
+		{
+			"pi_provider": "nvidia",
+			"base_urls": [
+				"https://integrate.api.nvidia.com/v1"
+			],
+			"models": 11,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"nvidia"
+				],
+				"match": "same_id",
+				"reason": "providers.dev has a provider with Pi's id.",
+				"evidence": []
+			},
+			"login": null
+		},
+		{
+			"pi_provider": "openai",
+			"base_urls": [
+				"https://api.openai.com/v1"
+			],
+			"models": 41,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"openai"
+				],
+				"match": "same_id",
+				"reason": "providers.dev has a provider with Pi's id.",
+				"evidence": []
+			},
+			"login": {
+				"providers": [
+					"openai-codex",
+					"openai"
+				],
+				"match": "authored",
+				"reason": "Pi's ChatGPT sign-in on the provider openai sends a ChatGPT plan's token to OpenAI's API (https://api.openai.com/v1, the Responses API only). providers.dev has no provider of its own for that way in: it is the ChatGPT plan of openai-codex on the endpoint of openai, and which of the two sets its limits and cache lifetimes is not known.",
+				"evidence": [
+					{
+						"kind": "documented",
+						"url": "https://github.com/earendil-works/pi/blob/main/packages/ai/src/providers/openai.ts",
+						"date": "2026-11-29",
+						"note": "baseUrl \"https://api.openai.com/v1\"; an API key from OPENAI_API_KEY, or the OAuth sign-in \"OpenAI (ChatGPT subscription)\" (\"Sign in with ChatGPT tokens only reach the Responses API\")."
+					}
+				]
+			}
+		},
+		{
+			"pi_provider": "openai-codex",
+			"base_urls": [
+				"https://chatgpt.com/backend-api"
+			],
+			"models": 10,
+			"reviewed": true,
+			"api_key": null,
+			"login": {
+				"providers": [
+					"openai-codex"
+				],
+				"match": "same_id",
+				"reason": "providers.dev has a provider with Pi's id.",
+				"evidence": []
+			}
+		},
+		{
+			"pi_provider": "opencode",
+			"base_urls": [
+				"https://opencode.ai/inference/anthropic",
+				"https://opencode.ai/inference/google/v1beta",
+				"https://opencode.ai/inference/openai/v1"
+			],
+			"models": 83,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"opencode"
+				],
+				"match": "same_id",
+				"reason": "providers.dev has a provider with Pi's id.",
+				"evidence": []
+			},
+			"login": null
+		},
+		{
+			"pi_provider": "opencode-go",
+			"base_urls": [
+				"https://opencode.ai/inference/go/anthropic",
+				"https://opencode.ai/inference/go/google/v1beta",
+				"https://opencode.ai/inference/go/openai/v1"
+			],
+			"models": 31,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"opencode-go"
+				],
+				"match": "same_id",
+				"reason": "providers.dev has a provider with Pi's id.",
+				"evidence": []
+			},
+			"login": null
+		},
+		{
+			"pi_provider": "openrouter",
+			"base_urls": [
+				"https://openrouter.ai/api",
+				"https://openrouter.ai/api/v1"
+			],
+			"models": 415,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"openrouter"
+				],
+				"match": "same_id",
+				"reason": "providers.dev has a provider with Pi's id.",
+				"evidence": []
+			},
+			"login": null
+		},
+		{
+			"pi_provider": "qwen-token-plan",
+			"base_urls": [
+				"https://token-plan.maas.qwencloudapi.com/compatible-mode/v1"
+			],
+			"models": 20,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"alibaba-token-plan"
+				],
+				"match": "alias",
+				"reason": "models.dev's own record of alibaba-token-plan names the host Pi sends this provider's requests to.",
+				"evidence": [
+					{
+						"kind": "listed",
+						"url": "https://pi.dev/api/models",
+						"date": "2026-11-20",
+						"note": "qwen-token-plan: baseUrl \"https://token-plan.maas.qwencloudapi.com/compatible-mode/v1\"."
+					},
+					{
+						"kind": "listed",
+						"url": "https://models.dev/experimental/v2.0/api.json?include=openai-codex",
+						"date": "2026-11-20",
+						"note": "alibaba-token-plan (\"Alibaba Token Plan\"): base_url \"https://token-plan.maas.qwencloudapi.com/api/v1\" on qwen-image-3.0-pro and qwen-audio-3.0-asr-flash. All 20 Pi model ids are ids of it."
+					}
+				]
+			},
+			"login": null
+		},
+		{
+			"pi_provider": "qwen-token-plan-cn",
+			"base_urls": [
+				"https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1"
+			],
+			"models": 20,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"alibaba-token-plan-cn"
+				],
+				"match": "alias",
+				"reason": "models.dev's own record of alibaba-token-plan-cn names the host Pi sends this provider's requests to.",
+				"evidence": [
+					{
+						"kind": "listed",
+						"url": "https://pi.dev/api/models",
+						"date": "2026-11-20",
+						"note": "qwen-token-plan-cn: baseUrl \"https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1\"."
+					},
+					{
+						"kind": "listed",
+						"url": "https://models.dev/experimental/v2.0/api.json?include=openai-codex",
+						"date": "2026-11-20",
+						"note": "alibaba-token-plan-cn (\"Alibaba Token Plan (China)\"): base_url \"https://token-plan.maas.qianwenaiapi.com/api/v1\" on qwen-image-3.0-pro and qwen-audio-3.0-asr-flash. All 20 Pi model ids are ids of it."
+					}
+				]
+			},
+			"login": null
+		},
+		{
+			"pi_provider": "qwen-token-plan-individual",
+			"base_urls": [
+				"https://token-plan.maas.qwencloudapi.com/compatible-mode/v1"
+			],
+			"models": 13,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"alibaba-token-plan"
+				],
+				"match": "authored",
+				"reason": "Pi's Individual edition of the Qwen Token Plan uses the base URL of qwen-token-plan, which the Pi import pairs with alibaba-token-plan, and reads the same key. The Pi import gives its models no entry, since one entry carries one Pi block; the provider is the same.",
+				"evidence": [
+					{
+						"kind": "listed",
+						"url": "https://pi.dev/api/models",
+						"date": "2026-11-29",
+						"note": "qwen-token-plan-individual and qwen-token-plan: baseUrl \"https://token-plan.maas.qwencloudapi.com/compatible-mode/v1\" on every model; 13 and 20 models."
+					},
+					{
+						"kind": "documented",
+						"url": "https://github.com/earendil-works/pi/blob/main/packages/ai/src/providers/qwen-token-plan-individual.ts",
+						"date": "2026-11-29",
+						"note": "The key is read from QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY, then QWEN_TOKEN_PLAN_API_KEY."
+					}
+				]
+			},
+			"login": null
+		},
+		{
+			"pi_provider": "qwen-token-plan-individual-cn",
+			"base_urls": [
+				"https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1"
+			],
+			"models": 13,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"alibaba-token-plan-cn"
+				],
+				"match": "authored",
+				"reason": "As qwen-token-plan-individual, in China: the base URL of qwen-token-plan-cn, which the Pi import pairs with alibaba-token-plan-cn.",
+				"evidence": [
+					{
+						"kind": "listed",
+						"url": "https://pi.dev/api/models",
+						"date": "2026-11-29",
+						"note": "qwen-token-plan-individual-cn and qwen-token-plan-cn: baseUrl \"https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1\" on every model; 13 and 20 models."
+					}
+				]
+			},
+			"login": null
+		},
+		{
+			"pi_provider": "radius",
+			"base_urls": [
+				"https://radius.pi.dev/v1"
+			],
+			"models": 39,
+			"reviewed": true,
+			"api_key": {
+				"providers": [],
+				"match": "authored",
+				"reason": "Pi's own gateway. providers.dev has no provider for it.",
+				"evidence": [
+					{
+						"kind": "listed",
+						"url": "https://pi.dev/api/models",
+						"date": "2026-11-29",
+						"note": "radius: baseUrl \"https://radius.pi.dev/v1\", api \"pi-messages\", on all 39 models."
+					}
+				]
+			},
+			"login": null
+		},
+		{
+			"pi_provider": "together",
+			"base_urls": [
+				"https://api.together.ai/v1"
+			],
+			"models": 24,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"togetherai"
+				],
+				"match": "alias",
+				"reason": "Pi's base URL is the one Together AI's own documentation gives, and that documentation is the one models.dev links for togetherai.",
+				"evidence": [
+					{
+						"kind": "documented",
+						"url": "https://docs.together.ai/docs/openai-api-compatibility",
+						"date": "2026-11-20",
+						"note": "The page gives the base URL \"https://api.together.ai/v1\", which is Pi's baseUrl for together."
+					},
+					{
+						"kind": "listed",
+						"url": "https://models.dev/experimental/v2.0/api.json?include=openai-codex",
+						"date": "2026-11-20",
+						"note": "togetherai (\"Together AI\"): doc \"https://docs.together.ai/docs/serverless-models\", env TOGETHER_API_KEY, base_url \"https://api.together.xyz/v1\". All 16 Pi model ids are ids of it."
+					}
+				]
+			},
+			"login": null
+		},
+		{
+			"pi_provider": "typesafe",
+			"base_urls": [],
+			"models": 0,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"typesafe"
+				],
+				"match": "same_id",
+				"reason": "providers.dev has a provider with Pi's id.",
+				"evidence": []
+			},
+			"login": null
+		},
+		{
+			"pi_provider": "vercel-ai-gateway",
+			"base_urls": [
+				"https://ai-gateway.vercel.sh"
+			],
+			"models": 305,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"vercel"
+				],
+				"match": "alias",
+				"reason": "models.dev's vercel is the Vercel AI Gateway, on the host Pi names.",
+				"evidence": [
+					{
+						"kind": "listed",
+						"url": "https://pi.dev/api/models",
+						"date": "2026-11-20",
+						"note": "vercel-ai-gateway: baseUrl \"https://ai-gateway.vercel.sh\" on all 305 models."
+					},
+					{
+						"kind": "listed",
+						"url": "https://models.dev/experimental/v2.0/api.json?include=openai-codex",
+						"date": "2026-11-20",
+						"note": "vercel is named \"Vercel AI Gateway\", base_url \"https://ai-gateway.vercel.sh/v1\". 257 of the 305 Pi model ids are ids of it."
+					}
+				]
+			},
+			"login": null
+		},
+		{
+			"pi_provider": "xai",
+			"base_urls": [
+				"https://api.x.ai/v1"
+			],
+			"models": 4,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"xai"
+				],
+				"match": "same_id",
+				"reason": "providers.dev has a provider with Pi's id.",
+				"evidence": []
+			},
+			"login": {
+				"providers": [],
+				"match": "authored",
+				"reason": "Pi's SuperGrok or X Premium sign-in. providers.dev has no provider for a Grok subscription; xai is the API, paid per token.",
+				"evidence": [
+					{
+						"kind": "documented",
+						"url": "https://github.com/earendil-works/pi/blob/main/packages/ai/src/providers/xai.ts",
+						"date": "2026-11-29",
+						"note": "The provider xai has an API key and an OAuth sign-in named \"xAI (Grok/X subscription)\", \"Sign in with SuperGrok or X Premium\"."
+					}
+				]
+			}
+		},
+		{
+			"pi_provider": "xiaomi",
+			"base_urls": [
+				"https://api.xiaomimimo.com/v1"
+			],
+			"models": 3,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"xiaomi"
+				],
+				"match": "same_id",
+				"reason": "providers.dev has a provider with Pi's id.",
+				"evidence": []
+			},
+			"login": null
+		},
+		{
+			"pi_provider": "xiaomi-token-plan-ams",
+			"base_urls": [
+				"https://token-plan-ams.xiaomimimo.com/v1"
+			],
+			"models": 2,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"xiaomi-token-plan-ams"
+				],
+				"match": "same_id",
+				"reason": "providers.dev has a provider with Pi's id.",
+				"evidence": []
+			},
+			"login": null
+		},
+		{
+			"pi_provider": "xiaomi-token-plan-cn",
+			"base_urls": [
+				"https://token-plan-cn.xiaomimimo.com/v1"
+			],
+			"models": 2,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"xiaomi-token-plan-cn"
+				],
+				"match": "same_id",
+				"reason": "providers.dev has a provider with Pi's id.",
+				"evidence": []
+			},
+			"login": null
+		},
+		{
+			"pi_provider": "xiaomi-token-plan-sgp",
+			"base_urls": [
+				"https://token-plan-sgp.xiaomimimo.com/v1"
+			],
+			"models": 2,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"xiaomi-token-plan-sgp"
+				],
+				"match": "same_id",
+				"reason": "providers.dev has a provider with Pi's id.",
+				"evidence": []
+			},
+			"login": null
+		},
+		{
+			"pi_provider": "zai",
+			"base_urls": [
+				"https://api.z.ai/api/coding/paas/v4"
+			],
+			"models": 8,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"zai-coding-plan"
+				],
+				"match": "authored",
+				"reason": "Pi's zai sends to https://api.z.ai/api/coding/paas/v4, Z.AI's endpoint for the GLM Coding Plan and the base URL of zai-coding-plan; the pay-as-you-go API, zai, is on /api/paas/v4. Z.AI's own page for Pi sets it up with a Coding Plan key. The Pi import pairs Pi's zai with zai by its id.",
+				"evidence": [
+					{
+						"kind": "documented",
+						"url": "https://docs.z.ai/devpack/tool/others.md",
+						"date": "2026-11-29",
+						"note": "Coding Endpoint: OpenAI Chat Completions, Base URL https://api.z.ai/api/coding/paas/v4. \"Incorrect endpoint configuration will result in inability to use GLM Coding Plan subscription quota.\""
+					},
+					{
+						"kind": "documented",
+						"url": "https://docs.z.ai/devpack/tool/pi",
+						"date": "2026-11-29",
+						"note": "Methods for Using the GLM Coding Plan in Pi Coding Agent: the Coding Plan API key, entered with /login zai or set as ZAI_API_KEY."
+					},
+					{
+						"kind": "listed",
+						"url": "https://pi.dev/api/models",
+						"date": "2026-11-29",
+						"note": "zai: baseUrl \"https://api.z.ai/api/coding/paas/v4\" on all 8 models."
+					}
+				]
+			},
+			"login": null
+		},
+		{
+			"pi_provider": "zai-coding-cn",
+			"base_urls": [
+				"https://open.bigmodel.cn/api/coding/paas/v4"
+			],
+			"models": 5,
+			"reviewed": true,
+			"api_key": {
+				"providers": [
+					"zhipuai-coding-plan"
+				],
+				"match": "alias",
+				"reason": "Both catalogs give the same base URL for the provider.",
+				"evidence": [
+					{
+						"kind": "listed",
+						"url": "https://pi.dev/api/models",
+						"date": "2026-11-20",
+						"note": "zai-coding-cn: baseUrl \"https://open.bigmodel.cn/api/coding/paas/v4\"."
+					},
+					{
+						"kind": "listed",
+						"url": "https://models.dev/experimental/v2.0/api.json?include=openai-codex",
+						"date": "2026-11-20",
+						"note": "zhipuai-coding-plan (\"Zhipu AI Coding Plan\"): base_url \"https://open.bigmodel.cn/api/coding/paas/v4\". All 4 Pi model ids are ids of it."
+					}
+				]
+			},
+			"login": null
+		}
+	]
+}

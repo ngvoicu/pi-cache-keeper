@@ -147,6 +147,7 @@ import {
 	loadStore,
 	lookupsFor,
 	modelsPathLabel,
+	providerNote,
 	planOverrides,
 	readModelsFile,
 	saveStore,
@@ -156,6 +157,7 @@ import {
 	type Fetch,
 	type Found,
 	type GatewayFigures,
+	type PiProviderMap,
 } from "./model-data.ts";
 import { agentDirLabel, covers, firstSaid, noteMessage, readStop, rememberLoad, seenFor, stopPathLabel, writeStop, type StopRead } from "./stop-record.ts";
 import { answerToPi, end, leave, mayLeave, onAgainst, settle, WAITING, warmer, type Warmer, type WarmPhase } from "./warm-period.ts";
@@ -1006,6 +1008,8 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	let data = loadStore();
 	let dataRefresh: Promise<DataSummary> | undefined;
 	let dataError: string | undefined;
+	// Why providers.dev's match of Pi's providers could not be read at the last refresh, when it could not.
+	let matchError: string | undefined;
 	// The session's context, for the events other extensions send (they come without one).
 	let sessionCtx: ExtensionContext | undefined;
 	let upstreamsChanged = false;
@@ -1033,7 +1037,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			return { subscription };
 		};
 	};
-	const foundFor = (ctx: ExtensionContext, model: Model<Api>, accessOf = accessReader(ctx)): Found => findFacts(lookupsFor(model, accessOf(model)), data.providers);
+	const foundFor = (ctx: ExtensionContext, model: Model<Api>, accessOf = accessReader(ctx)): Found => findFacts(lookupsFor(model, accessOf(model), data.piProviders), data.providers);
 
 	// What served the last request to a proxy model, as its extension said. The values in models.json are those of
 	// what may serve it; when something else answered (that failed or is cooling down, or several take turns), the
@@ -1041,7 +1045,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	let answered: { provider: string; id: string; upstreams: Upstream[] } | undefined;
 	const answeredFor = (model: Model<Api> | undefined): Upstream[] | undefined =>
 		model && answered && answered.provider === model.provider && answered.id === model.id ? answered.upstreams : undefined;
-	const lookupKeys = (model: Model<Api>, access: Access) => lookupsFor(model, access).map((one) => `${one.provider}/${one.model}`).sort().join(" ");
+	const lookupKeys = (model: Model<Api>, access: Access) => lookupsFor(model, access, data.piProviders).map((one) => `${one.provider}/${one.model}`).sort().join(" ");
 	// What answered (`upstreams`, by default the last answer reported for any model), when it is not what the values
 	// are for.
 	const servedOtherwise = (model: Model<Api> | undefined, upstreams = answeredFor(model)): Upstream[] | undefined => {
@@ -1054,7 +1058,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	const servedModel = (model: Model<Api>, served?: Upstream[]): Model<Api> => {
 		const upstreams = servedOtherwise(model, served ?? answeredFor(model));
 		if (!upstreams) return model;
-		const found = findFacts(lookupsFor(model, { upstreams }), data.providers);
+		const found = findFacts(lookupsFor(model, { upstreams }, data.piProviders), data.providers);
 		const short = usableLifetime(found.facts.short);
 		const long = usableLifetime(found.facts.long);
 		const promptCache = short === undefined && long === undefined ? undefined : { ...(short === undefined ? {} : { short }), ...(long === undefined ? {} : { long }) };
@@ -1129,7 +1133,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	};
 	// The model as its named answer shows it: that entry's lifetimes and price (none where the gateway has none).
 	const shownModel = (model: Model<Api>, named: NamedAnswer): { model: Model<Api>; found: Found } => {
-		const lookups = lookupsFor(model, { upstreams: [{ ...(named.upstreams[0] ?? { provider: model.provider }), entry: named.entry }] });
+		const lookups = lookupsFor(model, { upstreams: [{ ...(named.upstreams[0] ?? { provider: model.provider }), entry: named.entry }] }, data.piProviders);
 		const found = findFacts(lookups, data.providers, gatewayOf(model.provider));
 		const short = usableLifetime(found.facts.short);
 		const long = usableLifetime(found.facts.long);
@@ -1192,7 +1196,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		const via = bridge ? undefined : accessVia(lastAnswer ? { upstreams: lastAnswer } : access);
 		const fetched = data.checkedAt !== undefined;
 		// providers.dev's entries for the values in use: those of what answered, when that is not what the values are for.
-		const found = config.modelData && fetched ? findFacts(lookupsFor(model, otherwise ? { upstreams: otherwise } : access), data.providers) : undefined;
+		const found = config.modelData && fetched ? findFacts(lookupsFor(model, otherwise ? { upstreams: otherwise } : access, data.piProviders), data.providers) : undefined;
 		const served = servedModel(model);
 		// The model's own tier in use, once it has made a request in this session (its answer on the branch, or a request
 		// the extension saw): as a period the extension took for this model fixed it (whoever warms it now), else the tier
@@ -1356,16 +1360,17 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		return plan.changed.length;
 	};
 
-	// Which providers.dev providers describe the models pi can use right now.
-	const neededProviders = (ctx: ExtensionContext): string[] => {
+	// Which providers.dev providers describe the models pi can use right now, by providers.dev's match of Pi's
+	// providers (`match`; none: the built-in table).
+	const neededProviders = (ctx: ExtensionContext, match: PiProviderMap | undefined): string[] => {
 		const needed = new Set<string>();
 		const accessOf = accessReader(ctx);
 		for (const model of ctx.modelRegistry.getAvailable()) {
 			const access = accessOf(model);
-			for (const lookup of lookupsFor(model, access)) needed.add(lookup.provider);
+			for (const lookup of lookupsFor(model, access, match)) needed.add(lookup.provider);
 			// Whatever a proxy may fall back to, so its values are at hand when it answers.
 			for (const upstream of data.upstreams[model.provider]?.[model.id]?.fallbacks ?? []) {
-				for (const lookup of lookupsFor(model, { upstreams: [upstream] })) needed.add(lookup.provider);
+				for (const lookup of lookupsFor(model, { upstreams: [upstream] }, match)) needed.add(lookup.provider);
 			}
 		}
 		return [...needed].sort();
@@ -1373,8 +1378,11 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 
 	const refreshData = (ctx: ExtensionContext, force: boolean): Promise<DataSummary> =>
 		(dataRefresh ??= (async () => {
-			const dataset = await fetchDataset(neededProviders(ctx), data, httpFetch, { force });
-			data = { ...data, providers: dataset.providers, datasetVersion: dataset.datasetVersion, reading: DATA_READING, checkedAt: Date.now() };
+			const dataset = await fetchDataset((match) => neededProviders(ctx, match), data, httpFetch, { force });
+			// providers.dev's match of Pi's providers: the one just read, else the one saved before.
+			const piProviders = dataset.piProviders ?? data.piProviders;
+			data = { ...data, ...(piProviders ? { piProviders } : {}), providers: dataset.providers, datasetVersion: dataset.datasetVersion, reading: DATA_READING, checkedAt: Date.now() };
+			matchError = dataset.piProvidersError;
 			// From here the new data is in use in this window: a failure says what became of it.
 			try {
 				saveStore(data);
@@ -1439,7 +1447,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			return;
 		}
 		ifSessionAlive(() => {
-			const missing = neededProviders(ctx).some((provider) => data.providers[provider] === undefined);
+			const missing = neededProviders(ctx, data.piProviders).some((provider) => data.providers[provider] === undefined);
 			if (missing && ctx.hasUI && !process.env.PI_OFFLINE) void refreshAndReport(ctx, false, false);
 			else if (data.checkedAt !== undefined) void applyData(ctx).then(() => ifSessionAlive(() => showData(ctx)), () => {});
 		});
@@ -1453,7 +1461,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		// The footer then shows Pi's own values again.
 		if (!config.modelData && Object.keys(data.written).length > 0) void applyData(ctx).then(() => ifSessionAlive(() => showData(ctx)), () => {});
 		if (!config.modelData || !ctx.hasUI || process.env.PI_OFFLINE) return;
-		const due = data.checkedAt === undefined || Date.now() - data.checkedAt > DATA_MAX_AGE_MS || data.reading !== DATA_READING || neededProviders(ctx).some((provider) => data.providers[provider] === undefined);
+		const due = data.checkedAt === undefined || Date.now() - data.checkedAt > DATA_MAX_AGE_MS || data.reading !== DATA_READING || neededProviders(ctx, data.piProviders).some((provider) => data.providers[provider] === undefined);
 		if (due) void refreshAndReport(ctx, false, false);
 	};
 
@@ -2881,13 +2889,20 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		const lastAnswer = answeredFor(model);
 		if (model && otherwise) {
 			// What answered, and the entries looked up for it where not all of them were found.
-			const lookups = lookupsFor(model, { upstreams: otherwise });
+			const lookups = lookupsFor(model, { upstreams: otherwise }, data.piProviders);
 			const facts = findFacts(lookups, data.providers);
 			const lookedUp = facts.refs.length < lookups.length ? `, looked up as ${lookupsText(lookups)}` : "";
 			found += `; the last answer came from ${servedText(servedView(otherwise, NOTE_ID_COLUMNS))}${lookedUp}: ${describeFound(facts)}`;
 		} else if (model && lastAnswer && lastAnswer.length > 0) {
 			// The expected route answered: what it was, each upstream the report names (several: not known which).
 			found += `; answered by: ${lastAnswer.map((upstream) => servedText(servedView([upstream], NOTE_ID_COLUMNS))).join(" or ")}`;
+		}
+		// A model Pi uses directly: which providers.dev provider it was looked up at, by providers.dev's match of Pi's
+		// providers (a proxy model's route names its own).
+		const access = model ? accessReader(ctx)(model) : undefined;
+		if (model && access && !access.upstreams) {
+			const unread = matchError ? ` (providers.dev's match of Pi's providers could not be read at the last refresh: ${matchError}; ${data.piProviders ? "the one read before is used" : "this extension's own table is used"})` : "";
+			found += `; ${providerNote(model.provider, access.subscription === true, data.piProviders)}${unread}`;
 		}
 		return `${found} (checked ${formatDuration(Date.now() - data.checkedAt)} ago${failed}; /cache-keeper-refresh fetches it again)`;
 	};

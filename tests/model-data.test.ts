@@ -415,10 +415,12 @@ test("the saved data and models.json are read and written in pi's folder, and mo
 	}
 });
 
-test("providers.dev is asked once whether the dataset changed, then per provider, page by page; a failure keeps the saved data", async () => {
+test("providers.dev is asked once whether the dataset changed and for its match of Pi's providers, then per provider, page by page; a failure keeps the saved data", async () => {
 	const calls: string[] = [];
+	const MATCH = "/pi-providers?limit=200&offset=0";
 	const pages: Record<string, unknown> = {
 		"/meta": { meta: { dataset_version: "v2" }, data: {} },
+		[MATCH]: { meta: { dataset_version: "v2" }, next_offset: null, data: [{ pi_provider: "openai-codex", api_key: null, login: { providers: ["openai-codex"], match: "same_id" } }] },
 		"/entries?provider=openai-codex&limit=200&offset=0": { meta: { dataset_version: "v2" }, next_offset: 200, data: [entry("openai-codex", "gpt-6.1-sol")] },
 		"/entries?provider=openai-codex&limit=200&offset=200": { meta: { dataset_version: "v2" }, next_offset: null, data: [entry("openai-codex", "gpt-6-astra"), { no: "model" }] },
 		"/entries?provider=nope&limit=200&offset=0": { meta: { dataset_version: "v2" }, next_offset: null, data: [] },
@@ -436,15 +438,16 @@ test("providers.dev is asked once whether the dataset changed, then per provider
 	assert.deepEqual(Object.keys(fresh.providers["openai-codex"]).sort(), ["gpt-6-astra", "gpt-6.1-sol"]);
 	assert.equal(fresh.providers["openai-codex"]["gpt-6.1-sol"].window, 922_000);
 	assert.deepEqual(fresh.providers.nope, {}, "a provider providers.dev does not know is remembered as empty");
-	assert.equal(calls[0], "/meta");
-	assert.equal(calls.length, 4);
+	assert.deepEqual(calls.slice(0, 2), ["/meta", MATCH]);
+	assert.equal(calls.length, 5);
+	assert.deepEqual(fresh.piProviders, { "openai-codex": { apiKey: null, login: ["openai-codex"] } });
 
-	// The same dataset and every provider saved: one small request.
+	// The same dataset and every provider saved: two small requests.
 	const saved: DataStore = { ...emptyStore(), datasetVersion: "v2", reading: DATA_READING, providers: fresh.providers };
 	calls.length = 0;
 	const unchanged = await fetchDataset(["openai-codex", "nope"], saved, fetchImpl);
 	assert.equal(unchanged.downloaded, false);
-	assert.deepEqual(calls, ["/meta"]);
+	assert.deepEqual(calls, ["/meta", MATCH]);
 	assert.deepEqual(unchanged.providers, fresh.providers);
 	// A provider that is not saved yet, an older dataset, or a forced refresh: download.
 	assert.equal((await fetchDataset(["openai-codex"], { ...saved, datasetVersion: "v1" }, fetchImpl)).downloaded, true);
