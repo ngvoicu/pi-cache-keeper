@@ -1,6 +1,99 @@
 # Live tests and measurements
 
-Nico Bailon ran these measurements for pi-cached-compaction. The final two items under “Not yet tested live” describe checks for pi-cache-keeper. Run on 2026-10-21 with Pi 1.3.0 in RPC mode, with a logger recording each request's cache fields and the cache usage the provider reported.
+The first section, [Measured by us](#measured-by-us), is our own run of pi-cache-keeper. Everything after it is Nico Bailon's.
+
+## Measured by us
+
+One real session, measured on 2026-11-30.
+
+**Setup:**
+- `anthropic/claude-opus-5-5` through Pi's own Anthropic provider, signed in with a Claude subscription, thinking high.
+- Pi 1.7.0 and pi-cache-keeper 0.11.1, installed from npm (the files are identical to the release commit `a073f98`).
+- A separate agent directory, with default settings.
+- Pi ran in RPC mode. RPC counts as having a UI, so the extension asked for the 1-hour cache, as it does in an interactive window.
+- Prices are Anthropic's list prices for Opus 5.5, per million tokens: $4 input, $8 cache write (1 hour), $5 cache write (5 minutes), $0.20 cache read, $20 output. The subscription itself bills nothing per token.
+
+**The session.** In a scratch clone of this repository, Opus did real work in four prompts:
+- audited the docs against the code;
+- ran the tests and the typechecker;
+- read Pi's compaction code;
+- fixed three of its findings, with tests.
+
+That took 48 minutes, 157 responses and 193 tool calls, and ended with 641,775 tokens of context. Pi was then left idle.
+
+**Compaction before expiry.** After 59 min 41 s idle, with 19 s of the cache's hour left, pi-cache-keeper compacted by itself. The summary request took 35.8 s:
+
+| | Tokens | Price | Cost |
+|---|---|---|---|
+| read from the cache | 640,664 | $0.20/M | $0.12813 |
+| written to the cache (1 hour) | 1,781 | $8/M | $0.01425 |
+| sent uncached | 4 | $4/M | $0.00002 |
+| output | 4,091 | $20/M | $0.08182 |
+| **total** | | | **$0.22422** |
+
+640,664 of the 642,449 prompt tokens came from the cache: **99.7%**.
+
+**Pi's own compaction, run for real (the control).** The session file was copied right after the last turn. The copy was opened in a second Pi process with no extensions, where `/compact` ran Pi's own compaction:
+- It cut at the same message: the first kept entry was the same.
+- The cut fell inside the last turn, so Pi made two requests, the history summary and its split-turn summary. Pi reports their usage summed.
+- Pi sends its compaction with no cache, so nothing was read from it or written to it.
+
+| | Tokens | Price | Cost |
+|---|---|---|---|
+| sent uncached | 158,610 | $4/M | $0.63444 |
+| output | 8,089 | $20/M | $0.16178 |
+| **total** | | | **$0.79622** |
+
+**Result: $0.224 against $0.796, 72% less** (1 − 0.22422 / 0.79622 = 0.718).
+
+The compaction card estimated Pi's side at 165,903 tokens and $0.745. The input estimate was 4.6% high. Pi's real cost came out higher because the split turn's second summary added output.
+
+**What compacting before expiry saved.** Two ways the next message could go:
+
+| | Requests | Cost |
+|---|---|---|
+| compact 20 s before expiry (pi-cache-keeper) | the summary request above, $0.22422; the next message on the summary-sized context: 2,332 read at $0.20/M, 36,471 written at $8/M, 4 uncached, 460 out = $0.30145 | **$0.52567** |
+| let the cache expire | the next message rewrites the whole session: 641,802 written at $8/M, 0 read, 4 uncached, 172 out | **$5.13787** |
+
+Both were run for real. For the cold case, a second copy of the same session file was opened with pi-cache-keeper and sent the same next message at 14:14. That was more than an hour after the last request that read the old prefix: the compaction at 13:05. Compacting before expiry cost 90% less (1 − 0.52567 / 5.13787 = 0.898).
+
+The 1-hour write price is the extension's choice. Pi alone would have used the 5-minute cache, and the same rewrite at $5/M would cost $3.21. Against that, the saving is still 84%.
+
+**What each summary read:**
+- The summarized part held 174 tool results, 1.13M characters in all. 89 of them ran past 2,000 characters, so Pi's compaction showed its summarizer 235k characters of that output (21%).
+- The summaries came out at 10,783 characters (pi-cache-keeper) and 17,210 (Pi, both of its summaries together).
+
+An example of what the cut drops: a 13,137-character test run listed the failing tests first and the totals at character 6,579 (`tests 488`, `pass 438`, `fail 50`).
+- Our summary records "438 of 488 pass and 50 fail".
+- Pi's summarizer saw only the list's first 2,000 characters. It wrote "about 50 failures", taken from the agent's own remark after the run.
+
+**Raw usage lines** (the provider's answers for the session's own requests, the extension's log line, and Pi's results for the two compactions. The compaction requests don't go through Pi's provider hooks, so for them only Pi's usage, and the extension's, exist):
+
+```text
+last turn before the idle hour (Anthropic message usage):
+{"input_tokens":2,"cache_creation_input_tokens":16594,"cache_read_input_tokens":624070,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":16594},"output_tokens":1109,"service_tier":"standard"}
+
+pi-cache-keeper's compaction (cache-keeper.jsonl):
+{"event":"compact","trigger":"expiry","model":"anthropic/claude-opus-5-5","outcome":"cached","tokensBefore":641775,"lastRequest":{"secondsAgo":3581,"messages":354,"promptTokens":640666,"newMessages":1},"cache":{"lifetimeSeconds":3600,"source":"declared by the model","expiresInSeconds":19},"request":{"thinking":"high","bridgeFork":false,"toolChoiceNone":false,"sharedPrefix":false},"response":{"stopReason":"stop","seconds":35.832,"usage":{"input":4,"cacheRead":640664,"cacheWrite":1781,"output":4091,"cost":0.2242168},"summaryChars":9569},"piEstimate":{"input":165903,"cost":0.745432}}
+
+the same compaction (Pi's compaction_end):
+{"tokensBefore":641775,"usage":{"input":4,"output":4091,"cacheRead":640664,"cacheWrite":1781,"cacheWrite1h":1781,"totalTokens":646540,"cost":{"total":0.2242168}}}
+
+Pi's own compaction on the copy (RPC compact):
+{"tokensBefore":641775,"usage":{"input":158610,"output":8089,"cacheRead":0,"cacheWrite":0,"cacheWrite1h":0,"reasoning":1316,"totalTokens":166699,"cost":{"input":0.63444,"output":0.16178,"total":0.79622}}}
+
+next message after pi-cache-keeper's compaction (Anthropic message usage):
+{"input_tokens":4,"cache_creation_input_tokens":36471,"cache_read_input_tokens":2332,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":36471},"output_tokens":460,"service_tier":"standard"}
+
+the same message on the copy, after the cache expired (Anthropic message usage):
+{"input_tokens":4,"cache_creation_input_tokens":641802,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":641802},"output_tokens":172,"service_tier":"standard"}
+```
+
+The `summaryChars` in the log (9,569) is the model's text. The 10,783 above is the summary as saved, with the read and modified file lists added.
+
+## Nico Bailon's measurements
+
+Nico Bailon ran the measurements below for pi-cached-compaction. The final two items under “Not yet tested live” describe checks for pi-cache-keeper. Run on 2026-10-21 with Pi 1.3.0 in RPC mode, with a logger recording each request's cache fields and the cache usage the provider reported.
 
 ## Compaction across models
 
