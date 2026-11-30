@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.11.2] - 2026-11-30
+
+Docs: our own measured session (642k tokens, Opus 5.5) leads the README and docs; Nico Bailon's runs follow.
+
 ## [0.11.1] - 2026-11-30
 
 **The README's link to Works with jumps on pi.dev too, and a flaky test is fixed.** No code changed.

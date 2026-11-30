@@ -2,11 +2,29 @@
 
 [pi-cache-keeper](../README.md) · [all docs](README.md)
 
-**Whose numbers.** Every measured number on this page was measured by Nico Bailon for pi-cached-compaction, the extension this one is based on (2026-10-21, Pi 1.3.0): [live-tests.md](live-tests.md) has the runs, and the GPT rows of the table below are from [Nico's cost table](https://github.com/nicobailon/pi-cached-compaction/blob/e1e20de0a7e433070414602f1105cdcac258ef4f/README.md#what-it-costs) (his [live tests](https://github.com/nicobailon/pi-cached-compaction/blob/e1e20de0a7e433070414602f1105cdcac258ef4f/docs/live-tests.md)). This extension keeps his method for compacting from the cache.
+We measured one real session with pi-cache-keeper 0.11.1 on 2026-11-30: 642k tokens on Opus 5.5, priced at Anthropic's list prices. [Measured by us](live-tests.md#measured-by-us) has the setup, the raw usage and the arithmetic.
 
-Pi's compaction keeps the last 20k tokens as they are and sends only what's older, as text with each tool result cut to 2,000 characters, at full price. This extension sends the whole session and pays your provider's cache-read price for the part read from the cache (5% of the input price for Opus 5.5 in the run below). So on small sessions, and on sessions that mostly read big files, Pi's is often cheaper: it has little to send. Once the older part is most of the session, which is usually the case when auto-compaction fires, reading it at the cache-read price costs less. After a cached summary, the card compares its cost with an estimate for Pi's compaction, so you can see which case you're in. A summary written by the fallback model has no comparison: its card shows its own cost.
+| The 642k-token session (`claude-opus-5-5`) | Cost |
+|---|---|
+| Pi's own compaction | $0.796 |
+| pi-cache-keeper's compaction, 19 s before the cache expired, 99.7% read from the cache | **$0.224**, 72% less |
+| The next message, once the cache had expired | $5.14 |
+| pi-cache-keeper compacts, then the next message | **$0.53**, 90% less |
 
-The part that isn't cached is the instruction (about 400–600 tokens, depending on the model) plus anything added since the last request. That stays about the same size, so the cached share grows with the session: in Nico Bailon's tests 83% on a 2k-token session, 95% at 10k and 99% at 44k. For auto-compaction on a 200k model it works out to 99.7%. Auto-compaction can also fire in the middle of a run. Then the latest tool results are new too, but at that size they're still a small share.
+- **What Pi's summarizer saw.** Pi's compaction showed its summarizer 21% of the tool output. Of one test run, our summary recorded "438 of 488 pass and 50 fail"; Pi's wrote "about 50 failures".
+- **A break.** After an idle hour the cache expired, and the next message wrote the whole session to the cache again: $5.14. Compacting 19 s before that, and then the same message, cost $0.53.
+- **The card.** After that compaction the card compared it with its estimate of Pi's side, 165,903 tokens and $0.745: "70% less". Pi's real compaction of the same session, run on a copy, cost $0.796.
+- **One session.** These are one session's numbers, at list prices. On small sessions, and on sessions that mostly read big files, Pi's own compaction is often cheaper: Nico Bailon's runs below include two.
+
+## Why, and when Pi's is cheaper
+
+Pi's compaction keeps the last 20k tokens as they are and sends only what's older, as text with each tool result cut to 2,000 characters, at full price. This extension sends the whole session and pays your provider's cache-read price for the part read from the cache (5% of the input price for Opus 5.5). So on small sessions, and on sessions that mostly read big files, Pi's is often cheaper: it has little to send. Once the older part is most of the session, which is usually the case when auto-compaction fires, reading it at the cache-read price costs less. After a cached summary, the card compares its cost with an estimate for Pi's compaction, so you can see which case you're in. A summary written by the fallback model has no comparison: its card shows its own cost.
+
+The part that isn't cached is the instruction (about 400–600 tokens, depending on the model) plus anything added since the last request. That stays about the same size, so the cached share grows with the session: 99.7% in our 642k run, and in Nico Bailon's tests 83% on a 2k-token session, 95% at 10k and 99% at 44k. For auto-compaction on a 200k model it works out to 99.7%. Auto-compaction can also fire in the middle of a run. Then the latest tool results are new too, but at that size they're still a small share.
+
+## Nico Bailon's runs of pi-cached-compaction
+
+**Whose numbers.** Every number in this section was measured by Nico Bailon for pi-cached-compaction, the extension this one is based on (2026-10-21, Pi 1.3.0): [live-tests.md](live-tests.md#nico-bailons-measurements) has the runs, and the GPT rows of the table below are from [Nico's cost table](https://github.com/nicobailon/pi-cached-compaction/blob/e1e20de0a7e433070414602f1105cdcac258ef4f/README.md#what-it-costs) (his [live tests](https://github.com/nicobailon/pi-cached-compaction/blob/e1e20de0a7e433070414602f1105cdcac258ef4f/docs/live-tests.md)). This extension keeps his method for compacting from the cache.
 
 ![This card is drawn from Nico Bailon's recorded run. Its dollar amounts use Anthropic API rates; the original bridge card compared tokens. The footer is a drawn example. The card reads: "07:42:48 /compact: cached, 99% of 667k from cache, 3k out, 29.5s, summary 5791 chars. vs Pi's compaction: 86% less, $0.19 instead of ~$1.4 (it sends ~328k tokens, none from cache). 07:42:48 saved, 666k tokens summarized." The footer below it shows the original's countdown, "⏱ 59m", and "claude-opus-5-5 · high".](../media/card-667k.png)
 
