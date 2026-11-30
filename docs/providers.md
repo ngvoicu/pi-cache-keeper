@@ -7,8 +7,8 @@
 | Claude via pi-claude-bridge | yes, on a copy of the Claude Code conversation | 1 hour | yes | Claude Code decides |
 | Anthropic API | yes | 1 hour (5 minutes with `"cacheRetention": "short"`) | yes | 1 hour instead of 5 minutes |
 | Claude on opencode-go | yes | 1 hour (5 minutes with `"cacheRetention": "short"`) | yes | 1 hour instead of 5 minutes |
-| GPT-5.6+ on `openai` | yes, not tested live yet | The conversation cache is 30 minutes. The footer can show 12 hours when the model data describes the longer system-prompt cache. | yes, on that countdown | 12-hour shared system prompt |
-| GPT-5.6+ on opencode-go | yes | after you set the flag in `models.json` (below) | after the flag | after the flag |
+| GPT-5.6, GPT-6 and Daybreak on `openai` | yes, not tested live yet | The conversation cache is 30 minutes. The footer can show 12 hours when the model data describes the longer system-prompt cache (providers.dev has no GPT-5.6 entries). | yes, on that countdown | 12-hour shared system prompt |
+| GPT-5.6 Luna and GPT-6 Luna on opencode-go | yes | after you set the flag in `models.json` (below) | after the flag | after the flag |
 | Kimi K3 on `moonshotai` and `moonshotai-cn` | yes, not tested live yet | 5 minutes or 1 hour | yes | 1 hour instead of 5 minutes |
 | Other Responses and Chat Completions APIs | yes | with a lifetime from providers.dev, or one you declare (`modelOverrides.promptCache`), or the write an Anthropic Messages answer reports | yes, with a countdown | the provider's own |
 | `openai-codex` (ChatGPT sign-in) | yes, not tested live yet | with the lifetime providers.dev has for the model; there's no documented one | yes, with that lifetime | no |

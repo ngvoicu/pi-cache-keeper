@@ -108,8 +108,8 @@ Cached compaction, the footer's countdown and the model data are three separate 
 |---|---|---|---|---|
 | Anthropic API, Claude on opencode-go | yes | 1 hour (5 minutes with `"cacheRetention": "short"`) | yes | 1 hour instead of 5 minutes |
 | Claude through pi-claude-bridge | yes, on a copy of the Claude Code conversation (the extension can't check that request) | 1 hour | yes | Claude Code decides |
-| GPT-5.6+ on `openai` | yes, not tested live yet | The conversation cache is 30 minutes. The footer can show 12 hours when the model data describes the longer system-prompt cache. | yes, on that countdown | a 12-hour shared system prompt |
-| GPT-5.6+ on opencode-go | yes | after a flag in `models.json` | after the flag | after the flag |
+| GPT-5.6, GPT-6 and Daybreak on `openai` | yes, not tested live yet | The conversation cache is 30 minutes. The footer can show 12 hours when the model data describes the longer system-prompt cache (providers.dev has no GPT-5.6 entries). | yes, on that countdown | a 12-hour shared system prompt |
+| GPT-5.6 Luna and GPT-6 Luna on opencode-go | yes | after a flag in `models.json` | after the flag | after the flag |
 | Kimi K3 on `moonshotai`, `moonshotai-cn` | yes, not tested live yet | 5 minutes or 1 hour | yes | 1 hour instead of 5 minutes |
 | `openai-codex` (ChatGPT sign-in) | yes, not tested live yet | with providers.dev's lifetime | yes, with that lifetime | no |
 | Other Responses and Chat Completions APIs | yes | with a lifetime from providers.dev or your own, or the write an Anthropic Messages answer reports | yes, with a countdown | the provider's own |
@@ -216,3 +216,5 @@ pi-cache-keeper is based on [pi-cached-compaction](https://github.com/nicobailon
 [Watch Nico Bailon's demo in the original README](https://github.com/nicobailon/pi-cached-compaction#readme) (78 seconds; it uses the old name).
 
 Website: https://pi-cache-keeper.providers.dev
+
+Want a smaller LLM bill for your whole team? I do [LLM cost audits](https://ngvoicu.dev/consulting/#llm-cost-audit).
