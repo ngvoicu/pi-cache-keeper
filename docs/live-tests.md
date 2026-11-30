@@ -175,7 +175,7 @@ The earlier wording quoted the first kept message and said to summarize only wha
 | `tool_choice: "none"` on the summary request | 72 fewer tokens read from the cache, every time |
 | Second session in the same project, first request (flag on) | 1,261 of 1,264 cached; none with Pi's per-session key |
 | 12-hour entry, idle 40 minutes (direct API requests) | still cached, both as a breakpoint on the system prompt and as the request's lifetime; a 30-minute entry beside it had expired |
-| Tools, then `/compact` twice, with the flag (12h prefix, shared key) | 83, 85% / 84, 86%; countdown `⏱ 29m` |
+| Tools, then `/compact` twice, with the flag (12h prefix, shared key: these Luna requests start with the system prompt) | 83, 85% / 84, 86%; countdown `⏱ 29m` |
 | Pi's own compaction with the flag | 0 tokens written to the cache, where it used to write its whole prompt at 1.25× |
 
 The flag is `supportsExplicitPromptCacheMode` (see [Providers](providers.md#providers), opencode-go).

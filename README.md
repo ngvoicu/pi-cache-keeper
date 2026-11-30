@@ -121,7 +121,7 @@ Cached compaction, the footer's countdown and the model data are three separate 
 |---|---|---|---|---|
 | Anthropic API, Claude on opencode-go | yes | 1 hour (5 minutes with `"cacheRetention": "short"`) | yes | 1 hour instead of 5 minutes |
 | Claude through pi-claude-bridge | yes, on a copy of the Claude Code conversation (the extension can't check that request) | 1 hour | yes | Claude Code decides |
-| GPT-5.6, GPT-6 and Daybreak on `openai` | yes, not tested live yet | The conversation cache is 30 minutes. The footer can show 12 hours when the model data describes the longer system-prompt cache (providers.dev has no GPT-5.6 entries). | yes, on that countdown | a 12-hour shared system prompt |
+| GPT-5.6, GPT-6 and Daybreak on `openai` | yes, not tested live yet | 30 minutes, the conversation cache the request asks for | yes, on that countdown | a 12-hour shared system prompt on the models whose request starts with it ([which ones](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/providers.md#providers)); 30 minutes on the others |
 | GPT-5.6 Luna and GPT-6 Luna on opencode-go | yes | after a flag in `models.json` | after the flag | after the flag |
 | Kimi K3 on `moonshotai`, `moonshotai-cn` | yes, not tested live yet | 5 minutes or 1 hour | yes | 1 hour instead of 5 minutes |
 | `openai-codex` (ChatGPT sign-in) | yes, not tested live yet | with providers.dev's lifetime | yes, with that lifetime | no |

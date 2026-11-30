@@ -7,7 +7,7 @@
 | Claude via pi-claude-bridge | yes, on a copy of the Claude Code conversation | 1 hour | yes | Claude Code decides |
 | Anthropic API | yes | 1 hour (5 minutes with `"cacheRetention": "short"`) | yes | 1 hour instead of 5 minutes |
 | Claude on opencode-go | yes | 1 hour (5 minutes with `"cacheRetention": "short"`) | yes | 1 hour instead of 5 minutes |
-| GPT-5.6, GPT-6 and Daybreak on `openai` | yes, not tested live yet | The conversation cache is 30 minutes. The footer can show 12 hours when the model data describes the longer system-prompt cache (providers.dev has no GPT-5.6 entries). | yes, on that countdown | 12-hour shared system prompt |
+| GPT-5.6, GPT-6 and Daybreak on `openai` | yes, not tested live yet | 30 minutes, the conversation cache the request asks for | yes, on that countdown | a 12-hour shared system prompt on the models whose request starts with it (below); 30 minutes on the others |
 | GPT-5.6 Luna and GPT-6 Luna on opencode-go | yes | after you set the flag in `models.json` (below) | after the flag | after the flag |
 | Kimi K3 on `moonshotai` and `moonshotai-cn` | yes, not tested live yet | 5 minutes or 1 hour | yes | 1 hour instead of 5 minutes |
 | Other Responses and Chat Completions APIs | yes | with a lifetime from providers.dev, or one you declare (`modelOverrides.promptCache`), or the write an Anthropic Messages answer reports | yes, with a countdown | the provider's own |
@@ -18,12 +18,22 @@
 
 Claude Code bills by subscription, so the bridge prices these models at $0. Here, compacting before expiry saves subscription quota and the slow first reply after a cold cache, not money. It also replaces the older part of the conversation with a summary well before Pi would compact a 1M-token model. If you'd rather keep the full context through long breaks, raise `minContextTokens` or turn it off. Claude Code also picks its own cache lifetime (1 hour on a subscription), so `cacheRetention` doesn't apply.
 
-**GPT-5.6 and later.** With the longer cache, the system prompt and tools get a 12-hour cache under one key per project, so later sessions in the same project read them instead of writing them again. The conversation keeps OpenAI's 30-minute cache. The countdown follows the model's lifetime for the longer cache where the model data has one: with providers.dev's data that is 12 hours, the prefix's lifetime, so the countdown can show a conversation cache as warm after its 30 minutes have passed. Without model data it follows OpenAI's 30-minute minimum, and a session this extension keeps warm counts the 30 minutes its request asks for.
+**GPT-5.6 and later.** On some of these models, with the longer cache, the system prompt and tools get a 12-hour cache under one key per project, so later sessions in the same project read them instead of writing them again. The conversation keeps OpenAI's 30-minute cache.
+
+The extension sends the 12-hour prefix only when all of these hold:
+
+- **The longer cache is in force.** That's `cacheRetention: "long"`, the default, in a session with Pi's interface (interactive or RPC mode), or a `PI_CACHE_RETENTION=long` you set yourself. Print and JSON mode keep the short cache, and so get no prefix. `cacheRetention: "short"` turns it off.
+- **The model is on OpenAI's Responses API and takes OpenAI's cache options.** That's provider `openai` (`api: "openai-responses"`) with `supportsExplicitPromptCacheMode` in the model's compat: every GPT-5.6 and later model in Pi's catalog, and opencode-go's GPT models once you set the flag (below). Pi then sends `prompt_cache_options: { ttl: "30m" }`, and the extension needs that option to be there. Pi's ChatGPT sign-in (`openai-codex`) and proxies with their own API, such as Provimux through pi-provimux, send no cache options, so they get no prefix.
+- **Pi's request starts with the system prompt.** The 12-hour breakpoint goes on the first item of the request, and only when that item is the system prompt. Models that take tool changes mid-conversation (`supportsAdditionalTools` and `supportsMidConvoSystemMessages` in their compat) get their tools first, as an `additional_tools` item, so they get no prefix. With Pi 1.7.0's catalog, the prefix is sent for `gpt-5.6-cyber`, `gpt-6-cyber`, `gpt-6.2-astra-healthcare`, `gpt-6.2-sol-healthcare`, `gpt-daybreak-blue-latest` and `gpt-daybreak-red-latest`. It isn't sent for the Luna, Terra, Sol and Astra models (`gpt-6.2-astra` included): their requests keep Pi's per-session key and the 30-minute cache only. No setting turns it on for them in this version.
+
+You can see the prefix in the footer as `⚠ sent 30m + 12h`, and on a cached compaction's card as `shared 12h prefix`. A request that carries it has two cache lifetimes, so [keep-warm](keep-warm.md#which-sessions-it-keeps-warm) leaves it to Pi's own warming.
+
+The countdown follows the conversation's cache, the lifetime the request asks for: 30 minutes, whether the request states `ttl: "30m"` or asks for no lifetime at all (OpenAI's default). The 12 hours apply to the prefix only, so the countdown doesn't show them.
 
 | | Pi alone | With the extension |
 |---|---|---|
-| System prompt and tools | each session writes them at 1.25×, and they last 30 minutes | written once at 2.5× and kept 12 hours; later sessions in the project read them at the cache-read price |
-| Conversation | 30 minutes | 30 minutes (for the countdown, see above) |
+| System prompt and tools | each session writes them at 1.25×, and they last 30 minutes | on the models above: written once at 2.5× and kept 12 hours; later sessions in the project read them at the cache-read price. On the others, as with Pi alone |
+| Conversation | 30 minutes | 30 minutes, and the countdown shows 30 minutes |
 
 The 12-hour write costs an extra 1.25× of that prefix once, and the second session in the project that day earns it back. With a full set of extensions the prefix is around 19k tokens. Pi prices every cache write at the 30-minute rate, so its cost display understates the 12-hour part.
 
