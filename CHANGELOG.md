@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-11-30
+
+**The README's link to Works with jumps on pi.dev too, and a flaky test is fixed.** No code changed.
+
+### Fixed
+- **The Works with link** — The README linked its Works with list as `#works-with`, which does nothing on pi.dev, whose headings have no ids. It is now `https://github.com/ngvoicu/pi-cache-keeper#works-with`; it was the README's only in-page link.
+- **A flaky keep-warm test** — `tests/keep-warm-flow.test.ts` reached providers.dev for real: a session started with an interface fetches the model data. The request outlived its test, and Pi's HTTP/2 dispatcher (undici) had armed a ping interval under that test's mocked timers; when the connection closed, during a later test, undici cleared that stale interval, and Node's mocked timers removed whatever timer held its old place in the later test's queue, often the extension's one-second countdown. A stop or an expiry was then seen late, depending on when the connection closed (3 failures in 11 local runs, one on GitHub). The test file now answers no request; nothing reaches the network.
+
 ## [0.11.0] - 2026-11-29
 
 **Models are looked up where providers.dev says Pi's provider is, and the README is shorter, with a Works with list.** providers.dev now publishes which of its providers each of Pi's providers is, with an API key and with a subscription login, and the extension looks your models up there: several providers Pi names differently from providers.dev now get model data. The README is cut to the essentials, with every longer explanation in `docs/`.

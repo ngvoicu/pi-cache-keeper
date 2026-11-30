@@ -5,6 +5,13 @@ import { join } from "node:path";
 import test, { mock } from "node:test";
 import { calculateCost } from "@earendil-works/pi-ai";
 
+// No network. A session_start with an interface fetches the model data from providers.dev; a real request outlives its
+// test, and Pi's HTTP/2 dispatcher (undici) arms a ping interval under that test's mocked timers. When the session
+// closes, in real time, during a later test, undici clears that stale interval, and the mock removes whatever timer
+// sits at its old queue position in the later test: often the extension's one-second countdown, so a stop or an
+// expiry was seen late (keep-warm-flow failed 3 times in 11 local runs, and on GitHub, under load). Here a request is
+// never answered, as on a network that is slow: nothing settles. Tests that need an answer replace fetch themselves.
+globalThis.fetch = (() => new Promise(() => {})) as typeof fetch;
 // The trace path and settings are read from the agent directory, so it is set before the extension loads.
 const dir = mkdtempSync(join(tmpdir(), "pcc-warm-"));
 process.env.PI_CODING_AGENT_DIR = dir;
