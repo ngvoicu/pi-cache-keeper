@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Fixed
+- **The countdown follows the lifetime the request asked for, not the retention setting** — A request in OpenAI's formats (Responses, Chat Completions, Pi's ChatGPT sign-in, a proxy's own API on those formats such as Provimux through pi-provimux) now counts the tier its cache markers ask for: the short tier where it asks for no longer cache, which on OpenAI is the 30-minute default. It used to count the tier of the retention in force, so with the default longer cache and providers.dev's 12 hours for GPT, the footer said `long 12h (in use)` and `11h left` while OpenAI wrote a 30-minute cache. GPT requests with the shared 12-hour prefix count the conversation's 30 minutes too. What a request carries doesn't change. What changes is what the extension counts: the footer, and compacting before expiry, which now runs before those 30 minutes end, not before the 12 hours.
+
 ## [0.11.2] - 2026-11-30
 
 Docs: our own measured session (642k tokens, Opus 5.5) leads the README and docs; Nico Bailon's runs follow.

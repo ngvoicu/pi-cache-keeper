@@ -226,7 +226,16 @@ test("the cache tier a payload shows it was sent for", () => {
 	assert.equal(payloadTier("anthropic-messages", { messages: [] }), undefined, "no cache_control: not shown");
 	assert.equal(payloadTier("openai-completions", { prompt_cache_retention: "24h" }), "long");
 	assert.equal(payloadTier("openai-completions", { prompt_cache_options: { mode: "implicit", ttl: "1h" } }), "long", "Kimi's long cache");
-	assert.equal(payloadTier("openai-completions", { messages: [] }), undefined);
+	// A request in OpenAI's formats that asks for no longer cache asks for the default (short) tier, whatever Pi's retention.
+	assert.equal(payloadTier("openai-completions", { messages: [] }), "short");
+	assert.equal(payloadTier("openai-codex-responses", { model: "gpt-6.2-astra", input: [], prompt_cache_key: "s" }), "short", "Pi's ChatGPT sign-in sends no lifetime");
+	assert.equal(payloadTier("provimux-codex-responses", { model: "gpt-6.2-astra", input: [], prompt_cache_key: "s" }), "short", "a proxy's own API on the Responses format");
+	const developer = { role: "developer", content: [{ type: "input_text", text: "s", prompt_cache_breakpoint: { mode: "explicit", ttl: "12h" } }] };
+	assert.equal(payloadTier("openai-responses", { input: [developer], prompt_cache_options: { ttl: "30m" } }), "short", "the conversation's 30 minutes; the 12 hours are the prefix's");
+	assert.equal(payloadTier("openai-responses", { input: [], prompt_cache_options: { ttl: "12h" } }), "long", "a conversation lifetime above the default");
+	assert.equal(payloadTier("openai-completions", { messages: [{ role: "user", content: [{ type: "text", text: "hi", cache_control: { type: "ephemeral", ttl: "1h" } }] }] }), "long", "Claude through Chat Completions");
+	// Other formats show no tier without a marker the extension reads.
+	assert.equal(payloadTier("google-generative-ai", { contents: [] }), undefined);
 });
 
 test("cached share and labels", () => {

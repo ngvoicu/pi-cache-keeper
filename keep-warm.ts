@@ -44,10 +44,22 @@ export function limitWithinCap(api: string, payload: Payload): { ok: true } | { 
 	return { ok: true };
 }
 
+/** OpenAI's default cache lifetime, the one a request that asks for no longer cache gets. */
+const OPENAI_DEFAULT_MS = 30 * 60_000;
+/** The APIs whose requests are in OpenAI's formats (Responses, Chat Completions). */
+const OPENAI_FORMAT_APIS: ReadonlySet<string> = new Set(["openai-completions", "openai-responses", "openai-codex-responses", "azure-openai-responses"]);
+
 /**
  * The cache tier a payload shows it was sent for, or undefined where it does not show one: Anthropic's `cache_control`
  * (`ttl: "1h"` long, none short), OpenAI-style `prompt_cache_retention: "24h"` and Kimi's `prompt_cache_options.ttl:
  * "1h"` (long).
+ * A request in OpenAI's formats always shows one, as its cache markers read (`requestCache`): one that asks for no
+ * longer cache asks for the provider's default, the short tier (OpenAI's 30 minutes; a stated `"30m"` is that default).
+ * Pi's retention setting is not what such a request asked for: an adapter that sends no lifetime (Pi's ChatGPT sign-in,
+ * a proxy's own API on the Responses format, a Chat Completions provider without a longer cache) asks for none. A
+ * provider's own API is read as OpenAI's format where its payload is: an `input` list or a `prompt_cache_key`. A
+ * conversation lifetime stated above OpenAI's 30 minutes (`prompt_cache_options.ttl: "12h"`) is the longer one; a
+ * breakpoint's own lifetime is a part's, not the conversation's.
  */
 export function payloadTier(api: string, payload: Payload): "short" | "long" | undefined {
 	if (api === "anthropic-messages") {
@@ -64,6 +76,10 @@ export function payloadTier(api: string, payload: Payload): "short" | "long" | u
 		return found;
 	}
 	const options = payload.prompt_cache_options;
+	if (OPENAI_FORMAT_APIS.has(api) || Array.isArray(payload.input) || typeof payload.prompt_cache_key === "string") {
+		const stated = isPlainObject(options) ? ttlMs(options.ttl) : null;
+		return stated !== null && stated > OPENAI_DEFAULT_MS ? "long" : requestCache(payload).tier;
+	}
 	if (payload.prompt_cache_retention === "24h" || (isPlainObject(options) && options.ttl === "1h")) return "long";
 	return undefined;
 }

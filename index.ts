@@ -402,6 +402,11 @@ function isOpenAiResponses(model: Model<Api>): boolean {
 	return model.provider === "openai" && model.api === "openai-responses";
 }
 
+/** The tier a captured request shows it asked for, read from its payload as sent (payloadTier); undefined where it shows none. */
+function shownTier(request: { model: Model<Api>; payload?: Payload } | undefined): "short" | "long" | undefined {
+	return request?.payload ? payloadTier(request.model.api, request.payload) : undefined;
+}
+
 function sharedPrefixKey(model: Model<Api>, cwd: string): string | undefined {
 	if (!hasExplicitPromptCache(model) || process.env.PI_CACHE_RETENTION !== "long") return undefined;
 	return `pi-${createHash("sha256").update(cwd).digest("hex").slice(0, 40)}`;
@@ -641,10 +646,13 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		// The session's model is not the one the period's cached request was written with.
 		if (p?.fixed && key !== p.fixed.model && model === ctx.model) handTo(ctx, p, { reason: `the model is now ${key}, the cached request was written with ${p.fixed.model}`, label: "the model changed" }, taken);
 		const clock = p?.taken && p.fixed?.model === key ? p.clock : undefined;
+		// The tier this model's latest request shows it asked for, as sent (not the retention Pi asks for now).
+		const asked = captured && `${captured.model.provider}/${captured.model.id}` === key ? shownTier(captured) : undefined;
 		const view = cacheView(
 			served,
 			entries,
 			clock && p?.fixed ? { clock, on: warmMinutes() > 0, served: routed, routeKey: own?.identity ?? standIn(model), dataMs: lifetimeFor(routed, p.fixed.tier)?.ms, requested: p.fixed.requested } : undefined,
+			asked,
 		);
 		if (p && view.regime === "period" && view.against) handTo(ctx, p, view.against, taken, view);
 		return view;
@@ -1211,10 +1219,10 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		const request = captured && captured.model.provider === model.provider && captured.model.id === model.id ? captured : undefined;
 		const asked = request !== undefined || entries.some((e) => e.type === "message" && e.message.role === "assistant" && e.message.provider === model.provider && e.message.model === model.id);
 		// The model's own tier as the answer's write bucket names it (the countdown's, where it is this model's).
-		const ownTier = !asked || bridge ? undefined : fixed ? fixed.tier : cacheTier(entries, model);
+		const ownTier = !asked || bridge ? undefined : fixed ? fixed.tier : cacheTier(entries, model, shownTier(request));
 		// The tier the countdown runs on: with keep-warm off, the latest tier any model's answer reported, which after a
 		// model switch can be another model's.
-		const countdownTier = fixed ? fixed.tier : cacheTier(entries);
+		const countdownTier = fixed ? fixed.tier : cacheTier(entries, undefined, shownTier(request));
 		const counted = view.lifetime;
 		const cache = request?.payload && MARKERS_READ.has(model.api) ? (request.cache ?? requestCache(request.payload)) : undefined;
 		const retention = process.env.PI_CACHE_RETENTION === "long" ? "long" : "short";

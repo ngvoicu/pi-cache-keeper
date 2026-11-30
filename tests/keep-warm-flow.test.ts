@@ -3582,6 +3582,63 @@ test("footer: a request whose cache markers the extension does not read (Bedrock
 	assert.equal(lastFooter(h), "cache warm · 60m left · keep-warm: Pi's (bedrock-converse-stream not re-sent) · long 1h (in use) · short 5m · api $3/$15 per M");
 });
 
+test("footer: a GPT request counts the conversation's lifetime it asked for, OpenAI's 30-minute default where it asked none, not the 12 hours of the longer retention", async (t) => {
+	// The working day through Provimux: providers.dev's openai/gpt-6.2-astra (30 minutes, 12 hours long), Pi asking for
+	// the longer cache, and pi-provimux's adapter (Pi's ChatGPT one on Provimux's API) sending no lifetime at all.
+	const cases: [string, Record<string, unknown>, Record<string, unknown>, string][] = [
+		[
+			"through Provimux",
+			{ provider: "provimux", id: "gpt-6.2-astra", api: "provimux-codex-responses" },
+			{ model: "gpt-6.2-astra", input: [{ role: "developer", content: "s" }, { role: "user", content: "hi" }], prompt_cache_key: "s1", store: false, stream: true },
+			"cache warm · 30m left · keep-warm: Pi's (provimux-codex-responses not re-sent) · short 30m (in use) · long 12h · api $3/$15 per M",
+		],
+		[
+			"through Pi's ChatGPT sign-in",
+			{ provider: "openai-codex", id: "gpt-6.2-astra", api: "openai-codex-responses" },
+			{ model: "gpt-6.2-astra", input: [{ role: "developer", content: "s" }, { role: "user", content: "hi" }], prompt_cache_key: "s1", store: false, stream: true },
+			"cache warm · 30m left · keep-warm: Pi's (openai-codex-responses not re-sent) · short 30m (in use) · long 12h · sent default cache (retention long) · api $3/$15 per M",
+		],
+		[
+			"on OpenAI's API, the conversation's stated 30 minutes",
+			{ provider: "openai", id: "gpt-6.2-astra", api: "openai-responses" },
+			{ model: "gpt-6.2-astra", input: [{ role: "developer", content: "s" }, { role: "user", content: "hi" }], prompt_cache_key: "s1", prompt_cache_options: { ttl: "30m" }, max_output_tokens: 8192, store: false, stream: true },
+			// Kept warm by the extension (no shared prefix in this request), at the 30 minutes.
+			"cache warm · 30m left · keep-warm 2h until UNTIL, $0 spent of $2.07 · short 30m (in use) · long 12h · sent 30m (retention long) · api $3/$15 per M",
+		],
+		[
+			"on OpenAI's API with the shared 12-hour prefix: the conversation's 30 minutes",
+			{ provider: "openai", id: "gpt-6-cyber", api: "openai-responses" },
+			{
+				model: "gpt-6-cyber",
+				input: [{ role: "developer", content: [{ type: "input_text", text: "s", prompt_cache_breakpoint: { mode: "explicit", ttl: "12h" } }] }, { role: "user", content: "hi" }],
+				prompt_cache_key: "pi-project",
+				prompt_cache_options: { ttl: "30m" },
+				max_output_tokens: 8192,
+				store: false,
+				stream: true,
+			},
+			// Pi's (two lifetimes); the countdown is the conversation's, which dies at 30 minutes. It said "12h left" before.
+			"cache warm · 30m left · keep-warm: Pi's (several cache lifetimes) · short 30m (in use) · long 12h · ⚠ sent 30m + 12h · api $3/$15 per M",
+		],
+	];
+	for (const [label, model, sent, footer] of cases) {
+		clock();
+		t.after(() => mock.timers.reset());
+		online(t);
+		withRetention(t, "long");
+		fresh({ compactBeforeExpiry: false });
+		const h = harness({ ui: true, cost: WITH_WRITE, model: { ...model, promptCache: { short: 1800, long: 43_200 } }, sent });
+		h.emit("agent_settled");
+		// It said "cache warm · 12h left · … · long 12h (in use) · short 30m" before: the retention, not the request.
+		assert.equal(lastFooter(h), footer.replace("UNTIL", clockText(Date.now() + 2 * HOUR)), label);
+		assert.match(await h.command("cache-keeper"), /lifetime 30 min/, label);
+		if (footer.includes("UNTIL")) continue;
+		// The countdown ends at the 30 minutes: cold once they have passed.
+		await h.idle(31 * 60_000);
+		assert.match(lastFooter(h) ?? "", /^cache cold/, label);
+	}
+});
+
 test("footer: after a model switch, the new model's lifetimes and price, and nothing in use or sent until it makes a request", async (t) => {
 	clock();
 	t.after(() => mock.timers.reset());

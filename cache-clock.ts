@@ -242,17 +242,20 @@ function plainView(state: CacheState): CacheView {
  * on now. `served`: the model with the lifetimes of what served the period (its own route; else `served` as given).
  * `routeKey`: the identity of the route serving the model, read now (the whole report of it); `dataMs`: the route's
  * lifetime for the request's tier, read now; `requested`: the tier the period's request asked for.
+ * `asked`: the tier the model's latest request asked for, where the extension saw it; the plain reading counts with it
+ * instead of the retention Pi asks for (a request whose adapter sends no lifetime asks for the provider's default).
  */
 export function cacheView(
 	served: Model<Api>,
 	entries: SessionEntry[],
 	period?: { clock: PeriodClock; on: boolean; served?: Model<Api>; routeKey: string; dataMs: number | undefined; requested: "short" | "long" },
+	asked?: "short" | "long",
 ): CacheView {
-	const plain = cacheState(served, entries);
+	const plain = cacheState(served, entries, undefined, false, asked);
 	if (!period || plain.answeredAt === undefined || plain.answeredAt !== answerOf(period.clock)) return plainView(plain);
 	if (!period.on) {
 		const hit = hitOf(period.clock);
-		return plainView(hit === undefined ? plain : cacheState(served, entries, hit));
+		return plainView(hit === undefined ? plain : cacheState(served, entries, hit, false, asked));
 	}
 	// The period's own reading: the model with the lifetimes of what served the period (its own route), where given.
 	const kept = cacheState(period.served ?? served, entries, undefined, true, period.requested);
