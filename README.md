@@ -32,7 +32,24 @@ On small chats, and on chats that mostly read big files, Pi's own compaction is 
 
 ## What it costs
 
-Nico Bailon replayed a 667k-token chat on a Claude subscription using pi-cached-compaction, through pi-claude-bridge. Its recorded token use works out to $0.19 at Anthropic API rates. He estimated about $1.40 for Pi's usual summary. In that run, 665,973 of 667,091 prompt tokens came from the cache (99%), and a cache read cost 5% of the input price ($0.20 against $4 per million tokens). His other runs read less from the cache: 83% on the small GPT example, 79% on Kimi through opencode-go, and 76% mid-run through the updated bridge.
+We measured one real session with pi-cache-keeper 0.11.1: 642k tokens on Opus 5.5, priced at Anthropic's list prices.
+
+| The 642k-token session (`claude-opus-5-5`) | Cost |
+|---|---|
+| Pi's own compaction | $0.796 |
+| pi-cache-keeper's compaction, 19 s before the cache expired, 99.7% read from the cache | **$0.224**, 72% less |
+| The next message, once the cache had expired | $5.14 |
+| pi-cache-keeper compacts, then the next message | **$0.53**, 90% less |
+
+- **What Pi's summarizer saw.** Pi's compaction showed its summarizer 21% of the tool output. Of one test run, our summary recorded "438 of 488 pass and 50 fail"; Pi's wrote "about 50 failures".
+- **A break.** After an idle hour the cache expired, and the next message wrote the whole session to the cache again: $5.14. Compacting 19 s before that, and then the same message, cost $0.53.
+- **One session.** These are one session's numbers, at list prices. On small chats, and on chats that mostly read big files, Pi's own compaction is often cheaper: Nico's runs below include two.
+
+The setup, the raw usage and the arithmetic: [Measured by us](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/live-tests.md#measured-by-us).
+
+### Nico Bailon's runs of pi-cached-compaction
+
+Nico Bailon measured these for pi-cached-compaction, the extension this one is based on, on 2026-10-21 with Pi 1.3.0: [Nico's cost table](https://github.com/nicobailon/pi-cached-compaction/blob/e1e20de0a7e433070414602f1105cdcac258ef4f/README.md#what-it-costs) and [Nico's live tests](https://github.com/nicobailon/pi-cached-compaction/blob/e1e20de0a7e433070414602f1105cdcac258ef4f/docs/live-tests.md). His 667k-token chat was replayed on a Claude subscription through pi-claude-bridge; its dollars are the recorded tokens at API rates, and Pi's side is the card's estimate (2–12% high in his tests).
 
 | Session at compaction | Pi's compaction | pi-cached-compaction (Nico's run) |
 |---|---|---|
@@ -40,11 +57,7 @@ Nico Bailon replayed a 667k-token chat on a Claude subscription using pi-cached-
 | 44k tokens, ten whole docs read (`gpt-6-luna`) | 5.9k sent, $0.00090 | 44k sent, 99% from the cache, $0.00097 |
 | 2k tokens, a few tool calls (`gpt-6-luna`) | 0.3k sent, $0.00009 | 2.2k sent, 83% from the cache, $0.00035 |
 
-- **Whose numbers.** Nico Bailon measured all of these for pi-cached-compaction, on 2026-10-21 with Pi 1.3.0: [Nico's cost table](https://github.com/nicobailon/pi-cached-compaction/blob/e1e20de0a7e433070414602f1105cdcac258ef4f/README.md#what-it-costs) and [Nico's live tests](https://github.com/nicobailon/pi-cached-compaction/blob/e1e20de0a7e433070414602f1105cdcac258ef4f/docs/live-tests.md). This extension keeps his method. Pi's side of the 667k row is the card's estimate; in his tests that estimate of the input tokens was 2–12% high, so the card slightly overstates the saving.
-- **What the summarizer sees.** In that 667k chat, Pi's compaction would have cut 109 of 521 tool results, dropping 61% of the tool output. In 11 chats over 700k tokens, it would have shown the summarizer only 35–57% of the tool output. Both counts are Nico Bailon's, over whole sessions, including the recent messages Pi keeps word for word. No test compares the quality of the summaries.
-- **A break.** Had that 667k cache expired, the next message would have written it all again: $5.33, calculated at the one-hour write price.
-
-More rows and the reasons: [What it costs](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/costs.md).
+In his 667k chat, Pi's compaction would have dropped 61% of the tool output, and a cold cache would have cost $5.33 to write again. More rows and the reasons: [What it costs](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/costs.md).
 
 ## Added to pi-cached-compaction
 
