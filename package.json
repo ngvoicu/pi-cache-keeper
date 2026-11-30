@@ -1,6 +1,6 @@
 {
   "name": "pi-cache-keeper",
-  "version": "0.11.2",
+  "version": "0.11.3",
   "description": "Pi can summarize long chats for less by reusing the conversation your provider saved. This fork of pi-cached-compaction adds early summaries, a model you can choose for fallback, and optional cache warming during breaks.",
   "type": "module",
   "keywords": [
