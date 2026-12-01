@@ -1,7 +1,7 @@
 // What a proxy reports is cleaned once, where the report is read: no later use (the footer, /cache-keeper's model data
 // line) can print an id raw. A reported id is never looked up: only the entry the gateway named is.
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -128,13 +128,12 @@ function withSavedStore<T>(write: (path: string) => void, read: () => T): T {
 	}
 }
 
-test("a store written by 0.10.7 with hostile ids loads cleaned, exactly as the same routes said in a report", () => {
-	// tests/fixtures/store-0.10.7-hostile-ids.json: what 0.10.7's parseUpstreamsEvent and saveStore wrote for these routes
-	// (escape sequences, a newline, a bidi override, 10,000 combining marks, a 10,000-character id, an empty model id, which 0.10.7 saved as none given),
-	// with every character outside printable ASCII written as a \u escape: the same JSON value.
-	const fixture = join(FIXTURES, "store-0.10.7-hostile-ids.json");
-	const saved = JSON.parse(readFileSync(fixture, "utf8")) as { upstreams: { provimux: Record<string, unknown> } };
-	const loaded = withSavedStore((path) => copyFileSync(fixture, path), loadStore);
+test("a saved store with hostile ids in its routes (a hand-edited file) loads cleaned, exactly as the same routes said in a report", () => {
+	// tests/fixtures/store-hostile-ids.json: a store in today's format whose routes hold hostile ids (escape sequences, a
+	// newline, a bidi override, 10,000 combining marks, a 10,000-character id, an upstream saved without a model id), with
+	// every character outside printable ASCII written as a \u escape: the same JSON value. Saved at this version's reading.
+	const saved = JSON.parse(readFileSync(join(FIXTURES, "store-hostile-ids.json"), "utf8")) as { upstreams: { provimux: Record<string, unknown> } };
+	const loaded = withSavedStore((path) => writeFileSync(path, JSON.stringify({ ...saved, reading: DATA_READING })), loadStore);
 	const routes = loaded.upstreams.provimux;
 	assert.deepEqual(routes, parseUpstreamsEvent({ provider: "provimux", models: saved.upstreams.provimux })!.models);
 	assert.deepEqual(Object.keys(routes), Object.keys(saved.upstreams.provimux));
@@ -148,7 +147,7 @@ test("a store written by 0.10.7 with hostile ids loads cleaned, exactly as the s
 	}
 	assert.deepEqual(routes["gpt-6.1-sol"].upstreams, [{ provider: "openai-codex", model: "gpt-6.1-sol", subscription: true }]);
 	assert.deepEqual(routes["claude-opus-5-5"].fallbacks, [{ provider: "anthropic fake line", subscription: false }]);
-	// 0.10.7 read an empty model id as none given and saved the upstream without one: the upstream's own model.
+	// An upstream saved without a model id: the upstream's own model.
 	assert.deepEqual(routes["devin/swe-2"].upstreams, [{ provider: "devin", subscription: true }]);
 });
 

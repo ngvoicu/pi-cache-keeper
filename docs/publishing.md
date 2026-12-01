@@ -16,7 +16,7 @@ upstream to follow, so no `follow.yml`, no merge, no guard on someone else's cha
 
 `files` in `package.json`: the top-level `.ts` modules (what Pi loads; `index.ts` is the one `pi.extensions` names,
 and it imports the others), `README.md`, `CHANGELOG.md` and `LICENSE`; npm adds `package.json`. Not shipped: the
-tests and their fixtures, `docs/`, `design/`, `media/`, `tsconfig.json`. `npm pack --dry-run` lists 19 files.
+tests and their fixtures, `docs/`, `media/`, `tsconfig.json`. `npm pack --dry-run` lists 19 files.
 So the README links its images and the `docs/` pages by absolute GitHub URLs
 (`raw.githubusercontent.com/ngvoicu/pi-cache-keeper/main/media/…`, `github.com/ngvoicu/pi-cache-keeper/blob/main/docs/…`):
 npm and pi.dev show the README from the package, and pi.dev resolves a relative link against the package's own files

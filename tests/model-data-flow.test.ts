@@ -429,13 +429,13 @@ test("a proxy model: the values of the entries its gateway named, fetched as soo
 	assert.equal(h.statuses.get("cache-keeper"), "short 5m · long unknown · sub, counted at $4/$20 per M");
 });
 
-test("routes saved by 0.10.7 with hostile ids: loaded through the report parser, so /cache-keeper and the footer print none raw", async () => {
-	const legacy = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "fixtures", "store-0.10.7-hostile-ids.json"), "utf8"));
+test("saved routes with hostile ids (a hand-edited store): loaded through the report parser, so /cache-keeper and the footer print none raw", async () => {
+	const hostile = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "fixtures", "store-hostile-ids.json"), "utf8"));
 	const UNSAFE = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}]/u;
 	writeFileSync(modelsPath, "{}");
-	writeFileSync(storePath, JSON.stringify({ ...legacy, checkedAt: Date.now() }));
+	writeFileSync(storePath, JSON.stringify({ ...hostile, reading: DATA_READING, checkedAt: Date.now() }));
 	const h = harness();
-	for (const id of Object.keys(legacy.upstreams.provimux).filter((id) => catalog.some((m) => m.provider === "provimux" && m.id === id))) {
+	for (const id of Object.keys(hostile.upstreams.provimux).filter((id) => catalog.some((m) => m.provider === "provimux" && m.id === id))) {
 		h.select("provimux", id);
 		h.notices.length = 0;
 		await h.commands.get("cache-keeper")!("", h.ctx);

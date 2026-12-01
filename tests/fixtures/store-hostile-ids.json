@@ -1,6 +1,7 @@
 {
 	"version": 1,
 	"providers": {},
+	"listings": {},
 	"upstreams": {
 		"provimux": {
 			"claude-opus-5-5": {
@@ -53,6 +54,5 @@
 			}
 		}
 	},
-	"written": {},
-	"checkedAt": 1800000000000
+	"written": {}
 }

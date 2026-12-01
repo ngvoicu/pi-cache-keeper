@@ -711,9 +711,9 @@ export function parseUpstreamsEvent(value: unknown): { provider: string; models:
 }
 
 /**
- * The routes saved in cache-keeper-models.json, by this version or an earlier one (0.10.7 saved them as the proxy said
- * them, uncleaned): each pi provider's routes go through the same parser as an UPSTREAMS_EVENT, so what is loaded is
- * cleaned the same way, and a route the parser refuses is not loaded.
+ * The routes saved in cache-keeper-models.json: each pi provider's routes go through the same parser as an
+ * UPSTREAMS_EVENT, so what is loaded is cleaned the same way (a hand-edited file included), and a route the parser
+ * refuses is not loaded.
  */
 function loadRoutes(value: unknown): DataStore["upstreams"] {
 	const routes: DataStore["upstreams"] = {};
