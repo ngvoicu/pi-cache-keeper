@@ -22,6 +22,7 @@ process.on("exit", () => {
 
 
 const { SESSION_SETTINGS_TYPE } = await import("../config.ts");
+const { storeForModels, writeStore } = await import("./data-fixture.ts");
 
 const base = new URL("../node_modules/@earendil-works/", import.meta.url);
 export type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -88,7 +89,7 @@ export const textAnswer = (text: string) =>
 export { anthropic };
 export const settingsFile = join(dir, "settings.json");
 export const writeDefaults = (cacheKeeper: Record<string, unknown>) =>
-	writeFileSync(settingsFile, JSON.stringify({ cacheKeeper: { modelData: false, cacheRetention: "short", compactAtPercent: 0, ...cacheKeeper }, cacheWarming: "idle", packages: [] }));
+	writeFileSync(settingsFile, JSON.stringify({ cacheKeeper: { cacheRetention: "short", compactAtPercent: 0, ...cacheKeeper }, cacheWarming: "idle", packages: [] }));
 
 interface Menu {
 	/** The menu as drawn, at 400 columns or the given width. */
@@ -130,12 +131,17 @@ interface Window {
 // Pi's real session runtime with this extension in its TUI mode, Claude Sonnet 4.6 on Anthropic's API with the 5-minute
 // cache. Each refresh the extension sends goes through the real Anthropic adapter to an in-memory provider that reads
 // the whole cache; `refreshes` counts them.
-export async function inWindow(scenario: (w: Window) => Promise<void>, o: { persisted?: boolean; mode?: "tui" | "rpc"; realCompact?: boolean } = {}) {
+export async function inWindow(scenario: (w: Window) => Promise<void>, o: { persisted?: boolean; mode?: "tui" | "rpc"; realCompact?: boolean; noData?: boolean } = {}) {
 	delete (globalThis as Record<symbol, unknown>)[STORE];
 	delete (globalThis as Record<symbol, unknown>)[STOP_SEEN];
 	rmSync(join(dir, "cache-keeper-stop.json"), { force: true });
 	rmSync(join(dir, "cache-keeper.jsonl"), { force: true });
 	const model = catalog.MODELS.anthropic["claude-sonnet-4-6"];
+	// providers.dev's values for the model, saved as the extension saves them: those of Pi's catalog, read the day the
+	// window starts (the fetch has no network here).
+	// `noData`: none saved yet, so the window's start fetches it.
+	if (o.noData) rmSync(join(dir, "cache-keeper-models.json"), { force: true });
+	else writeStore(dir, storeForModels([model], { checkedAt: 100_000_000 }));
 	const loader = {
 		additionalExtensionPaths: [new URL("../index.ts", import.meta.url).pathname],
 		noSkills: true,
@@ -315,3 +321,6 @@ export const OWN = "settings: this session's own: compactAtPercent 80% (default 
 export const lineOf = (text: string, start: string) => text.split("\n").find((line) => line.startsWith(start));
 
 export { dir };
+
+/** providers.dev's values for these models, saved as the extension saves them: each model's own (Pi's catalog's). */
+export const saveModelData = (models: unknown[]) => writeStore(dir, storeForModels(models as never, { checkedAt: Date.now() }));

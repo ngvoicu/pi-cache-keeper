@@ -20,7 +20,7 @@ test("the cache expires a lifetime after the latest cached request or cache-warm
 	const warm = { type: "usage", id: "w", parentId: null, timestamp: new Date(200_000).toISOString(), kind: "cache_warm" } as SessionEntry;
 	const cached = reply("a", 1_000, { cacheRead: 500 });
 
-	assert.deepEqual(cacheState(declared, [cached]), { lifetime: { ms: 300_000, source: "declared by the model" }, cached: true, expiresAt: 301_000, refreshedAt: 1_000, replied: true, answeredAt: 1_000, answerPrompt: 501 });
+	assert.deepEqual(cacheState(declared, [cached]), { lifetime: { ms: 300_000, source: "providers.dev" }, cached: true, expiresAt: 301_000, refreshedAt: 1_000, replied: true, answeredAt: 1_000, answerPrompt: 501 });
 	assert.equal(cacheState(declared, [cached, warm]).expiresAt, 500_000);
 	assert.equal(cacheState(declared, [cached, warm], 400_000).answeredAt, 1_000, "refreshes (Pi's or the extension's) are no new answer");
 	assert.equal(cacheState(declared, [cached, reply("b", 9_000, {}, "error")]).answeredAt, 1_000, "nor is an answer that used no cache");
@@ -29,14 +29,14 @@ test("the cache expires a lifetime after the latest cached request or cache-warm
 	assert.deepEqual([aborted.answeredAt, aborted.answerPrompt, aborted.expiresAt], [9_000, 751, 301_000], "an aborted answer that used the cache is a real answer; the expiry is counted as before");
 	const failed = [cached, reply("b", 9_000, { cacheRead: 700 }, "aborted"), reply("c", 12_000, {}, "error")];
 	assert.equal(cacheState(declared, failed, undefined, true).expiresAt, 309_000, "with keep-warm on it is counted from that answer; a failed one that used no cache moves nothing");
-	assert.deepEqual(cacheState(declared, [reply("a", 1_000, {})]), { lifetime: { ms: 300_000, source: "declared by the model" }, cached: false, expiresAt: undefined, replied: true, answeredAt: 1_000, answerPrompt: 1 });
+	assert.deepEqual(cacheState(declared, [reply("a", 1_000, {})]), { lifetime: { ms: 300_000, source: "providers.dev" }, cached: false, expiresAt: undefined, replied: true, answeredAt: 1_000, answerPrompt: 1 });
 	const uncached = cacheState(declared, [cached, reply("b", 9_000, {})]);
 	assert.deepEqual([uncached.answeredAt, uncached.cached, uncached.expiresAt], [9_000, false, undefined], "a later successful answer that used no cache is the latest answer, with no expiry");
 	assert.equal(cacheState(declared, [cached, reply("b", 9_000, {}, "error")]).expiresAt, 301_000);
-	assert.deepEqual(cacheState(declared, [cached, compaction]), { lifetime: { ms: 300_000, source: "declared by the model" }, cached: false, expiresAt: undefined, replied: false });
+	assert.deepEqual(cacheState(declared, [cached, compaction]), { lifetime: { ms: 300_000, source: "providers.dev" }, cached: false, expiresAt: undefined, replied: false });
 });
 
-test("the lifetime is the one the latest write reported whole, whatever the model declares; else the model's figure for the tier asked, or OpenAI's minimum; a split write is marked", () => {
+test("the lifetime is the one the latest write reported whole, whatever the data gives; else providers.dev's for the tier asked, never one assumed for a family; a split write is marked", () => {
 	const lifetime = (model: Model<Api>, entries: SessionEntry[]) => cacheState(model, entries).lifetime;
 	const long = reply("a", 1, { cacheWrite: 500, cacheWrite1h: 500 });
 
@@ -53,11 +53,12 @@ test("the lifetime is the one the latest write reported whole, whatever the mode
 	const hourShort = { ...claude, promptCache: { short: 3600, long: 3600 } } as Model<Api>;
 	assert.deepEqual(lifetime(hourShort, [reply("a", 1, { cacheWrite: 500, cacheWrite1h: 0 })]), { ms: 300_000, source: "reported by the provider" });
 	const anthropic = { ...claude, promptCache: { short: 300, long: 3600 } } as Model<Api>;
-	assert.deepEqual(lifetime(anthropic, [long]), { ms: 3_600_000, source: "declared by the model" }, "where the data agrees, its source");
-	assert.deepEqual(lifetime(declared, [reply("a", 1, {})]), { ms: 60_000, source: "declared by the model" }, "no write reported: the tier asked");
+	assert.deepEqual(lifetime(anthropic, [long]), { ms: 3_600_000, source: "providers.dev" }, "where the data agrees, its source");
+	assert.deepEqual(lifetime(declared, [reply("a", 1, {})]), { ms: 60_000, source: "providers.dev" }, "no write reported: the tier asked");
 
+	// Nothing is assumed for a model family: OpenAI's model with no lifetime from providers.dev has none.
 	const gpt = { provider: "openai", id: "gpt-6-luna", api: "openai-responses", compat: { supportsExplicitPromptCacheMode: true } } as Model<Api>;
-	assert.deepEqual(lifetime(gpt, [reply("a", 1, { cacheRead: 500 })]), { ms: 1_800_000, source: "OpenAI's minimum" });
+	assert.equal(lifetime(gpt, [reply("a", 1, { cacheRead: 500 })]), undefined);
 });
 
 test("the cache tier in use is the one the latest write reported, else the one Pi asks for", () => {
@@ -89,18 +90,17 @@ test("the cache tier in use is the one the latest write reported, else the one P
 	}
 });
 
-test("Kimi K3 on Moonshot's API caches for 5 minutes, or 1 hour when Pi asks for the longer cache", () => {
+test("Kimi K3 on Moonshot's API: no lifetime assumed for the family; providers.dev's, where the model carries it", () => {
 	const lifetime = (model: object) => cacheState(model as Model<Api>, [reply("a", 1, { cacheRead: 500 })]).lifetime;
 	const kimi = { provider: "moonshotai", id: "kimi-k3", api: "openai-completions", baseUrl: "https://api.moonshot.ai/v1" };
 	const before = process.env.PI_CACHE_RETENTION;
 	try {
 		delete process.env.PI_CACHE_RETENTION;
-		assert.deepEqual(lifetime(kimi), { ms: 300_000, source: "Kimi's default" });
+		assert.equal(lifetime(kimi), undefined);
+		assert.deepEqual(lifetime({ ...kimi, promptCache: { short: 300, long: 3600 } }), { ms: 300_000, source: "providers.dev" });
 		process.env.PI_CACHE_RETENTION = "long";
-		assert.deepEqual(lifetime(kimi), { ms: 3_600_000, source: "Kimi's 1-hour option" });
-		assert.deepEqual(lifetime({ ...kimi, compat: { supportsLongCacheRetention: false } }), { ms: 300_000, source: "Kimi's default" });
-		assert.equal(lifetime({ ...kimi, id: "kimi-k2.6" }), undefined);
-		assert.equal(lifetime({ ...kimi, provider: "opencode-go", baseUrl: "https://opencode.ai/zen/go/v1" }), undefined);
+		assert.equal(lifetime(kimi), undefined);
+		assert.deepEqual(lifetime({ ...kimi, promptCache: { short: 300, long: 3600 } }), { ms: 3_600_000, source: "providers.dev" });
 	} finally {
 		if (before === undefined) delete process.env.PI_CACHE_RETENTION;
 		else process.env.PI_CACHE_RETENTION = before;

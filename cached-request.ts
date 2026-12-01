@@ -105,31 +105,55 @@ function isTrailingEffort(item: unknown): boolean {
 	return isPlainObject(item) && (item.role === "system" || item.type === "configuration_update");
 }
 
-export function withSharedPrefixCache(payload: Payload, cacheKey: string): Payload {
+/**
+ * The shared prefix: on a Responses request in OpenAI's explicit cache mode (it carries `prompt_cache_options` and a
+ * `prompt_cache_key`), the developer message becomes a breakpoint cached for `ttl`, under a key shared by the project's
+ * sessions. `ttl` is the value of the long option providers.dev publishes for the route and this request's endpoint
+ * (row 15); index.ts applies it only where there is one.
+ */
+export function withSharedPrefixCache(payload: Payload, cacheKey: string, ttl: string): Payload {
 	const input = payload.input;
 	if (typeof payload.prompt_cache_key !== "string" || !isPlainObject(payload.prompt_cache_options) || !Array.isArray(input)) return payload;
 	const [first, ...rest] = input;
 	if (!isPlainObject(first) || first.role !== "developer" || typeof first.content !== "string") return payload;
-	const content = [{ type: "input_text", text: first.content, prompt_cache_breakpoint: { mode: "explicit", ttl: "12h" } }];
+	const content = [{ type: "input_text", text: first.content, prompt_cache_breakpoint: { mode: "explicit", ttl } }];
 	return { ...payload, prompt_cache_key: cacheKey, input: [{ ...first, content }, ...rest] };
 }
 
-export function withKimiLongCache(payload: Payload): Payload {
-	if (payload.prompt_cache_retention !== "24h" || "prompt_cache_options" in payload) return payload;
-	return { ...payload, prompt_cache_options: { mode: "implicit", ttl: "1h" } };
+/**
+ * Pi asked for its long retention in the Chat Completions format (`prompt_cache_retention: "24h"`), and the route's long
+ * option, for this request's endpoint, is set by fields of the request Pi does not send (`settings`, as providers.dev
+ * states them, row 15): those fields added as stated. Only settings of the whole request, and only where the request
+ * carries none of the fields they set; otherwise it is left as it is.
+ */
+export function withLongSettings(payload: Payload, settings: ReadonlyArray<{ path: string; scope: string; value: unknown }>): Payload {
+	if (payload.prompt_cache_retention !== "24h" || settings.length === 0 || settings.some((one) => one.scope !== "request")) return payload;
+	const paths = settings.map((one) => one.path.split("/").slice(1));
+	if (paths.some((path) => path.length === 0 || path[0] in payload)) return payload;
+	const out: Payload = { ...payload };
+	settings.forEach((one, i) => {
+		const path = paths[i] as string[];
+		let node: Record<string, unknown> = out;
+		for (const key of path.slice(0, -1)) {
+			if (!isPlainObject(node[key])) node[key] = {};
+			node = node[key] as Record<string, unknown>;
+		}
+		node[path[path.length - 1] as string] = one.value;
+	});
+	return out;
 }
 
 export function summaryPayload(
 	params: unknown,
 	prefix: CachedPrefix,
-	sharedKey: string | undefined,
+	shared: { key: string; ttl: string } | undefined,
 	cacheNeutral: ReadonlySet<string>,
 ): { sharedPrefix: boolean } & ({ payload: Payload } | PrefixMismatch) {
 	if (!isPlainObject(params)) return { reason: "the provider payload is not an object", sharedPrefix: false };
-	const shared = sharedKey ? withSharedPrefixCache(params, sharedKey) : params;
-	const sharedPrefix = shared !== params;
-	const missing = Object.keys(prefix.payload).filter((field) => !(field in shared));
-	const payload = { ...shared, ...Object.fromEntries(missing.map((field) => [field, prefix.payload[field]])) };
+	const withShared = shared ? withSharedPrefixCache(params, shared.key, shared.ttl) : params;
+	const sharedPrefix = withShared !== params;
+	const missing = Object.keys(prefix.payload).filter((field) => !(field in withShared));
+	const payload = { ...withShared, ...Object.fromEntries(missing.map((field) => [field, prefix.payload[field]])) };
 	const mismatch = prefixMismatch(prefix.payload, payload, prefix.key, cacheNeutral);
 	return mismatch ? { ...mismatch, sharedPrefix } : { payload, sharedPrefix };
 }

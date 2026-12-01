@@ -6,7 +6,7 @@ The extension is built and checked for Pi with this extension and a provider ext
 
 ## Compaction, keep-warm and stopping
 
-- Without a known cache lifetime, the extension can't tell a cold cache from a warm one. A compaction after a long break then pays to rewrite the whole session. providers.dev fills in a lifetime where it has one ([Model data](model-data.md#model-data-from-providersdev)); for other models, declare one with Pi's `modelOverrides.promptCache`.
+- Without a known cache lifetime, the extension can't tell a cold cache from a warm one. A compaction after a long break then pays to rewrite the whole session. The lifetime is providers.dev's ([Model data](model-data.md#model-data-from-providersdev)); a model it publishes none for has no countdown, and a lifetime you declare in Pi's `modelOverrides.promptCache` is Pi's, not read here.
 - Through pi-claude-bridge the extension can't check the request. If the bridge can't copy the whole Claude Code conversation, the summary is still correct but reads less from the cache, and the card shows the low cache share. Keeping the cache warm doesn't work there.
 - Fields that extensions loaded before this one add to provider requests are copied into the summary request, such as codex-fast's `service_tier`. Changes from extensions loaded after it aren't seen, so the request can miss the cache. The summary is still correct, it just costs about what Pi's compaction would, and the card shows the low cache share.
 - When a later compaction falls back to Pi's own, its read and modified file lists start over. Pi doesn't carry the lists forward from an extension's compaction.
@@ -34,7 +34,7 @@ The extension is built and checked for Pi with this extension and a provider ext
 
 - The fallback compaction model writes compactions only: `/tree` branch summaries still use the session's model.
 - Virtual models and Claude through pi-claude-bridge can't be picked as the fallback compaction model.
-- A model that declares no context window can't be used as the fallback compaction model; declare one in `models.json`.
+- A model providers.dev publishes no context window for can't be used as the fallback compaction model.
 - The fallback compaction model gets one attempt: a request that fails is not retried, and Pi's own compaction follows.
 - The fallback compaction model's fit is an estimate, not the model's tokenizer: prose is counted about 1.3 times its size and code about 1.6, so a model near the limit can be refused that would have fit; dense text in short ASCII words (hex split into words of up to 20 characters) can be counted low.
 - The fallback compaction model sees what Pi's compaction sees, tool results cut to 2,000 characters, not the whole conversation the cached path reads from the cache.
@@ -44,18 +44,14 @@ The extension is built and checked for Pi with this extension and a provider ext
 
 ## Through Provimux
 
-- Before a name's first answer, the footer shows the values looked up by the name, not those of what answered.
-- The countdown does not use Provimux's values. It can count with another lifetime than the one shown: after the login
-  answers, the footer can say `cache warm · 5m left` next to `short 1h`, when Pi has 5 minutes registered for the name.
-- When pi-provimux could not read Provimux's list when Pi started, no values of what answered are shown until
-  `/provimux-refresh` or a new session.
-- When Provimux's values could not be read yet, an answer that names its account but no entry shows the values
-  looked up by the name, not `no data`.
+- Before a name's first answer, its values are those of every entry its accounts name together (the smallest
+  lifetime and window, the dearest price), not those of the account that will answer. A gateway that names no entry
+  (plain CLIProxyAPI) gives no values at all.
 - An account that Provimux reaches over an upstream WebSocket (a Codex or xAI account with `websockets: true`) names no
   entry, so its answers show no values of their own.
 - When a keep-warm refresh is answered by another account than the turn before it, a model switch away and back, a
   resume or `/tree` can show the other of the two accounts as the last answer, until the next answer.
 - When one account answers a tool call and another the final answer of the same turn, only the final answer's entry is
-  kept. After a resume, selecting the earlier message in the session tree shows the values looked up by the name.
-- In a narrow terminal (about 100 columns), the footer may shorten `keep-warm: Pi's (no cache lifetime)` to
-  `keep-warm: Pi's` to make room for the lifetimes and the price.
+  kept.
+- What Provimux adds to a request (the hour on a Claude login) is known only from the answer's report of its write: the
+  events carry no such statement yet, so before the first answer the request's own lifetime counts.

@@ -44,8 +44,6 @@ export function limitWithinCap(api: string, payload: Payload): { ok: true } | { 
 	return { ok: true };
 }
 
-/** OpenAI's default cache lifetime, the one a request that asks for no longer cache gets. */
-const OPENAI_DEFAULT_MS = 30 * 60_000;
 /** The APIs whose requests are in OpenAI's formats (Responses, Chat Completions). */
 const OPENAI_FORMAT_APIS: ReadonlySet<string> = new Set(["openai-completions", "openai-responses", "openai-codex-responses", "azure-openai-responses"]);
 
@@ -54,12 +52,12 @@ const OPENAI_FORMAT_APIS: ReadonlySet<string> = new Set(["openai-completions", "
  * (`ttl: "1h"` long, none short), OpenAI-style `prompt_cache_retention: "24h"` and Kimi's `prompt_cache_options.ttl:
  * "1h"` (long).
  * A request in OpenAI's formats always shows one, as its cache markers read (`requestCache`): one that asks for no
- * longer cache asks for the provider's default, the short tier (OpenAI's 30 minutes; a stated `"30m"` is that default).
- * Pi's retention setting is not what such a request asked for: an adapter that sends no lifetime (Pi's ChatGPT sign-in,
- * a proxy's own API on the Responses format, a Chat Completions provider without a longer cache) asks for none. A
- * provider's own API is read as OpenAI's format where its payload is: an `input` list or a `prompt_cache_key`. A
- * conversation lifetime stated above OpenAI's 30 minutes (`prompt_cache_options.ttl: "12h"`) is the longer one; a
- * breakpoint's own lifetime is a part's, not the conversation's.
+ * longer cache asks for the provider's default, the short tier. Pi's retention setting is not what such a request asked
+ * for: an adapter that sends no lifetime (Pi's ChatGPT sign-in, a proxy's own API on the Responses format, a Chat
+ * Completions provider without a longer cache) asks for none. A provider's own API is read as OpenAI's format where its
+ * payload is: an `input` list or a `prompt_cache_key`. Which tier another value names (`prompt_cache_options.ttl:
+ * "12h"`) is the route's data, not this reading: the profile of the option with that value (shown.ts's `profileOf`),
+ * which index.ts asks first.
  */
 export function payloadTier(api: string, payload: Payload): "short" | "long" | undefined {
 	if (api === "anthropic-messages") {
@@ -76,10 +74,7 @@ export function payloadTier(api: string, payload: Payload): "short" | "long" | u
 		return found;
 	}
 	const options = payload.prompt_cache_options;
-	if (OPENAI_FORMAT_APIS.has(api) || Array.isArray(payload.input) || typeof payload.prompt_cache_key === "string") {
-		const stated = isPlainObject(options) ? ttlMs(options.ttl) : null;
-		return stated !== null && stated > OPENAI_DEFAULT_MS ? "long" : requestCache(payload).tier;
-	}
+	if (OPENAI_FORMAT_APIS.has(api) || Array.isArray(payload.input) || typeof payload.prompt_cache_key === "string") return requestCache(payload).tier;
 	if (payload.prompt_cache_retention === "24h" || (isPlainObject(options) && options.ttl === "1h")) return "long";
 	return undefined;
 }
@@ -101,10 +96,10 @@ export interface CacheMarker {
 	/** The lifetime it states, in milliseconds. */
 	ms?: number;
 	/**
-	 * True when the request states no lifetime and `ms` is the provider's documented one for the tier (Anthropic's
-	 * `cache_control` without `ttl`: 5 minutes). The footer shows the tier for it, not `ms`. The ownership rules take the
-	 * lifetime the route's data gives the tier instead, and read `ms` only as the format's default: where the route's
-	 * lifetime differs from it, an answer's reported write tier has to confirm the route's (see whyNotOwned).
+	 * True when the marker states no lifetime (Anthropic's `cache_control` without `ttl`): it carries none, so the route's
+	 * default holds (providers.dev's row 16, read where the route is known). The footer shows the tier for it. The
+	 * ownership rules take that default as the format's: where the route's lifetime differs from it, an answer's reported
+	 * write tier has to confirm the route's (see whyNotOwned).
 	 */
 	implied?: true;
 }
@@ -113,7 +108,7 @@ export interface CacheMarker {
  * What a request asks the provider's cache for, read from every cache marker in the payload as it was sent, wherever
  * it sits; never from a setting:
  * - Anthropic's `cache_control` (top level, system blocks, tools, message content): without `ttl` it asks for the
- *   default cache, 5 minutes; `ttl: "5m"` the same; `ttl: "1h"` the extended cache.
+ *   default cache (the route's default, providers.dev's); `ttl: "5m"` the short tier; `ttl: "1h"` the extended cache.
  * - OpenAI's `prompt_cache_retention`: `"24h"` is the extended cache (also Kimi's long option), `"in_memory"` the
  *   default; `prompt_cache_options.ttl` (OpenAI's explicit mode, Kimi's 1-hour option as `"1h"`): `"1h"` is the
  *   extended cache, any other duration the default cache with that lifetime; a `prompt_cache_breakpoint` with its own
@@ -138,7 +133,8 @@ export function requestCache(payload: Payload): { tier: "short" | "long"; marker
 				const at = path ? `${path}.${key}` : key;
 				if (key === "cache_control") {
 					if (!isPlainObject(field) || field.type !== "ephemeral") bad(at, field);
-					else if (field.ttl === undefined) markers.push({ at, tier: "short", ms: 300_000, implied: true });
+					// No lifetime stated: the route's default (providers.dev's row 16), which this reading does not know.
+					else if (field.ttl === undefined) markers.push({ at, tier: "short", implied: true });
 					else if (field.ttl === "5m") markers.push({ at, tier: "short", ms: 300_000 });
 					else if (field.ttl === "1h") markers.push({ at, tier: "long", ms: 3_600_000 });
 					else bad(at, field);
@@ -264,13 +260,14 @@ export const MAX_UNPRICED_REFRESHES = 10;
  * What a refresh and a cache miss cost for a prompt of `promptTokens` tokens, worked out as Pi's own warming does
  * (`evaluateCacheWarming` in pi-ai; computed here at the rates of the request's price tier): a refresh is the
  * prompt at the cache-read price plus one output token; a miss is the prompt at the cache-write price (the input price
- * when the model has none) minus the prompt at the cache-read price, not below 0. `priced` is false when the model has
- * no prices (a subscription login), its cache-read rate is unknown (`readPriceUnknown`: providers.dev publishes none, so a
- * refresh's cost can't be counted), or the prompt size is unknown.
+ * when the model has none) minus the prompt at the cache-read price, not below 0. The model's prices are providers.dev's
+ * for the request (shown.ts's valuedModel). `priced` is false when providers.dev publishes no price for it, a cache price
+ * of it is not published (`readPriceUnknown`: the cache read or the cache write, so a refresh's cost or the miss it
+ * avoids can't be counted), or the prompt size is unknown.
  */
 export interface WarmBudget {
 	priced: boolean;
-	/** Counted in refreshes because the model's cache-read rate is unknown, though it has other prices. */
+	/** Counted in refreshes because a cache price of the model (read or write) is not published, though it has other prices. */
 	readPriceUnknown?: true;
 	refreshCost: number;
 	missCost: number;
@@ -291,7 +288,7 @@ function price(model: Model<Api>, tokens: Partial<Pick<Usage, "input" | "output"
 
 export function warmBudget(model: Model<Api>, promptTokens: number, readPriceUnknown = false): WarmBudget {
 	if (!model.cost) return { priced: false, refreshCost: 0, missCost: 0 };
-	// A cache-read rate nobody publishes is not a free read: no dollar budget is built on it.
+	// A cache price nobody publishes is not free: no dollar budget is built on it.
 	if (readPriceUnknown && hasPrices(model)) return { priced: false, readPriceUnknown: true, refreshCost: 0, missCost: 0 };
 	const hit = price(model, { cacheRead: promptTokens });
 	// At the rates for the request's size, as Pi prices it: a price tier above a number of input tokens replaces the base.
@@ -387,7 +384,7 @@ export function spendingText(budget: WarmBudget, spending: WarmSpending): string
 /** The rule as the settings and /cache-keeper say it. */
 export function keepWarmRule(minutes: number, priced: boolean, readPriceUnknown = false): string {
 	if (minutes <= 0) return "off";
-	const why = readPriceUnknown ? "no model data shows a published cache-read price for this model, so what a refresh costs is unknown" : "this model has no prices, so the cost of a miss is unknown";
+	const why = readPriceUnknown ? "providers.dev publishes no cache-read or cache-write price for this model, so what a refresh or a miss costs is unknown" : "providers.dev publishes no price for this model, so the cost of a miss is unknown";
 	const cap = priced ? "sends a refresh only while the total so far plus its expected cost stays within one cache miss (writing the context again, less the cached read), so the last one can take the total past it" : `at most ${MAX_UNPRICED_REFRESHES} refreshes (${why})`;
 	return `re-sends your last request with a one-token answer shortly before the cache expires, for up to ${keepWarmLabel(minutes)} after Pi goes idle; ${cap}`;
 }

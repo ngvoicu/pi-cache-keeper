@@ -1,3 +1,5 @@
+// What answered, named by the gateway (Provimux, through pi-provimux): each answer's providers.dev entry, and its values
+// read from providers.dev for that entry, and from nowhere else. Provimux's own figures are not read.
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,121 +16,26 @@ const modelsPath = join(dir, "models.json");
 const storePath = join(dir, "cache-keeper-models.json");
 writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
 const { default: cacheKeeper } = await import("../index.ts");
-// With PCK_RELEASED set to another copy's index.ts (pi-cache-keeper 0.10.8), the twin runs below are that copy's.
-const { default: releasedKeeper } = process.env.PCK_RELEASED ? await import(process.env.PCK_RELEASED) : { default: cacheKeeper };
-const { describeFound, factsOf, findFacts, gatewayEntryOf, loadStore, lookupsFor, parseAnsweredEvent, parseEntryEvent, parseGatewayFigures, parseUpstreamsEvent } = await import("../model-data.ts");
-const fireworks = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "fixtures", "fireworks-entries.json"), "utf8")) as { entries: Array<{ ref: string; pricing: { billing: string; rules: Array<{ meter: string; amount: number }> } }> };
-
-const fixture = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "fixtures", "providers-dev-entries.json"), "utf8")) as { data: Array<{ provider: string; model: string }> };
-// openai-codex/gpt-6.2-sol as providers.dev gave it on 2026-12-01, and as Provimux's figures state it (see its note).
-const codex = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "fixtures", "openai-codex-gpt-6.2-sol.json"), "utf8")) as { data: Array<Record<string, any>>; figure: Record<string, unknown> };
-// The rows the stand-in providers.dev serves: the fixture's, and what a test adds.
-const served: Array<{ provider: string; model: string }> = [...fixture.data];
+const { parseAnsweredEvent, parseEntryEvent, parseUpstreamsEvent } = await import("../model-data.ts");
+const { datasetOf, gatewayRoute, shownValues } = await import("../shown.ts");
+const { store, summary } = await import("./data-fixture.ts");
+const fixtures = join(dirname(fileURLToPath(import.meta.url)), "fixtures");
+const fireworks = JSON.parse(readFileSync(join(fixtures, "fireworks-entries.json"), "utf8")) as { entries: Array<{ ref: string; pricing: { rules: Array<{ meter: string; amount: number }> } }> };
+// openai-codex/gpt-6.2-sol and claude-subscription/claude-opus-5-5 as providers.dev gave them on 2026-12-01.
+const codex = JSON.parse(readFileSync(join(fixtures, "openai-codex-gpt-6.2-sol.json"), "utf8")) as { data: Array<Record<string, any>> };
+const opusLogin = JSON.parse(readFileSync(join(fixtures, "claude-subscription-opus-5-5.json"), "utf8")) as { data: Array<Record<string, any>> };
 
 const OPENROUTER = "openrouter/anthropic/claude-fable-5.2";
 const LOGIN_ENTRY = "claude-subscription/claude-fable-5-2";
-
-/** One entry of a gateway's figures, contract 1 (Provimux's prices-and-cache/openapi.yaml, Entry). */
-function entry(options: { input?: number; output?: number; short?: number | null; long?: number | null; billing?: string; basis?: string } = {}) {
-	const lifetime = (seconds: number | null | undefined) => ({
-		rely_on_s: seconds ?? null,
-		basis: seconds === undefined || seconds === null ? "none" : (options.basis ?? "measured"),
-		date: "2026-11-17",
-		safe: { seconds: seconds ?? null, basis: "measured", source: "providers.dev", date: "2026-11-17", measured_with: [] },
-		documented_s: null,
-		documented_status: null,
-		through_provimux: [],
-	});
-	return {
-		provider: "openrouter",
-		model: "anthropic/claude-fable-5.2",
-		url: "https://providers.dev/entries/openrouter/anthropic/claude-fable-5.2/",
-		access: "api",
-		price: {
-			billing: options.billing ?? "per_use",
-			reference: null,
-			input: options.input ?? 10,
-			output: options.output ?? 50,
-			cache_read: 0.5,
-			cache_write: [
-				{ lifetime_s: 300, price: 12.5 },
-				{ lifetime_s: 3600, price: 20 },
-			],
-			tiers: [{ input_tokens_above: 200_000, input: 20, output: null, cache_read: null, cache_write: null }],
-			other_rates: false,
-			source: "models.dev",
-			date: "2026-11-26",
-			sources_differ: false,
-		},
-		cache: { documented: "yes", retention: "supported", short: lifetime(options.short === undefined ? 300 : options.short), long: lifetime(options.long === undefined ? 3600 : options.long) },
-		input_window: { tokens: 1_000_000, at_least: false, source: "models.dev", date: "2026-11-26" },
-		max_output: { tokens: 128_000, at_least: false, source: "models.dev", date: "2026-11-26" },
-		a_field_from_a_later_contract: { ignored: true },
-	};
-}
-const figures = (entries: Record<string, unknown>, state = "held") => ({ contract: 1, state, dataset_version: "standin00001", generated_at: "2026-11-27T09:00:00Z", fetched_at: "2026-11-27T10:00:00Z", entries });
-
-test("an entry of the gateway's figures as facts: window, output limit, the lifetime to rely on, the price as Pi's cost", () => {
-	const read = gatewayEntryOf(entry());
-	assert.deepEqual(read?.facts, {
-		window: 1_000_000,
-		maxOutput: 128_000,
-		short: 300,
-		long: 3600,
-		cost: { input: 10, output: 50, cacheRead: 0.5, cacheWrite: 12.5, tiers: [{ inputTokensAbove: 200_000, input: 20, output: 50, cacheRead: 0.5, cacheWrite: 12.5 }] },
-	});
-	assert.deepEqual(read?.basis.short, { basis: "measured", date: "2026-11-17" });
-	// Not priced per token or for comparison: no price; a lifetime with nothing to rest on: none; 0 is a value.
-	const bare = gatewayEntryOf(entry({ billing: "unknown", short: null, long: 0 }));
-	assert.deepEqual(bare?.facts, { window: 1_000_000, maxOutput: 128_000, long: 0 });
-	assert.equal(gatewayEntryOf(entry({ basis: "a-basis-not-known" }))?.facts.short, undefined);
-	// The review's case (2026-11-27): an entry of the published dataset that states no cache read price
-	// (openrouter/moondream/moondream3-preview): no price, never a free cache read.
-	const unstated = entry();
-	(unstated.price as Record<string, unknown>).cache_read = null;
-	assert.equal(gatewayEntryOf(unstated)?.facts.cost, undefined);
-	assert.equal(gatewayEntryOf("junk"), undefined);
-});
-
-test("the figures: only held ones are used; their entries are keyed as reported ids are cleaned", () => {
-	assert.deepEqual(Object.keys(parseGatewayFigures(figures({ [OPENROUTER]: entry(), "lab/x\u001b[2J": entry() }))!.entries), [OPENROUTER, "lab/x [2J"]);
-	assert.deepEqual(parseGatewayFigures(figures({ [OPENROUTER]: entry() }, "off"))!.entries, {});
-	assert.equal(parseGatewayFigures(figures({}, "none"))!.state, "none");
-	assert.equal(parseGatewayFigures(undefined), undefined);
-	assert.equal(parseUpstreamsEvent({ provider: "provimux", models: {} })!.figures, undefined);
-	assert.equal(parseUpstreamsEvent({ provider: "provimux", models: {}, figures: figures({ [OPENROUTER]: entry() }) })!.figures!.datasetVersion, "standin00001");
-});
-
-test("what answered is read as before: an entry a report or a route carries decides nothing; the entry event names it", () => {
-	const upstreams = (entryValue: unknown) => parseAnsweredEvent({ provider: "provimux", model: "m", upstreams: [{ provider: "openrouter", subscription: false, entry: entryValue, accounts: ["a.x"] }] })!.upstreams;
-	for (const value of [OPENROUTER, null, undefined, "", 7]) assert.deepEqual(upstreams(value), [{ provider: "openrouter", subscription: false }]);
-	assert.deepEqual(parseUpstreamsEvent({ provider: "provimux", models: { m: { upstreams: [{ provider: "anthropic", subscription: true, entry: OPENROUTER }] } } })!.models, { m: { upstreams: [{ provider: "anthropic", subscription: true }] } });
-	assert.deepEqual(parseEntryEvent({ provider: "provimux", model: "m", entry: OPENROUTER, account: "a.x" }), { provider: "provimux", model: "m", entry: OPENROUTER, account: "a.x" });
-	assert.deepEqual(parseEntryEvent({ provider: "provimux", model: "m", entry: null }), { provider: "provimux", model: "m", entry: null });
-	assert.deepEqual(parseEntryEvent({ provider: "provimux", model: "m", entry: 7 }), { provider: "provimux", model: "m", entry: null });
-});
-
-test("a named entry is never looked up: its values are the gateway's, and none are guessed for one it lacks", () => {
-	const model = { provider: "provimux", id: "claude-fable-5-2" };
-	const held = parseGatewayFigures(figures({ [OPENROUTER]: entry() }))!;
-	const providers = { openrouter: { "claude-fable-5-2": { short: 60, window: 1 } } };
-	const named = lookupsFor(model, { upstreams: [{ provider: "openrouter", subscription: false, entry: OPENROUTER }] });
-	assert.deepEqual(named, [{ provider: "openrouter", model: "anthropic/claude-fable-5.2", entry: OPENROUTER }]);
-	const found = findFacts(named, providers, held);
-	assert.equal(found.facts.short, 300);
-	assert.deepEqual(found.refs, [OPENROUTER]);
-	assert.match(describeFound(found), /^openrouter\/anthropic\/claude-fable-5\.2 \(Provimux's copy of providers\.dev's data, dataset standin0 of 2026-11-27\): window 1,000,000, short cache 5 min \(measured, 2026-11-17\), long cache 1 h \(measured, 2026-11-17\), price \$10\/\$50 per million$/);
-	// Named, not held: no values, and providers.dev's data for the name is not used either.
-	const missing = findFacts(lookupsFor(model, { upstreams: [{ provider: "openrouter", entry: "openrouter/unknown/model" }] }), providers, held);
-	assert.deepEqual(missing.facts, {});
-	assert.equal(describeFound(missing), "no data for openrouter/unknown/model (Provimux holds no providers.dev figures for it)");
-	const none = findFacts(lookupsFor(model, { upstreams: [{ provider: "openrouter", entry: null }] }), providers, held);
-	assert.match(describeFound(none), /^no data: Provimux has not named a providers\.dev entry for it/);
-	// Without the key, as before.
-	assert.equal(findFacts(lookupsFor(model, { upstreams: [{ provider: "openrouter", subscription: false }] }), providers, held).facts.short, 60);
-});
-
-// ------------------------------------------------------------------------------------------------- through the extension
+const OPUS = "claude-subscription/claude-opus-5-5";
+// What providers.dev publishes for the entries the gateway names.
+const PUBLISHED = [
+	summary(OPENROUTER, { window: 1_000_000, maxOutput: 128_000, short: 300, long: 3600, cost: { input: 10, output: 50, cacheRead: 0.5, cacheWrite: 12.5 }, piRef: null }),
+	summary(LOGIN_ENTRY, { window: 1_000_000, maxOutput: 128_000, short: 3600, long: 3600, cost: { input: 8, output: 40, cacheRead: 0.8, cacheWrite: 10 }, access: "subscription", billing: "reference", priceFrom: "anthropic/claude-fable-5-2", piRef: null }),
+	...opusLogin.data,
+];
+// The rows the stand-in providers.dev serves: these, and what a test adds.
+const served: Array<{ provider: string; model: string }> = [...(PUBLISHED as never[])];
 
 interface FakeModel {
 	provider: string;
@@ -170,6 +77,8 @@ function harness(branch: unknown[] = [], sessions?: { getBranch(): unknown[]; ge
 		assert.ok(url.startsWith("https://providers.dev/"), `asked ${url}`);
 		const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
 		if (url === "https://providers.dev/api/v1/meta") return json({ meta: { dataset_version: "d1" }, data: {} });
+		if (url.startsWith("https://providers.dev/api/v1/pi-providers?")) return json({ meta: {}, next_offset: null, data: [{ pi_provider: "anthropic", api_key: { providers: ["anthropic"] }, login: { providers: ["claude-subscription"] } }] });
+		if (url.startsWith("https://providers.dev/api/v1/listings/")) return { ok: false, status: 404, json: async () => ({}) };
 		const provider = new URL(url).searchParams.get("provider");
 		return json({ meta: { dataset_version: "d1" }, next_offset: null, data: served.filter((one) => one.provider === provider) });
 	}) as never;
@@ -242,35 +151,41 @@ function harness(branch: unknown[] = [], sessions?: { getBranch(): unknown[]; ge
 
 test.after(() => rmSync(dir, { recursive: true }));
 
+test("what answered: an upstream's entry is read and kept whole; the entry event names it; a route's entries too", () => {
+	const upstreams = (entryValue: unknown) => parseAnsweredEvent({ provider: "provimux", model: "m", upstreams: [{ provider: "openrouter", subscription: false, entry: entryValue, accounts: ["a.x"] }] })!.upstreams;
+	assert.deepEqual(upstreams(OPENROUTER), [{ provider: "openrouter", subscription: false, entry: OPENROUTER }]);
+	assert.deepEqual(upstreams(null), [{ provider: "openrouter", subscription: false, entry: null }]);
+	assert.deepEqual(upstreams(undefined), [{ provider: "openrouter", subscription: false }]);
+	for (const value of ["", 7]) assert.deepEqual(upstreams(value), [{ provider: "openrouter", subscription: false, entry: null }], "an entry that can't be read is none");
+	assert.deepEqual(parseUpstreamsEvent({ provider: "provimux", models: { m: { upstreams: [{ provider: "anthropic", subscription: true, entry: OPENROUTER }] } } })!.models, { m: { upstreams: [{ provider: "anthropic", subscription: true, entry: OPENROUTER }] } });
+	assert.deepEqual(parseEntryEvent({ provider: "provimux", model: "m", entry: OPENROUTER, account: "a.x" }), { provider: "provimux", model: "m", entry: OPENROUTER, account: "a.x" });
+	assert.deepEqual(parseEntryEvent({ provider: "provimux", model: "m", entry: null }), { provider: "provimux", model: "m", entry: null });
+	assert.deepEqual(parseEntryEvent({ provider: "provimux", model: "m", entry: 7 }), { provider: "provimux", model: "m", entry: null });
+});
+
 // The review's case (2026-11-27): four entries of providers.dev's published dataset that share their first 64
 // characters, each with its own price. The whole entry is the key; it is shortened only where it is shown.
 test("the whole entry is the key: four Fireworks entries alike in their first 64 characters keep their own prices", () => {
-	const entries: Record<string, unknown> = {};
-	for (const row of fireworks.entries) {
+	const rows = fireworks.entries.map((row) => {
 		const rate = (meter: string) => row.pricing.rules.find((rule) => rule.meter === meter)!.amount;
-		entries[row.ref] = { price: { billing: row.pricing.billing, input: rate("text.input"), output: rate("text.output"), cache_read: rate("text.cache_read") } };
-	}
-	const held = parseGatewayFigures({ state: "held", entries })!;
-	assert.deepEqual(Object.keys(held.entries), fireworks.entries.map((row) => row.ref));
-	for (const row of fireworks.entries) {
-		const said = parseEntryEvent({ provider: "provimux", model: "flash", entry: row.ref })!;
-		const found = findFacts(lookupsFor({ provider: "provimux", id: "flash" }, { upstreams: [{ provider: "fireworks", entry: said.entry }] }), {}, held);
-		assert.equal(found.facts.cost?.input, row.pricing.rules.find((rule) => rule.meter === "text.input")!.amount, row.ref);
-		assert.equal(found.facts.cost?.output, row.pricing.rules.find((rule) => rule.meter === "text.output")!.amount, row.ref);
-		assert.deepEqual(found.refs, [row.ref]);
+		return { ref: row.ref, input: rate("text.input"), output: rate("text.output") };
+	});
+	assert.equal(new Set(rows.map((row) => row.ref.slice(0, 64))).size, 1);
+	const data = datasetOf(store(rows.map((row) => summary(row.ref, { cost: { input: row.input, output: row.output, cacheRead: 0, cacheWrite: 0 }, piRef: null }))) as never);
+	for (const row of rows) {
+		const values = shownValues(data, gatewayRoute({ id: "deepseek" }, [{ provider: "fireworks-ai", entry: row.ref }]), { input_tokens: 0, lifetime: null, service_tier: null, at: "2026-12-01T00:00:00.000Z" });
+		assert.deepEqual([values.entries, values.price.input, values.price.output], [[row.ref], row.input, row.output], row.ref);
 	}
 });
 
 // The owner's case: a name with a Claude login first and an OpenRouter key last; the login is overloaded and OpenRouter
-// answers. pi-provimux tells the routes as before, with the gateway's figures, and each answer's entry just before it.
+// answers. pi-provimux names each account's entry in its routes, and each answer's entry.
 const LOGIN_ACCOUNT = "a.cccccccccccccccccccc";
 const OPENROUTER_ACCOUNT = "a.dddddddddddddddddddd";
-const OPUS = "claude-subscription/claude-opus-5-5";
 const FABLE = "claude-fable-5-2";
-const LOGIN = { provider: "anthropic", subscription: true };
-const OPENROUTER_KEY = { provider: "openrouter", subscription: false };
-const ROUTES_ONLY = { provider: "provimux", models: { [FABLE]: { upstreams: [LOGIN], fallbacks: [OPENROUTER_KEY] }, opus: { upstreams: [{ ...LOGIN, model: "opus" }] }, "house-model": { upstreams: [] } } };
-const ROUTES = { ...ROUTES_ONLY, figures: figures({ [OPENROUTER]: entry(), [LOGIN_ENTRY]: entry({ input: 8, output: 40, short: 3600, long: 3600 }), [OPUS]: entry({ input: 4, output: 20, short: 3600, billing: "reference" }) }) };
+const LOGIN = { provider: "claude-subscription", model: FABLE, subscription: true, entry: LOGIN_ENTRY };
+const OPENROUTER_KEY = { provider: "openrouter", model: "anthropic/claude-fable-5.2", subscription: false, entry: OPENROUTER };
+const ROUTES = { provider: "provimux", models: { [FABLE]: { upstreams: [LOGIN], fallbacks: [OPENROUTER_KEY] }, opus: { upstreams: [{ provider: "claude-subscription", model: "claude-opus-5-5", subscription: true, entry: OPUS }] }, "house-model": { upstreams: [] } } };
 type Bus = (channel: string, data: unknown) => void;
 /** What pi-provimux tells of one answer: its entry and account (model-upstreams:answered-entry), then the answer. */
 const tell = (emit: Bus, model: string, upstream: Record<string, unknown>, entryValue: string | null, account?: string) => {
@@ -294,16 +209,6 @@ const run = async (h: Harness, model: string, upstream: Record<string, unknown>,
 	await h.settle();
 	return h.statuses.get("cache-keeper")!;
 };
-/** The same run as pi-provimux 105.0.8 tells it: the answer alone. */
-const runUnnamed = async (h: Harness, model: string, upstream: Record<string, unknown>, answer: ReturnType<typeof message>) => {
-	h.handlers.get("agent_start")!({}, h.ctx);
-	h.emit("model-upstreams:answered", { provider: "provimux", model, upstreams: [upstream] });
-	h.branch.push(answer);
-	h.handlers.get("message_end")!({ message: answer.message }, h.ctx);
-	h.handlers.get("agent_settled")!({}, h.ctx);
-	await h.settle();
-	return h.statuses.get("cache-keeper")!;
-};
 const started = async (h: Harness, routes: unknown = ROUTES, reason = "startup") => {
 	h.handlers.get("session_start")!({ reason }, h.ctx);
 	await h.settle();
@@ -311,337 +216,101 @@ const started = async (h: Harness, routes: unknown = ROUTES, reason = "startup")
 	await h.settle();
 };
 const SHORT = { cacheKeeper: { cacheRetention: "short", compactBeforeExpiry: false } };
-// 0.10.8 says here: "⚠ answered by openrouter (API key) · cache lifetime unknown · api $8/$40 per M · providers.dev: no data
-// for this model", with no countdown (it knows no lifetime). Only the lifetimes and the price are the entry's.
-const FALLBACK = /^⚠ answered by openrouter \(API key\) · short 5m · long 1h · api \$10\/\$50 per M$/;
-
-test("after a fallback: the footer and /cache-keeper's last answer show the entry that answered; nothing else changes", async () => {
+const fresh = () => {
 	writeFileSync(settingsPath, JSON.stringify(SHORT));
-	try {
-		const h = harness();
-		await started(h);
-		h.select(FABLE);
-		const before = JSON.stringify(h.overrides() ?? null);
-		assert.match(await run(h, FABLE, OPENROUTER_KEY, OPENROUTER, OPENROUTER_ACCOUNT, message(FABLE, 1000, { cacheRead: 4000 })), FALLBACK);
-		assert.match(
-			await h.note(),
-			/^configured route: none for this model \(checked [^;]+; \/cache-keeper-refresh fetches it again\); last answer, from openrouter \(API key\): openrouter\/anthropic\/claude-fable-5\.2 \(Provimux's copy of providers\.dev's data, dataset standin0 of 2026-11-27\): window 1,000,000, short cache 5 min \(measured, 2026-11-17\), long cache 1 h \(measured, 2026-11-17\), price \$10\/\$50 per million \(from Provimux; \/provimux-refresh reads it again\)\. The footer's lifetimes and price are the last answer's, but for the tier in use the lifetime the countdown counts\. The countdown, keep-warm and the values in \S+ are what they would be without Provimux's figures$/,
-		);
-		// What is registered in Pi is what it was: the figures are shown, never written.
-		assert.equal(JSON.stringify(h.overrides() ?? null), before);
-
-		// An entry the gateway holds no figures for: said, with no price and no lifetime guessed.
-		assert.equal(await run(h, FABLE, OPENROUTER_KEY, "openrouter/anthropic/claude-fable-9", OPENROUTER_ACCOUNT, message(FABLE, 0, { cacheRead: 4000 })), "⚠ answered by openrouter (API key) · cache lifetime unknown · api, price unknown · providers.dev: no data for openrouter/anthropic/claude-fable-9");
-		// An answer that names its account and no entry: no figure, and nothing to fetch offered after saying so.
-		assert.equal(await run(h, FABLE, OPENROUTER_KEY, null, OPENROUTER_ACCOUNT, message(FABLE, 0, { cacheRead: 4000 })), "⚠ answered by openrouter (API key) · cache lifetime unknown · api, price unknown · no data: no providers.dev entry named");
-		assert.match(await h.note(), /; last answer, from openrouter \(API key\): no data: Provimux has not named a providers\.dev entry for it\. The footer's/);
-		h.handlers.get("session_shutdown")!({}, h.ctx);
-	} finally {
-		writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
-	}
-});
-
-// Finding 15's other half: pi-provimux tells the figures an answer's list read brought with the routes last told. Here
-// that changes what is shown, and nothing else: no saved data, no models.json, the routes as they were.
-test("figures told again with the same routes: the footer is drawn again; nothing is saved or written", async () => {
-	writeFileSync(settingsPath, JSON.stringify(SHORT));
-	try {
-		const h = harness();
-		const missing = { ...ROUTES, figures: figures({ [LOGIN_ENTRY]: entry({ input: 8, output: 40, short: 3600, long: 3600 }) }) };
-		await started(h, missing);
-		h.select(FABLE);
-		assert.equal(await run(h, FABLE, OPENROUTER_KEY, OPENROUTER, OPENROUTER_ACCOUNT, message(FABLE, 1000, { cacheRead: 4000 })), "⚠ answered by openrouter (API key) · cache lifetime unknown · api, price unknown · providers.dev: no data for openrouter/anthropic/claude-fable-5.2");
-		const saved = readFileSync(storePath, "utf8");
-		const written = JSON.stringify(h.overrides() ?? null);
-		h.emit("model-upstreams", ROUTES);
-		await h.settle();
-		assert.match(h.statuses.get("cache-keeper")!, FALLBACK);
-		assert.equal(readFileSync(storePath, "utf8"), saved);
-		assert.equal(JSON.stringify(h.overrides() ?? null), written);
-		h.handlers.get("session_shutdown")!({}, h.ctx);
-	} finally {
-		writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
-	}
-});
-
-// The review's case (2026-11-27): 400,000 tokens of context on an entry whose price has a higher tier above 272,000.
-// /cache-keeper states the price the footer states, tier included.
-test("a price tier: /cache-keeper states the footer's price, tier included", async () => {
-	writeFileSync(settingsPath, JSON.stringify(SHORT));
-	try {
-		const id = "gpt-6.1-sol";
-		const ref = "openrouter/openai/gpt-6.1-sol";
-		if (!catalog.some((model) => model.id === id)) catalog.push({ ...proxy(id), contextWindow: 1_000_000 });
-		const tiered = { price: { billing: "per_use", input: 2, output: 10, cache_read: 0.1, cache_write: [], tiers: [{ input_tokens_above: 272_000, input: 4, output: 15, cache_read: 0.2, cache_write: null }] } };
-		const h = harness();
-		h.ctx.getContextUsage = () => ({ tokens: 400_000 });
-		await started(h, { provider: "provimux", models: { [id]: { upstreams: [OPENROUTER_KEY] } }, figures: figures({ [ref]: tiered }) });
-		h.select(id);
-		const footer = await run(h, id, OPENROUTER_KEY, ref, OPENROUTER_ACCOUNT, message(id, 1000, { cacheRead: 399_999 }));
-		assert.match(footer, /api \$4\/\$15 per M above 272k/);
-		assert.match(await h.note(), /last answer, from openrouter \(API key\): openrouter\/openai\/gpt-6\.1-sol \([^)]*\): price \$4\/\$15 per million above 272k \(from Provimux;/);
-		h.ctx.getContextUsage = () => ({ tokens: 1000 });
-		assert.match(await h.note(), /: price \$2\/\$10 per million \(from Provimux;/);
-		h.handlers.get("session_shutdown")!({}, h.ctx);
-	} finally {
-		writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
-	}
-});
-
-test("a name the owner set (opus): shown with the entry its answer names; registered in Pi as before", async () => {
-	writeFileSync(settingsPath, JSON.stringify(SHORT));
-	try {
-		const h = harness();
-		await started(h);
-		h.select("opus");
-		assert.match(await run(h, "opus", { ...LOGIN, model: "opus" }, OPUS, LOGIN_ACCOUNT, message("opus", 1000, { cacheRead: 4000 })), /^short 1h · long 1h · sub, counted at \$4\/\$20 per M$/);
-		assert.match(await h.note(), /; last answer, from anthropic \(login\): claude-subscription\/claude-opus-5-5 \(Provimux's copy [^)]*\): window 1,000,000, short cache 1 h \(measured, 2026-11-17\), long cache 1 h \(measured, 2026-11-17\), price \$4\/\$20 per million \(the API list price; this account is not billed per token\) \(from Provimux; \/provimux-refresh reads it again\)\./);
-		// Looked up as 0.10.8 looks it up (by the name: nothing), so nothing is written for it.
-		assert.equal(h.overrides()?.provimux?.modelOverrides?.opus, undefined);
-		h.handlers.get("session_shutdown")!({}, h.ctx);
-	} finally {
-		writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
-	}
-});
-
-test("with model data off, the gateway's figures are not shown either", async () => {
-	writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false, modelData: false } }));
-	try {
-		const h = harness();
-		await started(h);
-		h.select(FABLE);
-		const status = await run(h, FABLE, OPENROUTER_KEY, OPENROUTER, OPENROUTER_ACCOUNT, message(FABLE, 1000, { cacheRead: 4000 }));
-		assert.doesNotMatch(status, /short 5m|\$10\/\$50/);
-		assert.match(await h.note(), /^off$/);
-		h.handlers.get("session_shutdown")!({}, h.ctx);
-	} finally {
-		writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
-	}
-});
-
-test("answers without entries (pi-provimux 105.0.8, or a gateway without figures) read exactly as before", async () => {
 	rmSync(storePath, { force: true });
+	rmSync(modelsPath, { force: true });
+};
+// The answer's entry gives the countdown its lifetime: OpenRouter's 5 minutes, counted from the answer.
+const FALLBACK = /^cache warm · 4m left · ⚠ answered by openrouter \(API key\) · short 5m \(in use\) · long 1h · api \$10\/\$50 per M$/;
+
+test("before any answer, a name's values are its accounts' entries together (R8); after a fallback, the entry that answered; models.json is never written for a proxy's model", async () => {
+	fresh();
 	const h = harness();
-	await started(h, ROUTES_ONLY);
+	await started(h);
 	h.select(FABLE);
-	h.emit("model-upstreams:answered", { provider: "provimux", model: FABLE, upstreams: [OPENROUTER_KEY] });
-	await h.settle();
-	assert.match(h.statuses.get("cache-keeper")!, /^⚠ answered by openrouter \(API key\) · cache lifetime unknown · api \$8\/\$40 per M · providers\.dev: no data for this model$/);
-	assert.match(await h.note(), /the last answer came from openrouter \(API key\), looked up as openrouter\/claude-fable-5-2: none for this model \(checked /);
-	assert.ok(!("gateway" in loadStore()));
-	assert.ok(h.branch.length === 0, "nothing is written into the session");
+	// The login or the key may answer: the smaller lifetimes, the dearer whole price (OpenRouter's), access unknown.
+	assert.equal(h.statuses.get("cache-keeper"), "short 5m · long 1h · sub or api $10/$50 per M");
+	assert.match(await run(h, FABLE, OPENROUTER_KEY, OPENROUTER, OPENROUTER_ACCOUNT, message(FABLE, 1000, { cacheRead: 4000 })), FALLBACK);
+	assert.match(await h.note(), /^claude-subscription\/claude-fable-5-2 or openrouter\/anthropic\/claude-fable-5\.2 \(one of them, not known which\): [^;]*; the last answer came from openrouter \(API key\): openrouter\/anthropic\/claude-fable-5\.2: API, window 1,000,000, output 128,000, cache 5 min, long option 1h, \$10\/\$50 per million in\/out, cache read \$0\.5, cache write \$12\.5\. The footer shows the last answer's values \(dataset d1, checked /);
+	assert.equal(h.overrides()?.provimux, undefined, "nothing written for the proxy's model");
+	// The login answers again: its own hour, at the API list price.
+	assert.equal(await run(h, FABLE, LOGIN, LOGIN_ENTRY, LOGIN_ACCOUNT, message(FABLE, 0, { cacheRead: 4000 })), "cache warm · 60m left · short 1h (in use) · long 1h · sub, counted at $8/$40 per M");
 	h.handlers.get("session_shutdown")!({}, h.ctx);
 });
 
-// The parts of a footer that speak of time or keep-warm: all but the lifetimes, the price and the data notes.
-const timeParts = (footer: string | undefined) =>
-	(footer ?? "").split(" · ").filter((part) => !/^(short|long) |^cache lifetime unknown$|^(sub|api|sub or api)\b|^price unknown$|^providers\.dev: no data|^no data/.test(part));
-
-// The reviews' history cases (2026-11-27): what is shown follows the model's own last answer on the branch you are on.
-// Each step runs twice: as pi-provimux 105.0.8 tells it (no entry, no figures; with PCK_RELEASED, by 0.10.8 itself), and
-// as it tells it now. What speaks of time is word for word the same; only the lifetimes and the price are the entry's.
-test("the entry belongs to its answer, and time is told as before: another model and back, an answer on another model, a new answer, /tree, a 1-hour write, a resume", async () => {
-	writeFileSync(settingsPath, JSON.stringify(SHORT));
-	const steps = async (named: boolean) => {
-		const shown: Record<string, string | undefined> = {};
-		const keeper = named ? cacheKeeper : releasedKeeper;
-		const routes = named ? ROUTES : ROUTES_ONLY;
-		const runOn = (h: Harness, model: string, upstream: Record<string, unknown>, ref: string, account: string, answer: ReturnType<typeof message>) =>
-			named ? run(h, model, upstream, ref, account, answer) : runUnnamed(h, model, upstream, answer);
-		const h = harness([], undefined, keeper);
-		await started(h, routes);
-		h.select(FABLE);
-		shown.fallback = await runOn(h, FABLE, OPENROUTER_KEY, OPENROUTER, OPENROUTER_ACCOUNT, message(FABLE, 1000, { cacheRead: 4000 }));
-		shown.kept = String(h.branch.filter((entry) => (entry as { customType?: string }).customType === "cache-keeper-answered").length);
-		h.select("opus");
-		h.select(FABLE);
-		h.handlers.get("agent_settled")!({}, h.ctx);
-		shown.back = h.statuses.get("cache-keeper");
-		h.select("opus");
-		await runOn(h, "opus", { ...LOGIN, model: "opus" }, OPUS, LOGIN_ACCOUNT, message("opus", 0, { cacheWrite: 4000, cacheWrite1h: 4000 }));
-		h.select(FABLE);
-		h.handlers.get("agent_settled")!({}, h.ctx);
-		shown.otherModel = h.statuses.get("cache-keeper");
-		const loginAnswer = message(FABLE, 0, { cacheRead: 4000 });
-		shown.login = await runOn(h, FABLE, LOGIN, LOGIN_ENTRY, LOGIN_ACCOUNT, loginAnswer);
-		h.branch.splice(h.branch.indexOf(loginAnswer));
-		h.handlers.get("session_tree")!({}, h.ctx);
-		h.handlers.get("agent_settled")!({}, h.ctx);
-		shown.tree = h.statuses.get("cache-keeper");
-		h.branch.unshift(message(FABLE, 60_000, { cacheWrite: 4000, cacheWrite1h: 4000 }));
-		h.handlers.get("agent_settled")!({}, h.ctx);
-		shown.oneHour = h.statuses.get("cache-keeper");
-		h.handlers.get("session_shutdown")!({}, h.ctx);
-		// Resumed six minutes after the fallback.
-		const kept = h.branch.find((one) => (one as { customType?: string }).customType === "cache-keeper-answered") as { data: { at: number } } | undefined;
-		const resumedAnswer = message(FABLE, 6 * 60_000, { cacheRead: 4000 });
-		const resumed = harness([resumedAnswer, ...(kept ? [{ ...kept, data: { ...kept.data, at: resumedAnswer.message.timestamp } }] : [])], undefined, keeper);
-		await started(resumed, routes, "resume");
-		resumed.select(FABLE);
-		resumed.handlers.get("agent_settled")!({}, resumed.ctx);
-		shown.resumed = resumed.statuses.get("cache-keeper");
-		resumed.handlers.get("session_shutdown")!({}, resumed.ctx);
-		// The provider's extension no longer gives figures (back to pi-provimux 105.0.8): a recorded entry is ignored.
-		const downgraded = harness([resumedAnswer, ...(kept ? [{ ...kept, data: { ...kept.data, at: resumedAnswer.message.timestamp } }] : [])], undefined, keeper);
-		await started(downgraded, ROUTES_ONLY, "resume");
-		downgraded.select(FABLE);
-		downgraded.handlers.get("agent_settled")!({}, downgraded.ctx);
-		shown.downgraded = downgraded.statuses.get("cache-keeper");
-		downgraded.handlers.get("session_shutdown")!({}, downgraded.ctx);
-		return shown;
-	};
-	try {
-		const before = await steps(false);
-		const now = await steps(true);
-		console.log(JSON.stringify({ before, now }, null, 1));
-		for (const step of Object.keys(before)) if (step !== "kept") assert.deepEqual(timeParts(now[step]), timeParts(before[step]), step);
-		assert.equal(now.kept, "1", "kept once");
-		const QUIET = /^short 5m · long 1h · api \$10\/\$50 per M$/;
-		assert.match(now.fallback!, FALLBACK);
-		assert.match(now.back!, QUIET);
-		assert.match(now.otherModel!, /^cache warm · 60m left · ⚠ countdown on another model's long tier · short 5m · long 1h · api \$10\/\$50 per M$/);
-		assert.match(now.login!, /^cache warm · 60m left · ⚠ countdown on another model's long tier · short 1h · long 1h · sub, counted at \$8\/\$40 per M$/);
-		assert.match(now.tree!, /^cache warm · 60m left · ⚠ countdown on another model's long tier · short 5m · long 1h · api \$10\/\$50 per M$/);
-		assert.match(now.oneHour!, /^cache warm · 60m left · ⚠ countdown on another model's long tier · long 1h \(in use\) · short 5m · api \$10\/\$50 per M$/);
-		assert.match(now.resumed!, QUIET);
-		assert.equal(now.downgraded, before.downgraded);
-	} finally {
-		writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
-	}
+test("a pi-provimux whose reports name no entry (105.0.12): the entry said just before the report is the answer's; one said for another model is not", async () => {
+	fresh();
+	const h = harness();
+	await started(h);
+	h.select(FABLE);
+	assert.match(await run(h, FABLE, { provider: "openrouter", subscription: false }, OPENROUTER, OPENROUTER_ACCOUNT, message(FABLE, 1000, { cacheRead: 4000 })), FALLBACK);
+	// An entry event for another model, then this model's report without an entry: the route is that report's, unknown.
+	h.handlers.get("agent_start")!({}, h.ctx);
+	h.emit("model-upstreams:answered-entry", { provider: "provimux", model: "opus", entry: OPUS });
+	h.emit("model-upstreams:answered", { provider: "provimux", model: FABLE, upstreams: [{ provider: "openrouter", subscription: false }] });
+	await h.settle();
+	assert.match(h.statuses.get("cache-keeper")!, /no data: no providers\.dev entry named$/);
+	h.handlers.get("session_shutdown")!({}, h.ctx);
 });
 
-// The review's /tree case (2026-11-27), with Pi's own SessionManager: the answer's record is the answer's child, so with
-// the answer itself selected it is not on the branch. It is found by the answer it belongs to.
-test("/tree onto the answer itself: its record is found by the answer, off the branch", async () => {
-	writeFileSync(settingsPath, JSON.stringify(SHORT));
-	try {
-		const { SessionManager } = await import("@earendil-works/pi-coding-agent");
-		const sessions = SessionManager.inMemory(dir);
-		const answer = message(FABLE, 1000, { cacheRead: 4000 });
-		const id = sessions.appendMessage(answer.message as never);
-		sessions.appendCustomEntry("cache-keeper-answered", { model: `provimux/${FABLE}`, at: answer.message.timestamp, entry: OPENROUTER, upstreams: [OPENROUTER_KEY] });
-		sessions.branch(id);
-		assert.deepEqual(sessions.getBranch().map((one) => one.type), ["message"]);
-		const h = harness([], sessions as never);
-		await started(h, ROUTES, "resume");
-		h.select(FABLE);
-		h.handlers.get("session_tree")!({}, h.ctx);
-		h.handlers.get("agent_settled")!({}, h.ctx);
-		// No report in this process (0.10.8 says no "answered by" here either): the entry's lifetimes and price.
-		assert.match(h.statuses.get("cache-keeper")!, /^short 5m · long 1h · api \$10\/\$50 per M$/);
-		h.handlers.get("session_shutdown")!({}, h.ctx);
-	} finally {
-		writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
-	}
+test("a name the owner set (opus): the values of the entry its route names; one the gateway names no entry for has none", async () => {
+	fresh();
+	const h = harness();
+	await started(h);
+	h.select("opus");
+	assert.match(h.statuses.get("cache-keeper")!, /· sub, counted at \$4\/\$20 per M$/);
+	assert.match(await h.note(), /^claude-subscription\/claude-opus-5-5: subscription, /);
+	h.select("house-model");
+	assert.equal(h.statuses.get("cache-keeper"), "cache lifetime unknown · sub or api, price unknown · no data: no providers.dev entry named");
+	h.handlers.get("session_shutdown")!({}, h.ctx);
 });
 
-// The owner's screenshot (2026-11-30, 21:41): gpt-6.2-sol through Provimux on the ChatGPT login, Pi asking for the longer
-// cache (the default), pi-provimux's adapter sending no lifetime. The line said "cache warm · 1:40 left · cache lifetime
-// unknown": the countdown counted providers.dev's 150 seconds for openai-codex/gpt-6.2-sol (written into models.json for
-// the route), while the lifetimes shown were Provimux's figure for the entry that answered, the 0 Pi measured through it
-// (2026-11-27), which is no lifetime to count on. The plan has no longer cache (providers.dev: retention unsupported).
+test("with model data off, nothing named is read either", async () => {
+	fresh();
+	writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { ...SHORT.cacheKeeper, modelData: false } }));
+	const { default: off } = await import(`../index.ts?off=${Date.now()}`);
+	const h = harness([], undefined, off);
+	await started(h);
+	h.select(FABLE);
+	assert.equal(await run(h, FABLE, OPENROUTER_KEY, OPENROUTER, OPENROUTER_ACCOUNT, message(FABLE, 1000, { cacheRead: 4000 })), "cache lifetime unknown · sub or api, price unknown");
+	assert.deepEqual(h.requests, []);
+	h.handlers.get("session_shutdown")!({}, h.ctx);
+});
+
+test("the entry belongs to its answer: after a resume (a new instance on the same branch), the footer reads the entry the last answer named", async () => {
+	fresh();
+	const branch: unknown[] = [];
+	const first = harness(branch);
+	await started(first);
+	first.select(FABLE);
+	assert.match(await run(first, FABLE, OPENROUTER_KEY, OPENROUTER, OPENROUTER_ACCOUNT, message(FABLE, 1000, { cacheRead: 4000 })), FALLBACK);
+	first.handlers.get("session_shutdown")!({}, first.ctx);
+	assert.ok(branch.some((entry) => (entry as { customType?: string }).customType === "cache-keeper-answered"), "the answer's entry kept in the session");
+	const resumed = harness(branch);
+	await started(resumed, ROUTES, "resume");
+	resumed.select(FABLE);
+	assert.equal(resumed.statuses.get("cache-keeper"), "short 5m (in use) · long 1h · api $10/$50 per M");
+	resumed.handlers.get("session_shutdown")!({}, resumed.ctx);
+});
+
+// gpt-6.2-sol through Provimux on the ChatGPT login (2026-12-01): providers.dev's safe short lifetime is 150 s (Codex's
+// own client), and it measured 0 s for Pi with pi-provimux through Provimux. Through Provimux the reader's own client
+// counts (R6): no cache to rely on. The plan has no longer cache (providers.dev: retention unsupported).
 const SOL = "gpt-6.2-sol";
 const SOL_ENTRY = "openai-codex/gpt-6.2-sol";
-const CODEX_LOGIN = { provider: "openai-codex", subscription: true };
-const solRoutes = () => ({ provider: "provimux", models: { [SOL]: { upstreams: [CODEX_LOGIN] } }, figures: figures({ [SOL_ENTRY]: codex.figure }) });
-/** One turn of gpt-6.2-sol through Provimux, answered `age` ms ago, its request as pi-provimux's adapter sends it. */
-const solTurn = async (h: Harness, age: number) => {
-	const answer = {
-		type: "message",
-		id: `m${Math.random()}`,
-		parentId: null,
-		message: { role: "assistant", provider: "provimux", model: SOL, api: "provimux-codex-responses", content: [{ type: "text", text: "ok" }], timestamp: Date.now() - age, stopReason: "stop", usage: { input: 2000, output: 1, cacheRead: 80_000, cacheWrite: 0, totalTokens: 82_001, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } },
-	};
-	h.handlers.get("agent_start")!({}, h.ctx);
-	h.handlers.get("context_with_system")!({ messages: [{ role: "user", content: "hi", timestamp: Date.now() - age }] }, h.ctx);
-	h.handlers.get("before_provider_request")!({ payload: { model: SOL, input: [{ role: "developer", content: "s" }, { role: "user", content: "hi" }], prompt_cache_key: "s1", store: false, stream: true } }, h.ctx);
-	tell(h.emit, SOL, CODEX_LOGIN, SOL_ENTRY, "a.eeeeeeeeeeeeeeeeeeee");
-	h.branch.push(answer);
-	h.handlers.get("message_end")!({ message: answer.message }, h.ctx);
-	h.handlers.get("agent_settled")!({}, h.ctx);
-	await h.settle();
-	return h.statuses.get("cache-keeper")!;
-};
-const withSol = async (rows: Array<Record<string, any>>, body: (h: Harness) => Promise<void>) => {
-	writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { cacheRetention: "long", compactBeforeExpiry: false } }));
-	rmSync(storePath, { force: true });
-	rmSync(modelsPath, { force: true });
-	served.push(...(rows as never[]));
-	catalog.push({ provider: "provimux", id: SOL, api: "provimux-codex-responses", baseUrl: "http://127.0.0.1:18517/backend-api/", contextWindow: 922_000, maxTokens: 128_000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
-	try {
-		const h = harness();
-		await started(h, solRoutes());
-		h.select(SOL);
-		await body(h);
-		h.handlers.get("session_shutdown")!({}, h.ctx);
-	} finally {
-		served.splice(fixture.data.length);
-		catalog.pop();
-		rmSync(storePath, { force: true });
-		rmSync(modelsPath, { force: true });
-		writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
-	}
-};
-
-test("gpt-6.2-sol through Provimux on the ChatGPT login: the line shows the short lifetime it counts down, providers.dev's 150 seconds, in use; no long one", async () => {
-	await withSol(codex.data, async (h) => {
-		// providers.dev's value for the route is what is written for the model, and what the countdown counts.
-		assert.deepEqual(h.overrides()?.provimux?.modelOverrides?.[SOL]?.promptCache, { short: 150 });
-		const footer = await solTurn(h, 50_000);
-		// It said "cache warm · 1:40 left · cache lifetime unknown · sub, counted at $2/$10 per M".
-		assert.match(footer, /^cache warm · 1:(39|40) left · short 150s \(in use\) · long unknown · sub, counted at \$2\/\$10 per M$/);
-		assert.doesNotMatch(footer, /lifetime unknown|long \S+ \(in use\)/);
-		assert.match(await h.note(), /last answer, from openai-codex \(login\): openai-codex\/gpt-6\.2-sol \(Provimux's copy [^)]*\): .*no safe short cache lifetime.*\. The footer's lifetimes and price are the last answer's, but for the tier in use the lifetime the countdown counts\./);
-	});
-});
-
-test("gpt-6.2-sol through Provimux with no lifetime known for the route: no countdown, and the line says the lifetime is unknown", async () => {
-	// The same entry without providers.dev's 150 seconds: neither the route's data nor the gateway's figure has a lifetime.
-	const row = structuredClone(codex.data[0]);
-	row.safe.cache_short.value = null;
-	row.cache_lifetime.short.safe_s = null;
-	row.cache_lifetime.short.basis = "none";
-	await withSol([row], async (h) => {
-		assert.equal(h.overrides()?.provimux?.modelOverrides?.[SOL]?.promptCache, undefined);
-		const footer = await solTurn(h, 50_000);
-		assert.doesNotMatch(footer, /cache warm|left|cold|\(in use\)/);
-		assert.match(footer, /^cache lifetime unknown · sub, counted at \$2\/\$10 per M$/);
-	});
-});
-
-// ------------------------------------------------------------------------- a subscription counted at its reference price
-
-// The owner's footer (2026-12-01): Opus 5.5 through Provimux on the Claude login read "sub, counted at $4/$20 per M",
-// then "sub, no per-token price". The answer names claude-subscription/claude-opus-5-5, and the line's price was only
-// that entry's figure in Provimux's copy, which carried none: from 2026-11-30 11:43 to 2026-12-01 13:46 providers.dev
-// published the entry with no canonical model, so billing not_applicable and no price. providers.dev now publishes the
-// price it is counted at in the entry's own summary (billing reference, price_in/price_out, price_at_publication); that
-// is read for it, from the entry itself. No other entry is looked up, and Pi's registered price is not used.
-const opusLogin = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "fixtures", "claude-subscription-opus-5-5.json"), "utf8")) as { data: Array<Record<string, any>>; figure: Record<string, any> };
-const OPUS_ID = "claude-opus-5-5";
-const OPUS_LOGIN_ENTRY = "claude-subscription/claude-opus-5-5";
-const withoutPrice = (figure: Record<string, any>) => ({ ...structuredClone(figure), price: { ...opusLogin.figure.price } });
-/** The entry with no reference, as providers.dev published it before 2026-12-01 13:46: billing not_applicable, every price null. */
-const unreferenced = (row: Record<string, any>) => {
-	const copy = structuredClone(row);
-	copy.pricing = { ...copy.pricing, billing: "not_applicable", reference_ref: null, rules: null };
-	Object.assign(copy, { price_in: null, price_out: null, price_from: null, price_at_publication: { rates: [], date_rules: [], next_change: null } });
-	return copy;
-};
-/** A model of Provimux's on one login, the providers.dev rows served (in place of the fixture's for that provider), its figure. */
-const withLogin = async (options: { id: string; api?: string; upstream: { provider: string; subscription: boolean }; entry: string; rows: Array<Record<string, any>>; figure: Record<string, unknown>; tokens?: number }, body: (h: Harness, turn: () => Promise<string>) => Promise<void>) => {
-	writeFileSync(settingsPath, JSON.stringify(SHORT));
-	rmSync(storePath, { force: true });
-	rmSync(modelsPath, { force: true });
+const CODEX_LOGIN = { provider: "openai-codex", model: SOL, subscription: true, entry: SOL_ENTRY };
+/** A model of Provimux's on one login, the providers.dev rows served (in place of any for that provider). */
+const withLogin = async (options: { id: string; api?: string; upstream: Record<string, unknown>; entry: string; rows: Array<Record<string, any>>; tokens?: number }, body: (h: Harness, turn: () => Promise<string>) => Promise<void>) => {
+	fresh();
 	const provider = options.rows[0].provider;
 	const kept = served.splice(0);
 	served.push(...kept.filter((row) => row.provider !== provider), ...(options.rows as never[]));
-	// Pi's registered model has no price: whatever the line says comes from providers.dev.
 	catalog.push({ ...proxy(options.id, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }), ...(options.api ? { api: options.api } : {}), contextWindow: 1_000_000 });
 	try {
 		const h = harness();
 		h.ctx.getContextUsage = () => ({ tokens: options.tokens ?? 1000 });
-		await started(h, { provider: "provimux", models: { [options.id]: { upstreams: [options.upstream] } }, figures: figures({ [options.entry]: options.figure }) });
+		await started(h, { provider: "provimux", models: { [options.id]: { upstreams: [options.upstream] } } });
 		h.select(options.id);
 		await body(h, () => run(h, options.id, options.upstream, options.entry, LOGIN_ACCOUNT, message(options.id, 1000, { cacheRead: 4000 })));
 		h.handlers.get("session_shutdown")!({}, h.ctx);
@@ -654,49 +323,25 @@ const withLogin = async (options: { id: string; api?: string; upstream: { provid
 	}
 };
 
-test("a reference price is read from the entry's own summary: price_in/price_out, price_at_publication's cache read and writes, the size tiers; price_from names it", () => {
-	const opus = factsOf(opusLogin.data[0]);
-	assert.deepEqual(opus.cost, { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 });
-	assert.equal(opus.priceFrom, "anthropic/claude-opus-5-5");
-	assert.equal(opus.readPriceUnknown, undefined);
-	// openai-codex/gpt-6.2-sol as published on 2026-12-01: 2/10, the tier above 272k, writes of 2.5 (30 min) and 5 (12 h).
-	const sol = factsOf(codex.data[0]);
-	assert.deepEqual(sol.cost, { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5, tiers: [{ inputTokensAbove: 272_000, input: 4, output: 15, cacheRead: 0.2, cacheWrite: 5 }] });
-	assert.equal(sol.priceFrom, "openai/gpt-6.2-sol");
-	// The reference entry is never followed: the price is the summary's even where reference_ref names another.
-	const elsewhere = structuredClone(opusLogin.data[0]);
-	elsewhere.pricing.reference_ref = "anthropic/claude-fable-5-2";
-	assert.deepEqual(factsOf(elsewhere).cost, opus.cost);
-	// Null: no price, never a guessed one.
-	const nulled = structuredClone(opusLogin.data[0]);
-	nulled.price_in = null;
-	assert.equal(factsOf(nulled).cost, undefined);
-	assert.equal(factsOf(unreferenced(opusLogin.data[0])).cost, undefined);
-	// No cache read published: unknown, not free.
-	const noRead = structuredClone(opusLogin.data[0]);
-	noRead.price_at_publication.rates = noRead.price_at_publication.rates.filter((rate: { meter: string }) => rate.meter !== "text.cache_read");
-	assert.equal(factsOf(noRead).readPriceUnknown, true);
+test("gpt-6.2-sol through Provimux on the ChatGPT login: the lifetime measured for Pi through Provimux (R6), 0 s, is shown and counted: no cache to rely on, nothing kept warm", async () => {
+	await withLogin({ id: SOL, api: "provimux-codex-responses", upstream: CODEX_LOGIN, entry: SOL_ENTRY, rows: codex.data }, async (h, turn) => {
+		assert.equal(await turn(), "cache cold · next message full price · short 0s (in use) · long unknown · sub, counted at $2/$10 per M");
+		assert.match(await h.note(), /^openai-codex\/gpt-6\.2-sol: subscription, window [\d,]+, [^;]*cache 0 s \(no cache to rely on\), counted at \$2\/\$10 per million in\/out/);
+	});
 });
 
-test("Opus 5.5 through Provimux on the Claude login, its figure without a price: sub, counted at $4/$20 per M, the price providers.dev publishes for the entry", async () => {
-	await withLogin({ id: OPUS_ID, upstream: LOGIN, entry: OPUS_LOGIN_ENTRY, rows: opusLogin.data, figure: opusLogin.figure }, async (h, turn) => {
+test("a subscription is counted at the reference price providers.dev publishes in its own entry; the price by size where it publishes one; none where it publishes no reference", async () => {
+	await withLogin({ id: "claude-opus-5-5", upstream: { provider: "claude-subscription", model: "claude-opus-5-5", subscription: true, entry: OPUS }, entry: OPUS, rows: opusLogin.data }, async (h, turn) => {
 		assert.match(await turn(), /· sub, counted at \$4\/\$20 per M$/);
-		assert.match(await h.note(), /last answer, from anthropic \(login\): claude-subscription\/claude-opus-5-5 \(Provimux's copy [^)]*\): .*price \$4\/\$20 per million \(the API list price of anthropic\/claude-opus-5-5, from providers\.dev's data; this account is not billed per token\)/);
+		assert.match(await h.note(), /counted at \$4\/\$20 per million in\/out, cache read \$0\.2, cache write \$5, the API list price of anthropic\/claude-opus-5-5 \(this account is not billed per token\)/);
 	});
-});
-
-test("a Codex-login GPT entry through Provimux, its figure without a price: its reference entry's price, the tier above 272k included", async () => {
-	const figure = withoutPrice(codex.figure);
-	await withLogin({ id: SOL, api: "provimux-codex-responses", upstream: CODEX_LOGIN, entry: SOL_ENTRY, rows: codex.data, figure }, async (_h, turn) => {
-		assert.match(await turn(), /· sub, counted at \$2\/\$10 per M$/);
+	await withLogin({ id: SOL, api: "provimux-codex-responses", upstream: CODEX_LOGIN, entry: SOL_ENTRY, rows: codex.data, tokens: 400_000 }, async (_h, turn) => {
+		assert.match(await turn(), /· sub, counted at \$4\/\$15 per M$/);
 	});
-	await withLogin({ id: SOL, api: "provimux-codex-responses", upstream: CODEX_LOGIN, entry: SOL_ENTRY, rows: codex.data, figure, tokens: 400_000 }, async (_h, turn) => {
-		assert.match(await turn(), /· sub, counted at \$4\/\$15 per M above 272k$/);
-	});
-});
-
-test("an entry providers.dev publishes no reference price for (null): the line keeps \"no per-token price\"", async () => {
-	await withLogin({ id: OPUS_ID, upstream: LOGIN, entry: OPUS_LOGIN_ENTRY, rows: [unreferenced(opusLogin.data[0])], figure: opusLogin.figure }, async (_h, turn) => {
+	const unreferenced = structuredClone(opusLogin.data[0]);
+	unreferenced.pricing = { ...unreferenced.pricing, billing: "not_applicable", reference_ref: null };
+	Object.assign(unreferenced, { price_in: null, price_out: null, price_from: null, price_at_publication: { rates: [], next_change: null, tiers: [], service_tiers: [] } });
+	await withLogin({ id: "claude-opus-5-5", upstream: { provider: "claude-subscription", model: "claude-opus-5-5", subscription: true, entry: OPUS }, entry: OPUS, rows: [unreferenced] }, async (_h, turn) => {
 		assert.match(await turn(), /· sub, no per-token price$/);
 	});
 });

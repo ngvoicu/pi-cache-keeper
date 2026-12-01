@@ -170,15 +170,15 @@ export class PeriodClock {
 	/**
 	 * The period's start: a clock where everything seen agrees with the lifetime the request came by, else why not. The
 	 * request's lifetime is the one its markers state; else, in a format whose answers report which cache they wrote
-	 * (one with a default of its own), the hour where the period's own answer reported all of its write as 1-hour writes
+	 * (one with a default of its own: the route's control's default, `defaultMs`, providers.dev's row 16), the hour where the period's own answer reported all of its write as 1-hour writes
 	 * and the route's data for the tier (or the format's default) gives less (a gateway may serve a marker without ttl
 	 * for an hour); else the route's data for the tier asked (`dataMs`) with its format's default. It must be the one the
 	 * start facts count with. Only the period's own answer confirms a lifetime that is not the format's default
 	 * (lifetime-evidence.ts), so an earlier answer's write is not taken for it here.
 	 */
-	static start(o: { facts: StartFacts; api: string; cache: RequestCache; dataMs: number | undefined; routeKey: string }): { clock: PeriodClock } | { declined: { reason: string; label: string } } {
+	static start(o: { facts: StartFacts; api: string; cache: RequestCache; dataMs: number | undefined; defaultMs?: number; routeKey: string }): { clock: PeriodClock } | { declined: { reason: string; label: string } } {
 		const implied = o.cache.markers.find((m) => m.implied);
-		const asked = requestLifetime(o.api, o.cache.markers.find((m) => m.ms !== undefined && !m.implied)?.ms, implied?.ms);
+		const asked = requestLifetime(o.api, o.cache.markers.find((m) => m.ms !== undefined && !m.implied)?.ms, o.defaultMs, implied !== undefined);
 		// Only positive evidence, and only for a longer lifetime: the answer reported all of its write as 1-hour writes
 		// (`cacheWrite1h` covering the whole write), where the route's data (or the format's default) gives less. No split
 		// (Pi reads a missing one as no 1-hour writes), a mixed write or a 5-minute write is no evidence: as 0.11.3.

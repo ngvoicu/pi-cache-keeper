@@ -1,25 +1,16 @@
 // providers.dev's match of Pi's providers (its /api/v1/pi-providers, API 1.11.0): which providers.dev providers a Pi
-// model is looked up at, with an API key and with a subscription login; this extension's own table where the match
-// was never read. The fixture is providers.dev's answer as built from its data of 2026-11-29.
+// model's entry is at, with an API key and with a subscription login (R1). Where the match was never read, or does not
+// list a provider or a way in, there is no entry: this extension keeps no table of its own. The fixture is
+// providers.dev's answer as built from its data of 2026-11-29.
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import {
-	emptyStore,
-	fetchDataset,
-	fetchPiProviders,
-	findFacts,
-	loadStore,
-	lookupsFor,
-	providerNote,
-	providersOf,
-	saveStore,
-	type Fetch,
-	type PiProviderMap,
-} from "../model-data.ts";
+import { emptyStore, fetchDataset, fetchPiProviders, loadStore, saveStore, type Fetch, type PiProviderMap } from "../model-data.ts";
+import { datasetOf, piRoute, shownValues } from "../shown.ts";
+import { summary } from "./data-fixture.ts";
 
 const answer = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "fixtures", "providers-dev-pi-providers.json"), "utf8"));
 const serving = (bodies: Record<string, unknown>, calls: string[] = []): Fetch => async (url) => {
@@ -30,7 +21,13 @@ const serving = (bodies: Record<string, unknown>, calls: string[] = []): Fetch =
 };
 const MATCH = "/pi-providers?limit=200&offset=0";
 const read = (): Promise<PiProviderMap> => fetchPiProviders(serving({ [MATCH]: answer }));
-const at = (provider: string, subscription: boolean, match: PiProviderMap | undefined) => lookupsFor({ provider, id: "m" }, { subscription }, match).map((one) => one.provider);
+const SITUATION = { input_tokens: 0, lifetime: null, service_tier: null, at: "2026-12-01T00:00:00.000Z" };
+// The providers.dev providers whose entry of the model R1 reaches, where every provider has one (by the model's id).
+const at = (provider: string, subscription: boolean, match: PiProviderMap | undefined) => {
+	const ids = new Set([provider, ...Object.values(match ?? {}).flatMap((one) => [...(one.apiKey ?? []), ...(one.login ?? [])])]);
+	const data = datasetOf({ providers: Object.fromEntries([...ids].map((id) => [id, [summary(`${id}/m`, { piRef: null })]])), listings: {}, piProviders: match });
+	return shownValues(data, piRoute({ provider, id: "m" }, subscription), SITUATION).entries.map((ref) => ref.slice(0, ref.indexOf("/")));
+};
 
 test("the match is read whole: every provider of Pi's catalog, each way in as a list of ids, or none", async () => {
 	const match = await read();
@@ -54,8 +51,8 @@ test("the five Pi providers providers.dev has no provider of the same id for, an
 	assert.deepEqual(at("zai", false, match), ["zai-coding-plan"]);
 	assert.deepEqual(at("minimax", false, match), ["minimax", "minimax-coding-plan"]);
 	assert.deepEqual(at("minimax-cn", false, match), ["minimax-cn", "minimax-cn-coding-plan"]);
-	// Without the match, by Pi's id, as before.
-	for (const provider of ["kimi-coding", "qwen-token-plan", "zai-coding-cn", "zai", "minimax"]) assert.deepEqual(at(provider, false, undefined), [provider]);
+	// Without the match: no entry (0.11.5 looked them up by Pi's id).
+	for (const provider of ["kimi-coding", "qwen-token-plan", "zai-coding-cn", "zai", "minimax"]) assert.deepEqual(at(provider, false, undefined), []);
 });
 
 test("the providers covered before keep their entries: the same id, the pairs, and the logins of the table", async () => {
@@ -65,52 +62,42 @@ test("the providers covered before keep their entries: the same id, the pairs, a
 	assert.deepEqual(at("together", false, match), ["togetherai"]);
 	assert.deepEqual(at("vercel-ai-gateway", false, match), ["vercel"]);
 	assert.deepEqual(at("ant-ling", false, match), ["bailing"]);
-	// The logins: the built-in table's three, the same from the match; and the ones it did not have.
+	// The logins, from the match only: 0.11.5's own table (anthropic, meta, openai) is gone.
 	for (const [provider, login] of [
 		["anthropic", ["claude-subscription"]],
 		["meta", ["meta-subscription"]],
 		["openai", ["openai-codex", "openai"]],
 	] as const) {
 		assert.deepEqual(at(provider, true, match), login, provider);
-		assert.deepEqual(at(provider, true, undefined), login, `${provider}, table`);
+		assert.deepEqual(at(provider, true, undefined), [], `${provider}: the match not read, no entry`);
 	}
 	assert.deepEqual(at("openai-codex", true, match), ["openai-codex"]);
 	assert.deepEqual(at("github-copilot", true, match), ["github-copilot"]);
-	// A Grok login is not on providers.dev: no entry, rather than the API's (the table looked up xai).
+	// A Grok login is not on providers.dev: no entry, rather than the API's.
 	assert.deepEqual(at("xai", true, match), []);
-	assert.deepEqual(at("xai", true, undefined), ["xai"]);
 	assert.deepEqual(at("radius", false, match), []);
-	// Not known whether a login or a key: both.
-	assert.deepEqual(lookupsFor({ provider: "anthropic", id: "m" }, { upstreams: [{ provider: "anthropic" }] }, match).map((one) => one.provider), ["claude-subscription", "anthropic"]);
-	// A provider the match does not list (a models.json provider, a providers.dev id a proxy names): the table's answer.
-	assert.deepEqual(providersOf("devin", true, match), { providers: ["devin"], from: "unlisted" });
-	assert.deepEqual(providersOf("my-gateway", false, match), { providers: ["my-gateway"], from: "unlisted" });
-	// A way in Pi does not offer (a key for the Codex login): the table's answer too.
-	assert.deepEqual(providersOf("openai-codex", false, match), { providers: ["openai-codex"], from: "unlisted" });
+	// A provider the match does not list (a models.json provider, a providers.dev id a proxy names), or a way in Pi
+	// does not offer (a key for the Codex login): no entry.
+	assert.deepEqual(at("devin", true, match), []);
+	assert.deepEqual(at("my-gateway", false, match), []);
+	assert.deepEqual(at("openai-codex", false, match), []);
 });
 
-test("a key that reaches either of two providers: the values they share, or the smaller", async () => {
+test("a key that reaches either of two providers (R8): the smallest window and lifetime; the price unknown where one of them has none", async () => {
 	const match = await read();
-	const providers = {
-		minimax: { "MiniMax-M3.1-Flash": { window: 1_000_000, short: 300, cost: { input: 0.3, output: 1.2, cacheRead: 0.03, cacheWrite: 0.375 } } },
-		"minimax-coding-plan": { "MiniMax-M3.1-Flash": { window: 1_000_000, short: 300 } },
-	};
-	const found = findFacts(lookupsFor({ provider: "minimax", id: "MiniMax-M3.1-Flash" }, { subscription: false }, match), providers);
-	assert.deepEqual(found.refs, ["minimax/MiniMax-M3.1-Flash", "minimax-coding-plan/MiniMax-M3.1-Flash"]);
-	assert.equal(found.facts.window, 1_000_000);
-	assert.equal(found.facts.short, 300);
-	assert.equal(found.facts.cost, undefined, "a price one of them lacks is not used");
-	assert.deepEqual(found.unsure, ["price"]);
-});
-
-test("what /cache-keeper says of the provider a model is looked up at", async () => {
-	const match = await read();
-	assert.equal(providerNote("zai", false, match), "Pi's zai with an API key is zai-coding-plan on providers.dev");
-	assert.equal(providerNote("anthropic", true, match), "Pi's anthropic with a subscription login is claude-subscription on providers.dev");
-	assert.equal(providerNote("minimax", false, match), "Pi's minimax with an API key is minimax or minimax-coding-plan on providers.dev (one of them; which one is not known, so the values they share, or the smaller, are used)");
-	assert.equal(providerNote("radius", false, match), "Pi's radius with an API key is not on providers.dev");
-	assert.equal(providerNote("anthropic", true, undefined), "Pi's anthropic with a subscription login is looked up as claude-subscription (this extension's own table: providers.dev's match of Pi's providers has not been read yet)");
-	assert.equal(providerNote("my-gateway", false, match), "Pi's my-gateway with an API key is looked up as my-gateway: providers.dev's match of Pi's providers does not list it");
+	const data = datasetOf({
+		providers: {
+			minimax: [summary("minimax/MiniMax-M3.1-Flash", { window: 1_000_000, short: 300, cost: { input: 0.3, output: 1.2, cacheRead: 0.03, cacheWrite: 0.375 }, piRef: null })],
+			"minimax-coding-plan": [summary("minimax-coding-plan/MiniMax-M3.1-Flash", { window: 900_000, short: 300, piRef: null })],
+		},
+		listings: {},
+		piProviders: match,
+	});
+	const shown = shownValues(data, piRoute({ provider: "minimax", id: "MiniMax-M3.1-Flash" }, false), SITUATION);
+	assert.deepEqual(shown.entries, ["minimax/MiniMax-M3.1-Flash", "minimax-coding-plan/MiniMax-M3.1-Flash"]);
+	assert.equal(shown.window, 900_000);
+	assert.equal(shown.lifetime_s, 300);
+	assert.deepEqual(shown.price, { input: null, output: null, cache_read: null, cache_write: null }, "a price one of them lacks: unknown");
 });
 
 test("reading the match: an item that can't be read is left out, a list without any is not the match, pages are followed", async () => {
@@ -138,16 +125,16 @@ test("the match comes with the dataset; when it can't be read, the saved one dec
 	const asked: Array<PiProviderMap | undefined> = [];
 	const ids = (match: PiProviderMap | undefined) => {
 		asked.push(match);
-		return lookupsFor({ provider: "zai", id: "glm-5.4" }, { subscription: false }, match).map((one) => one.provider);
+		return match?.zai?.apiKey ?? [];
 	};
 	const fresh = await fetchDataset(ids, emptyStore(), serving({ "/meta": meta, [MATCH]: answer, ...entries("zai-coding-plan") }));
 	assert.deepEqual(Object.keys(fresh.providers), ["zai-coding-plan"]);
 	assert.equal(fresh.piProviders?.zai?.apiKey?.[0], "zai-coding-plan");
 	assert.equal(fresh.piProvidersError, undefined);
-	// An older providers.dev (no such path): nothing saved, so the table; something saved, so that.
+	// The match can't be read: nothing saved, so no provider; something saved, so that.
 	const old = serving({ "/meta": meta, ...entries("zai"), ...entries("zai-coding-plan") });
 	const none = await fetchDataset(ids, emptyStore(), old);
-	assert.deepEqual(Object.keys(none.providers), ["zai"]);
+	assert.deepEqual(Object.keys(none.providers), []);
 	assert.equal(none.piProviders, undefined);
 	assert.match(none.piProvidersError ?? "", /answered 404/);
 	const kept = await fetchDataset(ids, { ...emptyStore(), piProviders: fresh.piProviders }, old);

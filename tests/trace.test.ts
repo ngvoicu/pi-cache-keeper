@@ -217,7 +217,7 @@ test("a fallback model compaction's words: a summary with prices, on a subscript
 		"it is the session's own model",
 		"Pi no longer lists it",
 		"Pi has no credentials for google",
-		"it declares no context window",
+		"providers.dev publishes no context window for it",
 		"it needs about 260k tokens and its window is 200k",
 		"its request failed: Summarization failed: 429 rate limited",
 		"it returned no summary text",

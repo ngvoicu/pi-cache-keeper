@@ -13,6 +13,7 @@ process.env.PI_CODING_AGENT_DIR = dir;
 process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
 const { default: cacheKeeper } = await import("../index.ts");
 const { DATA_READING } = await import("../model-data.ts");
+const { store: storeOf, summary, valuesOfModel } = await import("./data-fixture.ts");
 const { formatRemaining } = await import("../trace.ts");
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async () => {
@@ -104,11 +105,51 @@ interface Setup {
 	afterAnswer?: (run: { announce: (upstreams: readonly unknown[]) => void; until: (at: number) => Promise<void> }) => Promise<void> | void;
 }
 
+// An upstream as pi-provimux names it: the providers.dev entry of its provider and model (the model's own id by default).
+const named = (upstream: Any, modelId: string) => (upstream && typeof upstream === "object" && upstream.entry === undefined && typeof upstream.provider === "string" ? { ...upstream, entry: `${upstream.provider}/${upstream.model ?? modelId}` } : upstream);
+/**
+ * The saved data a case describes, as the extension saves it: each upstream naming its entry; each provider's values
+ * (`providers`, in Pi's words) as that entry publishes them (a subscription where an upstream of it is a login); the
+ * entries a configured route names that the case gives no values for publish the model's own (what models.json held for
+ * the configured route); and the model, on its own provider, its own.
+ */
+function storeFor(old: Any, model: Any): Record<string, unknown> {
+	const upstreams: Record<string, Record<string, Any>> = {};
+	const logins = new Set<string>();
+	const configured = new Set<string>();
+	for (const [provider, models] of Object.entries((old.upstreams ?? {}) as Record<string, Record<string, Any>>)) {
+		for (const [id, route] of Object.entries(models)) {
+			const all = (list: Any[] | undefined) => (list ?? []).map((one) => named(one, id));
+			const fixed = { ...route, upstreams: all(route.upstreams), ...(route.fallbacks ? { fallbacks: all(route.fallbacks) } : {}) };
+			(upstreams[provider] ??= {})[id] = fixed;
+			for (const one of [...fixed.upstreams, ...(fixed.fallbacks ?? [])]) {
+				if (one.entry && one.subscription === true) logins.add(one.entry);
+			}
+			for (const one of fixed.upstreams) if (one.entry) configured.add(one.entry);
+		}
+	}
+	const summaries = new Map<string, Record<string, unknown>>();
+	const add = (ref: string, values: Any) => {
+		const login = logins.has(ref);
+		const priced = values.cost && (values.cost.input > 0 || values.cost.output > 0);
+		summaries.set(ref, summary(ref, { ...values, piRef: null, ...(login ? { access: "subscription", billing: priced ? "reference" : "not_applicable" } : {}) }));
+	};
+	for (const [provider, models] of Object.entries((old.providers ?? {}) as Record<string, Record<string, Any>>)) {
+		for (const [id, facts] of Object.entries(models)) add(`${provider}/${id}`, { window: facts.window, maxOutput: facts.maxOutput, short: facts.short, long: facts.long, cost: facts.cost ?? model.cost });
+	}
+	const own = valuesOfModel(model);
+	for (const ref of configured) if (!summaries.has(ref)) add(ref, own);
+	const ownRef = `${model.provider}/${model.id}`;
+	if (!summaries.has(ownRef)) summaries.set(ownRef, summary(ownRef, own));
+	else summaries.set(ownRef, { ...summaries.get(ownRef)!, ...summary(ownRef, { ...own, ...(old.providers?.[model.provider]?.[model.id] ?? {}) }) });
+	return storeOf([...summaries.values()], { upstreams, piProviders: { [model.provider]: { apiKey: [model.provider], login: [model.provider] } } });
+}
+
 // One session: the period's request built by Pi's real adapter and answered at 0 s (Pi idle from then), the extension's
 // refreshes and summaries through the same adapter, Pi's own warmer (when started) through it too.
 async function session(s: Setup) {
-	writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheKeeper: { modelData: false, cacheRetention: "short", compactAtPercent: 0, minContextTokens: 140_000, ...s.settings } }));
-	writeFileSync(join(dir, "cache-keeper-models.json"), JSON.stringify({ version: 1, written: {}, ...s.store }));
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheKeeper: { cacheRetention: "short", compactAtPercent: 0, minContextTokens: 140_000, ...s.settings } }));
+	writeFileSync(join(dir, "cache-keeper-models.json"), JSON.stringify(storeFor(s.store, s.model)));
 	writeFileSync(join(dir, "cache-keeper.jsonl"), "");
 	delete (globalThis as Record<symbol, unknown>)[Symbol.for("pi-cache-keeper.warm-misses")];
 	delete process.env.PI_CACHE_RETENTION;
@@ -207,7 +248,7 @@ async function session(s: Setup) {
 	};
 	const emit = (event: string, payload: unknown = {}) => handlers.get(event)?.(payload, ctx);
 	// What a proxy says served a request of a model (by default the period's).
-	const announceFor = (model: string, upstreams: readonly unknown[]) => bus.get("model-upstreams:answered")?.({ provider: s.model.provider, model, upstreams });
+	const announceFor = (model: string, upstreams: readonly unknown[]) => bus.get("model-upstreams:answered")?.({ provider: s.model.provider, model, upstreams: upstreams.map((one) => named(one, model)) });
 	const announce = (upstreams: readonly unknown[]) => announceFor(s.model.id, upstreams);
 	const until = async (at: number, each?: () => void | Promise<void>) => {
 		while (sec() < at) {
@@ -518,7 +559,7 @@ test("another route with the same hour announced at 100 s, the first again at 13
 	// The two reports, whole, as the proxy sent them.
 	assert.match(stops[0].reason, /^the period's answer was served by \{.*"provider":"account-a","subscription":true\}\]\}, and a request of the model was served by \{.*"provider":"account-b","subscription":false\}\]\} since: a cache on one route says nothing about the other's$/);
 	assert.match(s.statuses.at(-1) ?? "", /^cache cold · next message full price · keep-warm: Pi's \(the route changed\)/);
-	assert.match(await s.command(), /\ncache: expiry not known \(lifetime 60 min, declared by the model\): the route changed \(the proxy's report of what answered differs from its report for the answer that wrote this cache, so the next request may not read this cache\); this extension counts it as expired and sends no refresh or summary on it\n/);
+	assert.match(await s.command(), /\ncache: expiry not known \(lifetime 60 min, providers.dev\): the route changed \(the proxy's report of what answered differs from its report for the answer that wrote this cache, so the next request may not read this cache\); this extension counts it as expired and sends no refresh or summary on it\n/);
 });
 
 // ------------------------------------------------------------------------------- the third review's finding 3: Pi's question

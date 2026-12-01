@@ -7,7 +7,8 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { getSelectListTheme } from "@earendil-works/pi-coding-agent";
 import { fileURLToPath } from "node:url";
-import { FALLBACK, EXPIRY, flush, FULL, inWindow, KEEP_WARM, lineOf, NO_OWN, OWN, ownEntries, ownOf, settingsText, writeDefaults, type Any } from "./session-runtime.ts";
+import { dir, FALLBACK, EXPIRY, flush, FULL, inWindow, KEEP_WARM, lineOf, NO_OWN, OWN, ownEntries, ownOf, saveModelData, settingsText, writeDefaults, type Any } from "./session-runtime.ts";
+import { store, summary, valuesOfModel, writeStore } from "./data-fixture.ts";
 
 const {
 	GLOBAL_ONLY_KEYS,
@@ -101,7 +102,7 @@ test("the menu opens on this session; values set there are saved in the session 
 			menu.set(KEEP_WARM, "4 h · this session");
 			menu.set(FULL, "80% · this session");
 			assert.match(menu.text(), /\n {2}Back to the defaults +drop 2 own values\n/);
-			assert.match(menu.text(), /\n {2}Cache retention · all sessions +short\n {2}Model data · all sessions +off\n/);
+			assert.match(menu.text(), /\n {2}Cache retention · all sessions +short\n {2}Model data · all sessions +on\n/);
 			assert.deepEqual(ownEntries(first), [], "nothing saved while the menu is open");
 			await menu.close();
 			assert.equal(settingsText(), before, "settings.json untouched");
@@ -276,7 +277,7 @@ test("outside the TUI, /cache-keeper-settings lists both layers", async () => {
 		assert.match(lines[3], /^keepWarmMinutes: 240 \[this session; default 120\] \(re-sends your last request with a one-token answer shortly before the cache expires, for up to 4 h after Pi goes idle/);
 		assert.equal(lines[4], `fallbackCompactionModel: "" [default] (off: when the cache can't be read, Pi's own compaction writes the summary on this session's model)`);
 		assert.equal(lines[5], "cacheRetention: short (all sessions)");
-		assert.match(lines[6], /^modelData: false \(all sessions\) \(off\)$/);
+		assert.match(lines[6], /^modelData: true \(all sessions\) \(from providers\.dev: anthropic\/claude-sonnet-4-6: API, window 1,000,000/);
 		assert.equal(lines[7], "This session's own: compactAtTokens 400k tokens (default off), keepWarmMinutes 4 h (default 2 h); every other setting follows the defaults.");
 	}, { mode: "rpc", persisted: true });
 	assert.deepEqual(result.thrown, []);
@@ -295,7 +296,7 @@ test("keep-warm reads the session's own keepWarmMinutes: on over a default of of
 		assert.equal(await w.decide(), "stop", "the extension keeps it warm, Pi's warming is told to stop");
 		// The footer shows the value in effect, as for a default.
 		// Model data is off here, so no published cache-read price is shown: the budget counts refreshes.
-		assert.match(w.footer() ?? "", /^cache warm · 4m left · keep-warm 2h until \d\d:\d\d, 1 of 10 refreshes · /);
+		assert.match(w.footer() ?? "", /^cache warm · 4m left · keep-warm 2h until \d\d:\d\d, \$0\.036 spent of \$0\.41 · /);
 		// Another window saves the default off: this session's own value still holds.
 		writeDefaults({ keepWarmMinutes: 0 });
 		await w.ticks(300);
@@ -643,6 +644,8 @@ const fallbackModels = (w: Any) => {
 	const find = registry.find.bind(registry);
 	const auth = registry.hasConfiguredAuth.bind(registry);
 	registry.getAvailable = () => [...listed, w.runtime.session.model];
+	// providers.dev's values for each: the model's own.
+	saveModelData([...listed, w.runtime.session.model]);
 	registry.find = (provider: string, id: string) => listed.find((m) => m.provider === provider && m.id === id) ?? find(provider, id);
 	registry.hasConfiguredAuth = (model: Any) => listed.includes(model) || auth(model);
 };
@@ -716,7 +719,7 @@ test("the fallback compaction model's row, its list, its /cache-keeper lines and
 		assert.deepEqual(list.filter((line) => /^(→ |  )(✓ |  )(default|off)/.test(line)), ["→ ✓ default (off)", "    off"]);
 		assert.ok(lines.includes("gemini-2.5-flash [google] · 1.05M window · $0.30 in, $2.50 out per M · holds this session"), lines.join("\n"));
 		assert.ok(lines.some((line) => /^tiny \[acme\] · 8k window · \$0\.05 in, \$0\.10 out per M · too small now \(needs about \d+k?\)$/.test(line)), lines.join("\n"));
-		assert.ok(lines.includes("llama [local] · window unknown · no price · can't be used: it declares no context window"), lines.join("\n"));
+		assert.ok(lines.includes("llama [local] · window unknown · no price · can't be used: providers.dev publishes no context window for it"), lines.join("\n"));
 		assert.ok(!lines.some((line) => line.startsWith("auto [pi]")), "a virtual model is not offered");
 		// The models that hold this session come first.
 		assert.ok(lines.findIndex((line) => line.includes("holds this session")) < lines.findIndex((line) => line.startsWith("llama [local]")));
@@ -744,7 +747,7 @@ test("the fallback compaction model's row, its list, its /cache-keeper lines and
 		saveConfig({ fallbackCompactionModel: "local/llama" });
 		status = await w.status();
 		assert.equal(lineOf(status, "next compaction:"), `next compaction: not from the cache, because the model changed since the last request; ${NOT_CACHED}`);
-		assert.equal(lineOf(status, "fallback compaction model ("), "fallback compaction model (asked to write the summary when the cache can't be used): llama [local] · window unknown · no price · can't be used: it declares no context window");
+		assert.equal(lineOf(status, "fallback compaction model ("), "fallback compaction model (asked to write the summary when the cache can't be used): llama [local] · window unknown · no price · can't be used: providers.dev publishes no context window for it");
 		session.agent.state.model = original;
 		// A pick Pi can't use now is kept, and marked on the row and in /cache-keeper.
 		saveConfig({ fallbackCompactionModel: "google/gemini-9" });
@@ -769,6 +772,7 @@ test("review 10 and 3: at 40 and 60 columns the picker's rows keep the whole mod
 			{ ...GEMINI, provider: "amazon-bedrock", id: "anthropic.claude-sonnet-4-6", contextWindow: 1_000_000, cost: { input: 3.3, output: 16.5, cacheRead: 0.33, cacheWrite: 4.125 } },
 		];
 		registry.getAvailable = () => long;
+		saveModelData([...long, w.runtime.session.model]);
 		registry.find = (provider: string, id: string) => long.find((m) => m.provider === provider && m.id === id);
 		registry.hasConfiguredAuth = () => true;
 		await w.answer();
@@ -810,15 +814,23 @@ const PROVIMUX_MODELS = [
 	{ ...PROVIMUX_MODEL, id: "devin/claude-opus-5-5", name: "Claude Opus 5.5 (Devin) · Devin sub" },
 	{ ...PROVIMUX_MODEL, id: "anthropic/claude-opus-5.5", name: "Claude Opus 5.5 · OpenRouter api" },
 ];
-// As pi-provimux says where they come from (its model-upstreams event).
+// As pi-provimux says where they come from (its model-upstreams event): the providers.dev entries the gateway named.
 const PROVIMUX_ROUTES = {
 	provider: "provimux",
 	models: {
-		"claude-opus-5-5": { upstreams: [{ provider: "anthropic", subscription: true }], fallbacks: [{ provider: "anthropic", subscription: false }] },
-		"devin/claude-opus-5-5": { upstreams: [{ provider: "devin", model: "claude-opus-5-5" }] },
-		"anthropic/claude-opus-5.5": { upstreams: [{ provider: "openrouter", subscription: false }] },
+		"claude-opus-5-5": { upstreams: [{ provider: "claude-subscription", model: "claude-opus-5-5", subscription: true, entry: "claude-subscription/claude-opus-5-5" }] },
+		"devin/claude-opus-5-5": { upstreams: [{ provider: "devin", model: "claude-opus-5-5", subscription: true, entry: "devin/claude-opus-5-5" }] },
+		"anthropic/claude-opus-5.5": { upstreams: [{ provider: "openrouter", model: "anthropic/claude-opus-5.5", subscription: false, entry: "openrouter/anthropic/claude-opus-5.5" }] },
 	},
 };
+// What providers.dev publishes for those entries: the Claude login counted at the API list price, Devin's login with no
+// per-token price, OpenRouter's key billed per token.
+const OPUS_PRICE = { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 };
+const PROVIMUX_ENTRIES = [
+	summary("claude-subscription/claude-opus-5-5", { window: 1_000_000, maxOutput: 128_000, cost: OPUS_PRICE, access: "subscription", billing: "reference", priceFrom: "anthropic/claude-opus-5-5", piRef: null }),
+	summary("devin/claude-opus-5-5", { window: 1_000_000, maxOutput: 128_000, access: "subscription", billing: "not_applicable", piRef: null }),
+	summary("openrouter/anthropic/claude-opus-5.5", { window: 1_000_000, maxOutput: 128_000, cost: OPUS_PRICE, piRef: null }),
+];
 test("0.10.4: Provimux models in the list as Pi's /model picker shows them, at 80 and 120 columns; searched by provider and name; the pick as model-id [provider]", async () => {
 	writeDefaults({ fallbackCompactionModel: "provimux/devin/claude-opus-5-5" });
 	const result = await inWindow(
@@ -827,13 +839,14 @@ test("0.10.4: Provimux models in the list as Pi's /model picker shows them, at 8
 			const opus = { ...w.runtime.session.model, id: "claude-opus-4-5", name: "Claude Opus 4.5 (latest)", contextWindow: 200_000, maxTokens: 64_000, cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 } };
 			const listed = [...PROVIMUX_MODELS, opus];
 			registry.getAvailable = () => [...listed, w.runtime.session.model];
+			writeStore(dir, store([...PROVIMUX_ENTRIES, summary(`anthropic/${opus.id}`, valuesOfModel(opus)), summary("anthropic/claude-sonnet-4-6", valuesOfModel(w.runtime.session.model))]));
 			const find = registry.find.bind(registry);
 			registry.find = (provider: string, id: string) => listed.find((m) => m.provider === provider && m.id === id) ?? find(provider, id);
 			registry.hasConfiguredAuth = () => true;
 			w.runtime.services.resourceLoader.eventBus.emit("model-upstreams", PROVIMUX_ROUTES);
 			await w.answer();
 			// The current value and /cache-keeper: model-id [provider]; the Devin model's price is left out (its name says sub).
-			assert.equal(lineOf(await w.status(), "fallback compaction model ("), `fallback compaction model (asked to write the summary when the cache can't be used): devin/claude-opus-5-5 [provimux] · 1M window · ${DECIDED}`);
+			assert.equal(lineOf(await w.status(), "fallback compaction model ("), `fallback compaction model (asked to write the summary when the cache can't be used): devin/claude-opus-5-5 [provimux] · 1M window · subscription · ${DECIDED}`);
 			const menu = await w.menu();
 			assert.match(menu.text(), /\n {2}When the cache can't be used, compact with +devin\/claude-opus-5-5 \[provimux\] · default\n/);
 			menu.press(FALLBACK);
@@ -844,30 +857,29 @@ test("0.10.4: Provimux models in the list as Pi's /model picker shows them, at 8
 			assert.deepEqual(listOf(120), [
 				"→ ✓ default (devin/claude-opus-5-5 [provimux])",
 				"    off",
-				// A subscription first, as before; its "subscription" is left out: the name says it falls back to an API key.
-				"    claude-opus-5-5 (Claude Opus 5.5 · Anthropic sub, fallback api) [provimux] · 1M window · holds this session",
-				// Then by price, the references breaking ties. The OpenRouter model's price agrees with its name, but beside
-				// the fit there is no room for it at this width: the window and the fit stay.
+				// The subscriptions first (providers.dev's entries say so, whatever the names say), the references breaking ties.
+				"    claude-opus-5-5 (Claude Opus 5.5 · Anthropic sub, fallback api) [provimux] · subscription · holds this session",
+				"    devin/claude-opus-5-5 (Claude Opus 5.5 (Devin) · Devin sub) [provimux] · subscription · holds this session",
+				// Then by price, the references breaking ties. The OpenRouter model's price: beside the fit there is no room for
+				// it at this width: the window and the fit stay.
 				"    claude-opus-4-5 (Claude Opus 4.5 (latest)) [anthropic] · $5.00 in, $25.00 out per M · holds this session",
 				"    anthropic/claude-opus-5.5 (Claude Opus 5.5 · OpenRouter api) [provimux] · 1M window · holds this session",
-				// Its price left out: the name says a Devin subscription.
-				"    devin/claude-opus-5-5 (Claude Opus 5.5 (Devin) · Devin sub) [provimux] · 1M window · holds this session",
 				"    claude-sonnet-4-6 [anthropic] · $3.00 in, $15.00 out per M · can't be used: it is the session's own model",
 			]);
 			assert.deepEqual(listOf(80), [
 				"→ ✓ default (devin/claude-opus-5-5 [provimux])",
 				"    off",
 				"    claude-opus-5-5 (Claude Opus 5.5 · Anthropic sub, fallback api) [provimux]",
+				"    devin/claude-opus-5-5 (Claude Opus 5.5 (Devin) · Devin sub) [provimux]",
 				"    claude-opus-4-5 (Claude Opus 4.5 (latest)) [anthropic] · holds this sessi…",
 				"    anthropic/claude-opus-5.5 (Claude Opus 5.5 · OpenRouter api) [provimux]",
-				"    devin/claude-opus-5-5 (Claude Opus 5.5 (Devin) · Devin sub) [provimux]",
 				"    claude-sonnet-4-6 [anthropic] · can't be used: it is the session's own mo…",
 			]);
 			// Pi's colours: the selected id and its marks in the accent colour, the name and the badge muted.
 			const theme = getSelectListTheme();
 			const raw = menu.raw(120);
 			assert.ok(raw.includes(`${theme.selectedPrefix("→ ")}${theme.selectedPrefix("✓ ")}${theme.selectedText("default (devin/claude-opus-5-5 [provimux])")}`), raw.join("\n"));
-			assert.ok(raw.includes(`    claude-opus-5-5 ${theme.description("(Claude Opus 5.5 · Anthropic sub, fallback api)")} ${theme.description("[provimux]")}${theme.description(" · 1M window · holds this session")}`), raw.join("\n"));
+			assert.ok(raw.includes(`    claude-opus-5-5 ${theme.description("(Claude Opus 5.5 · Anthropic sub, fallback api)")} ${theme.description("[provimux]")}${theme.description(" · subscription · holds this session")}`), raw.join("\n"));
 			// Searched by provider and by name, as Pi's picker searches.
 			menu.keys("provimux");
 			assert.ok(listOf(120).every((line) => line.includes("[provimux]")), listOf(120).join("\n"));
@@ -884,7 +896,7 @@ test("0.10.4: Provimux models in the list as Pi's /model picker shows them, at 8
 			assert.match(menu.text(), /\n→ When the cache can't be used, compact with +anthropic\/claude-opus-5\.5 \[provimux\] · this session\n/);
 			await menu.close();
 			assert.deepEqual(ownOf(w.manager()), { settings: { fallbackCompactionModel: "provimux/anthropic/claude-opus-5.5" } });
-			// Both agree it is an API key: the price stays.
+			// providers.dev's entry is billed per token: its price.
 			assert.equal(lineOf(await w.status(), "fallback compaction model ("), `fallback compaction model (asked to write the summary when the cache can't be used): anthropic/claude-opus-5.5 [provimux] (this session) · 1M window · $5.00 in, $25.00 out per M · ${DECIDED}`);
 		},
 		{ persisted: true },

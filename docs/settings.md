@@ -57,5 +57,5 @@ The defaults are read as they are saved now: `settings.json` is read at every de
 | See the cache lifetimes, what was sent and the price for the current model | the footer (see [The footer](footer.md#the-footer)), or the `model data` line of `/cache-keeper` |
 | See what a `⚠` in the footer is about | `/cache-keeper` |
 | Fetch the model data again now | `/cache-keeper-refresh` |
-| Get the countdown on a model providers.dev has no lifetime for | declare one with Pi's `modelOverrides.promptCache` |
+| Get the countdown on a model providers.dev has no lifetime for | not possible: the extension reads providers.dev's values only. Pi's own warming reads Pi's `modelOverrides.promptCache` |
 | Look through past decisions | the `jq` line under [The compaction card and the log](compaction.md#the-compaction-card-and-the-log) |

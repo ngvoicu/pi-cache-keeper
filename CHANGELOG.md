@@ -2,6 +2,31 @@
 
 ## [Unreleased]
 
+**Every value comes from providers.dev, as published.** The cache lifetimes, the context window, the output limit, the price, whether a model is reached with a subscription or an API key, and the long cache option a request may carry are read from providers.dev's answers by providers.dev's own reading rules ([Reading the data as a client](https://providers.dev/docs/api/#reading), R1 to R8), for the entry the model reaches. Where providers.dev publishes no value, the extension says it is unknown. Nothing is taken from Pi's catalog, from your `models.json`, from Provimux's figures, from a lifetime assumed for a model family, from another entry or from a model's name.
+
+### What you will see change
+- **providers.dev's values replace Pi's.** On a model Pi itself prices, the price, output limit, window and cache lifetimes the footer, keep-warm and compaction use are providers.dev's, and what providers.dev publishes is written into `models.json` in place of Pi's own (before, only where Pi had none). A value providers.dev no longer publishes is taken out of `models.json` again.
+- **A model providers.dev has no value for shows unknown.** No entry: no countdown, no keep-warm, no compaction by window, `price unknown`. No lifetime is assumed any more for OpenAI (30 minutes) or Kimi K3 (5 minutes, 1 hour): providers.dev publishes those numbers for `openai/*` and `moonshotai/kimi-k3*`, so nothing changes there.
+- **The cache write is counted at the lifetime the request carries.** Keep-warm's cost of a miss on Claude with the 1-hour cache is counted at the 1-hour write price (Opus 5.5: $8, not $5, per million).
+- **A price that changes on a date moves on that date**, cache prices with it; a price by size of request is the one for the request's size.
+- **Several entries, not known which serves** (Pi's ChatGPT login is `openai-codex` or `openai`; a proxy's name with a login and a key): the smallest window, output limit and lifetime, and the whole price of the dearest entry. The `⚠ shorter values` and `price ?` marks are gone.
+- **Through Provimux, every value is the named entry's**, the countdown and keep-warm included (before, only the footer's display). Before any answer, a name's values are those of the entries its accounts name together; once an answer names its entry, that entry's. A gateway that names no entry (plain CLIProxyAPI) gives no values. The lifetime is the one providers.dev measured for Pi with pi-provimux through Provimux, where it publishes one: `openai-codex/gpt-6.2-sol` reads `short 0s` (0 measured through Provimux), and is not kept warm.
+- **A lifetime under a minute is shown**, not hidden as "no lifetime" (`short 0s`). That keep-warm takes no period under a minute is said as this extension's own limit.
+- **What a subscription costs** is the reference price providers.dev publishes in its own entry (`sub, counted at $4/$20 per M`), and `sub, no per-token price` where providers.dev says there is none. This also fixes 0.11.5's known limit: a direct Claude login read Pi's registered price.
+- **The long cache options are sent only where providers.dev publishes them.** The 12-hour shared GPT prefix where the entry's long option holds for the Responses API; Kimi's 1-hour option with the fields providers.dev states for Chat Completions.
+- **With "Model data from providers.dev" off, every value is unknown**: no countdown, no keep-warm, no compaction by window. Before, Pi's own values were used.
+- **Your own `models.json` values are Pi's.** A `modelOverrides.promptCache` you set is still used by Pi's own warming, not by this extension.
+- **The saved model data is fetched again once**: it is now providers.dev's answers as received (the summaries and the providers' listings), not values worked out from them.
+
+### Removed
+- The pricing-rule reader (conditional rules dropped, the shortest write taken, tiers rebuilt); the reader of Provimux's figures as a source of values; the subscription-provider table used before providers.dev's match of Pi's providers was read; OpenAI's 30 minutes and Kimi's 5 minutes and hour, with the hosts they were assumed on; OpenAI's 30-minute and Anthropic's 5-minute request defaults (now the default of the entry's retention control); the family tests that decided when to send the 12-hour prefix and Kimi's option; access read from the words "sub" and "api" in a model's name; the smallest-of-several merge with its `⚠` and `?` marks; values left out because providers.dev's source for them was Pi's catalog.
+
+### Added
+- `reading.ts`: providers.dev's reference reader (R1 to R8), copied with its shapes. Its 25 [worked examples](https://providers.dev/reading-examples.json) are tests here.
+- `shownValues(data, route, situation)` (`shown.ts`): what the footer shows, keep-warm acts on and compaction counts with, with no side effect. The extension reads every value through it, and providers.dev's consistency check (`npm run check:clients`) calls it.
+- The routes and answers of `model-upstreams` are read with the entry each upstream names (pi-provimux's rewrite); an entry said just before a report that names none (pi-provimux 105.0.12) is that report's. An answer naming an entry of a provider not fetched yet fetches it.
+- Another window's newer saved model data is read here too.
+
 ## [0.11.5] - 2026-12-01
 
 **Compacting before an idle cache expires now runs only when the provider's own answer confirms how long the cache lasts (today: Anthropic's report of a 5-minute or 1-hour write); everywhere else, Pi's own compaction runs.** Keep-warm counts in dollars only where providers.dev publishes the model's cache-read price, and otherwise in refreshes (at most 10). Two Pi windows saving settings can no longer undo each other. Through Provimux, a subscription is counted at the reference price providers.dev publishes. The README states the measured numbers against plain Pi.

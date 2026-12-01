@@ -20,11 +20,14 @@ test("what a report wrote: nothing, all of it in the 1-hour cache, none of it th
 });
 
 test("how a request comes by its lifetime: stated; else the route's data, with the default of a marker without ttl or of an Anthropic request without markers", () => {
-	assert.deepEqual(requestLifetime("anthropic-messages", HOUR), { statedMs: HOUR });
-	assert.deepEqual(requestLifetime("anthropic-messages", undefined, FIVE), { defaultMs: FIVE });
-	assert.deepEqual(requestLifetime("anthropic-messages", undefined), { defaultMs: FIVE }, "no marker: five minutes");
-	assert.deepEqual(requestLifetime("openai-completions", undefined, FIVE), { defaultMs: FIVE }, "cache_control without ttl, wherever it is carried");
-	assert.deepEqual(requestLifetime("openai-completions", undefined), {}, "no breakdown, no marker: no default of its own");
+	// The default is the route's (providers.dev's row 16), passed in: none published, none.
+	assert.deepEqual(requestLifetime("anthropic-messages", HOUR, FIVE), { statedMs: HOUR });
+	assert.deepEqual(requestLifetime("anthropic-messages", undefined, FIVE, true), { defaultMs: FIVE });
+	assert.deepEqual(requestLifetime("anthropic-messages", undefined, FIVE), { defaultMs: FIVE }, "no marker: the route's default");
+	assert.deepEqual(requestLifetime("anthropic-messages", undefined), {}, "no default published: none");
+	assert.deepEqual(requestLifetime("anthropic-messages", undefined, HOUR), { defaultMs: HOUR }, "a route whose default is an hour");
+	assert.deepEqual(requestLifetime("openai-completions", undefined, FIVE, true), { defaultMs: FIVE }, "cache_control without ttl, wherever it is carried");
+	assert.deepEqual(requestLifetime("openai-completions", undefined, FIVE), {}, "no breakdown, no marker: no default of its own");
 	assert.deepEqual(requestLifetime("openai-responses", 1_800_000), { statedMs: 1_800_000 });
 	// The period's lifetime, and whether its answer has to confirm it.
 	assert.deepEqual(periodLifetime({ defaultMs: FIVE }, HOUR), { ms: HOUR, stated: false, confirm: true }, "a route whose short tier lasts an hour");

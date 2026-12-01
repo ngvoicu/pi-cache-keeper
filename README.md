@@ -30,7 +30,7 @@ On by default, and measured above:
 Also on by default:
 
 - **Compacts at a threshold you set.** With Pi's automatic compaction on, it checks after a turn and can summarize when the chat reaches 90% of the model's input capacity (the default), or a token cap you set. One turn can carry the chat past the threshold; the check after that turn can still produce a cached summary. *See it:* `/cache-keeper`.
-- **Model data from providers.dev.** For matching models, the extension looks up available cache lifetimes, input limits and prices on [providers.dev](https://providers.dev) and writes them into Pi's `models.json` (`modelData`). Some input limits are the largest size tested. Missing figures stay unknown or use Pi's own values. The lookup sends only the names of the providers you have credentials for, nothing about your sessions. *See it:* the footer, e.g. `long 1h (in use) · api $3/$15 per M`.
+- **Every value from providers.dev.** The cache lifetimes, context window, output limit and price the extension shows, counts and decides with are [providers.dev's](https://providers.dev) for the model's entry, read by providers.dev's own rules, and written into Pi's `models.json` for Pi (`modelData`). Where providers.dev publishes no value, it is unknown: nothing is taken from Pi's catalog, assumed for a model family, or worked out from another entry. The lookup sends only the names of providers, nothing about your sessions. *See it:* the footer, e.g. `long 1h (in use) · api $3/$15 per M`.
 - **A countdown in the footer.** Where the cache lifetime is known, the footer shows how long the cache stays warm: `cache warm · 59m left`, then `cache cold · next message full price`.
 - **Settings per session.** One session can compact earlier, or stay warm longer, than the others.
 
@@ -78,7 +78,7 @@ pi-cache-keeper is based on [pi-cached-compaction](https://github.com/nicobailon
 | Warming a model again after two misses | no | `/cache-keeper-warm` |
 | Settings | 3 keys, in JSON | 8 keys, a menu (`/cache-keeper-settings`), and per-session values |
 | Model data (cache lifetimes, input limits, prices) | no | from providers.dev, `/cache-keeper-refresh` |
-| Countdowns | the model's lifetime, the reported write, OpenAI's minimum, Kimi | adds countdowns for further models by looking up lifetimes on providers.dev |
+| Countdowns | the model's lifetime, the reported write, OpenAI's minimum, Kimi | providers.dev's lifetime for the model's entry, or the reported write |
 | Compacting before expiry while Pi is busy | one try | tried again every second, with a last check just before sending |
 | The footer | `⏱ 59m` | `cache warm · 59m left`, `cache cold · next message full price`, the lifetimes, the price and warnings, fitted to the width |
 | Status command | `/cached-compaction` | `/cache-keeper`, with the settings, keep-warm and model data |
@@ -130,14 +130,14 @@ Cached compaction, the footer's countdown and the model data are three separate 
 | GPT-5.6 Luna and GPT-6 Luna on opencode-go | yes | after a flag in `models.json` | no, as for GPT above | after the flag |
 | Kimi K3 on `moonshotai`, `moonshotai-cn` | yes, not tested live yet | 5 minutes or 1 hour | no: its answers report no 5-minute/1-hour split, so Pi's compaction runs | 1 hour instead of 5 minutes |
 | `openai-codex` (ChatGPT sign-in) | yes, not tested live yet | with providers.dev's lifetime | no: its answers report no 5-minute/1-hour split, so Pi's compaction runs | no |
-| Other Responses and Chat Completions APIs | yes | with a lifetime from providers.dev or your own, or the write an Anthropic Messages answer reports | only an Anthropic Messages answer that reports the split, as for Anthropic | the provider's own |
-| Google and others | no: Pi's compaction runs | when a lifetime is declared and the answer reports cache use | no cached pre-expiry summary on this API | no |
+| Other Responses and Chat Completions APIs | yes | with a lifetime from providers.dev, or the write an Anthropic Messages answer reports | only an Anthropic Messages answer that reports the split, as for Anthropic | the provider's own |
+| Google and others | no: Pi's compaction runs | when providers.dev publishes a lifetime and the answer reports cache use | no cached pre-expiry summary on this API | no |
 
-**Model data** covers more than this table: providers.dev has entries for many providers and logins, and what it has varies by model. Which providers.dev provider each Pi provider is, with an API key and with a login, comes from providers.dev's own match, and the lookup follows the login where its model has a matching entry. For ChatGPT through Pi's `openai` route, the extension checks both possible entries: where they differ it uses the smaller input limit or cache lifetime, a value only one has is not used, and prices that differ are left out. Through a gateway, the last answer's displayed figures can differ from the countdown's, except the lifetime marked `(in use)`, which is the one the countdown counts. After a switch of route, the countdown can show the old route's time until its next check, at most 15 seconds later. [Works with](https://github.com/ngvoicu/pi-cache-keeper#works-with) lists every provider and login, and the providers.dev provider it is looked up at.
+The lifetimes in this table are what providers.dev publishes today for those entries; the extension reads them, and a model providers.dev publishes none for has no countdown. Which providers.dev provider each Pi provider is, with an API key and with a login, comes from providers.dev's own match. Where it names two (ChatGPT through Pi's `openai` route: `openai-codex` or `openai`), the extension takes the smallest lifetime and window and the dearest whole price, as providers.dev's rule R8 says. Through a gateway, the values are those of the entry the gateway named for the last answer. After a switch of route, the countdown can show the old route's time until its next check, at most 15 seconds later. [Works with](https://github.com/ngvoicu/pi-cache-keeper#works-with) lists every provider and login, and the providers.dev provider it is looked up at.
 
 Details, and the opencode-go flag: [Providers](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/providers.md).
 
-**Using a proxy** such as Provimux or CLIProxyAPI? The footer can say which account really answered, with its price and cache lifetimes: [Through a proxy](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/proxies.md).
+**Using a proxy** such as Provimux? The values are those of the providers.dev entry the gateway named, and the footer says which account really answered: [Through a proxy](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/proxies.md).
 
 ## Works with
 
@@ -204,14 +204,14 @@ pi-cache-keeper reads providers.dev for 41 of Pi's 42 providers that take an API
 | `zai` | [Z.AI Coding Plan](https://providers.dev/providers/zai-coding-plan/) (`zai-coding-plan`) | stated, with sources |
 | `zai-coding-cn` | [Zhipu AI Coding Plan](https://providers.dev/providers/zhipuai-coding-plan/) (`zhipuai-coding-plan`) | paired by base URL |
 
-Where two providers are named, the same key reaches either at the same address (a pay-as-you-go API or a coding plan), and pi-cache-keeper takes the values they share, or the smaller.
+Where two providers are named, the same key reaches either at the same address (a pay-as-you-go API or a coding plan), and pi-cache-keeper takes the smallest lifetime and window and the dearest whole price (providers.dev's rule R8).
 
 ### Not on providers.dev
 
 - `radius` (API key): Pi's own gateway. providers.dev has no provider for it.
 - `xai` (login): Pi's SuperGrok or X Premium sign-in. providers.dev has no provider for a Grok subscription; xai is the API, paid per token.
 
-Where providers.dev's match can't be read and none was saved, and for a provider it doesn't list (one of your `models.json`, say), the extension's own table stands in.
+Where providers.dev's match can't be read and none was saved, and for a provider it doesn't list (one of your `models.json`, say), the model has no entry and its values are unknown: the extension keeps no table of its own.
 
 ## Documentation
 

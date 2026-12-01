@@ -94,7 +94,7 @@ test("the gate: what was spent plus the next refresh's reserve stays within one 
 
 test("the rule as the settings say it", () => {
 	assert.equal(keepWarmRule(120, true), "re-sends your last request with a one-token answer shortly before the cache expires, for up to 2 h after Pi goes idle; sends a refresh only while the total so far plus its expected cost stays within one cache miss (writing the context again, less the cached read), so the last one can take the total past it");
-	assert.equal(keepWarmRule(120, false), "re-sends your last request with a one-token answer shortly before the cache expires, for up to 2 h after Pi goes idle; at most 10 refreshes (this model has no prices, so the cost of a miss is unknown)");
+	assert.equal(keepWarmRule(120, false), "re-sends your last request with a one-token answer shortly before the cache expires, for up to 2 h after Pi goes idle; at most 10 refreshes (providers.dev publishes no price for this model, so the cost of a miss is unknown)");
 	assert.equal(keepWarmRule(0, true), "off");
 	assert.deepEqual([0, 0.0031, 0.14, 2.0700069].map(formatUsd), ["$0", "$0.0031", "$0.14", "$2.07"]);
 });
@@ -158,8 +158,9 @@ test("the cache a request asks for, from every marker wherever it sits (R8)", ()
 	const one = { type: "ephemeral", ttl: "1h" };
 	const five = { type: "ephemeral" };
 	assert.deepEqual(read({ input: [] }), { tier: "short", mixed: false, unreadable: undefined, markers: [] }, "no marker: the default cache");
-	// Anthropic: top level, system, tools, message content; without ttl it is the 5-minute cache.
-	assert.deepEqual(read({ cache_control: five }).markers, ["cache_control=short/300000"]);
+	// Anthropic: top level, system, tools, message content; without ttl it states no lifetime: the route's default holds
+	// (providers.dev's), which this reading does not know.
+	assert.deepEqual(read({ cache_control: five }).markers, ["cache_control=short/-"]);
 	assert.deepEqual(read({ cache_control: { type: "ephemeral", ttl: "5m" } }).markers, ["cache_control=short/300000"]);
 	const stock = { system: [{ type: "text", text: "s", cache_control: one }], tools: [{ name: "t", cache_control: one }], messages: [{ role: "user", content: [{ type: "text", text: "x", cache_control: one }] }] };
 	assert.deepEqual(read(stock), {
@@ -232,7 +233,9 @@ test("the cache tier a payload shows it was sent for", () => {
 	assert.equal(payloadTier("provimux-codex-responses", { model: "gpt-6.2-astra", input: [], prompt_cache_key: "s" }), "short", "a proxy's own API on the Responses format");
 	const developer = { role: "developer", content: [{ type: "input_text", text: "s", prompt_cache_breakpoint: { mode: "explicit", ttl: "12h" } }] };
 	assert.equal(payloadTier("openai-responses", { input: [developer], prompt_cache_options: { ttl: "30m" } }), "short", "the conversation's 30 minutes; the 12 hours are the prefix's");
-	assert.equal(payloadTier("openai-responses", { input: [], prompt_cache_options: { ttl: "12h" } }), "long", "a conversation lifetime above the default");
+	// Which tier "12h" names is the route's data (the profile of the option with that value), not this reading: by its
+	// markers alone it is the short tier.
+	assert.equal(payloadTier("openai-responses", { input: [], prompt_cache_options: { ttl: "12h" } }), "short", "the markers alone");
 	assert.equal(payloadTier("openai-completions", { messages: [{ role: "user", content: [{ type: "text", text: "hi", cache_control: { type: "ephemeral", ttl: "1h" } }] }] }), "long", "Claude through Chat Completions");
 	// Other formats show no tier without a marker the extension reads.
 	assert.equal(payloadTier("google-generative-ai", { contents: [] }), undefined);
@@ -258,5 +261,5 @@ test("an unknown cache-read rate gives no dollar budget: the model is counted as
 	assert.deepEqual(budget, { priced: false, readPriceUnknown: true, refreshCost: 0, missCost: 0 });
 	assert.equal(gateAllows(budget, { spent: 9, refreshes: 9 }), true);
 	assert.equal(gateAllows(budget, { spent: 10, refreshes: 10 }), false, "the eleventh is refused");
-	assert.match(keepWarmRule(120, false, true), /at most 10 refreshes \(no model data shows a published cache-read price for this model, so what a refresh costs is unknown\)$/);
+	assert.match(keepWarmRule(120, false, true), /at most 10 refreshes \(providers.dev publishes no cache-read or cache-write price for this model, so what a refresh or a miss costs is unknown\)$/);
 });

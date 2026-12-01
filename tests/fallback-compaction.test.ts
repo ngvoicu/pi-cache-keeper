@@ -18,7 +18,6 @@ import {
 	fallbackRowLayout,
 	distinctModelName,
 	modelSearchText,
-	nameAccess,
 	partsText,
 	formatModelRef,
 	orderFallbackChoices,
@@ -96,7 +95,7 @@ test("the fit rule: fits, too small, window unknown, an output limit under 16k, 
 	// Room for the summary: 200k - 182k - 4k = 14k, under 16k.
 	assert.equal(fallbackFit({ contextWindow: 200_000, maxTokens: 64_000 }, 182_000).fits, false);
 	assert.equal(fallbackFit({ contextWindow: 200_000, maxTokens: 64_000 }, 180_000).fits, true, "16k of room is enough");
-	assert.deepEqual(fallbackFit({ contextWindow: 0, maxTokens: 8_000 }, 1_000), { fits: false, why: "it declares no context window", need: 1_000 });
+	assert.deepEqual(fallbackFit({ contextWindow: 0, maxTokens: 8_000 }, 1_000), { fits: false, why: "providers.dev publishes no context window for it", need: 1_000 });
 	// An output limit under 16k: the whole limit is enough.
 	assert.equal(fallbackFit({ contextWindow: 128_000, maxTokens: 8_192 }, 110_000).fits, true);
 	assert.equal(fallbackFit({ contextWindow: 128_000, maxTokens: 8_192 }, 117_000).fits, false, "7k of room, under its 8k limit");
@@ -122,7 +121,7 @@ test("a menu line for each kind: priced, subscription, no price, window unknown,
 	assert.equal(fallbackChoiceLabel(priced), "gemini-2.5-flash [google] · 1.05M window · $0.30 in, $2.50 out per M · holds this session");
 	assert.equal(fallbackChoiceLabel(sub), "gpt-5.5 [openai-codex] · 272k window · subscription · holds this session");
 	assert.equal(fallbackChoiceLabel(free), "qwen3 [ollama] · 200k window · no price · holds this session");
-	assert.equal(fallbackChoiceLabel(unknown), "llama [local] · window unknown · no price · can't be used: it declares no context window");
+	assert.equal(fallbackChoiceLabel(unknown), "llama [local] · window unknown · no price · can't be used: providers.dev publishes no context window for it");
 	assert.equal(fallbackChoiceLabel(small), "claude-haiku-4-5 [anthropic] · 200k window · $1.00 in, $5.00 out per M · too small now (needs about 190k)");
 	assert.equal(fallbackChoiceLabel({ ...priced, ref: "x/y", window: 1_000_000, price: { input: 0.075, output: 0.3 } }), "y [x] · 1M window · $0.075 in, $0.30 out per M · holds this session");
 	assert.equal(fallbackChoiceLabel(virtual), "auto [pi] · window unknown · no price · can't be used: it is a virtual model");
@@ -255,32 +254,23 @@ test("0.10.4: the name is shown as Pi's picker shows it, the same function as Pi
 	}
 });
 
-test("0.10.4: a row is `model-id (Name) [provider] · window · price · fit`; the access part is left out where the name states one it would contradict", () => {
+test("0.10.4: a row is `model-id (Name) [provider] · window · access or price · fit`; the access is providers.dev's for the model, never read from its name", () => {
 	assert.deepEqual(PROVIMUX.map(fallbackChoiceLabel), [
-		// pi-cache-keeper has it as a subscription; the name says a failed request falls back to an API key.
-		"claude-opus-5-5 (Claude Opus 5.5 · Anthropic sub, fallback api) [provimux] · 1M window · holds this session",
-		// pi-cache-keeper would show its price; the name says it is a Devin subscription.
-		"devin/claude-opus-5-5 (Claude Opus 5.5 (Devin) · Devin sub) [provimux] · 1M window · holds this session",
-		// Both say an API key: the price stays.
+		// providers.dev's entry is a subscription: whatever the name says.
+		"claude-opus-5-5 (Claude Opus 5.5 · Anthropic sub, fallback api) [provimux] · 1M window · subscription · holds this session",
+		// An entry billed per token: its price, whatever the name says.
+		"devin/claude-opus-5-5 (Claude Opus 5.5 (Devin) · Devin sub) [provimux] · 1M window · $5.00 in, $25.00 out per M · holds this session",
 		"anthropic/claude-opus-5.5 (Claude Opus 5.5 · OpenRouter api) [provimux] · 1M window · $5.00 in, $25.00 out per M · holds this session",
 	]);
 	assert.equal(fallbackChoiceLabel(ANTHROPIC), "claude-opus-4-5 (Claude Opus 4.5 (latest)) [anthropic] · 200k window · $5.00 in, $25.00 out per M · holds this session");
 	assert.equal(fallbackChoiceLabel({ ...ANTHROPIC, name: "Claude Opus 4.5" }), "claude-opus-4-5 [anthropic] · 200k window · $5.00 in, $25.00 out per M · holds this session");
-	// The rule, both ways: a name that says nothing leaves this extension's own value.
-	assert.deepEqual(nameAccess("Claude Opus 5.5 · Anthropic sub, fallback api"), { sub: true, api: true });
-	assert.deepEqual(nameAccess("Claude Opus 5.5 (Devin) · Devin sub"), { sub: true, api: false });
-	assert.deepEqual(nameAccess("Claude Opus 5.5 · OpenRouter api"), { sub: false, api: true });
-	assert.deepEqual(nameAccess("Claude Opus 4.5"), { sub: false, api: false });
 	const price = { input: 5, output: 25 };
-	assert.equal(fallbackAccess({ name: "X · Devin sub", subscription: true, price }), "subscription", "both say a subscription");
-	assert.equal(fallbackAccess({ name: "X · OpenRouter api", subscription: true, price }), undefined, "a subscription beside a name that says api");
-	assert.equal(fallbackAccess({ name: "X · OpenRouter api", subscription: false }), "no price");
-	assert.equal(fallbackAccess({ name: "X · Devin sub", subscription: false }), undefined, "no price beside a name that says sub");
-	assert.equal(fallbackAccess({ name: "Gemini 2.5 Flash", subscription: false, price }), "$5.00 in, $25.00 out per M");
-	assert.equal(fallbackAccess({ subscription: true }), "subscription");
+	assert.equal(fallbackAccess({ subscription: true, price }), "subscription");
+	assert.equal(fallbackAccess({ subscription: false }), "no price");
+	assert.equal(fallbackAccess({ subscription: false, price }), "$5.00 in, $25.00 out per M");
 	// /cache-keeper shows the picked model's parts by the same rule.
-	assert.deepEqual(fallbackModelParts(PROVIMUX[1]), ["1M window"]);
-	assert.deepEqual(fallbackModelParts(PROVIMUX[2]), ["1M window", "$5.00 in, $25.00 out per M"]);
+	assert.deepEqual(fallbackModelParts(PROVIMUX[1]), ["1M window", "$5.00 in, $25.00 out per M"]);
+	assert.deepEqual(fallbackModelParts(PROVIMUX[0]), ["1M window", "subscription"]);
 });
 
 // The list's rows at 80 and 120 columns: 6 columns go to the marks (2 + 2) and the free margin (2).
@@ -288,7 +278,8 @@ test("0.10.4: at 80 and 120 columns the id, the name and the badge stay whole; t
 	const rows = [...PROVIMUX, ANTHROPIC].map(rowOf) as { ref: string; name?: string; rest: string[] }[];
 	const lines = (width: number) => rows.map((row) => fallbackRowLayout(row, width).map(partsText));
 	assert.deepEqual(lines(114), [
-		["claude-opus-5-5 (Claude Opus 5.5 · Anthropic sub, fallback api) [provimux] · 1M window · holds this session"],
+		// A subscription: the window goes before its access.
+		["claude-opus-5-5 (Claude Opus 5.5 · Anthropic sub, fallback api) [provimux] · subscription · holds this session"],
 		["devin/claude-opus-5-5 (Claude Opus 5.5 (Devin) · Devin sub) [provimux] · 1M window · holds this session"],
 		// The price, too wide to keep beside the fit, goes first.
 		["anthropic/claude-opus-5.5 (Claude Opus 5.5 · OpenRouter api) [provimux] · 1M window · holds this session"],
@@ -304,7 +295,7 @@ test("0.10.4: at 80 and 120 columns the id, the name and the badge stay whole; t
 	]);
 	// Narrower: the name and the badge go whole onto the next line, indented, rather than being cut.
 	assert.deepEqual(lines(54), [
-		["claude-opus-5-5", "  (Claude Opus 5.5 · Anthropic sub, fallback api)", "  [provimux] · 1M window · holds this session"],
+		["claude-opus-5-5", "  (Claude Opus 5.5 · Anthropic sub, fallback api)", "  [provimux] · subscription · holds this session"],
 		["devin/claude-opus-5-5", "  (Claude Opus 5.5 (Devin) · Devin sub) [provimux]"],
 		["anthropic/claude-opus-5.5", "  (Claude Opus 5.5 · OpenRouter api) [provimux]"],
 		["claude-opus-4-5 (Claude Opus 4.5 (latest)) [anthropic]"],

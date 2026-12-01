@@ -16,10 +16,11 @@ import test, { mock } from "node:test";
 
 const dir = mkdtempSync(join(tmpdir(), "pck-matrix-"));
 process.env.PI_CODING_AGENT_DIR = dir;
-const SETTINGS = { keepWarmMinutes: 120, compactBeforeExpiry: false, modelData: false, minContextTokens: 100_000 };
+const SETTINGS = { keepWarmMinutes: 120, compactBeforeExpiry: false, minContextTokens: 100_000 };
 writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheKeeper: SETTINGS }));
 const tracePath = join(dir, "cache-keeper.jsonl");
 const { default: cacheKeeper } = await import("../index.ts");
+const { store, storeForModels, writeStore } = await import("./data-fixture.ts");
 
 // No request ever leaves this process.
 globalThis.fetch = (async () => {
@@ -113,11 +114,12 @@ const { normalizeContext } = (await import("@earendil-works/pi-ai/utils/transcri
 const transcript = normalizeContext({ systemPrompt: "You are pi.", messages: [user], tools }).messages;
 const context = { messages: transcript };
 
-// providers.dev's lifetimes as the extension would write them into models.json: only for a tier Pi has none for.
+// providers.dev's lifetimes for the model: the only ones the extension counts with. Without them ("no providers.dev
+// data"), every lifetime is unknown, whatever Pi's catalog says.
 const DATA = { short: 300, long: 3600 };
-// Two routes whose tiers do not last what the tier names suggest, written the same way (only for a tier the catalog has
-// none for): one whose short tier lasts an hour, as a subscription login serves it, whose answers report the 1-hour
-// write for any marker; one whose long tier lasts 30 minutes, whose answers report the bucket the markers name.
+// Two routes whose tiers do not last what the tier names suggest: one whose short tier lasts an hour, as a subscription
+// login serves it, whose answers report the 1-hour write for any marker; one whose long tier lasts 30 minutes, whose
+// answers report the bucket the markers name.
 const ROUTES = {
 	"short tier 1 h": { short: 3600, long: 3600, bucket: "1h" as const },
 	"long tier 30 min": { short: 300, long: 1800, bucket: undefined },
@@ -158,7 +160,7 @@ interface Outcome {
 type Rule = "never uncapped" | "never late" | "owned or left alone" | "nothing throws";
 
 const comboKey = (c: { model: { provider: string; id: string; api: string }; retention: string; data: string; thinking: string }) =>
-	`${c.model.provider}/${c.model.id} (${c.model.api}), ${c.retention} retention, ${c.data === "catalog" ? "Pi's catalog only" : c.data === "providers.dev" ? "with providers.dev lifetimes" : `on a route whose ${c.data}`}, thinking ${c.thinking}`;
+	`${c.model.provider}/${c.model.id} (${c.model.api}), ${c.retention} retention, ${c.data === "catalog" ? "no providers.dev data" : c.data === "providers.dev" ? "with providers.dev lifetimes" : `on a route whose ${c.data}`}, thinking ${c.thinking}`;
 
 function setRetention(retention: Retention) {
 	if (retention === "long") process.env.PI_CACHE_RETENTION = "long";
@@ -184,9 +186,10 @@ async function runCombo(combo: Combo): Promise<Outcome> {
 	mock.timers.enable({ apis: ["setInterval", "Date"], now: ANSWER_AT - 500 });
 	writeFileSync(tracePath, "");
 	setRetention(combo.retention);
-	const model: CatalogModel =
-		combo.data === "catalog" ? combo.model : { ...combo.model, promptCache: { short: combo.model.promptCache?.short ?? dataOf(combo.data).short, long: combo.model.promptCache?.long ?? dataOf(combo.data).long } };
+	// Pi's model as Pi has it; providers.dev's values for it, saved as the extension saves them (none: no data).
+	const model: CatalogModel = combo.model;
 	const adapter = adapters.get(model.api) as Adapter;
+	writeStore(dir, combo.data === "catalog" ? store([]) : storeForModels([{ ...model, promptCache: { short: dataOf(combo.data).short, long: dataOf(combo.data).long } } as never]));
 
 	const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
 	const commands = new Map<string, (args: string, ctx: unknown) => unknown>();
@@ -446,8 +449,7 @@ const REGENERATE = "CACHE_KEEPER_MATRIX=update npm test";
 const reasonOf = (reason: string) =>
 	reason
 		.replace(/ \((?:anthropic|openai|google|mistral|bedrock|azure|pi)-[a-z-]+\)$/, "")
-		.replace(/, not at \S+; declare one with modelOverrides\.promptCache$/, ", not at this base URL")
-		.replace(/ \(\d+ s\) is under a minute$/, " is under a minute")
+		.replace(/ \(\d+ s\) is under a minute, /, " is under a minute, ")
 		.replace(/ with a budget of \d+ tokens\)/, ")");
 /** The short label a reason has in the per-provider table. */
 const SHORT: [RegExp, string][] = [
@@ -462,8 +464,7 @@ const SHORT: [RegExp, string][] = [
 	[/^the answer reports cache writes in both tiers/, "both buckets written"],
 	[/^the request carries more than one cache lifetime$/, "two lifetimes"],
 	[/^the request carries no output limit/, "no output limit"],
-	[/is only assumed on the provider's own API/, "assumed lifetime elsewhere"],
-	[/is under a minute$/, "under a minute"],
+	[/is under a minute, the shortest this extension keeps warm$/, "under a minute"],
 ];
 const shortOf = (reason: string) => SHORT.find(([re]) => re.test(reason))?.[1] ?? reason;
 const duration = (s: number) => (s % 3600 === 0 ? `${s / 3600} h` : s % 60 === 0 ? `${s / 60} min` : `${s} s`);
@@ -474,7 +475,7 @@ const SETUPS: [Retention, Data][] = [
 	["long", "catalog"],
 	["long", "providers.dev"],
 ];
-const setupLabel = ([retention, data]: [Retention, Data]) => `${retention}, ${data === "catalog" ? "Pi's catalog" : "with lifetimes"}`;
+const setupLabel = ([retention, data]: [Retention, Data]) => `${retention}, ${data === "catalog" ? "no data" : "with lifetimes"}`;
 const n = (x: number) => x.toLocaleString("en-US");
 const sum = (list: Outcome[]) => {
 	const warm = list.filter((o) => o.owned);
@@ -497,7 +498,7 @@ function coverageDocument(): string {
 		`Who keeps an idle cache warm, for every model in the catalog of pi-ai ${PI_VERSION} (${n(models.length)} models of ${providers.size} providers), as the sweep in \`tests/keep-warm-matrix.test.ts\` finds it: ${n(outcomes.length)} combinations of`,
 		"",
 		"- cache retention `short` and `long` (`PI_CACHE_RETENTION`, as the extension sets it);",
-		`- model data: Pi's catalog only, or a cache lifetime for both tiers as providers.dev would supply it (the extension writes one only for a tier the catalog has none for; the sweep uses ${DATA.short} s and ${n(DATA.long)} s, so this shows the extension's behaviour with data, not the data);`,
+		`- model data: none from providers.dev (every lifetime unknown, whatever Pi's catalog says), or providers.dev's entry for the model with a cache lifetime for both tiers (the extension counts with providers.dev's values only; the sweep uses ${DATA.short} s and ${n(DATA.long)} s, so this shows the extension's behaviour with data, not the data);`,
 		"- thinking off, and `high` where the model has it.",
 		"",
 		"Each request is built by pi's own adapter for the model's API, with a system prompt, one tool and one user message, and passes through the extension as Pi sends it. Its answer reads the cached prompt and writes a little, reporting the 1-hour share of the write where pi's adapter reports one (Anthropic Messages, Bedrock). Keep-warm is on for 2 hours. \"Kept warm\" means the extension owns the idle period (Pi's own idle warming is told to stop) and sends one capped refresh before the cache expires; \"Pi\" means it is left to Pi's own warming and the extension sends nothing.",
@@ -562,7 +563,7 @@ function routesSection(push: (...l: string[]) => number) {
 	push(
 		"## Routes whose tiers last otherwise",
 		"",
-		`The ${n(extra.length / 2)} combinations of the three APIs the extension re-sends (\`anthropic-messages\`, \`openai-completions\`, \`openai-responses\`; on every other API a period is Pi's whatever the data) on two more routes, with the lifetimes written as providers.dev would write them (only for a tier the catalog has none for, so Pi's catalog wins where it has one): *short tier 1 h* (${ROUTES["short tier 1 h"].short} s and ${n(ROUTES["short tier 1 h"].long)} s, as a subscription login serves Claude; its answers report the 1-hour write for any marker) and *long tier 30 min* (${ROUTES["long tier 30 min"].short} s and ${n(ROUTES["long tier 30 min"].long)} s; its answers report the bucket the markers name). A request's lifetime is the one a marker states, else the route's for the tier asked; a write bucket an answer reports is evidence of a lifetime, and a period is kept warm only where it agrees.`,
+		`The ${n(extra.length / 2)} combinations of the three APIs the extension re-sends (\`anthropic-messages\`, \`openai-completions\`, \`openai-responses\`; on every other API a period is Pi's whatever the data) on two more routes, with the lifetimes providers.dev would publish for them (the only ones counted with): *short tier 1 h* (${ROUTES["short tier 1 h"].short} s and ${n(ROUTES["short tier 1 h"].long)} s, as a subscription login serves Claude; its answers report the 1-hour write for any marker) and *long tier 30 min* (${ROUTES["long tier 30 min"].short} s and ${n(ROUTES["long tier 30 min"].long)} s; its answers report the bucket the markers name). A request's lifetime is the one a marker states, else the route's for the tier asked; a write bucket an answer reports is evidence of a lifetime, and a period is kept warm only where it agrees.`,
 		"",
 		"| Retention, route | Combinations | Kept warm (lifetimes) | Left to Pi |",
 		"| --- | --- | --- | --- |",
@@ -603,32 +604,35 @@ test("the table of who keeps a session warm (docs/keep-warm.md) holds for the mo
 		return list;
 	};
 	const tierLifetime = (o: Outcome) => (o.retention === "long" ? 3600 : 300);
-	// Claude on the Anthropic API: 1 hour (5 minutes with short); Pi with budget-based thinking.
+	const withData = (o: Outcome) => o.data === "providers.dev";
+	// Claude on the Anthropic API, with providers.dev's lifetimes: the tier's (1 hour, 5 minutes with short); Pi with
+	// budget-based thinking. Without them: only where the request states the hour and the answer reports that write.
 	for (const o of where((x) => x.provider === "anthropic")) {
-		if (o.owned) assert.equal(o.lifetime, tierLifetime(o), o.key);
-		else assert.match(o.reason ?? "", /^the request turns thinking on \(thinking: \{ type: "enabled" \} with a budget of \d+ tokens\)/, o.key);
+		if (o.owned) assert.equal(o.lifetime, withData(o) ? tierLifetime(o) : 3600, o.key);
+		else assert.match(o.reason ?? "", withData(o) ? /^the request turns thinking on \(thinking: \{ type: "enabled" \} with a budget of \d+ tokens\)/ : /^(the cache lifetime is unknown|the request turns thinking on)/, o.key);
+		if (o.owned && !withData(o)) assert.equal(o.source, "reported by the provider", o.key);
 	}
-	// Kimi K3 on Moonshot's API: 1 hour (5 minutes with short).
+	// Kimi K3 on Moonshot's API: providers.dev's lifetime for the tier; without data, Pi (its answers report no write).
 	for (const o of where((x) => (x.provider === "moonshotai" || x.provider === "moonshotai-cn") && x.id.startsWith("kimi-k3"))) {
-		assert.ok(o.owned, o.key);
-		assert.equal(o.lifetime, tierLifetime(o), o.key);
+		assert.equal(o.owned, withData(o), o.key);
+		if (o.owned) assert.equal(o.lifetime, tierLifetime(o), o.key);
 	}
-	// GPT-5.6 and later on OpenAI's own API: 30 minutes; Pi with two lifetimes (the models that get the shared prefix),
-	// or a declared lifetime other than the 30 minutes the request states.
+	// GPT-5.6 and later on OpenAI's own API: with data, the short tier's lifetime; with the longer cache, Pi where the
+	// request carries two lifetimes (the shared prefix), or where the conversation's stated lifetime is not the data's.
+	// Without data, Pi: no lifetime is assumed for OpenAI.
 	const twoLifetimes = /^(gpt-5\.6-cyber|gpt-6-cyber|gpt-daybreak-)/;
 	for (const o of where((x) => x.provider === "openai" && x.api === "openai-responses" && /^gpt-(5\.([6-9])|[6-9]|daybreak)/.test(x.id))) {
-		if (o.retention === "long" && twoLifetimes.test(o.id)) assert.match(o.reason ?? "", /more than one cache lifetime/, o.key);
-		else if (o.data === "catalog") assert.equal(o.lifetime, 1800, o.key);
+		if (!withData(o)) assert.equal(o.reason, "the cache lifetime is unknown", o.key);
+		else if (o.retention === "long" && twoLifetimes.test(o.id)) assert.match(o.reason ?? "", /more than one cache lifetime/, o.key);
 		else if (o.retention === "long") assert.match(o.reason ?? "", /does not match the model data/, o.key);
 		else assert.ok(o.owned, o.key);
 	}
 	// Codex, Google, Amazon Bedrock, Mistral and every other API: Pi.
 	for (const o of where((x) => !["anthropic-messages", "openai-completions", "openai-responses"].includes(x.api))) assert.ok(!o.owned, o.key);
-	// Other providers: Pi without a lifetime, unless the answer reports the tier on the Anthropic Messages API.
-	for (const o of where((x) => x.data === "catalog" && !x.owned && x.api !== "anthropic-messages" && !["anthropic", "openai", "moonshotai", "moonshotai-cn"].includes(x.provider))) {
-		assert.ok(o.reason, o.key);
+	// Without providers.dev data nothing is kept warm by a lifetime of a model family or Pi's catalog: only an hour the
+	// request states and the answer reports writing, on the Anthropic Messages API.
+	for (const o of where((x) => !withData(x) && x.owned)) {
+		assert.ok(o.api === "anthropic-messages" && o.source === "reported by the provider" && o.lifetime === 3600, `${o.key}: ${o.source}`);
 	}
-	for (const o of where((x) => x.data === "catalog" && x.owned && !["anthropic", "openai", "moonshotai", "moonshotai-cn", "radius"].includes(x.provider))) {
-		assert.ok(o.api === "anthropic-messages" && o.source === "reported by the provider", `${o.key}: ${o.source}`);
-	}
+	for (const o of where((x) => !withData(x) && !x.owned)) assert.ok(o.reason, o.key);
 });

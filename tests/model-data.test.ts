@@ -1,325 +1,30 @@
 import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 import {
 	DATA_READING,
-	costOf,
-	describeFound,
-	desiredOverride,
 	emptyStore,
-	factsOf,
 	fetchDataset,
-	fieldStates,
-	findFacts,
-	accessVia,
+	heldSummary,
+	loadStore,
 	parseAnsweredEvent,
 	parseUpstreamsEvent,
-	loadStore,
-	lookupsFor,
-	mergeFacts,
 	planOverrides,
 	readModelsFile,
 	saveStore,
 	writeModelsFile,
 	type DataStore,
-	type Facts,
-	type Access,
 	type Fetch,
-	type PiModel,
 	type Written,
 } from "../model-data.ts";
+import { carriedLifetime, datasetOf, defaultLifetimeMs, endpointOf, gatewayRoute, longOption, piRoute, profileOf, publishedOverride, shownValues, tierLifetimes } from "../shown.ts";
+import { MOONSHOT_RETENTION, OPENAI_RETENTION, store, summary } from "./data-fixture.ts";
 
-// Real entries of https://providers.dev/api/v1/entries, reduced to the fields this extension reads.
-const fixture = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "fixtures", "providers-dev-entries.json"), "utf8")) as { data: Array<{ provider: string; model: string }> };
-const entry = (provider: string, model: string) => {
-	const found = fixture.data.find((one) => one.provider === provider && one.model === model);
-	assert.ok(found, `fixture has no ${provider}/${model}`);
-	return found;
-};
-const providers: DataStore["providers"] = {};
-for (const one of fixture.data) (providers[one.provider] ??= {})[one.model] = factsOf(one);
-
-const piModel = (patch: Partial<PiModel> = {}): PiModel => ({ provider: "p", id: "m", contextWindow: 500_000, maxTokens: 128_000, cost: { input: 2, output: 10 }, ...patch });
-
-test("an entry gives the input window, the output limit and one safe lifetime per retention tier", () => {
-	assert.deepEqual(
-		{ ...factsOf(entry("openai-codex", "gpt-6.1-sol")), cost: undefined },
-		{ window: 922_000, maxOutput: 128_000, short: 300, cost: undefined },
-	);
-	// The largest input an evaluation saw accepted is a lower bound, not the limit.
-	assert.deepEqual({ ...factsOf(entry("openai-codex", "gpt-6-astra")), cost: undefined }, { window: 915_011, windowAtLeast: true, short: 7200, cost: undefined });
-	// "Evaluations found no safe lifetime" (0) is kept apart from "nothing known" (absent).
-	assert.equal(factsOf(entry("devin", "swe-2")).short, 0);
-	assert.equal("long" in factsOf(entry("devin", "swe-2")), false);
-	assert.deepEqual(factsOf(entry("meta", "muse-ember-1.0")).short, undefined);
-	assert.deepEqual(factsOf(null), {});
-	assert.deepEqual(factsOf({ input_window: { tokens: "many" }, max_output: -1, cache_lifetime: { short: { safe_s: null } } }), {});
-});
-
-// A summary of providers.dev's API 1.4.0: `safe` beside the fields that carried the safe values before (5.1 of the
-// site's design). Only the keys this extension reads; `legacy` is what the copied fields say.
-type Source = "measured" | "providers.dev" | "models.dev" | "pi.dev" | null;
-const safeValue = (value: number | null, source: Source, atLeast = false) => ({ value, source, at_least: atLeast, agreement: source ? "single" : "none", sources: [] });
-const summary140 = (safe: {
-	window?: ReturnType<typeof safeValue>;
-	output?: ReturnType<typeof safeValue>;
-	short?: ReturnType<typeof safeValue>;
-	long?: ReturnType<typeof safeValue>;
-	price?: Source;
-}) => {
-	const base = entry("anthropic", "claude-haiku-5-5") as Record<string, unknown>;
-	const none = safeValue(null, null);
-	const window = safe.window ?? none;
-	const short = safe.short ?? none;
-	const long = safe.long ?? none;
-	// The copied fields say what `safe` says, pi's values included (`mirror` on the site).
-	return {
-		...base,
-		max_output: (safe.output ?? none).value,
-		input_window: { tokens: window.value, bound: window.value === null ? null : window.at_least ? "at_least" : "limit", source: window.source === "measured" ? "providers.dev" : window.source },
-		cache_lifetime: {
-			short: { safe_s: short.value, source: short.source === "measured" ? "providers.dev" : short.source },
-			long: { safe_s: long.value, source: long.source === "measured" ? "providers.dev" : long.source },
-		},
-		safe: {
-			input_window: window,
-			max_output: safe.output ?? none,
-			cache_short: short,
-			cache_long: long,
-			price: { source: safe.price === undefined ? "models.dev" : safe.price, agreement: "single", differs: [], sources: [] },
-			differing: [],
-		},
-	};
-};
-
-test("API 1.4.0: each quantity is its safe value, a lower bound stays one, and the price is `pricing` whole", () => {
-	const facts = factsOf(summary140({
-		window: safeValue(921_500, "measured", true),
-		output: safeValue(128_000, "models.dev"),
-		short: safeValue(300, "measured"),
-		long: safeValue(3600, "providers.dev"),
-	}));
-	assert.deepEqual(facts, { window: 921_500, windowAtLeast: true, maxOutput: 128_000, short: 300, long: 3600, cost: factsOf(entry("anthropic", "claude-haiku-5-5")).cost });
-	assert.ok(facts.cost?.tiers, "the safe price keeps its tiers");
-
-	// `safe` is read, not the copied fields: where the two part (they never should), `safe` wins.
-	const parted = summary140({ window: safeValue(200_000, "models.dev"), output: safeValue(64_000, "providers.dev"), short: safeValue(600, "measured"), long: safeValue(1800, "measured") });
-	const stale = { ...parted, max_output: 1, input_window: { tokens: 5, bound: "at_least" }, cache_lifetime: { short: { safe_s: 7 }, long: { safe_s: 9 } } };
-	assert.deepEqual({ ...factsOf(stale), cost: undefined }, { window: 200_000, maxOutput: 64_000, short: 600, long: 1800, cost: undefined });
-
-	// A limit, not a bound: no windowAtLeast.
-	assert.equal(factsOf(summary140({ window: safeValue(1_000_000, "models.dev") })).windowAtLeast, undefined);
-	// "No safe lifetime" (0) is still kept apart from "nothing known".
-	assert.equal(factsOf(summary140({ short: safeValue(0, "measured") })).short, 0);
-	// Unknown (no source states it) and withheld (providers.dev publishes it as unknown on purpose): nothing taken.
-	const unknown = factsOf(summary140({ window: safeValue(null, null), short: safeValue(null, "providers.dev"), long: safeValue(null, null) }));
-	assert.deepEqual({ ...unknown, cost: undefined }, { cost: undefined });
-	// A price no source states: `pricing` has no rules.
-	assert.equal(factsOf({ ...summary140({ price: null }), pricing: { billing: "per_use", rules: null } }).cost, undefined);
-});
-
-test("API 1.4.0: a safe value that is pi's own (source pi.dev) is not taken, for a number and for the price, nor from the copied fields", () => {
-	const piOnly = summary140({
-		window: safeValue(500_000, "pi.dev"),
-		output: safeValue(4096, "pi.dev"),
-		short: safeValue(300, "pi.dev"),
-		long: safeValue(3600, "pi.dev"),
-		price: "pi.dev",
-	});
-	// The copied fields carry pi's values too (`source: "pi.dev"`), and `pricing` is pi's price: none of it is taken.
-	assert.equal((piOnly.input_window as { tokens: number }).tokens, 500_000);
-	assert.equal(piOnly.max_output, 4096);
-	assert.deepEqual(factsOf(piOnly), {});
-
-	// One quantity pi's, the others another source's: only pi's is left out.
-	const mixed = factsOf(summary140({ window: safeValue(400_000, "models.dev"), output: safeValue(4096, "pi.dev"), short: safeValue(300, "measured"), long: safeValue(3600, "pi.dev") }));
-	assert.deepEqual({ ...mixed, cost: undefined }, { window: 400_000, short: 300, cost: undefined });
-	assert.ok(mixed.cost, "a price from models.dev is taken");
-	assert.equal(factsOf(summary140({ price: "pi.dev" })).cost, undefined);
-	assert.ok(factsOf(summary140({ price: "providers.dev" })).cost);
-
-	// pi's value as a source beside the one the safe value is from changes nothing.
-	const beside = summary140({ window: safeValue(922_000, "models.dev") });
-	(beside.safe.input_window.sources as unknown[]).push({ source: "pi.dev", value: 500_000 });
-	assert.equal(factsOf(beside).window, 922_000);
-});
-
-test("an answer without `safe` (an API before 1.4.0) is read from the fields as before; one of them that is pi's is not taken", () => {
-	const old = entry("openai-codex", "gpt-6-astra") as Record<string, unknown>;
-	assert.equal("safe" in old, false);
-	assert.deepEqual({ ...factsOf(old), cost: undefined }, { window: 915_011, windowAtLeast: true, short: 7200, cost: undefined });
-	// The fields name their source; a value that is pi's is not taken there either.
-	const piWindow = { ...old, input_window: { ...(old.input_window as object), source: "pi.dev" } };
-	assert.equal(factsOf(piWindow).window, undefined);
-	const lifetimes = old.cache_lifetime as Record<string, Record<string, unknown>>;
-	const piShort = { ...old, cache_lifetime: { ...lifetimes, short: { ...lifetimes.short, source: "pi.dev" } } };
-	assert.equal(factsOf(piShort).short, undefined);
-	// A `safe` object without one quantity (not 1.4.0's shape): that quantity is read from its field.
-	const partial = summary140({ window: safeValue(400_000, "models.dev") });
-	delete (partial.safe as Partial<typeof partial.safe>).cache_short;
-	partial.cache_lifetime.short = { safe_s: 300, source: "models.dev" };
-	assert.equal(factsOf(partial).short, 300);
-});
-
-test("prices become pi's cost: base prices, the shortest lifetime's write price, a tier per context size; region and service-tier prices are left out", () => {
-	// The same values pi's own catalog has for these models.
-	assert.deepEqual(factsOf(entry("anthropic", "claude-haiku-5-5")).cost, {
-		input: 0.1,
-		output: 0.5,
-		cacheRead: 0.01,
-		cacheWrite: 0.125,
-		tiers: [{ inputTokensAbove: 100_000, input: 0.5, output: 2.5, cacheRead: 0.05, cacheWrite: 0.625 }],
-	});
-	assert.deepEqual(factsOf(entry("openai", "gpt-6.1-sol")).cost, {
-		input: 2,
-		output: 10,
-		cacheRead: 0.1,
-		cacheWrite: 2.5,
-		tiers: [{ inputTokensAbove: 272_000, input: 4, output: 15, cacheRead: 0.2, cacheWrite: 5 }],
-	});
-	// Fable 5.2 costs 2× in fast mode and 1.1× in a US region: neither changes the base price.
-	assert.deepEqual(factsOf(entry("anthropic", "claude-fable-5-2")).cost, { input: 8, output: 40, cacheRead: 0.2, cacheWrite: 10 });
-	// A subscription entry carries the prices of the API entry it refers to.
-	assert.deepEqual(factsOf(entry("openai-codex", "gpt-6.1-sol")).cost, factsOf(entry("openai", "gpt-6.1-sol")).cost);
-	assert.equal(factsOf(entry("devin", "swe-2")).cost, undefined);
-	const rule = (meter: string, amount: number, when: unknown = null, unit = { name: "token", quantity: 1_000_000 }) => ({ meter, amount, when, unit, operation: "set" });
-	assert.equal(costOf({ rules: [rule("text.output", 3)] }), undefined, "no input price, no cost");
-	assert.deepEqual(costOf({ rules: [rule("text.input", 0.002, null, { name: "token", quantity: 1000 }), rule("text.output", 6)] }), { input: 2, output: 6, cacheRead: 0, cacheWrite: 0 });
-	const night = { kind: "predicate", field: "request.utc_hours", op: "gte", value: "15:00" };
-	const big = { kind: "predicate", field: "request.context_tokens", op: "gte", value: 200_000 };
-	assert.deepEqual(
-		costOf({ rules: [rule("text.input", 1), rule("text.output", 4), rule("text.input", 0.5, night), rule("text.input", 2, big), { ...rule("text.output", 9), operation: "multiply" }] }),
-		{ input: 1, output: 4, cacheRead: 0, cacheWrite: 0, tiers: [{ inputTokensAbove: 199_999, input: 2, output: 4, cacheRead: 0, cacheWrite: 0 }] },
-	);
-});
-
-test("a pi model is looked up under the provider and access method it is reached by", () => {
-	assert.deepEqual(lookupsFor({ provider: "anthropic", id: "claude-opus-5-5" }), [{ provider: "anthropic", model: "claude-opus-5-5" }]);
-	assert.deepEqual(lookupsFor({ provider: "anthropic", id: "claude-opus-5-5" }, { subscription: true }), [{ provider: "claude-subscription", model: "claude-opus-5-5" }]);
-	assert.deepEqual(lookupsFor({ provider: "meta", id: "muse-ember-1.0" }, { subscription: true }), [{ provider: "meta-subscription", model: "muse-ember-1.0" }]);
-	assert.deepEqual(lookupsFor({ provider: "openai-codex", id: "gpt-6.1-sol" }, { subscription: true }), [{ provider: "openai-codex", model: "gpt-6.1-sol" }]);
-	assert.deepEqual(lookupsFor({ provider: "openrouter", id: "openai/gpt-6.1-sol" }), [{ provider: "openrouter", model: "openai/gpt-6.1-sol" }]);
-	// pi's ChatGPT login on the OpenAI API has no entry of its own.
-	assert.deepEqual(lookupsFor({ provider: "openai", id: "gpt-6.1-sol" }, { subscription: true }).map((one) => one.provider), ["openai-codex", "openai"]);
-
-	// A proxy model is looked up where its extension says it comes from.
-	const via = (upstreams: Access["upstreams"]) => lookupsFor({ provider: "my-proxy", id: "team/claude-opus-5-5" }, { upstreams });
-	assert.deepEqual(via([{ provider: "anthropic", model: "claude-opus-5-5", subscription: true }]), [{ provider: "claude-subscription", model: "claude-opus-5-5" }]);
-	assert.deepEqual(via([{ provider: "anthropic", model: "claude-opus-5-5", subscription: false }]), [{ provider: "anthropic", model: "claude-opus-5-5" }]);
-	// Login or key not known: both. Several possible: all of them, once each.
-	assert.deepEqual(via([{ provider: "anthropic", model: "claude-opus-5-5" }]).map((one) => one.provider), ["claude-subscription", "anthropic"]);
-	assert.deepEqual(
-		via([
-			{ provider: "anthropic", model: "claude-opus-5-5", subscription: true },
-			{ provider: "anthropic", model: "claude-opus-5-5", subscription: true },
-			{ provider: "anthropic", model: "claude-opus-5-5", subscription: false },
-		]).map((one) => one.provider),
-		["claude-subscription", "anthropic"],
-	);
-	// The proxy's own id when no other is given; a provider pi has none for is looked up as it is.
-	assert.deepEqual(via([{ provider: "devin", subscription: true }]), [{ provider: "devin", model: "team/claude-opus-5-5" }]);
-	// A proxy model whose source is not known: nothing.
-	assert.deepEqual(via([]), []);
-});
-
-test("when two entries can describe a model, only what both say is kept, and the window is the smaller one", () => {
-	const unknown = (provider: string) => ({ upstreams: [{ provider }] });
-	const claude = findFacts(lookupsFor({ provider: "provimux", id: "claude-opus-5-5" }, unknown("anthropic")), providers);
-	assert.deepEqual(claude.refs, ["claude-subscription/claude-opus-5-5", "anthropic/claude-opus-5-5"]);
-	// The login keeps a cache for 1 h, the API key for 5 min by default. Without knowing which serves the model, the
-	// shorter is taken: a wrong guess then costs an early refresh, not a cache that expires unnoticed.
-	assert.equal(claude.facts.short, 300);
-	assert.equal(claude.facts.long, 3600);
-	assert.equal(claude.facts.window, 1_000_000);
-	assert.deepEqual(claude.assumed, ["short"]);
-	assert.deepEqual(claude.unsure, []);
-	assert.deepEqual(fieldStates(claude), { window: "found", short: "assumed", long: "found", price: "found" });
-
-	const gpt = findFacts(lookupsFor({ provider: "provimux", id: "gpt-6-astra" }, { upstreams: [{ provider: "openai-codex", subscription: true }, { provider: "openai", subscription: false }] }), providers);
-	assert.equal(gpt.facts.window, 915_011);
-	assert.equal(gpt.facts.windowAtLeast, true);
-	// Codex login 2 h, API key 30 min: the shorter. Only the API key has a long lifetime: not used.
-	assert.equal(gpt.facts.short, 1800);
-	assert.deepEqual(gpt.assumed, ["window", "short"]);
-	assert.deepEqual(gpt.unsure, ["long"]);
-
-	// One entry lacks what the other has: still not known.
-	assert.deepEqual(mergeFacts([{ window: 100 }, { short: 300 }]), { facts: {}, unsure: ["window", "short"], assumed: [] });
-	assert.deepEqual(mergeFacts([{ window: 200, short: 300, maxOutput: 9 }, { window: 100, short: 300, maxOutput: 5 }]), {
-		facts: { window: 100, short: 300, maxOutput: 5 },
-		unsure: [],
-		assumed: ["window"],
-	});
-	// "No safe lifetime" (0) on one side is the smaller value.
-	assert.deepEqual(mergeFacts([{ short: 0 }, { short: 300 }]), { facts: { short: 0 }, unsure: [], assumed: ["short"] });
-	assert.deepEqual(mergeFacts([]), { facts: {}, unsure: [], assumed: [] });
-
-	// One entry found of two looked up: the model may still be served the other way, which the data does not
-	// describe, so nothing of the one entry is taken as sure.
-	const onlyCodex = findFacts([{ provider: "openai-codex", model: "gpt-6.1-terra" }, { provider: "openai", model: "gpt-6.1-terra" }], providers);
-	assert.deepEqual(onlyCodex.refs, ["openai-codex/gpt-6.1-terra"]);
-	assert.deepEqual(onlyCodex.facts, {});
-	assert.deepEqual(onlyCodex.unsure, ["window", "short", "price"]);
-	assert.deepEqual(desiredOverride(piModel(), onlyCodex.facts), {});
-	// A single possible entry is taken as it is.
-	assert.deepEqual(findFacts([{ provider: "openai-codex", model: "gpt-6.1-terra" }], providers).unsure, []);
-	assert.deepEqual(findFacts([{ provider: "nowhere", model: "x" }], providers), { facts: {}, unsure: [], assumed: [], refs: [] });
-});
-
-test("what providers.dev has for each field: a lifetime evaluations found unsafe counts as not found", () => {
-	const exact = (provider: string, model: string) => findFacts([{ provider, model }], providers);
-	assert.deepEqual(fieldStates(exact("openai-codex", "gpt-6.1-sol")), { window: "found", short: "found", long: "missing", price: "found" });
-	assert.deepEqual(fieldStates(exact("devin", "swe-2")), { window: "found", short: "missing", long: "missing", price: "missing" });
-	assert.deepEqual(fieldStates(exact("openai-codex", "gpt-6.1-terra")), { window: "found", short: "missing", long: "missing", price: "found" });
-	const gemini = fieldStates(exact("antigravity", "gemini-3.8-flash-high"));
-	assert.deepEqual([gemini.window, gemini.short], ["missing", "found"]);
-	const unsure = findFacts(lookupsFor({ provider: "provimux", id: "claude-opus-5-5" }, { upstreams: [{ provider: "anthropic" }] }), providers);
-	assert.deepEqual(fieldStates(unsure), { window: "found", short: "assumed", long: "found", price: "found" });
-	assert.deepEqual(fieldStates(exact("openai", "nope")), { window: "missing", short: "missing", long: "missing", price: "missing" });
-	assert.equal(describeFound(exact("openai-codex", "gpt-6.1-sol")), "openai-codex/gpt-6.1-sol: window 922,000, short cache 5 min, price $2/$10 per million");
-	assert.equal(describeFound(exact("devin", "swe-2")), "devin/swe-2: window at least 300,499, no safe short cache lifetime");
-	assert.equal(
-		describeFound(unsure),
-		"claude-subscription/claude-opus-5-5 or anthropic/claude-opus-5-5: window 1,000,000, short cache 5 min, long cache 1 h, price $4/$20 per million; cache short: the smaller of the login's and the API key's, because which one serves the model is not known",
-	);
-	assert.equal(describeFound(exact("openai", "nope")), "none for this model");
-});
-
-test("what goes into models.json: the window replaces pi's, lifetimes and prices only fill what pi lacks", () => {
-	const codexSol = factsOf(entry("openai-codex", "gpt-6.1-sol"));
-	assert.deepEqual(desiredOverride(piModel(), codexSol), { contextWindow: 922_000, promptCache: { short: 300 } });
-	// pi already has that window: nothing to write for it.
-	assert.deepEqual(desiredOverride(piModel({ contextWindow: 922_000 }), codexSol), { promptCache: { short: 300 } });
-	// pi's own catalog declares lifetimes for the request it sends (5 min by default on a Claude login); they stay.
-	const claudeLogin = factsOf(entry("claude-subscription", "claude-opus-5-5"));
-	assert.equal(claudeLogin.short, 3600);
-	assert.deepEqual(desiredOverride(piModel({ contextWindow: 1_000_000, promptCache: { short: 300, long: 3600 } }), claudeLogin), {});
-	assert.deepEqual(desiredOverride(piModel({ contextWindow: 1_000_000, promptCache: { long: 3600 } }), claudeLogin), { promptCache: { short: 3600 } });
-	// A lifetime this extension wrote itself is its own to update.
-	assert.deepEqual(desiredOverride(piModel({ contextWindow: 922_000, promptCache: { short: 120 } }), codexSol, { promptCache: { short: 120 } }), { promptCache: { short: 300 } });
-	// No safe lifetime (0) is never declared: pi would treat the cache as expired at once.
-	assert.deepEqual(desiredOverride(piModel({ contextWindow: 922_000 }), factsOf(entry("openai-codex", "gpt-6.1-terra"))), {});
-
-	// "At least this much was accepted" raises a smaller window and never lowers a larger one.
-	const devinClaude = factsOf(entry("devin", "claude-opus-5-5"));
-	assert.equal(devinClaude.window, 999_072);
-	assert.equal(desiredOverride(piModel({ contextWindow: 1_000_000 }), devinClaude).contextWindow, undefined);
-	assert.equal(desiredOverride(piModel({ contextWindow: 272_000 }), factsOf(entry("openai-codex", "gpt-6-astra"))).contextWindow, 915_011);
-	assert.equal(desiredOverride(piModel({ contextWindow: 920_000 }), { window: 915_011, windowAtLeast: true }, { contextWindow: 920_000 }).contextWindow, 920_000);
-	// A limit lowers a window that is too large.
-	assert.equal(desiredOverride(piModel({ contextWindow: 1_050_000 }), factsOf(entry("openrouter", "openai/gpt-6.1-sol"))).contextWindow, 922_000);
-
-	// Prices and the output limit: only where pi has none.
-	const priced = factsOf(entry("openai", "gpt-6.1-sol"));
-	assert.equal(desiredOverride(piModel({ contextWindow: 922_000, promptCache: { short: 1, long: 1 } }), priced).cost, undefined);
-	assert.deepEqual(desiredOverride(piModel({ contextWindow: 922_000, promptCache: { short: 1, long: 1 }, cost: { input: 0, output: 0 } }), priced).cost, priced.cost);
-	assert.equal(desiredOverride(piModel({ maxTokens: 0 }), { maxOutput: 64_000 }).maxTokens, 64_000);
-	assert.equal(desiredOverride(piModel({ maxTokens: 32_000 }), { maxOutput: 64_000 }).maxTokens, undefined);
-	assert.deepEqual(desiredOverride(piModel(), {}), {});
-});
+const EXAMPLES = JSON.parse(readFileSync(new URL("./fixtures/reading-examples.json", import.meta.url), "utf8")) as { dataset: { summaries: Array<Record<string, unknown>>; listings: Array<Record<string, unknown>> } };
+const AT = "2027-01-10T06:00:00.000Z";
+const held = (s: Record<string, unknown>) => datasetOf(s as unknown as DataStore);
 
 test("models.json: the user's values are never touched, this extension's own are updated and removed again", () => {
 	const user = {
@@ -380,22 +85,27 @@ test("models.json: the user's values are never touched, this extension's own are
 	assert.deepEqual(planOverrides({}, {}, [{ provider: "p", id: "m" }], () => ({ maxTokens: 1 })).file, { providers: { p: { modelOverrides: { m: { maxTokens: 1 } } } } });
 });
 
-test("the saved data and models.json are read and written in pi's folder, and models.json keeps its permissions", () => {
+test("the saved data and models.json are read and written in pi's folder, and models.json keeps its permissions; answers saved by another reading are not read", () => {
 	const dir = mkdtempSync(join(tmpdir(), "pck-data-"));
 	process.env.PI_CODING_AGENT_DIR = dir;
 	try {
 		assert.deepEqual(loadStore(), emptyStore());
-		const store: DataStore = { ...emptyStore(), checkedAt: 5, datasetVersion: "v1", reading: DATA_READING, providers: { openai: { m: { window: 1 } } }, written: { p: { m: { maxTokens: 2 } } } };
-		saveStore(store);
-		assert.deepEqual(loadStore(), store);
-		// A store saved by 0.8.0 or earlier has no `reading`: it is still version 1, so `written` (which overrides in
-		// models.json are this extension's own) is kept; only the facts are fetched again (fetchDataset).
-		const { reading: _, ...earlier } = store;
+		const one = summary("openai/m", { window: 1 });
+		const saved: DataStore = { ...emptyStore(), checkedAt: 5, datasetVersion: "v1", generatedAt: "2027-01-01T00:00:00.000Z", reading: DATA_READING, providers: { openai: [one] }, listings: { openai: null }, written: { p: { m: { maxTokens: 2 } } } };
+		saveStore(saved);
+		assert.deepEqual(loadStore(), saved);
+		// A store saved by 0.11.5 or earlier holds values worked out from the answers (`reading` 5 or none): they are not
+		// read; what this extension wrote into models.json and the routes are kept, and the answers are fetched again.
+		const earlier = { ...saved, reading: 5, providers: { openai: { m: { window: 1 } } } };
 		writeFileSync(join(dir, "cache-keeper-models.json"), JSON.stringify(earlier));
 		const loaded = loadStore();
 		assert.equal(loaded.reading, undefined);
-		assert.deepEqual(loaded.written, store.written);
-		assert.deepEqual(loaded.providers, store.providers);
+		assert.deepEqual(loaded.providers, {});
+		assert.deepEqual(loaded.listings, {});
+		assert.deepEqual(loaded.written, saved.written);
+		// A summary the rules can't read is not loaded.
+		writeFileSync(join(dir, "cache-keeper-models.json"), JSON.stringify({ ...saved, providers: { openai: [one, { ref: "openai/x" }] } }));
+		assert.deepEqual(loadStore().providers, { openai: [one] });
 		writeFileSync(join(dir, "cache-keeper-models.json"), "{ cut short");
 		assert.deepEqual(loadStore(), emptyStore());
 		writeFileSync(join(dir, "cache-keeper-models.json"), JSON.stringify({ version: 2, providers: { a: {} } }));
@@ -415,14 +125,16 @@ test("the saved data and models.json are read and written in pi's folder, and mo
 	}
 });
 
-test("providers.dev is asked once whether the dataset changed and for its match of Pi's providers, then per provider, page by page; a failure keeps the saved data", async () => {
+test("providers.dev is asked once whether the dataset changed and for its match of Pi's providers, then per provider its summaries page by page and its listing; the answers are held as received, cut to what the rules read; a failure keeps the saved data", async () => {
 	const calls: string[] = [];
 	const MATCH = "/pi-providers?limit=200&offset=0";
+	const large = EXAMPLES.dataset.summaries.find((one) => one.ref === "acme/acme-large")!;
 	const pages: Record<string, unknown> = {
-		"/meta": { meta: { dataset_version: "v2" }, data: {} },
-		[MATCH]: { meta: { dataset_version: "v2" }, next_offset: null, data: [{ pi_provider: "openai-codex", api_key: null, login: { providers: ["openai-codex"], match: "same_id" } }] },
-		"/entries?provider=openai-codex&limit=200&offset=0": { meta: { dataset_version: "v2" }, next_offset: 200, data: [entry("openai-codex", "gpt-6.1-sol")] },
-		"/entries?provider=openai-codex&limit=200&offset=200": { meta: { dataset_version: "v2" }, next_offset: null, data: [entry("openai-codex", "gpt-6-astra"), { no: "model" }] },
+		"/meta": { meta: { dataset_version: "v2", generated_at: AT }, data: {} },
+		[MATCH]: { meta: { dataset_version: "v2" }, next_offset: null, data: [{ pi_provider: "acme", api_key: { providers: ["acme"], match: "same_id" }, login: null }] },
+		"/entries?provider=acme&limit=200&offset=0": { meta: { dataset_version: "v2" }, next_offset: 200, data: [{ ...large, extra: "not read", safe: { ...(large.safe as object), price: { source: "x", sources: [{ source: "x", tiers: [] }, { source: "y", tiers: [] }] } } }] },
+		"/entries?provider=acme&limit=200&offset=200": { meta: { dataset_version: "v2" }, next_offset: null, data: [{ no: "model" }] },
+		"/listings/acme": { meta: { dataset_version: "v2" }, data: { provider: "acme", basis: "documented", models: [{ id: "acme-large", entry: { provider: "acme", model: "acme-large" }, context_window: 1, max_input: null, max_output: 2, input_modalities: ["text"], reasoning: null, sources: {} }] } },
 		"/entries?provider=nope&limit=200&offset=0": { meta: { dataset_version: "v2" }, next_offset: null, data: [] },
 	};
 	const fetchImpl: Fetch = async (url, init) => {
@@ -430,47 +142,57 @@ test("providers.dev is asked once whether the dataset changed and for its match 
 		assert.equal(init.headers.accept, "application/json");
 		assert.equal(Object.keys(init.headers).some((name) => name.toLowerCase() === "authorization"), false, "no credentials go to providers.dev");
 		const body = pages[url.replace("https://providers.dev/api/v1", "")];
-		return { ok: body !== undefined, status: body === undefined ? 503 : 200, json: async () => body };
+		return { ok: body !== undefined, status: body === undefined ? 404 : 200, json: async () => body };
 	};
-	const fresh = await fetchDataset(["openai-codex", "nope"], emptyStore(), fetchImpl);
+	const fresh = await fetchDataset(["acme", "nope"], emptyStore(), fetchImpl);
 	assert.equal(fresh.downloaded, true);
 	assert.equal(fresh.datasetVersion, "v2");
-	assert.deepEqual(Object.keys(fresh.providers["openai-codex"]).sort(), ["gpt-6-astra", "gpt-6.1-sol"]);
-	assert.equal(fresh.providers["openai-codex"]["gpt-6.1-sol"].window, 922_000);
-	assert.deepEqual(fresh.providers.nope, {}, "a provider providers.dev does not know is remembered as empty");
+	assert.equal(fresh.generatedAt, AT);
+	assert.equal(fresh.providers.acme.length, 1, "a summary without a model is not held");
+	const one = fresh.providers.acme[0] as Record<string, unknown> & { safe: { price: { sources: unknown[] } } };
+	assert.equal(one.extra, undefined, "cut to the fields the rules read");
+	assert.deepEqual(one.safe.price.sources, [{ source: "x", tiers: [] }], "the safe price keeps the statement it names");
+	assert.deepEqual(fresh.listings.acme, { provider: "acme", models: [{ id: "acme-large", entry: { provider: "acme", model: "acme-large" }, context_window: 1, max_input: null, max_output: 2, input_modalities: ["text"], reasoning: null }] });
+	assert.deepEqual(fresh.providers.nope, [], "a provider providers.dev does not know is remembered as empty");
+	assert.equal(fresh.listings.nope, null, "and without a listing");
 	assert.deepEqual(calls.slice(0, 2), ["/meta", MATCH]);
-	assert.equal(calls.length, 5);
-	assert.deepEqual(fresh.piProviders, { "openai-codex": { apiKey: null, login: ["openai-codex"] } });
+	assert.deepEqual(fresh.piProviders, { acme: { apiKey: ["acme"], login: null } });
+	// What is held reads as the answers do.
+	const route = { kind: "pi_key", pi_provider: "acme", pi_model: "acme-large" } as const;
+	const situation = { input_tokens: 0, lifetime: null, service_tier: null, at: AT };
+	assert.deepEqual(shownValues(held({ providers: fresh.providers, listings: fresh.listings, piProviders: fresh.piProviders }), route, situation).price, { input: 2, output: 10, cache_read: 0.2, cache_write: 2.5 });
 
-	// The same dataset and every provider saved: two small requests.
-	const saved: DataStore = { ...emptyStore(), datasetVersion: "v2", reading: DATA_READING, providers: fresh.providers };
+	// The same dataset and every provider held: two small requests.
+	const saved: DataStore = { ...emptyStore(), datasetVersion: "v2", reading: DATA_READING, providers: fresh.providers, listings: fresh.listings };
 	calls.length = 0;
-	const unchanged = await fetchDataset(["openai-codex", "nope"], saved, fetchImpl);
+	const unchanged = await fetchDataset(["acme", "nope"], saved, fetchImpl);
 	assert.equal(unchanged.downloaded, false);
 	assert.deepEqual(calls, ["/meta", MATCH]);
 	assert.deepEqual(unchanged.providers, fresh.providers);
-	// A provider that is not saved yet, an older dataset, or a forced refresh: download.
-	assert.equal((await fetchDataset(["openai-codex"], { ...saved, datasetVersion: "v1" }, fetchImpl)).downloaded, true);
-	assert.equal((await fetchDataset(["openai-codex"], saved, fetchImpl, { force: true })).downloaded, true);
-	// Saved facts read by an earlier version (no `reading`, or another one): the same dataset is downloaded again.
-	const { reading: _, ...before } = saved;
-	assert.equal((await fetchDataset(["openai-codex", "nope"], before, fetchImpl)).downloaded, true);
-	assert.equal((await fetchDataset(["openai-codex", "nope"], { ...saved, reading: 1 }, fetchImpl)).downloaded, true);
-	await assert.rejects(fetchDataset(["openai-codex", "meta"], saved, fetchImpl), /answered 503/);
-	await assert.rejects(fetchDataset(["openai-codex"], saved, async () => { throw new Error("offline"); }), /offline/);
+	// A provider that is not held yet, an older dataset, or a forced refresh: download.
+	assert.equal((await fetchDataset(["acme"], { ...saved, datasetVersion: "v1" }, fetchImpl)).downloaded, true);
+	assert.equal((await fetchDataset(["acme"], saved, fetchImpl, { force: true })).downloaded, true);
+	assert.equal((await fetchDataset(["acme", "nope"], { ...saved, listings: {} }, fetchImpl)).downloaded, true, "a listing not held");
+	// Answers held by an earlier reading: downloaded again.
+	assert.equal((await fetchDataset(["acme", "nope"], { ...saved, reading: 5 }, fetchImpl)).downloaded, true);
+	await assert.rejects(fetchDataset(["acme", "gone"], saved, fetchImpl), /answered 404/);
+	await assert.rejects(fetchDataset(["acme"], saved, async () => { throw new Error("offline"); }), /offline/);
 });
 
-test("a proxy extension's events: every model's route, and what answered a request; what cannot be read is not known", () => {
-	const login = { provider: "anthropic", model: "claude-opus-5-5", subscription: true };
-	const key = { provider: "anthropic", model: "claude-opus-5-5", subscription: false };
+test("a proxy extension's events: every model's route with the entries it named, and what answered a request; what cannot be read is not known; figures are not read", () => {
+	const login = { provider: "claude-subscription", model: "claude-opus-5-5", subscription: true, entry: "claude-subscription/claude-opus-5-5" };
+	const key = { provider: "anthropic", model: "claude-opus-5-5", subscription: false, entry: "anthropic/claude-opus-5-5" };
 	assert.deepEqual(
 		parseUpstreamsEvent({
 			provider: "provimux",
+			figures: { state: "held", entries: {} },
 			models: {
 				"claude-opus-5-5": { upstreams: [login], fallbacks: [key] },
 				"gpt-6.1-sol": { upstreams: [{ provider: "openai-codex", subscription: true, extra: 1 }], fallbacks: [] },
 				// One upstream that cannot be read: the model's source is not known.
 				odd: { upstreams: [login, { subscription: true }] },
+				// An entry that can't be read is none.
+				named: { upstreams: [{ provider: "anthropic", entry: 7 }, { provider: "anthropic", entry: null }] },
 				junk: "x",
 			},
 		}),
@@ -480,6 +202,7 @@ test("a proxy extension's events: every model's route, and what answered a reque
 				"claude-opus-5-5": { upstreams: [login], fallbacks: [key] },
 				"gpt-6.1-sol": { upstreams: [{ provider: "openai-codex", subscription: true }] },
 				odd: { upstreams: [] },
+				named: { upstreams: [{ provider: "anthropic", entry: null }, { provider: "anthropic", entry: null }] },
 			},
 		},
 	);
@@ -491,51 +214,93 @@ test("a proxy extension's events: every model's route, and what answered a reque
 	assert.equal(parseAnsweredEvent({ provider: "provimux", model: "claude-opus-5-5" }), undefined, "no list: not a report");
 });
 
-test("which values are sure: one entry, the smaller of values that differ, or a value only some entries have", () => {
-	const login = { provider: "anthropic", model: "claude-opus-5-5", subscription: true };
-	const exact = findFacts(lookupsFor({ provider: "provimux", id: "claude-opus-5-5" }, { upstreams: [login] }), providers);
-	assert.deepEqual({ short: exact.facts.short, long: exact.facts.long, assumed: exact.assumed, unsure: exact.unsure }, { short: 3600, long: 3600, assumed: [], unsure: [] });
-	assert.deepEqual(fieldStates(exact), { window: "found", short: "found", long: "found", price: "found" });
-	// A login or an API key, not known: the key's 5 minutes, the smaller short lifetime, is a guess.
-	const either = findFacts(lookupsFor({ provider: "provimux", id: "claude-opus-5-5" }, { upstreams: [{ provider: "anthropic" }] }), providers);
-	assert.deepEqual([either.facts.short, fieldStates(either).short], [300, "assumed"]);
-	// Pi knows it is the ChatGPT login, but providers.dev has no entry for that login on the OpenAI API: the short
-	// lifetime is the smaller of the two, the long one only the API key has.
-	const chatgpt = findFacts(lookupsFor({ provider: "openai", id: "gpt-6.1-sol" }, { subscription: true }), providers);
-	assert.deepEqual(fieldStates(chatgpt), { window: "found", short: "assumed", long: "unsure", price: "found" });
+test("a route reaches only the entries named: Pi's own provider by providers.dev's match (none read yet: no entry, no table); a proxy's model by the entries it named, never by its name", () => {
+	const at = AT;
+	const situation = { input_tokens: 0, lifetime: null, service_tier: null, at };
+	const data = held(store([summary("anthropic/claude-opus-5-5", { window: 1_000_000, short: 300, long: 3600 }), summary("claude-subscription/claude-opus-5-5", { window: 1_000_000, short: 3600, long: 3600, access: "subscription", piRef: null })], { piProviders: { anthropic: { apiKey: ["anthropic"], login: ["claude-subscription"] } } }));
+	const model = { provider: "anthropic", id: "claude-opus-5-5" };
+	assert.deepEqual(shownValues(data, piRoute(model, false), situation).entries, ["anthropic/claude-opus-5-5"]);
+	assert.deepEqual(shownValues(data, piRoute(model, true), situation).entries, ["claude-subscription/claude-opus-5-5"], "Pi's login: the match's login provider, by the model's id");
+	assert.deepEqual(shownValues(data, piRoute({ provider: "meta", id: "claude-opus-5-5" }, true), situation).entries, [], "a Pi provider the match does not list: no entry");
+	const unmatched = held(store([summary("anthropic/claude-opus-5-5", { short: 300 })], { piProviders: {} }));
+	assert.deepEqual(shownValues({ ...unmatched, pi_providers: [] }, piRoute(model, false), situation).entries, [], "the match never read: no entry, no table of this extension's");
+	// Behind a proxy: the entries it named for its accounts; several, R8; none named, nothing.
+	const login = { provider: "claude-subscription", subscription: true, entry: "claude-subscription/claude-opus-5-5" };
+	const key = { provider: "anthropic", subscription: false, entry: "anthropic/claude-opus-5-5" };
+	assert.deepEqual(shownValues(data, gatewayRoute({ id: "opus" }, [login]), situation).lifetime_s, 3600);
+	const both = shownValues(data, gatewayRoute({ id: "opus" }, [login, key]), situation);
+	assert.deepEqual([both.entries, both.lifetime_s], [["claude-subscription/claude-opus-5-5", "anthropic/claude-opus-5-5"], 300], "the smallest lifetime of the two");
+	assert.deepEqual(shownValues(data, gatewayRoute({ id: "claude-opus-5-5" }, [{ provider: "anthropic", subscription: false }]), situation).entries, [], "an upstream that names no entry: none, never one by the model's name");
+	assert.deepEqual(shownValues(data, gatewayRoute({ id: "claude-opus-5-5" }, []), situation).window, null);
+	assert.deepEqual(tierLifetimes(data, gatewayRoute({ id: "opus" }, [key]), at), { short: 300, long: 3600 });
 });
 
-test("a model is served by a subscription login or an API key: pi's own sign-in, or what the proxy's extension says", () => {
-	assert.equal(accessVia({ subscription: true }), "sub");
-	assert.equal(accessVia({}), "api");
-	const login = { provider: "anthropic", subscription: true };
-	const key = { provider: "anthropic", subscription: false };
-	assert.equal(accessVia({ upstreams: [login, login] }), "sub");
-	assert.equal(accessVia({ upstreams: [key] }), "api");
-	assert.equal(accessVia({ upstreams: [login, key] }), "sub or api", "either may answer");
-	assert.equal(accessVia({ upstreams: [{ provider: "anthropic" }] }), "sub or api", "not known");
-	assert.equal(accessVia({ upstreams: [] }), "sub or api", "a proxy model whose source is not known");
+test("what models.json gets: what providers.dev publishes for the model's route, whenever it is published, and nothing else; a price tier per size it publishes one at", () => {
+	const at = AT;
+	const tiered = { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75, tiers: [{ inputTokensAbove: 200_000, input: 6, output: 22.5, cacheRead: 0.6, cacheWrite: 7.5 }] };
+	const data = held(store([summary("anthropic/claude-sonnet-5-5", { window: 1_000_000, maxOutput: 64_000, short: 300, long: 3600, cost: tiered }), summary("anthropic/bare", {}), summary("anthropic/short-only", { short: 0, maxOutput: 8_192 })]));
+	const route = (id: string) => piRoute({ provider: "anthropic", id }, false);
+	assert.deepEqual(publishedOverride(data, route("claude-sonnet-5-5"), at), {
+		contextWindow: 1_000_000,
+		maxTokens: 64_000,
+		promptCache: { short: 300, long: 3600 },
+		cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75, tiers: [{ inputTokensAbove: 200_000, input: 6, output: 22.5, cacheRead: 0.6, cacheWrite: 7.5 }] },
+	});
+	assert.deepEqual(publishedOverride(data, route("bare"), at), {}, "nothing published: nothing written, so Pi's own value stays");
+	assert.deepEqual(publishedOverride(data, route("short-only"), at), { maxTokens: 8_192, promptCache: { short: 0 } }, "a lifetime of 0 is a value: no cache to rely on");
+	assert.deepEqual(publishedOverride(data, route("no-entry"), at), {}, "no entry");
+	// A price whose cache parts are not published: written with 0 for them (Pi's cost needs a number).
+	const partial = held(store([{ ...summary("groq/q", { cost: { input: 0.8, output: 4, cacheRead: 0, cacheWrite: 0 } }), price_at_publication: { rates: [{ meter: "text.input", lifetime_s: null, lifetime_value: null, amount: 0.8, currency: "USD", unit: { name: "token", quantity: 1_000_000 } }, { meter: "text.output", lifetime_s: null, lifetime_value: null, amount: 4, currency: "USD", unit: { name: "token", quantity: 1_000_000 } }], next_change: null, tiers: [], service_tiers: [] } }]));
+	assert.deepEqual(publishedOverride(partial, piRoute({ provider: "groq", id: "q" }, false), at).cost, { input: 0.8, output: 4, cacheRead: 0, cacheWrite: 0 });
+	assert.deepEqual(shownValues(partial, piRoute({ provider: "groq", id: "q" }, false), { input_tokens: 0, lifetime: null, service_tier: null, at }).price, { input: 0.8, output: 4, cache_read: null, cache_write: null }, "and unknown in what is shown and counted");
+	// The 1-hour write is counted at its own published price for a request that carries the long option (R5).
+	const claude = held(store([summary("anthropic/opus", { cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 }, longWrite: 10 })]));
+	const opus = piRoute({ provider: "anthropic", id: "opus" }, false);
+	assert.equal(shownValues(claude, opus, { input_tokens: 0, lifetime: null, service_tier: null, at }).price.cache_write, 6.25);
+	assert.equal(shownValues(claude, opus, { input_tokens: 0, lifetime: "1h", service_tier: null, at }).price.cache_write, 10);
 });
 
-test("the facts of the fixture cover every field the extension reads", () => {
-	const all: Facts[] = Object.values(providers).flatMap((models) => Object.values(models));
-	assert.equal(all.length, fixture.data.length);
-	assert.ok(all.some((facts) => facts.long !== undefined) && all.some((facts) => facts.cost?.tiers) && all.some((facts) => facts.windowAtLeast));
+test("the request's lifetime: read at the places the control names; its tier, its default and the long option as providers.dev states them, for the request's endpoint", () => {
+	const at = AT;
+	const data = held(store([summary("anthropic/c", { short: 300, long: 3600 }), summary("openai/g", { short: 1800, long: 43_200, retention: OPENAI_RETENTION }), summary("moonshotai/k", { short: 300, long: 3600, retention: MOONSHOT_RETENTION }), summary("groq/q", { short: 60, retention: null })]));
+	const c = piRoute({ provider: "anthropic", id: "c" }, false);
+	const g = piRoute({ provider: "openai", id: "g" }, false);
+	const kimi = piRoute({ provider: "moonshotai", id: "k" }, false);
+	const q = piRoute({ provider: "groq", id: "q" }, false);
+	// Anthropic: cache_control.ttl of each content block.
+	assert.equal(carriedLifetime(data, c, { system: [{ type: "text", text: "s", cache_control: { type: "ephemeral", ttl: "1h" } }] }), "1h");
+	assert.equal(carriedLifetime(data, c, { system: [{ type: "text", text: "s", cache_control: { type: "ephemeral" } }] }), null, "none carried: the default stands");
+	assert.equal(carriedLifetime(data, c, { system: [{ type: "text", cache_control: { ttl: "1h" } }], messages: [{ content: [{ cache_control: { ttl: "5m" } }] }] }), undefined, "two values: not one lifetime");
+	// OpenAI: the conversation's prompt_cache_options.ttl, and a breakpoint's own.
+	assert.equal(carriedLifetime(data, g, { prompt_cache_options: { ttl: "12h" }, input: [] }), "12h");
+	assert.equal(carriedLifetime(data, g, { prompt_cache_retention: "24h", input: [] }), null, "a field the control does not name carries nothing");
+	assert.equal(carriedLifetime(data, q, { prompt_cache_retention: "24h" }), null, "no control: nothing carried");
+	assert.equal(carriedLifetime(data, piRoute({ provider: "none", id: "x" }, false), {}), undefined, "no entry");
+	assert.deepEqual([profileOf(data, g, "12h"), profileOf(data, g, "30m"), profileOf(data, g, null), profileOf(data, g, "24h")], ["long", "short", "short", undefined]);
+	assert.deepEqual([defaultLifetimeMs(data, c), defaultLifetimeMs(data, g), defaultLifetimeMs(data, q)], [300_000, 1_800_000, undefined], "row 16: the default's seconds; none stated, none");
+	assert.deepEqual(tierLifetimes(data, g, at), { short: 1800, long: 43_200 });
+	assert.deepEqual(tierLifetimes(data, g, at, { tier: "long", value: "24h" }), { short: 1800, long: null }, "a value no option names selects nothing");
+	assert.deepEqual(tierLifetimes(data, q, at), { short: 60, long: null }, "no long option: no long lifetime");
+	// Row 15: the long option, for the request's endpoint.
+	const openai = { api: "openai-responses", baseUrl: "https://api.openai.com/v1" };
+	assert.equal(endpointOf(openai), "/v1/responses");
+	assert.equal(endpointOf({ api: "anthropic-messages", baseUrl: "https://api.anthropic.com" }), "/v1/messages");
+	assert.equal(endpointOf({ api: "anthropic-messages", baseUrl: "https://api.moonshot.ai/anthropic" }), "/anthropic/v1/messages");
+	assert.equal(endpointOf({ api: "openai-completions", baseUrl: "https://api.moonshot.ai/v1/" }), "/v1/chat/completions");
+	assert.equal(endpointOf({ api: "bedrock-converse-stream", baseUrl: "https://x" }), undefined);
+	assert.deepEqual(longOption(data, g, "/v1/responses"), { value: "12h", settings: [{ path: "/prompt_cache_options/ttl", scope: "request", value: "12h" }] });
+	assert.equal(longOption(data, g, "/v1/chat/completions"), null, "12h holds on the Responses API only");
+	assert.equal(longOption(data, g), null, "with no endpoint, only an option for every request: the reader's");
+	assert.deepEqual(longOption(data, kimi, "/v1/chat/completions"), { value: "1h", settings: [{ path: "/prompt_cache_options/mode", scope: "request", value: "implicit" }, { path: "/prompt_cache_options/ttl", scope: "request", value: "1h" }] });
+	assert.deepEqual(longOption(data, kimi, "/anthropic/v1/messages")?.settings.map((one) => one.path), ["/cache_control/type", "/cache_control/ttl"]);
+	assert.deepEqual(longOption(data, c), { value: "1h", settings: [] });
+	assert.equal(longOption(data, q), null);
 });
 
-// The launch review: Groq's qwen/qwen3.8-27b, priced for input and output, with no cache-read rate published. 0.11.4 read
-// the missing rate as a free read and built keep-warm's dollar budget on it.
-test("a price without a cache-read rate is marked unknown, not taken for a free read; one that states it is not marked", () => {
-	const groq = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "fixtures", "groq-qwen3.8-27b-no-read-price.json"), "utf8"));
-	const facts = factsOf(groq);
-	assert.deepEqual(facts.cost, { input: 0.8, output: 4, cacheRead: 0, cacheWrite: 0 }, "Pi's shape needs a number");
-	assert.equal(facts.readPriceUnknown, true);
-	const withRead = { ...groq, pricing: { ...groq.pricing, rules: [...groq.pricing.rules, { id: "r", when: null, meter: "text.cache_read", operation: "set", amount: 0.08, currency: "USD", unit: { name: "token", quantity: 1_000_000 } }] } };
-	assert.equal(factsOf(withRead).readPriceUnknown, undefined);
-	assert.equal(factsOf(withRead).cost?.cacheRead, 0.08);
-	// A free read published as 0 is a rate, not an unknown one.
-	const free = { ...groq, pricing: { ...groq.pricing, rules: [...groq.pricing.rules, { id: "r", when: null, meter: "text.cache_read", operation: "set", amount: 0, currency: "USD", unit: { name: "token", quantity: 1_000_000 } }] } };
-	assert.equal(factsOf(free).readPriceUnknown, undefined);
-	// Several possible entries with the same price: unknown where any of them has no read rate.
-	assert.equal(mergeFacts([facts, { ...facts }]).facts.readPriceUnknown, true);
+test("a summary is cut to the fields the rules read, each as received", () => {
+	const full: Record<string, unknown> = { ...summary("acme/x", { short: 300 }), canonical_id: "acme/x", api_twin: "acme/y", counted_price: {}, evaluation_count: 3 };
+	const cut = heldSummary(full);
+	assert.deepEqual(Object.keys(cut).sort(), ["access", "cache_lifetime", "model", "name", "pi", "price_at_publication", "price_from", "pricing", "provider", "ref", "request_controls", "safe"]);
+	assert.deepEqual(cut.price_at_publication, full.price_at_publication);
+	assert.deepEqual(cut.request_controls, full.request_controls);
 });

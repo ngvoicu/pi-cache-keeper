@@ -24,7 +24,7 @@ function branch(answer: Usage, at = 0) {
 		pi: (recordedAt: number, usage: Usage) => entries.push({ type: "usage", id: `w${entries.length}`, parentId: null, kind: "cache_warm", provider: "gw", model: "m", usage, timestamp: new Date(recordedAt).toISOString() }),
 	};
 }
-const PLAIN: RequestCache = { tier: "short", markers: [{ at: "system[0].cache_control", tier: "short", ms: FIVE, implied: true }], mixed: false };
+const PLAIN: RequestCache = { tier: "short", markers: [{ at: "system[0].cache_control", tier: "short", implied: true }], mixed: false };
 const STATED_HOUR: RequestCache = { tier: "long", markers: [{ at: "system[0].cache_control", tier: "long", ms: HOUR }], mixed: false };
 const NO_MARKER: RequestCache = { tier: "short", markers: [], mixed: false };
 const HOUR_ANSWER: Usage = { input: 2, output: 5, cacheRead: 0, cacheWrite: 600_000, cacheWrite1h: 600_000 };
@@ -37,7 +37,8 @@ function started(api: string, route: { short?: number; long?: number }, cache: R
 	const b = branch(answer);
 	const r = startFacts(m, b.entries, cache.tier);
 	const atStart = route[cache.tier];
-	const start = PeriodClock.start({ facts: r, api, cache, dataMs: atStart === undefined ? undefined : atStart * S, routeKey });
+	// The route's default (providers.dev's row 16): Anthropic's 5 minutes.
+	const start = PeriodClock.start({ facts: r, api, cache, dataMs: atStart === undefined ? undefined : atStart * S, defaultMs: FIVE, routeKey });
 	assert.ok("clock" in start, `the period starts: ${"declined" in start ? start.declined.reason : ""}`);
 	const { clock } = start;
 	const read = (o: { route?: { short?: number; long?: number }; routeKey?: string } = {}): CacheView => {
@@ -139,7 +140,7 @@ test("outside a taken period the reading is the plain one; keep-warm switched of
 	const c = started("anthropic-messages", { short: 300, long: 300 }, PLAIN, READ);
 	const m = model("anthropic-messages", { short: 300, long: 300 });
 	const b = branch(READ);
-	assert.deepEqual(cacheView(m, b.entries), { regime: "plain", cached: true, replied: true, answeredAt: 0, lifetime: { ms: FIVE, source: "declared by the model" }, sendBy: FIVE });
+	assert.deepEqual(cacheView(m, b.entries), { regime: "plain", cached: true, replied: true, answeredAt: 0, lifetime: { ms: FIVE, source: "providers.dev" }, sendBy: FIVE });
 	c.clock.hit(275 * S);
 	const off = cacheView(m, b.entries, { clock: c.clock, on: false, routeKey: "A", dataMs: FIVE, requested: "short" });
 	assert.deepEqual([off.regime, off.sendBy], ["plain", 575 * S]);
@@ -189,7 +190,7 @@ test("the start: every start case of the evidence's own tests gives the same ver
 		if (c.pi) entries.push({ type: "usage", id: "w", parentId: null, kind: "cache_warm", provider: "gw", model: "m", usage: answerUsage[c.pi], timestamp: new Date(2 * S).toISOString() });
 		const facts = startFacts(m, entries as never[], c.cache.tier);
 		// The verdict of lifetime-evidence.ts on the same facts.
-		const asked = requestLifetime("anthropic-messages", c.cache.markers.find((x) => !x.implied)?.ms, c.cache.markers.find((x) => x.implied)?.ms);
+		const asked = requestLifetime("anthropic-messages", c.cache.markers.find((x) => !x.implied)?.ms, FIVE, c.cache.markers.some((x) => x.implied));
 		// A request that states no lifetime takes the hour where its own answer wrote all of it there and the data (or the
 		// format's default) gives less.
 		const floor = c.dataMs ?? asked.defaultMs;
@@ -201,7 +202,7 @@ test("the start: every start case of the evidence's own tests gives the same ver
 		if (c.pi) reports.push({ from: "Pi's refresh", written: c.pi });
 		const verdict = agrees(lifetime, { reports, routeMs: routeLifetime(asked, routeData) }, true);
 		// The start facts count with the period's lifetime where they agree (the data, or the bucket that confirms it).
-		const start = PeriodClock.start({ facts: { ...facts, lifetime: { ms: lifetime.ms, source: "declared by the model" } }, api: "anthropic-messages", cache: c.cache, dataMs: c.dataMs, routeKey: "A" });
+		const start = PeriodClock.start({ facts: { ...facts, lifetime: { ms: lifetime.ms, source: "providers.dev" } }, api: "anthropic-messages", cache: c.cache, dataMs: c.dataMs, defaultMs: FIVE, routeKey: "A" });
 		assert.equal("clock" in start, verdict.agrees, c.label);
 		if (!verdict.agrees && "declined" in start) assert.match(start.declined.label, LABELS[verdict.why], c.label);
 	}
@@ -210,7 +211,7 @@ test("the start: every start case of the evidence's own tests gives the same ver
 test("the start: a lifetime the start facts do not count with, or none at all, is declined", () => {
 	const m = model("anthropic-messages", { short: 3600, long: 3600 });
 	const facts = startFacts(m, branch(HOUR_ANSWER).entries, "short");
-	assert.deepEqual(PeriodClock.start({ facts: { ...facts, lifetime: { ms: FIVE, source: "x" } }, api: "anthropic-messages", cache: PLAIN, dataMs: HOUR, routeKey: "A" }), {
+	assert.deepEqual(PeriodClock.start({ facts: { ...facts, lifetime: { ms: FIVE, source: "x" } }, api: "anthropic-messages", cache: PLAIN, dataMs: HOUR, defaultMs: FIVE, routeKey: "A" }), {
 		declined: { label: "lifetime differs from the data", reason: "the request's cache lifetime does not match the model data" },
 	});
 	assert.deepEqual(PeriodClock.start({ facts, api: "openai-completions", cache: NO_MARKER, dataMs: undefined, routeKey: "A" }), { declined: { label: "no cache lifetime", reason: "the cache lifetime is unknown" } });

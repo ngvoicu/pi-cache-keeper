@@ -4,14 +4,8 @@ import { dirname, join } from "node:path";
 import test, { mock } from "node:test";
 import { fileURLToPath } from "node:url";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { clockText, fitParts, footerParts, formatFooter, lifetimesView, lookupsText, outsideText, priceAt, sentView, servedText, servedView, tierInUse, type FooterView, type Tone } from "../footer.ts";
+import { clockText, fitParts, footerParts, formatFooter, lifetimesView, outsideText, priceAt, sentView, servedText, servedView, tierInUse, type FooterView, type Tone } from "../footer.ts";
 import { requestCache } from "../keep-warm.ts";
-import { factsOf, findFacts, lookupsFor, type DataStore } from "../model-data.ts";
-
-// Real entries of https://providers.dev/api/v1/entries, as the model-data tests read them.
-const fixture = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "fixtures", "providers-dev-entries.json"), "utf8")) as { data: Array<{ provider: string; model: string }> };
-const providers: DataStore["providers"] = {};
-for (const entry of fixture.data) (providers[entry.provider] ??= {})[entry.model] = factsOf(entry);
 
 const MIN = 60_000;
 const HOUR = 3_600_000;
@@ -47,8 +41,7 @@ test("the footer's colours: the last 30 seconds and errors in the warning colour
 	assert.equal(formatFooter({ countdown: { state: "warm", ms: 31_000 } }, Infinity, paint), "cache warm · 0:31 left");
 	assert.equal(formatFooter({ keepWarm: { fallback: true } }, Infinity, paint), "<warning>⚠ keep-warm: Pi's after 2 refreshes without a hit (/cache-keeper-warm)</>");
 	assert.equal(formatFooter({ keepWarm: { leftToPi: "thinking on" } }, Infinity, paint), "<muted>keep-warm: Pi's (thinking on)</>");
-	const guess = lifetimesView({ short: 300 }, { tier: "long" }, findFacts(lookupsFor({ provider: "openai", id: "gpt-6.1-sol" }, { subscription: true }), providers));
-	assert.equal(formatFooter({ lifetimes: guess }, Infinity, paint), "long <warning>?</><dim> (in use)</> · <dim>short </><dim>5m</><warning> ⚠</>");
+	assert.equal(formatFooter({ lifetimes: lifetimesView({ short: 300 }, { tier: "long" }) }, Infinity, paint), "long <dim>unknown</><dim> (in use)</> · <dim>short </><dim>5m</>");
 });
 
 test("keep-warm in the footer: why it ended, why a period is Pi's, and two misses in a row, right after the countdown", () => {
@@ -109,30 +102,18 @@ test("the keep-warm goal: the setting, and while the period is kept warm, until 
 	assert.equal(formatFooter(failed, 40), "warm 0:25 · ⚠ keep-warm failed · long 1h");
 });
 
-test("the cache lifetimes: the countdown's for the tier in use, the model's own for the other, a guess and a partial answer marked, unknown said", () => {
-	// Pi's catalog (or the user's override) declares both.
+test("the cache lifetimes: the countdown's for the tier in use, providers.dev's for the other, unknown said, 0 shown", () => {
+	// providers.dev publishes both.
 	assert.deepEqual(lifetimesView({ short: 300, long: 3600 }, { tier: "long", seconds: 3600 }), { inUse: "long", short: { seconds: 300 }, long: { seconds: 3600 } });
-	// The countdown's lifetime where nothing is declared for the tier (OpenAI's 30-minute minimum, a tier the provider reports).
+	// The countdown's lifetime where providers.dev gives the tier none (a tier the provider reports).
 	assert.equal(formatFooter({ lifetimes: lifetimesView(undefined, { tier: "long", seconds: 1800 }) }), "long 30m (in use) · short unknown");
 	// Nothing known at all.
 	assert.equal(formatFooter({ lifetimes: lifetimesView(undefined, { tier: "long" }) }), "cache lifetime unknown");
 	// Claude Code picks the tier for the bridge: short then long, neither in use.
 	assert.equal(formatFooter({ lifetimes: lifetimesView({ short: 3600, long: 3600 }, {}) }), "short 1h · long 1h");
 
-	// providers.dev: a login's values, sure.
-	const login = findFacts(lookupsFor({ provider: "provimux", id: "claude-opus-5-5" }, { upstreams: [{ provider: "anthropic", model: "claude-opus-5-5", subscription: true }] }), providers);
-	assert.equal(formatFooter({ lifetimes: lifetimesView({ short: 3600, long: 3600 }, { tier: "long" }, login) }), "long 1h (in use) · short 1h");
-	// Login or key, not known: the key's 5 minutes is the smaller short lifetime, a guess.
-	const either = findFacts(lookupsFor({ provider: "provimux", id: "claude-opus-5-5" }, { upstreams: [{ provider: "anthropic" }] }), providers);
-	assert.equal(formatFooter({ lifetimes: lifetimesView({ short: 300, long: 3600 }, { tier: "short" }, either) }), "short 5m ⚠ (in use) · long 1h");
-	// A value of Pi's own in place of the guess is Pi's, not a guess.
-	assert.equal(formatFooter({ lifetimes: lifetimesView({ short: 600, long: 3600 }, { tier: "long" }, either) }), "long 1h (in use) · short 10m");
-	// Pi's ChatGPT login on OpenAI: the long lifetime only the API key has is not used.
-	const chatgpt = findFacts(lookupsFor({ provider: "openai", id: "gpt-6.1-sol" }, { subscription: true }), providers);
-	assert.equal(formatFooter({ lifetimes: lifetimesView({ short: 300 }, { tier: "long" }, chatgpt) }), "long ? (in use) · short 5m ⚠");
-	// A lifetime evaluations found unsafe (0) is not one.
-	const terra = findFacts([{ provider: "openai-codex", model: "gpt-6.1-terra" }], providers);
-	assert.equal(formatFooter({ lifetimes: lifetimesView(undefined, { tier: "short" }, terra) }), "cache lifetime unknown");
+	// 0 is a value providers.dev publishes: no cache to rely on. Shown, never hidden as unknown.
+	assert.equal(formatFooter({ lifetimes: lifetimesView({ short: 0 }, { tier: "short" }) }), "short 0s (in use) · long unknown");
 });
 
 test("what was sent: what the request's cache markers state, against the lifetime in use and the retention in force", () => {
@@ -175,7 +156,7 @@ test("what was sent: what the request's cache markers state, against the lifetim
 	// A marker the extension does not read.
 	assert.equal(sent({ messages: [], cache_control: { type: "persistent" } }, { tier: "long", ms: HOUR }), "<warning>⚠ sent a cache marker it can't read</>");
 	// The rules still read the documented 5 minutes for an unstated marker; only the footer tells the two apart.
-	assert.deepEqual(requestCache(anthropic()).markers, [{ at: "system[0].cache_control", tier: "short", ms: 300_000, implied: true }]);
+	assert.deepEqual(requestCache(anthropic()).markers, [{ at: "system[0].cache_control", tier: "short", implied: true }], "no lifetime stated: the route's default holds");
 	assert.deepEqual(requestCache(anthropic("5m")).markers, [{ at: "system[0].cache_control", tier: "short", ms: 300_000 }]);
 });
 
@@ -187,7 +168,7 @@ test("what was sent, wide and narrow: a proxy on a subscription login, Anthropic
 		countdown: { state: "running" },
 		lifetimes: { inUse: "long", short: { seconds: 3600 }, long: { seconds: 3600 } },
 		sent: sentView(control(), { tier: "long", ms: HOUR }, { short: 3600, long: 3600 }, "short"),
-		price: { via: "sub", subscription: true },
+		price: { via: "sub", billing: "not_applicable" },
 	};
 	assert.equal(line(proxy), "cache in use · long 1h (in use) · short 1h · sent short · sub, no per-token price");
 	assert.equal(line(proxy, 60), "cache in use · long 1h · short 1h · sent short · sub");
@@ -240,7 +221,7 @@ test("the tier in use: the one the request asked for where the route's lifetime 
 	assert.equal(tierInUse({ asked: "short", countdownMs: 12 * HOUR, route: { short: 1800, long: 43_200 }, retention: "long", fallback: "long" }), "long", "GPT's 30-minute conversation marker, the countdown on the 12 hours");
 });
 
-test("the price in use: per million tokens at the context size; on a subscription the prices counted with, none per token only without any; unknown said", () => {
+test("the price in use: per million tokens for the request; a reference price counted with, none per token where billing is not applicable, billing not established said; unknown said", () => {
 	const tiered = { input: 1.25, output: 10, tiers: [{ inputTokensAbove: 200_000, input: 2.5, output: 15 }] };
 	assert.deepEqual(priceAt(tiered, 150_000), { input: 1.25, output: 10 });
 	assert.deepEqual(priceAt(tiered, 250_000), { input: 2.5, output: 15, above: 200_000 });
@@ -248,19 +229,21 @@ test("the price in use: per million tokens at the context size; on a subscriptio
 	const price = (view: FooterView["price"]) => formatFooter({ price: view });
 	assert.equal(price({ via: "api", rates: priceAt(tiered, 250_000) }), "api $2.5/$15 per M above 200k");
 	assert.equal(price({ via: "api", rates: { input: 0.075, output: 0.3 } }), "api $0.075/$0.3 per M");
-	// A subscription login with prices: the ones the extension counts with, not what is billed per token.
-	assert.equal(price({ via: "sub", subscription: true, rates: { input: 5, output: 25 } }), "sub, counted at $5/$25 per M");
-	assert.equal(formatFooter({ price: { via: "sub", subscription: true, rates: { input: 5, output: 25 } } }, Infinity, paint), "<muted>sub, counted at $5/$25</><dim> per M</>");
-	assert.equal(price({ via: "sub", subscription: true, rates: priceAt(tiered, 250_000) }), "sub, counted at $2.5/$15 per M above 200k");
-	assert.equal(formatFooter({ price: { via: "sub", subscription: true, rates: { input: 5, output: 25 } } }, 20), "sub, counted $5/$25");
-	assert.equal(formatFooter({ price: { via: "sub", subscription: true, rates: { input: 5, output: 25 } } }, 10), "sub");
-	// Without any price (every rate zero): none per token.
-	assert.equal(price({ via: "sub", subscription: true }), "sub, no per-token price");
-	assert.equal(formatFooter({ price: { via: "sub", subscription: true } }, 10), "sub");
-	assert.equal(price({ subscription: true }), "no per-token price", "Claude Code through the bridge");
+	// A subscription counted at a reference price (row 10): the API list price the extension counts with, not billed.
+	assert.equal(price({ via: "sub", billing: "reference", priceFrom: "anthropic/claude-opus-5-5", rates: { input: 5, output: 25 } }), "sub, counted at $5/$25 per M");
+	assert.equal(formatFooter({ price: { via: "sub", billing: "reference", rates: { input: 5, output: 25 } } }, Infinity, paint), "<muted>sub, counted at $5/$25</><dim> per M</>");
+	assert.equal(price({ via: "sub", billing: "reference", rates: priceAt(tiered, 250_000) }), "sub, counted at $2.5/$15 per M above 200k");
+	assert.equal(formatFooter({ price: { via: "sub", billing: "reference", rates: { input: 5, output: 25 } } }, 20), "sub, counted $5/$25");
+	assert.equal(formatFooter({ price: { via: "sub", billing: "reference", rates: { input: 5, output: 25 } } }, 10), "sub");
+	// Billing not applicable: no per-token price, whatever rates there are.
+	assert.equal(price({ via: "sub", billing: "not_applicable" }), "sub, no per-token price");
+	assert.equal(price({ via: "sub", billing: "not_applicable", rates: { input: 5, output: 25 } }), "sub, no per-token price");
+	assert.equal(formatFooter({ price: { via: "sub", billing: "not_applicable" } }, 10), "sub");
+	assert.equal(price({ billing: "not_applicable" }), "no per-token price");
+	// Billing not established: the rates as listed, and said so.
+	assert.equal(price({ via: "api", billing: "unknown", rates: { input: 2, output: 10 } }), "api $2/$10 per M, billing not established");
 	assert.equal(price({ via: "sub or api", rates: { input: 2, output: 10 } }), "sub or api $2/$10 per M");
 	assert.equal(price({ via: "api" }), "api, price unknown");
-	assert.equal(price({ via: "api", partial: true }), "api, price ?");
 	assert.equal(formatFooter({ price: { via: "sub or api", rates: { input: 2, output: 10 } } }, 18), "sub/api $2/$10");
 });
 
@@ -274,7 +257,7 @@ test("a countdown on another model's tier is said to be so, right after it, and 
 	assert.equal(formatFooter(warm(59 * MIN, kimi), 14), "warm 59m · ⚠");
 });
 
-test("providers.dev in the footer: an answer from elsewhere, no data, stale data, PI_OFFLINE, a guess", () => {
+test("providers.dev in the footer: an answer from elsewhere, no data, stale data, PI_OFFLINE", () => {
 	const values = { lifetimes: claude.lifetimes, price: claude.price };
 	assert.equal(formatFooter(warm(4 * MIN, { ...values, data: { served: { via: "api" } } })), "cache warm · 4m left · ⚠ answered by an API key · long 1h (in use) · short 5m · api $5/$25 per M");
 	assert.equal(formatFooter({ ...values, data: { served: { via: "sub" } } }), "⚠ answered by a login · long 1h (in use) · short 5m · api $5/$25 per M");
@@ -284,9 +267,8 @@ test("providers.dev in the footer: an answer from elsewhere, no data, stale data
 	assert.equal(formatFooter({ ...values, data: { staleMs: 3 * 24 * HOUR } }), "⚠ providers.dev refresh failed: data 3d old · long 1h (in use) · short 5m · api $5/$25 per M");
 	assert.equal(formatFooter({ ...values, data: { fetch: "offline" } }), "long 1h (in use) · short 5m · api $5/$25 per M · providers.dev: no data (PI_OFFLINE)");
 	assert.equal(formatFooter({ ...values, data: { noEntry: true } }), "long 1h (in use) · short 5m · api $5/$25 per M · providers.dev: no data for this model");
-	const guessed = { lifetimes: { inUse: "long" as const, short: { seconds: 300, mark: "guess" as const }, long: { mark: "partial" as const } }, price: { via: "sub or api" as const, rates: { input: 2, output: 10 } } };
-	assert.equal(formatFooter({ ...guessed, data: { guess: "access" } }), "long ? (in use) · short 5m ⚠ · sub or api $2/$10 per M · ⚠ login or API key unknown: shorter values");
-	assert.equal(formatFooter({ ...guessed, price: { via: "sub", subscription: true }, data: { guess: "login" } }), "long ? (in use) · short 5m ⚠ · sub, no per-token price · ⚠ no entry for this login: shorter values");
+	assert.equal(formatFooter({ ...values, data: { noData: ["devin/swe-2"] } }), "long 1h (in use) · short 5m · api $5/$25 per M · providers.dev: no data for devin/swe-2");
+	assert.equal(formatFooter({ ...values, data: { noData: [null] } }), "long 1h (in use) · short 5m · api $5/$25 per M · no data: no providers.dev entry named");
 });
 
 test("what answered, by name: the provider id as the report gives it, then the kind; several or none named: the kind alone", () => {
@@ -328,13 +310,6 @@ test("a reported provider id is text: control and format characters go, and it i
 	assert.equal(outsideText("模型".repeat(20), 10), "模型模型…", "wide characters count their columns");
 	// An id that is nothing once cleaned names nothing.
 	assert.deepEqual(servedView([{ provider: "\u0007\u200b", subscription: false }]), { via: "api" });
-});
-
-test("the entries looked up, shortest", () => {
-	assert.equal(lookupsText([{ provider: "devin", model: "claude-fable-5-2" }]), "devin/claude-fable-5-2");
-	assert.equal(lookupsText([{ provider: "claude-subscription", model: "claude-fable-5-2" }, { provider: "anthropic", model: "claude-fable-5-2" }]), "(claude-subscription or anthropic)/claude-fable-5-2");
-	assert.equal(lookupsText([{ provider: "devin", model: "a" }, { provider: "openrouter", model: "anthropic/b" }]), "devin/a or openrouter/anthropic/b");
-	assert.equal(lookupsText([{ provider: "x\u001b]8;;", model: "m\n" }]), "x ]8;;/m");
 });
 
 test("narrow terminals: wording goes first, then the least important values; the countdown and errors stay", () => {
@@ -380,14 +355,14 @@ test("at every width from 1 to 200 columns, in every state: within the width, an
 		warm(59 * MIN),
 		warm(59 * MIN, { keepWarm: { goal: { minutes: 120, until: Date.now() + HOUR, budget: { spent: "$0.36", of: "$2.07" } } }, ...claude }),
 		warm(25_000, { keepWarm: { goal: { minutes: 1440, until: Date.now() + 23 * HOUR, budget: { spent: "9", of: "10", refreshes: true } } }, ...claude, data: { served: { via: "api" } } }),
-		warm(59 * MIN, { ...claude, price: { via: "sub", subscription: true, rates: { input: 4, output: 20, above: 200_000 } } }),
-		warm(59 * MIN, { lifetimes: { inUse: "short", short: { seconds: 3600 }, long: { seconds: 3600 } }, sent: { what: { lifetimes: [], tiers: ["short"] }, conflict: false }, price: { via: "sub", subscription: true } }),
-		{ countdown: { state: "running" }, lifetimes: { inUse: "long", short: { seconds: 3600 }, long: { seconds: 3600 } }, sent: { what: { lifetimes: [], tiers: ["short"] }, conflict: false }, price: { via: "sub", subscription: true } },
+		warm(59 * MIN, { ...claude, price: { via: "sub", billing: "reference", rates: { input: 4, output: 20, above: 200_000 } } }),
+		warm(59 * MIN, { lifetimes: { inUse: "short", short: { seconds: 3600 }, long: { seconds: 3600 } }, sent: { what: { lifetimes: [], tiers: ["short"] }, conflict: false }, price: { via: "sub", billing: "not_applicable" } }),
+		{ countdown: { state: "running" }, lifetimes: { inUse: "long", short: { seconds: 3600 }, long: { seconds: 3600 } }, sent: { what: { lifetimes: [], tiers: ["short"] }, conflict: false }, price: { via: "sub", billing: "not_applicable" } },
 		warm(59 * MIN, { ...claude, lifetimes: { inUse: "short", short: { seconds: 300 }, long: { seconds: 3600 } }, countdownTier: "long", data: { served: { via: "api" } } }),
 		{ countdown: { state: "cold" }, keepWarm: { fallback: true }, ...claude },
 		warm(24_000, { keepWarm: { ended: { stop: "budget", limit: "24 h", amounts: "$1.98 spent, a miss costs $2.07" } }, ...claude }),
 		warm(24_000, { keepWarm: { ended: { stop: "missed", limit: "2 h", amounts: "$1.22 spent, a miss costs $2.07" } }, ...claude, data: { served: { via: "api" }, staleMs: 30 * HOUR } }),
-		{ lifetimes: { inUse: "long", short: { seconds: 300, mark: "guess" }, long: { mark: "partial" } }, price: { via: "sub or api", partial: true }, data: { guess: "access", fetch: "offline", noEntry: true } },
+		{ lifetimes: { inUse: "long", short: { seconds: 300 }, long: {} }, price: { via: "sub or api", billing: "unknown", rates: { input: 2, output: 10 } }, data: { fetch: "offline", noEntry: true } },
 		{ lifetimes: { inUse: "long", short: {}, long: {} }, sent: { what: "none", conflict: false, retention: "long" }, price: { via: "api" }, data: { fetch: "failed" } },
 		warm(11 * HOUR, {
 			keepWarm: { leftToPi: "several cache lifetimes" },

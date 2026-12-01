@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { checkpointSummary, keptStart, summaryPayload, trailingMessages, withKimiLongCache, withSharedPrefixCache } from "../cached-request.ts";
+import { checkpointSummary, keptStart, summaryPayload, trailingMessages, withLongSettings, withSharedPrefixCache } from "../cached-request.ts";
 
 const user = (text: string, timestamp: number) => ({ role: "user", content: text, timestamp }) as AgentMessage;
 const entry = (id: string, message: AgentMessage) => ({ type: "message", id, parentId: null, timestamp: "", message }) as SessionEntry;
@@ -83,13 +83,13 @@ test("a GPT summary request gets the project's 12-hour prefix before it is compa
 	const captured = { model: "gpt-6-luna", prompt_cache_key: "pi-project", prompt_cache_options: options, input: [developer, turn] };
 	const rebuilt = { model: "gpt-6-luna", prompt_cache_key: "session-1", prompt_cache_options: options, input: [{ role: "developer", content: "You are Pi." }, turn, summarize] };
 	const prefix = { payload: captured, key: "input" };
-	assert.deepEqual(summaryPayload(rebuilt, prefix, "pi-project", none), {
+	assert.deepEqual(summaryPayload(rebuilt, prefix, { key: "pi-project", ttl: "12h" }, none), {
 		payload: { ...captured, input: [developer, turn, summarize] },
 		sharedPrefix: true,
 	});
 	assert.equal(reason(summaryPayload(rebuilt, prefix, undefined, none)), 'request field "prompt_cache_key" differs');
 	const edited = { ...rebuilt, input: [{ role: "developer", content: "You are Pi, edited." }, turn, summarize] };
-	assert.equal(summaryPayload(edited, prefix, "pi-project", none).sharedPrefix, true);
+	assert.equal(summaryPayload(edited, prefix, { key: "pi-project", ttl: "12h" }, none).sharedPrefix, true);
 });
 
 test("the kept start is the first kept message the request carries, with tool calls quoted and repeats counted from the end", () => {
@@ -137,32 +137,42 @@ test("a compaction entry the captured request already summarizes does not end th
 	assert.deepEqual(trailingMessages(entries, [user("fix the bug", 1), toolResult]), { reason: "a compaction entry came after it" });
 });
 
-test("GPT long retention caches the system prompt for 12 hours under the project's key", () => {
+test("GPT long retention caches the system prompt for the long option's lifetime (12 hours on OpenAI's Responses API, providers.dev's) under the project's key", () => {
 	const turn = { role: "user", content: [{ type: "input_text", text: "fix the bug" }] };
 	const options = { ttl: "30m" };
 	const request = { model: "gpt-6-luna", prompt_cache_key: "session-1", prompt_cache_options: options, input: [{ role: "developer", content: "You are Pi." }, turn] };
-	assert.deepEqual(withSharedPrefixCache(request, "pi-project"), {
+	assert.deepEqual(withSharedPrefixCache(request, "pi-project", "12h"), {
 		model: "gpt-6-luna",
 		prompt_cache_key: "pi-project",
 		prompt_cache_options: options,
 		input: [{ role: "developer", content: [{ type: "input_text", text: "You are Pi.", prompt_cache_breakpoint: { mode: "explicit", ttl: "12h" } }] }, turn],
 	});
 	const uncached = { model: "gpt-6-luna", input: request.input };
-	assert.equal(withSharedPrefixCache(uncached, "pi-project"), uncached);
+	assert.equal(withSharedPrefixCache(uncached, "pi-project", "12h"), uncached);
 	const noOptions = { model: "gpt-6-luna", prompt_cache_key: "session-1", input: request.input };
-	assert.equal(withSharedPrefixCache(noOptions, "pi-project"), noOptions);
+	assert.equal(withSharedPrefixCache(noOptions, "pi-project", "12h"), noOptions);
 });
 
-test("a Kimi request gets the 1-hour cache option only when Pi asked for its longer cache", () => {
+test("a request gets the long option's settings, as providers.dev states them, only when Pi asked for its longer cache and the request sets none of those fields", () => {
 	const messages = [{ role: "user", content: "hi" }];
-	assert.deepEqual(withKimiLongCache({ model: "kimi-k3", messages, prompt_cache_retention: "24h" }), {
+	// Moonshot's 1-hour option on Chat Completions (providers.dev's row 15): two fields of the whole request.
+	const kimi = [
+		{ path: "/prompt_cache_options/mode", scope: "request", value: "implicit" },
+		{ path: "/prompt_cache_options/ttl", scope: "request", value: "1h" },
+	];
+	assert.deepEqual(withLongSettings({ model: "kimi-k3", messages, prompt_cache_retention: "24h" }, kimi), {
 		model: "kimi-k3",
 		messages,
 		prompt_cache_retention: "24h",
 		prompt_cache_options: { mode: "implicit", ttl: "1h" },
 	});
 	const short = { model: "kimi-k3", messages };
-	assert.equal(withKimiLongCache(short), short);
+	assert.equal(withLongSettings(short, kimi), short, "Pi did not ask for its longer cache");
+	const set = { model: "kimi-k3", messages, prompt_cache_retention: "24h", prompt_cache_options: { mode: "explicit" } };
+	assert.equal(withLongSettings(set, kimi), set, "a field the request already sets");
+	const long = { model: "kimi-k3", messages, prompt_cache_retention: "24h" };
+	assert.equal(withLongSettings(long, []), long, "no settings published");
+	assert.equal(withLongSettings(long, [{ path: "/cache_control/ttl", scope: "content_block", value: "1h" }]), long, "only settings of the whole request");
 });
 
 test("the summary ends with one set of file lists, merged with the previous compaction's, even when the model copied the old ones", () => {

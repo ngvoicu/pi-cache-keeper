@@ -1,6 +1,7 @@
 import { visibleWidth } from "@earendil-works/pi-tui";
 import type { CacheMarker } from "./keep-warm.ts";
-import { accessVia, fieldStates, tokenCount, usableLifetime, type Found, type Upstream, type Via } from "./model-data.ts";
+import { accessVia, tokenCount, type Upstream, type Via } from "./model-data.ts";
+import type { Values } from "./reading.ts";
 import { formatCacheStatus, formatRemaining, stopLabel, type WarmStop } from "./trace.ts";
 
 /**
@@ -56,7 +57,6 @@ const PRIORITY = {
 	price: 50,
 	offline: 45,
 	other: 40,
-	guess: 35,
 	sent: 30,
 	noEntry: 20,
 } as const;
@@ -73,6 +73,8 @@ const plainPart = (priority: number, texts: string[], tone?: Tone, keep = false)
 /** "5m", "1h", "150s": the countdown's units, in every rendering, so one line never mixes "1 h" and "1h". */
 export function lifetimeText(seconds: number): string {
 	const s = Math.round(seconds);
+	// 0 is a value providers.dev publishes: no cache to rely on.
+	if (s === 0) return "0s";
 	if (s % 3600 === 0) return `${s / 3600}h`;
 	if (s % 60 === 0) return `${s / 60}m`;
 	return `${s}s`;
@@ -107,7 +109,7 @@ export interface ServedView {
 	by?: string;
 }
 export function servedView(upstreams: Upstream[], columns = FOOTER_ID_COLUMNS): ServedView {
-	const via = accessVia({ upstreams });
+	const via = accessVia(upstreams);
 	const by = upstreams.length === 1 ? outsideText(upstreams[0].provider, columns) : "";
 	return by ? { via, by } : { via };
 }
@@ -120,19 +122,6 @@ export function servedText(view: ServedView): string {
 	if (!view.by) return SERVED_KIND[view.via];
 	const kind = SERVED_NAMED[view.via];
 	return kind ? `${view.by} (${kind})` : view.by;
-}
-
-/**
- * The providers.dev entries looked up, shortest: "devin/claude-fable-5-2"; several of one model
- * "(claude-subscription or anthropic)/claude-fable-5-2"; of several models joined with "or". Ids from a proxy's report
- * are shown as text, cut as the other reported ids are.
- */
-export function lookupsText(lookups: Array<{ provider: string; model: string }>): string {
-	const byModel = new Map<string, string[]>();
-	for (const { provider, model } of lookups) byModel.set(model, [...(byModel.get(model) ?? []), outsideText(provider, NOTE_ID_COLUMNS)]);
-	return [...byModel]
-		.map(([model, providers]) => `${providers.length === 1 ? providers[0] : `(${providers.join(" or ")})`}/${outsideText(model, NOTE_ID_COLUMNS)}`)
-		.join(" or ");
 }
 
 /** How old the saved data is: "40m", "26h", "3d". */
@@ -170,10 +159,9 @@ export interface WarmGoal {
 	budget?: { spent: string; of: string; refreshes?: true };
 }
 
-/** A cache lifetime in use: seconds when known; a guess (the smaller of values that differ, ⚠) or only partly found (?, not used). */
+/** A cache lifetime: seconds when known (providers.dev's, or the one the countdown runs on); none: unknown. */
 export interface LifetimeValue {
 	seconds?: number;
-	mark?: "guess" | "partial";
 }
 /** The two cache lifetimes of the model and the tier in use (none for Claude through pi-claude-bridge: Claude Code picks it). */
 export interface LifetimesView {
@@ -197,23 +185,22 @@ export interface SentView {
 }
 
 /**
- * The price in use: how the model is reached, whether it is billed by subscription, and the input and output price per
- * million tokens at the current context size (`above`: the size a tier of the price starts at), or, without a price,
- * whether providers.dev had one for only some of the possible credentials (`partial`). On a subscription the prices are
- * the ones the extension counts with (the keep-warm budget, the compaction card), not what is billed per token; without
- * any, there is no per-token price.
+ * The price in use, as providers.dev publishes it for the entry (rows 4, 6 to 10): the entry's access (`via`; unknown:
+ * either), what the price is (`billing`: per use; a reference price a subscription is counted at, whose list price
+ * `priceFrom` names; no per-token price; not established), and the input and output price per million tokens for the
+ * request (`above`: the size a tier of the price starts at). No rates: the price is not published.
  */
 export interface PriceView {
 	via?: Via;
-	subscription?: boolean;
+	billing?: Values["billing"];
+	priceFrom?: string;
 	rates?: { input: number; output: number; above?: number };
-	partial?: boolean;
 }
 
 /**
  * providers.dev: never fetched because the fetch failed or Pi runs with PI_OFFLINE, the saved data shown after a refresh
- * failed (`staleMs`: its age), no entry for this model, an answer from another kind of credential than the values are
- * for, and values that are guesses because the login or API key is not known (`access`) or has no entry of its own (`login`).
+ * failed (`staleMs`: its age), no entry for this model, and an answer from another kind of credential than the values
+ * are for.
  */
 export interface DataView {
 	fetch?: "failed" | "offline";
@@ -225,7 +212,6 @@ export interface DataView {
 	 */
 	noData?: Array<string | null>;
 	served?: ServedView;
-	guess?: "access" | "login";
 }
 
 export interface FooterView {
@@ -249,16 +235,13 @@ export interface FooterView {
 
 /**
  * The lifetimes to show: the one the countdown runs on for the tier in use (`inUse.seconds`, which may come from the
- * provider's report or a family's documented lifetime), else the model's declared lifetime for the tier (Pi's catalog,
- * your override, or providers.dev's value written into models.json). `found` marks a value that is providers.dev's
- * guess, or a tier only some of the possible entries have.
+ * provider's report of its write), else providers.dev's for the tier (`published`, shown.ts). 0 is shown: no cache to
+ * rely on.
  */
-export function lifetimesView(declared: { short?: number; long?: number } | undefined, inUse: { tier?: Tier; seconds?: number }, found?: Found): LifetimesView {
-	const states = found && found.refs.length > 0 ? fieldStates(found) : undefined;
+export function lifetimesView(published: { short?: number; long?: number } | undefined, inUse: { tier?: Tier; seconds?: number }): LifetimesView {
 	const value = (tier: Tier): LifetimeValue => {
-		const seconds = tier === inUse.tier && inUse.seconds !== undefined ? inUse.seconds : declared?.[tier];
-		if (seconds !== undefined) return states?.[tier] === "assumed" && seconds === usableLifetime(found?.facts[tier]) ? { seconds, mark: "guess" } : { seconds };
-		return states?.[tier] === "unsure" ? { mark: "partial" } : {};
+		const seconds = tier === inUse.tier && inUse.seconds !== undefined ? inUse.seconds : published?.[tier];
+		return seconds !== undefined ? { seconds } : {};
 	};
 	return { ...(inUse.tier ? { inUse: inUse.tier } : {}), short: value("short"), long: value("long") };
 }
@@ -398,16 +381,15 @@ function goalPart(goal: WarmGoal, active: boolean): Part {
 
 function lifetimeParts(view: LifetimesView): Part[] {
 	const { short, long } = view;
-	if (short.seconds === undefined && long.seconds === undefined && !short.mark && !long.mark) {
+	if (short.seconds === undefined && long.seconds === undefined) {
 		return [plainPart(PRIORITY.inUse, ["cache lifetime unknown", "lifetime unknown", "lifetime –"], "muted")];
 	}
 	const one = (tier: Tier, value: LifetimeValue, inUse: boolean): Part => {
 		const forms = [false, true].map((narrow): Form => {
 			const known = value.seconds !== undefined;
-			const text = known ? lifetimeText(value.seconds as number) : value.mark === "partial" ? "?" : narrow ? "–" : "unknown";
+			const text = known ? lifetimeText(value.seconds as number) : narrow ? "–" : "unknown";
 			const base: Tone | undefined = inUse ? undefined : "dim";
-			const form: Form = [segment(`${tier} `, base), segment(text, !known ? (value.mark === "partial" ? "warning" : "dim") : base)];
-			if (value.mark === "guess") form.push(segment(" ⚠", "warning"));
+			const form: Form = [segment(`${tier} `, base), segment(text, !known ? "dim" : base)];
 			if (inUse && !narrow) form.push(segment(" (in use)", "dim"));
 			return form;
 		});
@@ -431,29 +413,28 @@ function sentPart(view: SentView): Part {
 }
 
 function pricePart(view: PriceView): Part {
-	if (view.subscription) {
-		if (view.rates) {
-			// Counted at these prices, billed by the subscription.
-			const { input, output, above } = view.rates;
-			const amounts = `${usd(input)}/${usd(output)}`;
-			const lead = view.via ? `${view.via}, ` : "";
-			const per = ` per M${above === undefined ? "" : ` above ${tokenCount(above)}`}`;
-			const forms: Form[] = [[segment(`${lead}counted at ${amounts}`, "muted"), segment(per, "dim")], [segment(`${lead}counted ${amounts}`, "muted")]];
-			if (view.via) forms.push([segment(view.via, "muted")]);
-			return { forms, priority: PRIORITY.price };
-		}
-		return view.via ? plainPart(PRIORITY.price, [`${view.via}, no per-token price`, view.via], "muted") : plainPart(PRIORITY.price, ["no per-token price"], "muted");
-	}
 	const lead = view.via ? `${view.via} ` : "";
+	const comma = view.via ? `${view.via}, ` : "";
 	const narrowLead = view.via === "sub or api" ? "sub/api " : view.via ? `${view.via} ` : "";
+	// Row 10: no per-token price (billing not applicable), whatever rates there are.
+	if (view.billing === "not_applicable") return view.via ? plainPart(PRIORITY.price, [`${view.via}, no per-token price`, view.via], "muted") : plainPart(PRIORITY.price, ["no per-token price"], "muted");
 	if (view.rates) {
 		const { input, output, above } = view.rates;
 		const amounts = `${usd(input)}/${usd(output)}`;
-		const wide: Form = [segment(`${lead}${amounts}`), segment(` per M${above === undefined ? "" : ` above ${tokenCount(above)}`}`, "dim")];
+		const per = ` per M${above === undefined ? "" : ` above ${tokenCount(above)}`}`;
+		// A reference price: what a subscription is counted at, the API list price of `priceFrom`, not billed per token.
+		if (view.billing === "reference") {
+			const forms: Form[] = [[segment(`${comma}counted at ${amounts}`, "muted"), segment(per, "dim")], [segment(`${comma}counted ${amounts}`, "muted")]];
+			if (view.via) forms.push([segment(view.via, "muted")]);
+			return { forms, priority: PRIORITY.price };
+		}
+		// Rates whose billing providers.dev has not established: shown as listed, and said so.
+		if (view.billing === "unknown" || view.billing === null) {
+			return { forms: [[segment(`${lead}${amounts}`), segment(per, "dim"), segment(", billing not established", "dim")], [segment(`${narrowLead}${amounts}`), segment(" ?", "dim")]], priority: PRIORITY.price };
+		}
+		const wide: Form = [segment(`${lead}${amounts}`), segment(per, "dim")];
 		return { forms: [wide, [segment(`${narrowLead}${amounts}`)]], priority: PRIORITY.price };
 	}
-	const comma = view.via ? `${view.via}, ` : "";
-	if (view.partial) return { forms: [[segment(`${comma}price `), segment("?", "warning")], [segment(`${narrowLead}$`), segment("?", "warning")]], priority: PRIORITY.price };
 	return { forms: [[segment(comma), segment("price unknown", "dim")], [segment(narrowLead), segment("$–", "dim")]], priority: PRIORITY.price };
 }
 
@@ -491,10 +472,6 @@ export function footerParts(view: FooterView): Part[] {
 	if (view.lifetimes) parts.push(...lifetimeParts(view.lifetimes));
 	if (view.sent) parts.push(sentPart(view.sent));
 	if (view.price) parts.push(pricePart(view.price));
-	if (data?.guess) {
-		const why = data.guess === "login" ? "no entry for this login" : "login or API key unknown";
-		parts.push(plainPart(PRIORITY.guess, [`⚠ ${why}: shorter values`, "⚠ shorter values"], "warning"));
-	}
 	if (data?.fetch === "offline") parts.push(plainPart(PRIORITY.offline, ["providers.dev: no data (PI_OFFLINE)", "PI_OFFLINE"], "muted"));
 	if (data?.noData) {
 		const named = data.noData.filter((entry): entry is string => entry !== null);

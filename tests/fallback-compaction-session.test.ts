@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { test } from "node:test";
-import { anthropic, dir, flush, inWindow, piMessages, settingsFile, textAnswer, type Any } from "./session-runtime.ts";
+import { anthropic, dir, flush, inWindow, piMessages, saveModelData, settingsFile, textAnswer, type Any } from "./session-runtime.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -15,7 +15,7 @@ const settings = (pick = "fixture-cold/summarizer") =>
 	writeFileSync(
 		settingsFile,
 		JSON.stringify({
-			cacheKeeper: { compactAtPercent: 0, compactAtTokens: 0, compactBeforeExpiry: false, keepWarmMinutes: 0, modelData: false, cacheRetention: "short", fallbackCompactionModel: pick },
+			cacheKeeper: { compactAtPercent: 0, compactAtTokens: 0, compactBeforeExpiry: false, keepWarmMinutes: 0, cacheRetention: "short", fallbackCompactionModel: pick },
 			compaction: { keepRecentTokens: 1 },
 			retry: { enabled: false },
 			cacheWarming: "idle",
@@ -32,6 +32,8 @@ const withFallbackModel = (w: Any, answer: () => Response) => {
 	const sent: Any[] = [];
 	registry.find = (provider: string, id: string) => (provider === FALLBACK_MODEL.provider && id === FALLBACK_MODEL.id ? FALLBACK_MODEL : find(provider, id));
 	registry.hasConfiguredAuth = (model: Any) => model === FALLBACK_MODEL || auth(model);
+	// providers.dev's values for the fallback model and the session's: each model's own.
+	saveModelData([FALLBACK_MODEL, w.runtime.session.model]);
 	registry.streamSimple = (model: Any, context: Any, options: Any) => {
 		if (model !== FALLBACK_MODEL) return stream(model, context, options);
 		sent.push({ context, options });
@@ -133,6 +135,8 @@ test("review 1: a split turn whose history reply streams text and then ends abor
 				const native: string[] = [];
 				registry.find = (provider: string, id: string) => (provider === "fixture" && id === "gateway" ? target : find(provider, id));
 				registry.hasConfiguredAuth = (model: Any) => model === target || auth(model);
+				// providers.dev's values for the gateway's model and the session's: each model's own.
+				saveModelData([target, s.model]);
 				registry.streamSimple = (model: Any, context: Any, options: Any) => {
 					if (model !== target) return stream(model, context, options);
 					return piMessages.streamSimple(model, context, {

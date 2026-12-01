@@ -13,10 +13,11 @@ const realFetch = globalThis.fetch;
 globalThis.fetch = (async () => {
 	throw new Error("no network in tests");
 }) as typeof fetch;
-const ALL_OFF = { compactAtPercent: 0, compactAtTokens: 0, compactBeforeExpiry: false, keepWarmMinutes: 0, modelData: false, cacheRetention: "short" };
+const ALL_OFF = { compactAtPercent: 0, compactAtTokens: 0, compactBeforeExpiry: false, keepWarmMinutes: 0, cacheRetention: "short" };
 const writeSettings = (keeper: Record<string, unknown>) => writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheKeeper: { ...ALL_OFF, ...keeper } }));
 writeSettings({});
 const { default: cacheKeeper } = await import("../index.ts");
+const { storeForModels, writeStore } = await import("./data-fixture.ts");
 test.after(() => {
 	globalThis.fetch = realFetch;
 	delete process.env.PI_CODING_AGENT_DIR;
@@ -110,10 +111,13 @@ function harness(o: Options = {}) {
 			spies.setThinkingLevel++;
 		},
 	};
-	cacheKeeper(pi as never);
 	const session = opus();
 	if (o.noLifetime) session.promptCache = undefined;
 	const models = o.models ?? [session, gemini()];
+	// providers.dev's values for every model the registry lists, and for the model a test switches to: each model's own
+	// (the fetch has no network here).
+	writeStore(dir, storeForModels([...models, { ...opus(), id: "claude-sonnet-4-6" }]));
+	cacheKeeper(pi as never);
 	const user = { role: "user", content: [{ type: "text", text: "hi" }], timestamp: 0 };
 	const reply = { role: "assistant", content: [{ type: "text", text: "hello" }], timestamp: 1_000, stopReason: "stop", provider: "anthropic", model: "claude-opus-4-5", api: "anthropic-messages", usage: { input: 2, output: 5, cacheRead: 600_000, cacheWrite: 0, totalTokens: 600_007, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }, ...o.answerUsage } };
 	const branch: Any[] = [
@@ -353,7 +357,7 @@ test("each case decided before sending: nothing is returned, no request is sent,
 		["the session's own model", { cold: "anthropic/claude-opus-4-5" }, "it is the session's own model"],
 		["a model Pi no longer lists", { cold: "google/gemini-9" }, "Pi no longer lists it"],
 		["no credentials", { noAuth: ["google"] }, "Pi has no credentials for google"],
-		["no window", { models: [opus(), { ...gemini(), contextWindow: 0 }] }, "it declares no context window"],
+		["no window", { models: [opus(), { ...gemini(), contextWindow: 0 }] }, "providers.dev publishes no context window for it"],
 		["too small", { models: [opus(), { ...gemini(), contextWindow: 4_000, maxTokens: 2_000 }] }, "it needs about 3k tokens and its window is 4k"],
 		["a virtual model", { models: [opus(), { ...gemini(), api: "pi-virtual" }] }, "it is a virtual model"],
 		["through pi-claude-bridge", { models: [opus(), { ...gemini(), api: "claude-bridge" }] }, "it runs through pi-claude-bridge"],

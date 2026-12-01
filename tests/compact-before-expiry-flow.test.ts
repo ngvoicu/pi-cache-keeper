@@ -13,6 +13,7 @@ const writeSettings = (autoCompaction: boolean) =>
 	writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheKeeper: keeper, ...(autoCompaction ? {} : { compaction: { enabled: false } }) }));
 writeSettings(true);
 const { default: cacheKeeper } = await import("../index.ts");
+const { storeForModels, writeStore } = await import("./data-fixture.ts");
 
 const HOUR = 3_600_000;
 // The reply lands at 1 s and the model's cache lasts an hour.
@@ -28,9 +29,11 @@ function harness(promptCache = { short: 3600, long: 3600 }) {
 		appendEntry: () => {},
 		getThinkingLevel: () => "high",
 	};
+	const model = { provider: "provimux", id: "sub/claude", api: "anthropic-messages", promptCache, contextWindow: 1_000_000, maxTokens: 64_000 };
+	// providers.dev's values for the model: its own.
+	writeStore(dir, storeForModels([model]));
 	cacheKeeper(pi as never);
 
-	const model = { provider: "provimux", id: "sub/claude", api: "anthropic-messages", promptCache, contextWindow: 1_000_000, maxTokens: 64_000 };
 	const user = { role: "user", content: [{ type: "text", text: "hi" }], timestamp: 0 };
 	// The answer writes its last 1,000 tokens, all of it in the 1-hour cache the route declares (the evidence compacting
 	// before expiry needs), or in the 5-minute cache where the route declares 5 minutes for the tier asked.

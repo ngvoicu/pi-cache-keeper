@@ -108,7 +108,7 @@ export const OUTPUT_TOO_SMALL = "output limit too small";
  * the whole limit where it is smaller. That cap is passed with the request.
  */
 export function fallbackFit(model: { contextWindow: number; maxTokens: number }, need: number, reserve = 0): FallbackFit {
-	if (!(model.contextWindow > 0)) return { fits: false, why: "it declares no context window", need };
+	if (!(model.contextWindow > 0)) return { fits: false, why: "providers.dev publishes no context window for it", need };
 	const window = model.contextWindow;
 	const room = (summaryBudget(model, need) ?? 0) - reserve;
 	const least = model.maxTokens > 0 ? Math.min(MIN_SUMMARY_TOKENS, model.maxTokens) : MIN_SUMMARY_TOKENS;
@@ -130,14 +130,13 @@ export function fallbackModelFit(model: Model<Api>, need: number): { fit: Fallba
 /** One model of the menu's list. */
 export interface FallbackChoice {
 	ref: string;
-	/**
-	 * The model's name as Pi has it: the list shows it where it says more than the id (distinctModelName), and the access
-	 * it states decides whether the line's own access part is shown (fallbackAccess).
-	 */
+	/** The model's name as Pi has it: the list shows it where it says more than the id (distinctModelName). */
 	name?: string;
+	/** providers.dev's window for the model (row 12); absent: unknown. */
 	window?: number;
-	/** Dollars per million tokens at the size needed; absent without prices. */
+	/** providers.dev's dollars per million tokens at the size needed; absent: not published. */
 	price?: { input: number; output: number };
+	/** providers.dev's entry is a subscription (row 4). */
 	subscription: boolean;
 	/** Absent where the model can't be used at all (`unusable` says why). */
 	fit?: FallbackFit;
@@ -151,32 +150,17 @@ const perMillion = (dollars: number) => (dollars === 0 || dollars >= 0.1 ? `$${d
 const wordsOf = (value: string) => value.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 
 /**
- * The access a model's name states, in the words pi-provimux adds to it ("Anthropic sub, fallback api", "Devin sub",
- * "OpenRouter api"): a subscription login ("sub"), an API key ("api"), both, or neither (a name that says nothing of it).
+ * The access part of a model's line: "subscription" where providers.dev's entry is one (row 4), else its price, or "no
+ * price". Nothing is read from the model's name.
  */
-export function nameAccess(name: string | undefined): { sub: boolean; api: boolean } {
-	const words = wordsOf(name ?? "");
-	return { sub: words.includes("sub") || words.includes("subscription"), api: words.includes("api") };
-}
-
-/**
- * The access part of a model's line: "subscription", its price, or "no price", as this extension's own data has it.
- * Left out where the model's name states an access that part would contradict: "subscription" beside a name that says
- * "api" ("Anthropic sub, fallback api": a failed subscription request is paid by the key), a price beside a name that
- * says "sub" ("Devin sub", or a subscription first). The name comes from the proxy that routes the model and says more
- * than one word could; the window and the fit stay.
- */
-export function fallbackAccess(choice: Pick<FallbackChoice, "name" | "price" | "subscription">): string | undefined {
-	const said = nameAccess(choice.name);
-	if (choice.subscription ? said.api : said.sub) return undefined;
+export function fallbackAccess(choice: Pick<FallbackChoice, "price" | "subscription">): string {
 	return choice.subscription ? "subscription" : choice.price ? `${perMillion(choice.price.input)} in, ${perMillion(choice.price.output)} out per M` : "no price";
 }
 
 /** A model's window and its price, or that it is a subscription (fallbackAccess): what /cache-keeper shows of the picked model. */
-export function fallbackModelParts(choice: Pick<FallbackChoice, "name" | "window" | "price" | "subscription">): string[] {
+export function fallbackModelParts(choice: Pick<FallbackChoice, "window" | "price" | "subscription">): string[] {
 	const window = choice.window ? `${formatWindow(choice.window)} window` : "window unknown";
-	const access = fallbackAccess(choice);
-	return access === undefined ? [window] : [window, access];
+	return [window, fallbackAccess(choice)];
 }
 
 /** The parts after the model in its line in the menu: its window, its access (fallbackAccess), and whether it holds this session now. */

@@ -18,8 +18,9 @@ globalThis.fetch = (() => new Promise(() => {})) as typeof fetch;
 const dir = mkdtempSync(join(tmpdir(), "pck-route-lifetime-"));
 process.env.PI_CODING_AGENT_DIR = dir;
 const settings = (cacheKeeper: Record<string, unknown>) => writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheKeeper }));
-settings({ keepWarmMinutes: 0, modelData: false, compactBeforeExpiry: false, cacheRetention: "short" });
+settings({ keepWarmMinutes: 0, compactBeforeExpiry: false, cacheRetention: "short" });
 const { default: cacheKeeper } = await import("../index.ts");
+const { store, summary, valuesOfModel, writeStore } = await import("./data-fixture.ts");
 const { MODELS } = await import(new URL("../node_modules/@earendil-works/pi-ai/dist/models.generated.js", import.meta.url).href);
 const { normalizeContext } = (await import("@earendil-works/pi-ai/utils/transcript")) as { normalizeContext: (context: unknown) => { messages: unknown[] } };
 const anthropicAdapter = (await import("@earendil-works/pi-ai/api/anthropic-messages")) as { streamSimple: (model: unknown, context: unknown, options: unknown) => { result: () => Promise<Record<string, any>> } };
@@ -29,11 +30,18 @@ const recorded = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.
 const STORE = join(dir, "cache-keeper-models.json");
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
-// Claude Opus 5.5 as Pi's catalog has it, on Anthropic's API (an API key), and as Provimux serves it (its models.json
-// lifetimes: providers.dev's claude-subscription entry).
+// Claude Opus 5.5 as Pi's catalog has it, on Anthropic's API (an API key), and as Provimux serves it.
 const direct = { ...MODELS.anthropic["claude-opus-5-5"] };
 const provimux = { ...direct, provider: "provimux", baseUrl: "https://provimux.fixture.invalid", promptCache: recorded.promptCache };
-const REPORT = { provider: "provimux", model: "claude-opus-5-5", upstreams: recorded.route.upstreams };
+// The entries pi-provimux names for it: the Claude login first, the API key when it fails.
+const LOGIN_ENTRY = "claude-subscription/claude-opus-5-5";
+const KEY_ENTRY = "anthropic/claude-opus-5-5";
+const ROUTE = {
+	upstreams: [{ provider: "claude-subscription", model: "claude-opus-5-5", subscription: true, entry: LOGIN_ENTRY }],
+	fallbacks: [{ provider: "anthropic", model: "claude-opus-5-5", subscription: false, entry: KEY_ENTRY }],
+};
+// What answered the request, as pi-provimux reports it: the entry the answer named.
+const REPORT = { provider: "provimux", model: "claude-opus-5-5", upstreams: ROUTE.upstreams };
 const PROMPT = recorded.firstAnswer.usage.input + recorded.firstAnswer.usage.cacheRead + recorded.firstAnswer.usage.cacheWrite;
 
 const tools = [{ name: "read", description: "Read a file", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } }];
@@ -84,13 +92,26 @@ const clock = (now = 1_000) => {
 	mock.timers.reset();
 	mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"], now });
 };
-/** A new Pi process: the route as pi-provimux last named it, an empty log. */
-const fresh = (keepWarmMinutes = 0) => {
+/**
+ * A new Pi process: the route as pi-provimux last named it, providers.dev's entries (the Claude login with `login`'s
+ * lifetimes, recorded: 300 s and 3600 s, counted at the API list price; the API key's 5 minutes and hour), an empty log.
+ */
+const fresh = (keepWarmMinutes = 0, login: { short: number; long: number } = recorded.promptCache) => {
 	delete (globalThis as Record<symbol, unknown>)[Symbol.for("pi-cache-keeper.warm-misses")];
 	delete (globalThis as Record<symbol, unknown>)[Symbol.for("pi-cache-keeper.stop-seen")];
-	writeFileSync(STORE, JSON.stringify({ version: 1, providers: {}, upstreams: { provimux: { "claude-opus-5-5": recorded.route } }, written: {} }));
+	const values = valuesOfModel(direct);
+	writeStore(
+		dir,
+		store(
+			[
+				summary(LOGIN_ENTRY, { ...values, short: login.short, long: login.long, access: "subscription", billing: "reference", priceFrom: KEY_ENTRY, piRef: null }),
+				summary(KEY_ENTRY, { ...values, short: 300, long: 3600 }),
+			],
+			{ upstreams: { provimux: { "claude-opus-5-5": ROUTE } }, piProviders: { anthropic: { apiKey: ["anthropic"], login: ["claude-subscription"] } } },
+		),
+	);
 	writeFileSync(join(dir, "cache-keeper.jsonl"), "");
-	settings({ keepWarmMinutes, modelData: false, compactBeforeExpiry: false, cacheRetention: "short" });
+	settings({ keepWarmMinutes, compactBeforeExpiry: false, cacheRetention: "short" });
 };
 
 /**
@@ -134,6 +155,7 @@ function window(model: Any, o: { login: boolean; branch?: Any[] }) {
 		modelRegistry: {
 			isUsingOAuth: () => o.login,
 			getProvider: () => (o.login ? { auth: { oauth: { isSubscription: true } } } : undefined),
+			getAvailable: () => [model],
 			// Pi's transport for the extension's refresh: the payload hook, then a full read of the cache.
 			streamSimple: (_model: unknown, _context: unknown, options: { onPayload: (p: unknown) => unknown }) => ({
 				result: async () => {
@@ -223,7 +245,7 @@ test("through Provimux, the footer knows the route's hour only once an answer re
 test("footer, sent: a request without ttl keeps 0.11.3's wording unless the last answer's whole write was the hour counted: a mixed write, a write without split, a model declaring 2 hours", async (t) => {
 	const after = async (model: Any, wire: Record<string, unknown>) => {
 		clock();
-		fresh();
+		fresh(0, model.promptCache);
 		const w = window(model, { login: true });
 		const { after } = await w.request(await piPayload(model, "turn 1"), wire, REPORT);
 		w.close();
@@ -259,8 +281,8 @@ test("keep-warm through Provimux: a request without ttl whose answer wrote all o
 	assert.deepEqual(w.decide(), { action: "stop" }, "the extension keeps it warm");
 	mock.timers.tick(1_000);
 	assert.match(await w.command("cache-keeper"), /\ncache: 59m left \(lifetime 60 min, reported by the provider\)\n/);
-	// Model data is off here, so no published cache-read price is shown: the budget counts refreshes.
-	assert.match(w.footer() ?? "", /^cache warm · 59m left · keep-warm 2h until \S+, 0 of 10 refreshes · long 1h \(in use\) · short 5m · sent short · sub, counted at \$4\/\$20 per M$/);
+	// providers.dev publishes every part of the price the login is counted at: the budget is in dollars.
+	assert.match(w.footer() ?? "", /^cache warm · 59m left · keep-warm 2h until \S+, \$0 spent of \$[\d.]+ · long 1h \(in use\) · short 5m · sent short · sub, counted at \$4\/\$20 per M$/);
 	await w.idle(3_430_000);
 	assert.deepEqual(
 		w.warms.map((r) => r.at - answer.timestamp),
@@ -272,7 +294,7 @@ test("keep-warm through Provimux: a request without ttl whose answer wrote all o
 test("keep-warm: a write without a 5-minute/1-hour split is no evidence: on a route declaring short 3600, with a 30-minute limit, the extension sends no refresh (as 0.11.3)", async (t) => {
 	clock();
 	t.after(() => mock.timers.reset());
-	fresh(30);
+	fresh(30, { short: 3600, long: 3600 });
 	const hourRoute = { ...provimux, promptCache: { short: 3600, long: 3600 } };
 	const w = window(hourRoute, { login: true });
 	t.after(() => w.close());

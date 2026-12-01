@@ -57,7 +57,8 @@ test("index.ts takes from cache-state.ts only what is not the cache's reading", 
 		.flatMap((i) => i.names.replace(/[{}]/g, "").split(",").map((n) => n.replace(/^\s*type\s+/, "").trim()).filter(Boolean));
 	// The latest write is read for display only (whether "sent" warns); expiryEvidence decides only whether compacting
 	// before expiry may rely on the countdown, never the expiry itself.
-	assert.deepEqual(names.sort(), ["cacheTier", "expiryEvidence", "hasExplicitPromptCache", "isKimiOnMoonshot", "latestWrite", "lifetimeFor"]);
+	// DATA_LIFETIME is the name of the data's source, a word.
+	assert.deepEqual(names.sort(), ["DATA_LIFETIME", "cacheTier", "expiryEvidence", "latestWrite", "lifetimeFor"]);
 });
 
 test("no source file takes the cache state, the evidence or the clock as a whole: no namespace or dynamic import of them", () => {

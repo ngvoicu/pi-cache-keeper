@@ -1,5 +1,5 @@
 // What a proxy reports is cleaned once, where the report is read: no later use (the footer, /cache-keeper's model data
-// line, the lookup against providers.dev's data) can print an id raw.
+// line) can print an id raw. A reported id is never looked up: only the entry the gateway named is.
 import assert from "node:assert/strict";
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,31 +7,20 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { formatFooter, lookupsText, servedView, type FooterView } from "../footer.ts";
-import {
-	cleanReportedId,
-	describeFound,
-	factsOf,
-	findFacts,
-	loadStore,
-	lookupsFor,
-	parseAnsweredEvent,
-	parseUpstreamsEvent,
-	REPORTED_ID_CLUSTERS,
-	REPORTED_ID_CODE_UNITS,
-	type DataStore,
-} from "../model-data.ts";
+import { formatFooter, servedText, servedView, type FooterView } from "../footer.ts";
+import { cleanReportedId, DATA_READING, loadStore, parseAnsweredEvent, parseUpstreamsEvent, REPORTED_ID_CLUSTERS, REPORTED_ID_CODE_UNITS } from "../model-data.ts";
+import { datasetOf, describeValues, gatewayRoute, shownValues } from "../shown.ts";
+import { store, summary } from "./data-fixture.ts";
 
-const fixture = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "fixtures", "providers-dev-entries.json"), "utf8")) as { data: Array<{ provider: string; model: string }> };
-const providers: DataStore["providers"] = {};
-for (const entry of fixture.data) (providers[entry.provider] ??= {})[entry.model] = factsOf(entry);
+const DATA = datasetOf(store([summary("anthropic/claude-opus-5-5", { window: 1_000_000, short: 300, long: 3600 })]) as never);
 
 const COMBINING = "\u0301".repeat(10_000);
 /** No control, format, private-use or surrogate character, and no line or paragraph separator. */
 const UNSAFE = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}]/u;
 const clusters = (text: string) => [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text)].length;
 
-// The reviewer's cases. `matches`: once cleaned, the id is one providers.dev's data has (anthropic/claude-opus-5-5).
+// The reviewer's cases. `matches`: once cleaned, the id reads as a provider providers.dev's data has (anthropic), which
+// gives no value: only an entry the gateway names does.
 const CASES: Array<{ name: string; provider: unknown; model?: unknown; cleaned?: string; matches: boolean }> = [
 	{ name: "an escape character, at the start", provider: "\u001banthropic", cleaned: "anthropic", matches: true },
 	{ name: "an escape sequence inside", provider: "anth\u001b[31mropic", cleaned: "anth [31mropic", matches: false },
@@ -79,20 +68,20 @@ test("an upstream whose id is not a string, or empty once cleaned, is unreadable
 	assert.deepEqual(parseUpstreamsEvent({ provider: "provimux", models: { m: { upstreams: [{ provider: { x: 1 } }] } } })?.models.m.upstreams, []);
 });
 
-test("the cleaned id is what is looked up, matched or missing, and what /cache-keeper's model data line prints", () => {
+test("a cleaned id is never looked up: without an entry named the model has no values, with one it has the entry's; what /cache-keeper's line prints is safe", () => {
 	const model = { provider: "provimux", id: "claude-opus-5-5" };
-	for (const { name, provider, model: reportedModel, matches } of CASES) {
+	const situation = { input_tokens: 0, lifetime: null, service_tier: null, at: "2026-12-01T00:00:00.000Z" };
+	for (const { name, provider, model: reportedModel } of CASES) {
 		const event = parseAnsweredEvent({ provider: "provimux", model: model.id, upstreams: [{ provider, ...(reportedModel === undefined ? {} : { model: reportedModel }), subscription: false }] });
 		const upstreams = event!.upstreams;
 		assert.equal(upstreams.length, 1, name);
-		const lookups = lookupsFor(model, { upstreams });
-		const found = findFacts(lookups, providers);
-		assert.equal(found.refs.length > 0, matches, `${name}: ${found.refs.join(", ")}`);
-		const line = `${describeFound(found)}; looked up as ${lookupsText(lookups)}`;
+		const values = shownValues(DATA, gatewayRoute(model, upstreams), situation);
+		assert.deepEqual(values.entries, [], `${name}: no entry named, none found by the id`);
+		const named = shownValues(DATA, gatewayRoute(model, [{ ...upstreams[0], entry: "anthropic/claude-opus-5-5" }]), situation);
+		assert.deepEqual(named.entries, ["anthropic/claude-opus-5-5"], name);
+		const line = `${describeValues(values)}; the last answer came from ${servedText(servedView(upstreams, 64))}`;
 		assert.doesNotMatch(line, UNSAFE, name);
 		assert.ok(line.length < 1_000, `${name}: ${line.length} code units`);
-		if (matches) assert.match(describeFound(found), /^anthropic\/claude-opus-5-5: /, name);
-		else assert.match(describeFound(found), /^none for this model$/, name);
 	}
 });
 
@@ -170,7 +159,8 @@ test("a saved route the parser refuses is not loaded; the rest of the store is",
 				path,
 				JSON.stringify({
 					version: 1,
-					providers: { anthropic: { "claude-opus-5-5": { short: 300 } } },
+					reading: DATA_READING,
+					providers: { anthropic: [summary("anthropic/claude-opus-5-5", { short: 300 })] },
 					upstreams: {
 						provimux: { kept: { upstreams: [{ provider: "anthropic\u001b[0m" }] }, "not a list": { upstreams: "anthropic" }, number: 5, "no upstreams": {} },
 						"": { m: { upstreams: [{ provider: "anthropic" }] } },

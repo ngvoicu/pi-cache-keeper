@@ -1,19 +1,12 @@
-import type { Api, Model, OpenAICompletionsCompat, OpenAIResponsesCompat } from "@earendil-works/pi-ai";
+import type { Api, Model } from "@earendil-works/pi-ai";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { written, writtenMs, type Written } from "./lifetime-evidence.ts";
 
+/** The two caches an answer reports writing to, by the names of its own fields (5 minutes, 1 hour). */
 const REPORTED_TIER_SECONDS = { short: 300, long: 3600 } as const;
 
-const OPENAI_MIN_LIFETIME_SECONDS = 1800;
-const KIMI_TTL_SECONDS = { short: 300, long: 3600 } as const;
-
-export function hasExplicitPromptCache(model: Model<Api>): boolean {
-	return model.api === "openai-responses" && (model.compat as OpenAIResponsesCompat | undefined)?.supportsExplicitPromptCacheMode === true;
-}
-
-export function isKimiOnMoonshot(model: Model<Api>): boolean {
-	return model.api === "openai-completions" && /^https:\/\/api\.moonshot\.(ai|cn)\//.test(model.baseUrl) && model.id.startsWith("kimi-k3");
-}
+/** Where a lifetime the model data gives comes from, as the footer and the log say it. */
+export const DATA_LIFETIME = "providers.dev";
 
 export interface CacheState {
 	lifetime?: { ms: number; source: string };
@@ -46,19 +39,13 @@ export interface CacheState {
 }
 
 /**
- * The lifetime the route's data gives the tier a request asks for (`asked`): declared for it (Pi's catalog, models.json,
- * providers.dev's values written there); else a lifetime assumed for the model family (OpenAI's 30-minute minimum,
- * Kimi's 5 minutes or 1 hour). Nothing an answer reported.
+ * The lifetime the route's data gives the tier a request asks for (`asked`): providers.dev's, as the model passed in
+ * carries it (`promptCache`, set from providers.dev's values by shown.ts's valuedModel). Nothing an answer reported, and
+ * nothing assumed for a model family: none published, none.
  */
 export function lifetimeFor(model: Model<Api>, asked: "short" | "long"): CacheState["lifetime"] {
 	const declared = model.promptCache?.[asked];
-	if (declared !== undefined) return { ms: declared * 1000, source: "declared by the model" };
-	if (hasExplicitPromptCache(model)) return { ms: OPENAI_MIN_LIFETIME_SECONDS * 1000, source: "OpenAI's minimum" };
-	if (isKimiOnMoonshot(model)) {
-		const long = asked === "long" && (model.compat as OpenAICompletionsCompat | undefined)?.supportsLongCacheRetention !== false;
-		return { ms: KIMI_TTL_SECONDS[long ? "long" : "short"] * 1000, source: long ? "Kimi's 1-hour option" : "Kimi's default" };
-	}
-	return undefined;
+	return declared === undefined ? undefined : { ms: declared * 1000, source: DATA_LIFETIME };
 }
 
 /**
@@ -85,11 +72,11 @@ function plainLifetime(model: Model<Api>, latest: Written | undefined, asked: "s
 	if (latest === "hour" || latest === "five minutes") {
 		const tier = latest === "hour" ? "long" : "short";
 		const seconds = REPORTED_TIER_SECONDS[tier];
-		return model.promptCache?.[tier] === seconds ? { ms: seconds * 1000, source: "declared by the model" } : { ms: seconds * 1000, source: "reported by the provider" };
+		return model.promptCache?.[tier] === seconds ? { ms: seconds * 1000, source: DATA_LIFETIME } : { ms: seconds * 1000, source: "reported by the provider" };
 	}
 	if (latest === "both") {
 		const declared = model.promptCache?.long;
-		return declared !== undefined ? { ms: declared * 1000, source: "declared by the model" } : { ms: REPORTED_TIER_SECONDS.long * 1000, source: "reported by the provider" };
+		return declared !== undefined ? { ms: declared * 1000, source: DATA_LIFETIME } : { ms: REPORTED_TIER_SECONDS.long * 1000, source: "reported by the provider" };
 	}
 	return lifetimeFor(model, asked);
 }

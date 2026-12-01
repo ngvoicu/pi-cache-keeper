@@ -1,10 +1,9 @@
-// What answered, named by the gateway, changes only what is shown: never what is sent, when, or what it is booked at.
-// Each case of the reviews of 2026-11-27 (their harness: route-clock-flow.test.ts's, every request built by Pi's real
-// adapter and answered from an in-memory transport that keeps the provider's cache, Pi's own warmer Pi's real
-// CacheWarmer) runs twice: with what pi-provimux 105.0.8 tells, and with what it tells now (each answer's entry just
-// before its report, the gateway's figures with the routes). The requests that reach the provider, their times and
-// every cost booked must be the same. With PCK_RELEASED set to another copy's index.ts (pi-cache-keeper 0.10.8), the
-// first run is that copy's. Nothing leaves the process: the global fetch throws.
+// The gateway's figures are not read: every value is providers.dev's, for the entry the gateway named. Each case of the
+// reviews of 2026-11-27 (their harness: route-clock-flow.test.ts's, every request built by Pi's real adapter and answered
+// from an in-memory transport that keeps the provider's cache, Pi's own warmer Pi's real CacheWarmer) runs twice: with
+// what pi-provimux 105.0.12 tells (each answer's entry just before its report, Provimux's figures with the routes), and
+// with the same without the figures, as the rewritten pi-provimux tells it. The requests that reach the provider, their
+// times, every cost booked and every footer drawn must be the same. Nothing leaves the process: the global fetch throws.
 import assert from "node:assert/strict";
 import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,6 +16,7 @@ process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
 const { default: cacheKeeper } = await import("../index.ts");
 const { default: releasedKeeper } = process.env.PCK_RELEASED ? await import(process.env.PCK_RELEASED) : { default: cacheKeeper };
 const { formatRemaining } = await import("../trace.ts");
+const { store: storeOf, summary } = await import("./data-fixture.ts");
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async () => {
 	throw new Error("no network in tests");
@@ -129,8 +129,8 @@ interface Setup {
 // One session: the period's request built by Pi's real adapter and answered at 0 s (Pi idle from then), the extension's
 // refreshes and summaries through the same adapter, Pi's own warmer (when started) through it too.
 async function session(s: Setup) {
-	writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheKeeper: { modelData: false, cacheRetention: "short", compactAtPercent: 0, minContextTokens: 140_000, ...s.settings } }));
-	writeFileSync(join(dir, "cache-keeper-models.json"), JSON.stringify({ version: 1, written: {}, ...s.store }));
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheKeeper: { cacheRetention: "short", compactAtPercent: 0, minContextTokens: 140_000, ...s.settings } }));
+	writeFileSync(join(dir, "cache-keeper-models.json"), JSON.stringify(s.store));
 	writeFileSync(join(dir, "cache-keeper.jsonl"), "");
 	delete (globalThis as Record<symbol, unknown>)[Symbol.for("pi-cache-keeper.warm-misses")];
 	delete process.env.PI_CACHE_RETENTION;
@@ -436,23 +436,23 @@ const CASES: Case[] = [
 ];
 
 let entryEvent: ((payload: unknown) => void) | undefined;
-/** What pi-provimux tells of an answer: now its entry and account first, then the report; 105.0.8 the report alone. */
-const tell = (announce: (upstreams: readonly unknown[]) => void, id: string, said: Said, released: boolean) => {
-	if (!released) entryEvent?.({ provider: "provimux", model: id, entry: said.entry, account: said.account });
+/** What pi-provimux tells of an answer: its entry and account first, then the report. */
+const tell = (announce: (upstreams: readonly unknown[]) => void, id: string, said: Said) => {
+	entryEvent?.({ provider: "provimux", model: id, entry: said.entry, account: said.account });
 	announce([said.upstream]);
 };
+/** What providers.dev publishes for the entries the gateway names: the same values the figures carry. */
+const PUBLISHED = Object.entries(FIGURES).map(([ref, one]) => {
+	const { price, cache } = one as { price: { input: number; output: number; cache_read: number; cache_write: Array<{ price: number }> }; cache: { short: { rely_on_s: number }; long?: { rely_on_s: number } } };
+	return summary(ref, { short: cache.short.rely_on_s, long: cache.long?.rely_on_s ?? null, cost: { input: price.input, output: price.output, cacheRead: price.cache_read, cacheWrite: price.cache_write[0]?.price ?? 0 }, window: 1_000_000, maxOutput: 64_000, piRef: null });
+});
 
-async function run(c: Case, released: boolean) {
-	const store = {
-		version: 1,
-		checkedAt: START,
-		providers: { "claude-subscription": {}, anthropic: {}, openrouter: {}, "openai-codex": {} },
-		upstreams: { provimux: { [c.model.id]: c.route } },
-	};
+async function run(c: Case, figures: boolean) {
+	const store = { ...storeOf(PUBLISHED, { upstreams: { provimux: { [c.model.id]: c.route } } }), checkedAt: START };
 	const held = (entries: Record<string, unknown>) => ({ contract: 1, state: "held", entries });
 	const atFirst = Object.fromEntries(Object.entries(FIGURES).filter(([ref]) => !c.figuresLater?.includes(ref)));
-	// What pi-provimux tells at the start: 105.0.8 the routes, now the routes with the gateway's figures.
-	const told = (entries: Record<string, unknown>) => ({ provider: "provimux", models: { [c.model.id]: c.route }, ...(released ? {} : { figures: held(entries) }) });
+	// What pi-provimux tells at the start: the routes, with Provimux's figures (105.0.12) or without (the rewrite).
+	const told = (entries: Record<string, unknown>) => ({ provider: "provimux", models: { [c.model.id]: c.route }, ...(figures ? { figures: held(entries) } : {}) });
 	let current: Awaited<ReturnType<typeof session>> | undefined;
 	const s = await session({
 		model: c.model,
@@ -460,18 +460,18 @@ async function run(c: Case, released: boolean) {
 		prompt: c.prompt ?? N,
 		settings: { keepWarmMinutes: c.minutes, modelData: true, compactBeforeExpiry: false },
 		answered: { read: c.prompt ?? N, write: 0, oneHour: 0 },
-		whileOut: (announce) => tell(announce, c.model.id, c.answer, released),
+		whileOut: (announce) => tell(announce, c.model.id, c.answer),
 		serve: ({ kind }) => {
-			if (kind === "refresh" && c.refreshedBy && current) tell(current.announce, c.model.id, c.refreshedBy, released);
+			if (kind === "refresh" && c.refreshedBy && current) tell(current.announce, c.model.id, c.refreshedBy);
 			return { read: c.prompt ?? N, write: 0, oneHour: 0 };
 		},
 		piWarmer: c.piWarmer,
-		released,
+		released: false,
 		atStart: (routes) => routes(told(atFirst)),
 	});
 	current = s;
 	try {
-		if (c.figuresLater && !released) {
+		if (c.figuresLater && figures) {
 			await s.until(5);
 			s.routes(told(FIGURES));
 		}
@@ -498,31 +498,19 @@ async function run(c: Case, released: boolean) {
 }
 
 const N = 4000;
-/** A footer's parts that speak of time or keep-warm (and everything else 0.10.8 says), without the lifetimes, the price and the data notes. */
-const timeParts = (footer: string | undefined) =>
-	(footer ?? "")
-		.split(" · ")
-		.filter((part) => !/^(short|long) |^cache lifetime unknown$|^(sub|api|sub or api)\b|^price unknown$|^providers\.dev: no data|^no data/.test(part))
-		.join(" · ");
 
 for (const c of CASES) {
-	test(`what answered changes nothing that is sent or booked: ${c.name}`, async () => {
-		const before = await run(c, true);
-		const now = await run(c, false);
-		// Every footer drawn: what speaks of time or keep-warm, word for word as 0.10.8 drew it.
-		const timeLine = (shown: string[]) => shown.map(timeParts).filter((parts, i, all) => i === 0 || parts !== all[i - 1]);
-		assert.deepEqual(timeLine(now.shown), timeLine(before.shown));
-		const { shown: shownBefore, note: noteBefore, ...releasedRun } = before;
-		const { shown, note, ...nowRun } = now;
-		// With PCK_FOOTERS set to a file: every footer drawn and /cache-keeper at the end, both runs, for reading side by side.
-		if (process.env.PCK_FOOTERS) appendFileSync(process.env.PCK_FOOTERS, `${JSON.stringify({ case: c.name, released: { footers: shownBefore.filter((text, i, all) => text !== all[i - 1]), note: noteBefore }, now: { footers: shown.filter((text, i, all) => text !== all[i - 1]), note } })}\n`);
-		console.log(JSON.stringify({ case: c.name, released: releasedRun, now: nowRun, footer: { released: shownBefore.filter(Boolean).at(-1), now: shown.filter(Boolean).at(-1) } }));
-		// The entry's price reached the footer: the figures were told and used for what is shown.
+	test(`Provimux's figures change nothing that is sent, booked or shown: ${c.name}`, async () => {
+		const without = await run(c, false);
+		const told = await run(c, true);
+		assert.deepEqual(told.shown, without.shown, "every footer drawn, word for word");
+		assert.equal(told.note, without.note, "/cache-keeper at the end");
+		assert.deepEqual(told.wires, without.wires);
+		assert.deepEqual(told.booked, without.booked);
+		assert.deepEqual(told.piWarm, without.piWarm);
+		assert.deepEqual(told.decisions, without.decisions);
+		// The entry's price reached the footer: providers.dev's, for the entry the answer named.
 		const { input, output } = (FIGURES as Record<string, { price: { input: number; output: number } }>)[c.answer.entry].price;
-		assert.ok(shown.some((text) => text.includes(`$${input}/$${output}`)), `${c.name}: ${shown.at(-1)}`);
-		assert.deepEqual(now.wires, before.wires);
-		assert.deepEqual(now.booked, before.booked);
-		assert.deepEqual(now.piWarm, before.piWarm);
-		assert.deepEqual(now.decisions, before.decisions);
+		assert.ok(without.shown.some((text) => text.includes(`$${input}/$${output}`)), `${c.name}: ${without.shown.at(-1)}`);
 	});
 }

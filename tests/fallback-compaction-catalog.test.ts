@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { FALLBACK, dir, inWindow, settingsFile, type Any } from "./session-runtime.ts";
+import { FALLBACK, dir, inWindow, saveModelData, settingsFile, type Any } from "./session-runtime.ts";
 
 const CATALOGS = ["1.6.0"] as const;
 const catalog = (version: (typeof CATALOGS)[number]): Any[] => {
@@ -26,7 +26,7 @@ const refOf = (model: Any) => `${model.provider}/${model.id}`;
 const settings = (pick: string) =>
 	writeFileSync(
 		settingsFile,
-		JSON.stringify({ cacheKeeper: { compactAtPercent: 0, compactAtTokens: 0, compactBeforeExpiry: false, keepWarmMinutes: 0, modelData: false, cacheRetention: "short", fallbackCompactionModel: pick }, cacheWarming: "idle", packages: [] }),
+		JSON.stringify({ cacheKeeper: { compactAtPercent: 0, compactAtTokens: 0, compactBeforeExpiry: false, keepWarmMinutes: 0, cacheRetention: "short", fallbackCompactionModel: pick }, cacheWarming: "idle", packages: [] }),
 	);
 // Pi's styles and its terminal marks taken out.
 const plain = (line: string) => line.replace(/\x1b\[[0-9;]*m/g, "").replace(/\x1b_[^\x07]*\x07/g, "");
@@ -64,6 +64,8 @@ const withCatalog = (w: Any, models: Any[]) => {
 	const stream = registry.streamSimple;
 	const byRef = new Map(models.map((model) => [refOf(model), model]));
 	registry.getAvailable = () => models;
+	// providers.dev's values for each: the catalog's own, as an entry would publish them.
+	saveModelData(models);
 	registry.find = (provider: string, id: string) => byRef.get(`${provider}/${id}`);
 	registry.hasConfiguredAuth = () => true;
 	registry.streamSimple = (model: Any, context: Any, options: Any) => {

@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { mock, test } from "node:test";
 
 const dir = mkdtempSync(join(tmpdir(), "pcc-session-"));
-const { DATA_READING } = await import("../model-data.ts");
+const { storeForModels, writeStore } = await import("./data-fixture.ts");
 process.env.PI_CODING_AGENT_DIR = dir;
 const cwd = join(dir, "project");
 mkdirSync(cwd);
@@ -99,9 +99,10 @@ async function inRuntime(
 	);
 	// Saved model data in the current format, showing the model's published cache-read price (keep-warm counts dollars
 	// only on that evidence); fetching it again fails here (no network), so it stays as saved.
-	writeFileSync(join(dir, "cache-keeper-models.json"), JSON.stringify({ version: 1, reading: DATA_READING, providers: { anthropic: { "claude-sonnet-4-6": { cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 } } } }, upstreams: {}, written: {} }));
 	delete (globalThis as Record<symbol, unknown>)[STORE];
 	const model = catalog.MODELS.anthropic["claude-sonnet-4-6"];
+	// providers.dev's values for the model: those of Pi's catalog (its 5 minutes and hour, $3/$15 with cache prices).
+	writeStore(dir, storeForModels([model]));
 	const loader = {
 		additionalExtensionPaths: [new URL("../index.ts", import.meta.url).pathname],
 		noSkills: true,

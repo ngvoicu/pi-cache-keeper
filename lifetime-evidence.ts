@@ -73,15 +73,16 @@ export interface RequestLifetime {
 }
 
 /**
- * A marker without `ttl` (Anthropic's `cache_control`, wherever it is carried) has five minutes as its default, and so
- * has an Anthropic Messages request without any marker (the one format re-sent whose answers report which cache they
- * wrote). A request without markers in a format that reports no breakdown has no default of its own: it goes by the
- * route's data. `impliedMs`: the default of a marker without a lifetime the request carries.
+ * A request that states no lifetime gets the default of the route's cache-retention control (`defaultMs`, providers.dev's
+ * row 16: the control's default value, then that option's seconds), where it carries a marker without one (`implied`:
+ * Anthropic's `cache_control` without `ttl`, wherever it sits), and in Anthropic Messages without any marker (the one
+ * format re-sent whose answers report which cache they wrote). A request without markers in a format that reports no
+ * breakdown has no default of its own: it goes by the route's data. No default published: none.
  */
-export function requestLifetime(api: string, statedMs: number | undefined, impliedMs?: number): RequestLifetime {
+export function requestLifetime(api: string, statedMs: number | undefined, defaultMs?: number, implied = false): RequestLifetime {
 	if (statedMs !== undefined) return { statedMs };
-	if (impliedMs !== undefined) return { defaultMs: impliedMs };
-	return api === "anthropic-messages" ? { defaultMs: FIVE_MINUTES_MS } : {};
+	if (defaultMs === undefined) return {};
+	return implied || api === "anthropic-messages" ? { defaultMs } : {};
 }
 
 /** The route's lifetime for the request's tier read now (`dataMs`, the model data), with the format's default. */
