@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { anthropic, dir, flush, inWindow, piMessages, saveModelData, settingsFile, textAnswer, type Any } from "./session-runtime.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { viaCaller } from "./data-fixture.ts";
 
 const FALLBACK_MODEL = { provider: "fixture-cold", id: "summarizer", name: "Summarizer", api: "anthropic-messages", baseUrl: "https://cold.invalid", reasoning: false, input: ["text"], contextWindow: 400_000, maxTokens: 32_000, cost: { input: 0.25, output: 1.25, cacheRead: 0.025, cacheWrite: 0.3 } };
 
@@ -37,7 +38,7 @@ const withFallbackModel = (w: Any, answer: () => Response) => {
 	registry.streamSimple = (model: Any, context: Any, options: Any) => {
 		if (model !== FALLBACK_MODEL) return stream(model, context, options);
 		sent.push({ context, options });
-		return anthropic.streamSimple(model, context, { ...options, apiKey: "sk-fixture", maxRetries: 0, fetch: async () => answer() });
+		return anthropic.streamSimple(model, context, { ...options, apiKey: "sk-fixture", maxRetries: 0, fetch: viaCaller(options.fetch, async () => answer()) });
 	};
 	return sent;
 };
@@ -142,7 +143,7 @@ test("review 1: a split turn whose history reply streams text and then ends abor
 					return piMessages.streamSimple(model, context, {
 						...options,
 						apiKey: "fixture",
-						fetch: async () => {
+						fetch: viaCaller(options.fetch, async () => {
 							const first = cold.length === 0;
 							cold.push(JSON.stringify(context.messages).includes("prior implementation") ? "history" : "prefix");
 							const events = [
@@ -152,7 +153,7 @@ test("review 1: a split turn whose history reply streams text and then ends abor
 								first ? { type: "error", reason: end, errorMessage: "upstream cancelled", usage } : { type: "done", reason: "stop", usage },
 							];
 							return new Response(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
-						},
+						}),
 					});
 				};
 				s.agent.streamFunction = (model: Any, context: Any, options: Any) => {

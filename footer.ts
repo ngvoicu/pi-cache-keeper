@@ -151,7 +151,7 @@ export type KeepWarmView =
 /**
  * Keep-warm is on and nothing above applies: the goal (`minutes`, the setting in force). While the extension keeps this
  * idle period warm, also when the time limit runs out (`until`, the period's idle start plus the limit) and what the
- * period has spent of its budget (dollars against one cache miss, or refreshes against the most without prices).
+ * period's refreshes against its limit (as many as one cache miss pays for, fixed at the period's start).
  */
 export interface WarmGoal {
 	minutes: number;

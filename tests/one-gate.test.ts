@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
-import { book, inTier, mayDispatch, missCostOf, REFUSED, repriceAt, type DispatchInput, type GatewayServing, type ListedAccount } from "../dispatch.ts";
+import { estimate, inTier, mayDispatch, missCostOf, REFUSED, refreshLimitOf, TIER_MARGIN, writeLimitOf, type DispatchInput, type GatewayServing, type ListedAccount } from "../dispatch.ts";
 import type { DataStore } from "../model-data.ts";
 import { accountsRoute, datasetOf, piRoute } from "../shown.ts";
 import { store, summary } from "./data-fixture.ts";
@@ -56,16 +56,29 @@ const cases: Array<[string, Partial<DispatchInput>, string | { ok: true; check?:
 		REFUSED.price,
 	],
 	// The size tier (R3).
-	["272,000 tokens: the base tier", { size: 272_000 }, { ok: true, check: (q) => assert.deepEqual([q.tier, q.price.input], [{ above: null, below: 272_000 }, 4]) }],
+	["a summary of 272,000 tokens: the base tier", { kind: "summary", size: 272_000 }, { ok: true, check: (q) => assert.deepEqual([q.tier, q.price.input], [{ above: null, below: 272_000 }, 4]) }],
 	["272,001 tokens: the tier above 272,000", { size: 272_001 }, { ok: true, check: (q) => assert.deepEqual([q.tier, q.price.input], [{ above: 272_000, below: null }, 8]) }],
+	// Near a boundary (TIER_MARGIN, 1%: 2,720 tokens under 272,000). The review's case: a refresh quoted at 272,000 whose
+	// re-sent request reported 272,004, in the tier above.
+	["a refresh 1% under the boundary (269,280): the base tier", { size: 269_280 }, { ok: true, check: (q) => assert.equal(q.price.input, 4) }],
+	["a refresh within 1% under the boundary (269,281)", { size: 269_281 }, REFUSED.nearTier],
+	["a refresh at the boundary (272,000, the review's 272,004 case)", { size: 272_000 }, REFUSED.nearTier],
+	["a summary within 1% under the boundary, the tier above fully priced", { kind: "summary", size: 271_000 }, { ok: true, check: (q) => assert.equal(q.price.input, 4) }],
+	["a summary within 1% under the boundary, the tier above without a write price for its lifetime", { kind: "summary", size: 271_000, data: dataOf([entry((one) => Object.assign(one.price_at_publication.tiers[0], { cache_write: null, cache_write_lifetimes: [{ lifetime_s: 3600, lifetime_value: null, price: 16 }] }))]) }, REFUSED.nextTier],
+	["a summary further under the boundary needs nothing of the tier above", { kind: "summary", size: 200_000, data: dataOf([entry((one) => Object.assign(one.price_at_publication.tiers[0], { cache_write: null, cache_write_lifetimes: [{ lifetime_s: 3600, lifetime_value: null, price: 16 }] }))]) }, { ok: true }],
+	// A lifetime of 0 seconds keeps nothing warm.
+	["a refresh on a 0-second lifetime", { data: dataOf([entry((one) => (one.safe.cache_short = { value: 0 }))]) }, REFUSED.lifetimeZero],
 	// The route's kind and the accounts.
 	["a Pi login matched to two providers, both with the entry", { route: piRoute({ provider: "acme", id: "model" }, true), data: dataOf([entry(), { ...entry(), ref: "acme-login/model", provider: "acme-login" }], { acme: { apiKey: ["acme"], login: ["acme", "acme-login"] } }) }, REFUSED.severalEntries],
-	["a gateway's one account", { route: accountsRoute({ id: "model" }, [row("a.a")]), marker: "a.a" }, { ok: true, check: (q) => assert.equal(q.marker, "a.a") }],
-	["a gateway's two accounts naming the entry", { route: accountsRoute({ id: "model" }, [row("a.a"), row("a.b")]) }, REFUSED.severalAccounts],
-	["a gateway that names no account", { route: accountsRoute({ id: "model" }, []) }, REFUSED.noEntry],
+	// A gateway's route without its account listing (an answer came before pi-provimux listed the accounts, or a resume
+	// before the listing): refused in the gate itself, with or without a marker (the review's before-list case).
+	["a gateway route without the account listing, a marker", { route: accountsRoute({ id: "model" }, [row("a.a")]), marker: "a.a" }, REFUSED.noRows],
+	["a gateway route without the account listing, no marker", { route: accountsRoute({ id: "model" }, [row("a.a")]), marker: null }, REFUSED.noRows],
+	["a gateway's two accounts naming the entry, no listing", { route: accountsRoute({ id: "model" }, [row("a.a"), row("a.b")]) }, REFUSED.noRows],
+	["a gateway that names no account, no listing", { route: accountsRoute({ id: "model" }, []) }, REFUSED.noRows],
 	// What the action rests on: its entry and account.
-	["the same entry and marker as the period's", { route: accountsRoute({ id: "model" }, [row("a.a")]), marker: "a.a", expected: { entry: REF, marker: "a.a" } }, { ok: true }],
-	["another marker than the period's", { route: accountsRoute({ id: "model" }, [row("a.b")]), marker: "a.b", expected: { entry: REF, marker: "a.a" } }, `${REFUSED.routeChanged}: ${REF} (account a.a), now ${REF} (account a.b)`],
+	["the same entry and marker as the period's", { gateway: served([listed("a.a", 5)], "a.a"), expected: { entry: REF, marker: "a.a" } }, { ok: true }],
+	["another marker than the period's", { gateway: served([listed("a.b", 5)], "a.b"), expected: { entry: REF, marker: "a.a" } }, `${REFUSED.routeChanged}: ${REF} (account a.a), now ${REF} (account a.b)`],
 	["another entry than the period's", { expected: { entry: "acme/other", marker: null } }, `${REFUSED.routeChanged}: acme/other, now ${REF}`],
 	// A gateway's listed rows (pi-provimux's model-upstreams `accounts`, with their priorities) and the latest answer's
 	// account: the gate decides which serves. Only the sole account at the top priority, by the latest answer's marker.
@@ -77,13 +90,15 @@ const cases: Array<[string, Partial<DispatchInput>, string | { ok: true; check?:
 	["no answer yet", { gateway: { model: "model", rows: [listed("a.a", 5)], answer: undefined } }, REFUSED.noMarker],
 	["an answer from an account the gateway does not list", { gateway: served([listed("a.a", 5)], "a.z") }, REFUSED.unlisted],
 	["a gateway that lists no accounts", { gateway: served(undefined, "a.a") }, REFUSED.noRows],
+	// The answer named its account but no entry: never priced at the entry the row expects (the review's null-entry case).
+	["an answer with a marker but no entry", { gateway: served([listed("a.a", 5)], "a.a", null) }, REFUSED.noAnswerEntry],
 	["the route narrowed beforehand does not count: the listed pool does", { route: accountsRoute({ id: "model" }, [row("a.a")]), marker: "a.a", gateway: served([listed("a.a", 5), listed("a.b", 5)], "a.a") }, REFUSED.pool],
 	["what the top account adds: the hour on its row", { gateway: served([listed("a.a", 5, { "cache.retention": "1h" }), listed("a.b", 1)], "a.a") }, { ok: true, check: (q) => assert.deepEqual([q.lifetime, q.price.cache_write], [{ value: "1h", seconds: 3600 }, 8]) }],
 	["the period rests on A, and A still answers", { gateway: served([listed("a.a", 5), listed("a.b", 1)], "a.a"), expected: { entry: REF, marker: "a.a" } }, { ok: true }],
-	// The budget (a refresh: 200,000 read at $0.2 and one output token, $0.04002).
-	["within the budget", { budget: { spent: 0.9, limit: 0.96 } }, { ok: true }],
-	["past the budget", { budget: { spent: 0.93, limit: 0.96 } }, REFUSED.budget],
-	["past the budget at the last refresh's cost", { budget: { spent: 0.8, limit: 0.96, last: 0.2 } }, REFUSED.budget],
+	// The period's limit, none of it in money: the refreshes one miss pays for, and a tenth of the context written.
+	["the 23rd of 23 refreshes", { budget: { refreshes: 22, refreshLimit: 23, written: 0, writeLimit: 20_000 } }, { ok: true }],
+	["a 24th of 23 refreshes", { budget: { refreshes: 23, refreshLimit: 23, written: 0, writeLimit: 20_000 } }, REFUSED.budget],
+	["a tenth of the context written", { budget: { refreshes: 3, refreshLimit: 23, written: 20_000, writeLimit: 20_000 } }, REFUSED.budget],
 ];
 
 test("the gate, over its inputs: a quote where every value it needs is known, and why not where one is not", () => {
@@ -103,15 +118,50 @@ test("the gate, over its inputs: a quote where every value it needs is known, an
 	assert.deepEqual(mayDispatch(BASE), mayDispatch(BASE));
 });
 
-test("the ledger books exactly the quote: the reported usage at its four prices; a miss at its write price", () => {
+test("the limit at the period's start: as many refreshes as one miss pays for (23 in both of the review's cases), and a tenth of the context", () => {
 	const verdict = mayDispatch(BASE);
 	assert.ok(verdict.ok);
 	if (!verdict.ok) return;
-	assert.ok(Math.abs(book(verdict.quote, { input: 4, output: 1, cacheRead: 200_000, cacheWrite: 0 }) - 0.040036) < 1e-12);
+	// 200,000 tokens: a refresh $0.040020 (read at $0.2, one output token at $20), a miss $0.96 (written at $5, less the read).
 	assert.ok(Math.abs(missCostOf(verdict.quote) - 0.96) < 1e-12);
-	const hour = mayDispatch({ ...BASE, evidence: "hour" });
-	assert.ok(hour.ok && Math.abs(missCostOf(hour.quote) - 1.56) < 1e-12);
+	assert.equal(refreshLimitOf(verdict.quote), 23);
+	assert.equal(writeLimitOf(verdict.quote.size), 20_000);
+	// The Sol case: 272,000 tokens read at $0.1, written at $2.5 (the review's $0.6528 miss, $0.0272 refresh).
+	const sol = mayDispatch({ ...BASE, kind: "summary", size: 272_000, data: dataOf([entry((one) => (one.price_at_publication.rates = one.price_at_publication.rates.map((rate: { meter: string; lifetime_s?: number }) => ({ ...rate, price: { "text.input": 2, "text.output": 10, "text.cache_read": 0.1, "text.cache_write": 2.5 }[rate.meter] }))))]) });
+	assert.ok(sol.ok);
+	if (sol.ok) assert.equal(refreshLimitOf(sol.quote), 23);
 	assert.ok(inTier(verdict.quote.tier, 200_000) && inTier(verdict.quote.tier, 272_000) && !inTier(verdict.quote.tier, 272_004));
+	assert.equal(TIER_MARGIN, 0.01);
+});
+
+// The ledger, display only: each call from its own reported usage, at the answering entry's published prices, in its own
+// size's tier, its writes by bucket; unknown where a part is.
+test("the ledger: its own tier, its writes by bucket, the answering entry's prices, unknown where a part is not published", () => {
+	const near = (a: number | undefined, b: number) => assert.ok(a !== undefined && Math.abs(a - b) < 1e-9, `${a} ≈ ${b}`);
+	// 4 in at $4, 200,000 read at $0.2, 1 out at $20.
+	near(estimate(BASE, { input: 4, output: 1, cacheRead: 200_000, cacheWrite: 0 })?.total, 0.040036);
+	// Its own size's tier: 300,000 read is above 272,000 ($0.4 a million), whatever the quote's size.
+	near(estimate(BASE, { input: 0, output: 0, cacheRead: 300_000, cacheWrite: 0 })?.total, 0.12);
+	// The review's mixed write: 100,000 in the 5-minute cache at $5 and 100,000 in the hour at $8.
+	near(estimate(BASE, { input: 4, output: 1, cacheRead: 0, cacheWrite: 200_000, cacheWrite1h: 100_000 })?.total, 0.5 + 0.8 + 0.000036);
+	// The review's missing split, then all 200,000 in the hour bucket: at the hour's $8, not the 5 minutes' $5.
+	near(estimate(BASE, { input: 4, output: 20, cacheRead: 0, cacheWrite: 200_000, cacheWrite1h: 200_000 })?.total, 1.6 + 0.000016 + 0.0004);
+	// No breakdown: at the lifetime the request reached the provider with.
+	near(estimate({ ...BASE, carried: "1h" }, { input: 0, output: 0, cacheRead: 0, cacheWrite: 100_000 })?.total, 0.8);
+	// The answering account through a gateway: the fallback key's own entry, 5-minute writes at its $5.
+	const KEY = "acme-key/model";
+	const rows = [listed("a.a", 5, { "cache.retention": "1h" }), listed("a.b", 1, {}, KEY)];
+	const data = dataOf([entry(), { ...entry(), ref: KEY, provider: "acme-key" }]);
+	near(estimate({ ...BASE, data, gateway: served(rows, "a.b", KEY) }, { input: 4, output: 1, cacheRead: 0, cacheWrite: 200_000, cacheWrite1h: 0 })?.total, 1.000036);
+	// The review's fallback key without a write price: unknown, not the login's.
+	const unpriced = dataOf([entry(), { ...entry((one) => (one.price_at_publication.rates = one.price_at_publication.rates.filter((rate: { meter: string }) => rate.meter !== "text.cache_write"))), ref: KEY, provider: "acme-key" }]);
+	assert.equal(estimate({ ...BASE, data: unpriced, gateway: served(rows, "a.b", KEY) }, { input: 4, output: 1, cacheRead: 0, cacheWrite: 200_000, cacheWrite1h: 0 }), null);
+	// A part without tokens needs no price: the same key, a hit that wrote nothing.
+	near(estimate({ ...BASE, data: unpriced, gateway: served(rows, "a.b", KEY) }, { input: 4, output: 1, cacheRead: 200_000, cacheWrite: 0 })?.total, 0.040036);
+	// The answering account named no entry, or an unlisted one, or model data off: unknown.
+	assert.equal(estimate({ ...BASE, data, gateway: served(rows, "a.b", null) }, { input: 4, output: 1, cacheRead: 200_000, cacheWrite: 0 }), null);
+	assert.equal(estimate({ ...BASE, data, gateway: served(rows, "a.z") }, { input: 4, output: 1, cacheRead: 200_000, cacheWrite: 0 }), null);
+	assert.equal(estimate({ ...BASE, modelDataOn: false }, { input: 4, output: 1, cacheRead: 200_000, cacheWrite: 0 }), null);
 });
 
 // No paid request leaves but through the gate: in every source file, the one streamSimple call and the one ctx.compact
@@ -146,20 +196,55 @@ test("no streamSimple or ctx.compact call outside the gate's two wrappers, and e
 	for (const name of sources.filter((one) => one !== "dispatch.ts")) assert.doesNotMatch(source(name), /as Approved|\[APPROVED\]/, name);
 });
 
-// The bound: a paid request whose answer came from the fallback is booked at the answering account's entry, as the write it
-// was (its own lifetime: the key adds nothing, 5 minutes), with no rule of which account may serve.
-test("a request the fallback answered: re-priced at the answering entry, as the write it was", () => {
+// The bound: a paid request whose answer came from the fallback is never approved by the gate; the ledger prices it at
+// the answering entry (above), and paid actions stop.
+test("a request the fallback answered: the gate never approves the fallback", () => {
 	const KEY = "acme-key/model";
 	const data = dataOf([entry(), { ...entry(), ref: KEY, provider: "acme-key" }]);
 	const rows = [listed("a.a", 5, { "cache.retention": "1h" }), listed("a.b", 1, {}, KEY)];
 	const quoted = mayDispatch({ ...BASE, data, gateway: served(rows, "a.a") });
 	assert.ok(quoted.ok && quoted.quote.price.cache_write === 8, "quoted at the login's hour");
-	const requote = repriceAt({ ...BASE, data, gateway: served(rows, "a.b", KEY), evidence: "five minutes" });
-	assert.ok(requote);
-	assert.deepEqual([requote?.entry, requote?.marker, requote?.price.cache_write], [KEY, "a.b", 5]);
-	// 4 in at $4, 200,000 written at $5, 1 out at $20.
-	assert.ok(Math.abs(book(requote!, { input: 4, output: 1, cacheRead: 0, cacheWrite: 200_000 }) - 1.000036) < 1e-12);
-	// The gate itself never approves the fallback.
 	const gate = mayDispatch({ ...BASE, data, gateway: served(rows, "a.b", KEY) });
 	assert.ok(!gate.ok && gate.halt);
+});
+
+// Every paid request is quoted again at its real send: each dispatchStream call passes a transport (`fetch`) that reads
+// the gate again, fresh, and refuses there; a request on an API whose adapter takes no transport is never sent (it is
+// refused before, and a compaction the extension started is cancelled). Nothing goes through pi-claude-bridge.
+test("every send path re-quotes at fetch, or is not used for a paid action", () => {
+	const text = source("index.ts");
+	// The text of one call, from its name to its closing parenthesis.
+	const callAt = (start: number): string => {
+		let depth = 0;
+		for (let i = text.indexOf("(", start); i < text.length; i++) {
+			if (text[i] === "(") depth++;
+			else if (text[i] === ")" && --depth === 0) return text.slice(start, i + 1);
+		}
+		throw new Error("unbalanced");
+	};
+	const sends = [...text.matchAll(/\bdispatchStream\(/g)].map((match) => callAt(match.index as number)).filter((call) => !call.startsWith("dispatchStream = "));
+	assert.equal(sends.length, 3, "the refresh, the cached summary, the fallback model's summary");
+	const quoter = (name: string) => new RegExp(`const ${name} = \\([^)]*\\)(: \\w+)? => quoteFor\\("(summary|refresh)"`);
+	for (const call of sends) {
+		assert.match(call, /\bfetch: /, `a transport at the send: ${call.slice(0, 120)}`);
+		const at = call.slice(call.indexOf("fetch: "));
+		// The refresh quotes inline; the summaries through `ask` and `quote`, both quoteFor.
+		assert.match(at, /quoteFor\("refresh"|\bask\(\)|\bquote\(\)/, "the gate again at the send");
+		assert.match(at, /reject\(|return again\.reason/, "refused at the send, the request does not leave");
+	}
+	assert.match(text, quoter("ask"));
+	assert.match(text, quoter("quote"));
+	assert.match(source("index.ts"), /const sendChecked = [^\n]*\n[\s\S]{0,400}if \(why\) return Promise\.reject\(new Error\(why\)\);\n\t\tsent\(\);\n\t\treturn \(own \?\? globalThis\.fetch\)\(input, init\);/);
+	// Only on APIs whose adapters take the transport; pi-claude-bridge is not one, and its fork header is gone.
+	const apis = text.slice(text.indexOf("const FETCH_APIS"), text.indexOf("]);", text.indexOf("const FETCH_APIS")));
+	assert.doesNotMatch(apis, /claude-bridge|bedrock/);
+	assert.doesNotMatch(text, /x-claude-bridge-fork|FORK_REQUEST_HEADER/);
+	assert.match(text, /if \(!FETCH_APIS\.has\(model\.api\)\) return skip\(unsentApi\(model\.api\)\);/, "the fallback model");
+	assert.match(text, /if \(!prefix \|\| !FETCH_APIS\.has\(request\.model\.api\)\) return fallBack\(unsentApi\(request\.model\.api\)\);/, "the cached summary");
+	// One exit for a compaction the extension started: in the compaction handler and the fallback model's summary, no
+	// bare `return undefined`; each refusal or failure is `ownStarted ? { cancel: true } : undefined` or a cancel.
+	const handler = text.slice(text.indexOf("const fallbackSummary = async"), text.indexOf("const percentLabel = "));
+	// (The check at the send returns undefined for "passed": not an exit of the compaction.)
+	assert.doesNotMatch(handler.replaceAll("if (again.ok) return undefined;", ""), /return undefined;/);
+	for (const exit of handler.replaceAll("if (again.ok) return undefined;", "").matchAll(/return ([^;]*undefined[^;]*);/g)) assert.equal(exit[1], "ownStarted ? { cancel: true } : undefined");
 });

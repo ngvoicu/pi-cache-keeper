@@ -51,6 +51,8 @@ const EXPECTED = 0.1800156;
 const REPORTED = 0.180021;
 const MISS = 2.0700069;
 const near = (a: number, b: number) => Math.abs(a - b) < 1e-9;
+// The ledger's words: what the refreshes cost is an estimate, display only.
+const E = "(estimated at providers.dev's published prices)";
 
 type Fields = Partial<Record<"input" | "cacheRead" | "cacheWrite" | "output", number>>;
 interface Options {
@@ -524,7 +526,7 @@ test("R1: /cache-keeper says why a period is left to Pi's own warming", async (t
 	fresh();
 	let h = harness({ lifetime: 30, cost: WITH_WRITE });
 	h.emit("agent_settled");
-	assert.match(await h.command("cache-keeper"), /keep warm while you are away: re-sends your last request with a one-token answer shortly before the cache expires, for up to 2 h after Pi goes idle; sends a refresh only while the total so far plus its expected cost stays within one cache miss \(writing the context again, less the cached read\), so the last one can take the total past it; this session is left to Pi's own warming: the cache lifetime \(30 s\) is under a minute/);
+	assert.match(await h.command("cache-keeper"), /keep warm while you are away: re-sends your last request with a one-token answer shortly before the cache expires, for up to 2 h after Pi goes idle; at the idle period's start it counts how many refreshes one cache miss pays for \(the miss's cost divided by a refresh's expected cost, at providers\.dev's prices for the request\) and sends at most that many; warming also ends once the period's refreshes have together written a tenth of the context, at a refresh that misses the cache, at an answer from a gateway's fallback account, and when the request's size moves to another price tier; this session is left to Pi's own warming: the cache lifetime \(30 s\) is under a minute/);
 	h = harness({ lifetime: 300, bridge: true, cost: WITH_WRITE });
 	h.emit("agent_settled");
 	assert.match(await h.command("cache-keeper"), /left to Pi's own warming: claude-bridge requests cannot be re-sent/);
@@ -638,7 +640,7 @@ test("R2: a 1-hour cache is refreshed twice inside a 2-hour idle window; the tim
 	assert.deepEqual(records.map((r) => `${r.event}:${r.action}${r.stop ? `:${r.stop}` : ""}`), ["warm:warm", "warm:warm:limit", "expiry:skip"]);
 	assert.equal(records[2].reason, "the last answer wrote nothing to the cache, so it reported no lifetime: compacting is left to Pi");
 	assert.equal(records[1].reason, "the cache lasts to the end of the 2 h limit after Pi went idle");
-	assert.equal(records[1].budget.unit, "usd", "counted in money, at providers.dev's prices");
+	assert.equal(records[1].budget.unit, "count", "counted in refreshes, at the period's start quote");
 	for (const record of records) {
 		assert.equal(record.model, "provimux/sub/claude");
 		assert.equal(record.lifetimeSeconds, 3600);
@@ -722,12 +724,12 @@ for (const [label, cost, allowed] of [
 			assert.equal(stops.length, 1, "said once");
 			const [stop] = stops;
 			assert.equal(stop.stop, "budget");
-			// Ends when the next one would pass the gate.
-			assert.equal(stop.action, "skip");
-			assert.equal(stop.budget.unit, "usd");
-			assert.ok(near(stop.budget.spent, allowed * REPORTED), "what the refreshes cost at providers.dev's prices");
-			assert.ok(stop.budget.spent <= stop.budget.limit && stop.budget.spent + stop.budget.next > stop.budget.limit);
-			assert.match(stop.reason, /^refreshing has cost \$1\.\d\d since the last answer; another refresh \(\$0\.18\) would pass the \$\d\.\d\d one cache miss costs$/);
+			// Ends with the refresh that reaches the count one miss pays for (miss ÷ refresh at the period's start quote).
+			assert.equal(stop.action, "warm");
+			assert.equal(stop.budget.unit, "count");
+			assert.deepEqual([stop.budget.refreshes, stop.budget.limit], [allowed, allowed]);
+			assert.ok(near(stop.budget.spent, allowed * REPORTED), "what the refreshes cost, estimated at providers.dev's prices (display only)");
+			assert.match(stop.reason, new RegExp(`^${allowed} refreshes since the last answer, as many as one cache miss \\(\\$\\d\\.\\d\\d\\) pays for at \\$0\\.18 a refresh; the limit is reached$`));
 			assert.deepEqual(records.at(-1).event, "expiry");
 		});
 	}
@@ -751,21 +753,33 @@ for (const lifetime of [150, 300, 1800, 3600]) {
 	});
 }
 
-test("R3: a refresh that cost more than expected raises the gate for the next one, and that amount is reserved", async (t) => {
+test("R3: what a refresh cost moves nothing; the writes hits report add up to the token rule, a tenth of the context", async (t) => {
 	clock();
 	t.after(() => mock.timers.reset());
-	// The 10th read 95% ($0.283521): the 11th is reserved at that, and $1.90 + $0.28 passes the budget, so it is not sent.
+	// Each of the first two read 95% and wrote 31,000 (5%): together 62,000, past a tenth of the 600,002-token context,
+	// so warming ends with the second, whatever they cost.
 	fresh({ keepWarmMinutes: 1440, compactBeforeExpiry: false });
-	let h = harness({ lifetime: 300, cost: WITH_WRITE, respond: (n) => (n === 10 ? { usage: { cacheRead: 570_000, cacheWrite: 30_000 } } : {}) });
+	let h = harness({ lifetime: 300, cost: WITH_WRITE, respond: (n) => (n <= 2 ? { usage: { cacheRead: 569_000, cacheWrite: 31_000 } } : {}) });
 	h.emit("agent_settled");
 	await h.idle(3 * HOUR);
-	assert.equal(h.warms.length, 10);
+	assert.equal(h.warms.length, 2);
 	const stop = traces().find((r) => r.stop);
-	assert.equal(stop.reason, "refreshing has cost $1.90 since the last answer; another refresh ($0.28) would pass the $2.07 one cache miss costs");
-	assert.ok(near(stop.budget.next, 0.283521));
+	assert.deepEqual([stop.action, stop.stop], ["warm", "budget"]);
+	assert.equal(stop.reason, "the refreshes since the last answer wrote 62k tokens to the cache, a tenth of the context (600k) or more; the limit is reached");
+	assert.deepEqual([stop.budget.written, stop.budget.writeLimit], [62_000, 60_000.2]);
+	// 6 in at $3, 569,000 read at $0.3, 31,000 written at $3.75, 1 out at $15: each.
+	assert.ok(near(stop.budget.spent, 2 * 0.286971), `${stop.budget.spent}`);
 
-	// The 2nd read 95%: the 3rd is reserved at $0.283521 when it goes out. It is cancelled by a run that sends nothing:
-	// without a reported cost the reserve stays counted, and as what it cost is unknown, warming ends for the period.
+	// One that cost more (the 10th, 95% read) leaves the count as it was: the 11th still goes out.
+	fresh({ keepWarmMinutes: 1440, compactBeforeExpiry: false });
+	clock();
+	h = harness({ lifetime: 300, cost: WITH_WRITE, respond: (n) => (n === 10 ? { usage: { cacheRead: 570_000, cacheWrite: 30_000 } } : {}) });
+	h.emit("agent_settled");
+	await h.idle(3 * HOUR);
+	assert.equal(h.warms.length, 11);
+
+	// The 3rd is cancelled by a run that sends nothing, before it reported anything: it stays counted, what it cost is
+	// unknown, and warming ends for the period.
 	fresh({ keepWarmMinutes: 1440, compactBeforeExpiry: false });
 	clock();
 	h = harness({ lifetime: 300, cost: WITH_WRITE, respond: (n) => (n === 2 ? { usage: { cacheRead: 570_000, cacheWrite: 30_000 } } : {}), hold: (n) => n === 3 });
@@ -776,7 +790,7 @@ test("R3: a refresh that cost more than expected raises the gate for the next on
 	h.run(false);
 	await flush();
 	const cancelled = traces().find((r) => r.action === "cancelled");
-	assert.ok(near(cancelled.budget.spent, REPORTED + 2 * 0.283521), `${cancelled.budget.spent}`);
+	assert.deepEqual([cancelled.budget.refreshes, cancelled.budget.spent], [3, null], "counted; its cost unknown");
 	assert.equal(cancelled.usage, undefined);
 	assert.deepEqual([cancelled.stop, cancelled.reason], ["unknown", "a new request or a change of session cancelled it"]);
 	assert.equal(traces().find((r) => r.stop)?.stop, "unknown");
@@ -784,11 +798,11 @@ test("R3: a refresh that cost more than expected raises the gate for the next on
 	assert.equal(h.warms.length, 3, "a refresh that left is never sent again, and none follows it");
 });
 
-test("R3: an error or an abort leaves the reported cost, or else the reserve, in what was spent", async (t) => {
+test("R3: an error or an abort leaves the reported cost in what was spent, or else makes it unknown", async (t) => {
 	t.after(() => mock.timers.reset());
 	for (const [reports, spent] of [
 		[true, REPORTED],
-		[false, EXPECTED],
+		[false, null],
 	] as const) {
 		// An error: after a reported hit the period waits for the next expiry (warm-period.ts); without reported usage
 		// warming ends ("failed").
@@ -801,7 +815,8 @@ test("R3: an error or an abort leaves the reported cost, or else the reserve, in
 		const failed = traces().find((r) => r.action === "failed");
 		assert.equal(failed.reason, "stream broke");
 		assert.equal(failed.stop, reports ? undefined : "failed");
-		assert.ok(near(failed.budget.spent, spent));
+		if (spent === null) assert.equal(failed.budget.spent, null);
+		else assert.ok(near(failed.budget.spent, spent));
 		assert.equal(failed.usage?.cost, reports ? REPORTED : undefined);
 
 		// An abort by a run that sent nothing: counted, and never sent again for that expiry. With a reported hit the period
@@ -816,7 +831,8 @@ test("R3: an error or an abort leaves the reported cost, or else the reserve, in
 		h.run(false);
 		await flush();
 		const cancelled = traces().find((r) => r.action === "cancelled");
-		assert.ok(near(cancelled.budget.spent, spent));
+		if (spent === null) assert.equal(cancelled.budget.spent, null);
+		else assert.ok(near(cancelled.budget.spent, spent));
 		assert.equal(cancelled.stop, reports ? undefined : "unknown");
 		await h.idle(HOUR);
 		if (reports) assert.deepEqual(h.warms.map((w) => w.at).slice(0, 2), [276_000, 551_000], "the next one 275 s after the cancelled hit, as after an answered one");
@@ -824,7 +840,7 @@ test("R3: an error or an abort leaves the reported cost, or else the reserve, in
 	}
 });
 
-test("R3: a settlement that reaches the miss ends warming with \"budget\", whatever its outcome", async (t) => {
+test("R3: a refresh that wrote the context ends warming as a miss, whatever its outcome (its writes past the token rule too)", async (t) => {
 	t.after(() => mock.timers.reset());
 	const fullWrite = { usage: { cacheRead: 0, cacheWrite: 600_000 } };
 	for (const [outcome, respond, hold] of [
@@ -846,8 +862,9 @@ test("R3: a settlement that reaches the miss ends warming with \"budget\", whate
 		const records = traces().filter((r) => r.event === "warm");
 		assert.equal(records.length, 1);
 		assert.equal(records[0].action, outcome);
-		assert.equal(records[0].stop, "budget");
+		assert.equal(records[0].stop, "missed");
 		assert.ok(near(records[0].budget.spent, 2.250021));
+		assert.equal(records[0].budget.written, 600_000);
 	}
 });
 
@@ -909,8 +926,8 @@ test("R4: each end reason is recorded once, with the amounts, in the log, the fo
 	// budget: with prices (gate) and without (count).
 	let r = await ended({ lifetime: 300, cost: WITH_WRITE }, undefined, 1440);
 	assert.equal(r.stop.stop, "budget");
-	assert.equal(r.footer, `cache warm · 0:24 left · keep-warm ended (budget reached): $1.98 spent, a miss costs $2.07${values("5m")}`);
-	assert.match(r.shown, /keep warm while you are away: re-sends your last request with a one-token answer shortly before the cache expires, for up to 24 h after Pi goes idle; sends a refresh only while the total so far plus its expected cost stays within one cache miss \(writing the context again, less the cached read\), so the last one can take the total past it; keep-warm ended \(budget reached\): \$1\.98 spent, a miss costs \$2\.07, until your next message \(refreshing has cost/);
+	assert.equal(r.footer, `cache warm · 5m left · keep-warm ended (budget reached): 11 of 11 refreshes, $1.98 spent ${E}, a miss costs $2.07${values("5m")}`);
+	assert.match(r.shown, /keep warm while you are away: re-sends your last request with a one-token answer shortly before the cache expires, for up to 24 h after Pi goes idle; at the idle period's start it counts how many refreshes one cache miss pays for \(the miss's cost divided by a refresh's expected cost, at providers\.dev's prices for the request\) and sends at most that many; warming also ends once the period's refreshes have together written a tenth of the context, at a refresh that misses the cache, at an answer from a gateway's fallback account, and when the request's size moves to another price tier; keep-warm ended \(budget reached\): 11 of 11 refreshes, \$1\.98 spent \(estimated at providers\.dev's published prices\), a miss costs \$2\.07, until your next message \(11 refreshes since the last answer, as many as one cache miss \(\$2\.07\) pays for at \$0\.18 a refresh/);
 	// Without a published price no refresh is sent at all (a refresh is paid): the period is Pi's from its start, and has
 	// no budget to end.
 	clock();
@@ -925,11 +942,11 @@ test("R4: each end reason is recorded once, with the amounts, in the log, the fo
 	// limit: the last refresh carries the cache past the window; or the answer's own lifetime already covers it.
 	r = await ended({ lifetime: 3600, cost: WITH_WRITE, model: NO_BREAKDOWN });
 	assert.deepEqual([r.stop.action, r.stop.stop, r.h.warms.length], ["warm", "limit", 2]);
-	assert.equal(r.footer, `cache warm · 60m left · keep-warm ended (2 h limit): $0.36 spent, a miss costs $2.07${values("1h")}`);
+	assert.equal(r.footer, `cache warm · 60m left · keep-warm ended (2 h limit): 2 of 11 refreshes, $0.36 spent ${E}, a miss costs $2.07${values("1h")}`);
 	r = await ended({ lifetime: 3600, cost: WITH_WRITE, model: NO_BREAKDOWN }, undefined, 30);
 	assert.deepEqual([r.stop.action, r.stop.stop, r.h.warms.length], ["skip", "limit", 0]);
 	assert.equal(r.stop.idleMinutes, 0, "recorded when the period starts");
-	assert.equal(r.footer, `cache warm · 60m left · keep-warm ended (30 min limit): $0 spent, a miss costs $2.07${values("1h")}`);
+	assert.equal(r.footer, `cache warm · 60m left · keep-warm ended (30 min limit): 0 of 11 refreshes, $0 spent ${E}, a miss costs $2.07${values("1h")}`);
 
 	// missed: a refresh read under 90% from the cache.
 	r = await ended({ lifetime: 300, cost: WITH_WRITE, respond: () => ({ usage: { cacheRead: 300_000, cacheWrite: 300_000 } }) });
@@ -937,19 +954,19 @@ test("R4: each end reason is recorded once, with the amounts, in the log, the fo
 	assert.equal(r.stop.reason, "the refresh read only 49% from the cache, so it wrote the context again");
 	// Something gone wrong is marked, right after the countdown. Only a hit moves the period's expiry, so the countdown
 	// still counts from the answer (the miss wrote the cache again; the earlier time is the safe side).
-	assert.equal(r.footer, `cache warm · 0:25 left · ⚠ keep-warm ended (a refresh missed the cache): $1.22 spent, a miss costs $2.07${values("5m")}`);
+	assert.equal(r.footer, `cache warm · 0:25 left · ⚠ keep-warm ended (a refresh missed the cache): 1 of 11 refreshes, $1.22 spent ${E}, a miss costs $2.07${values("5m")}`);
 
 	// failed: a refresh ended in an error before it reported usage (one that reported a hit first is waiting again).
 	r = await ended({ lifetime: 300, cost: WITH_WRITE, respond: () => ({ stopReason: "error", errorMessage: "overloaded", usage: { input: 0, output: 0, cacheRead: 0 } }) });
 	assert.deepEqual([r.stop.action, r.stop.stop, r.h.warms.length], ["failed", "failed", 1]);
-	assert.equal(r.footer, `cache warm · 0:25 left · ⚠ keep-warm ended (a refresh failed): $0.18 spent, a miss costs $2.07${values("5m")}`);
+	assert.equal(r.footer, `cache warm · 0:25 left · ⚠ keep-warm ended (a refresh failed): 1 of 11 refreshes, cost unknown (a refresh reported no usage, or a price it needs is not published), a miss costs $2.07${values("5m")}`);
 
 	// unknown: a refresh came back without a prompt in its usage, so what it cost is unknown.
 	r = await ended({ lifetime: 300, cost: WITH_WRITE, respond: () => ({ usage: { input: 0, output: 1, cacheRead: 0, cacheWrite: 0 } }) });
 	assert.deepEqual([r.stop.action, r.stop.stop, r.h.warms.length, r.stop.reason], ["warm", "unknown", 1, "the refresh reported no usage, so what it cost is unknown"]);
 	// Not a hit, so the expiry still counts from the answer.
-	assert.equal(r.footer, `cache warm · 0:25 left · ⚠ keep-warm ended (a refresh reported no usage): $0.18 spent, a miss costs $2.07${values("5m")}`);
-	assert.match(r.shown, /keep-warm ended \(a refresh reported no usage\): \$0\.18 spent, a miss costs \$2\.07, until your next message \(the refresh reported no usage, so what it cost is unknown\)/);
+	assert.equal(r.footer, `cache warm · 0:25 left · ⚠ keep-warm ended (a refresh reported no usage): 1 of 11 refreshes, $0.000015 spent ${E}, a miss costs $2.07${values("5m")}`);
+	assert.match(r.shown, /keep-warm ended \(a refresh reported no usage\): 1 of 11 refreshes, \$0\.000015 spent \(estimated at providers\.dev's published prices\), a miss costs \$2\.07, until your next message \(the refresh reported no usage, so what it cost is unknown\)/);
 
 	// unable: a branch move made the extension forget the request, so it can't refresh the period: it ends there, said
 	// once, and the period is Pi's from then on (R7: no "stop" where the extension knows it will not send).
@@ -1035,8 +1052,8 @@ test("R6: what the settings and /cache-keeper say", async (t) => {
 	fresh();
 	const h = harness({ lifetime: 300, cost: WITH_WRITE });
 	h.emit("agent_settled");
-	assert.match(await h.command("cache-keeper-settings"), /\nkeepWarmMinutes: 120 \[default\] \(re-sends your last request with a one-token answer shortly before the cache expires, for up to 2 h after Pi goes idle; sends a refresh only while the total so far plus its expected cost stays within one cache miss \(writing the context again, less the cached read\), so the last one can take the total past it; so far \$0 spent, a miss costs \$2\.07\)\n/);
-	assert.match(await h.command("cache-keeper"), /\nkeep warm while you are away: re-sends your last request with a one-token answer shortly before the cache expires, for up to 2 h after Pi goes idle; sends a refresh only while the total so far plus its expected cost stays within one cache miss \(writing the context again, less the cached read\), so the last one can take the total past it; so far \$0 spent/);
+	assert.match(await h.command("cache-keeper-settings"), /\nkeepWarmMinutes: 120 \[default\] \(re-sends your last request with a one-token answer shortly before the cache expires, for up to 2 h after Pi goes idle; at the idle period's start it counts how many refreshes one cache miss pays for \(the miss's cost divided by a refresh's expected cost, at providers\.dev's prices for the request\) and sends at most that many; warming also ends once the period's refreshes have together written a tenth of the context, at a refresh that misses the cache, at an answer from a gateway's fallback account, and when the request's size moves to another price tier; so far 0 of 11 refreshes, \$0 spent \(estimated at providers\.dev's published prices\), a miss costs \$2\.07\)\n/);
+	assert.match(await h.command("cache-keeper"), /\nkeep warm while you are away: re-sends your last request with a one-token answer shortly before the cache expires, for up to 2 h after Pi goes idle; at the idle period's start it counts how many refreshes one cache miss pays for \(the miss's cost divided by a refresh's expected cost, at providers\.dev's prices for the request\) and sends at most that many; warming also ends once the period's refreshes have together written a tenth of the context, at a refresh that misses the cache, at an answer from a gateway's fallback account, and when the request's size moves to another price tier; so far 0 of 11 refreshes, \$0 spent/);
 	fresh({ keepWarmMinutes: 0 });
 	const off = harness({ lifetime: 300, cost: WITH_WRITE });
 	off.emit("agent_settled");
@@ -1177,7 +1194,7 @@ test("R7/5: a refresh cancelled while it was being prepared reserves nothing and
 	assert.equal(h.warms.length, 11, "the tenth went out after the run, and the budget's eleventh after it");
 	assert.equal(traces().filter((r) => r.action === "cancelled").length, 0, "nothing went out, nothing was counted");
 	const stop = traces().find((r) => r.stop);
-	assert.deepEqual([stop.stop, stop.budget.unit], ["budget", "usd"]);
+	assert.deepEqual([stop.stop, stop.budget.unit], ["budget", "count"]);
 });
 
 test("R7/5: a message queued while the refresh was being prepared: withheld, then sent once the queue clears", async (t) => {
@@ -2016,7 +2033,7 @@ const FALLBACK_STATUS = "⚠ keep-warm: Pi's after 2 refreshes without a hit (/c
 const fallbackLineAt = (at: number, model = MODEL_KEY, kinds = "both missed the cache") =>
 	`two refreshes in a row without a hit for ${model} (the last at ${new Date(at).toTimeString().slice(0, 5)}): ${kinds}, so it is left to Pi's own warming; /cache-keeper-warm starts keeping it warm again`;
 const keepWarmLineOf = async (h: ReturnType<typeof harness>) => (await h.command("cache-keeper")).split("\n").find((l) => l.startsWith("keep warm while you are away:"));
-const RULE = "keep warm while you are away: re-sends your last request with a one-token answer shortly before the cache expires, for up to 2 h after Pi goes idle; sends a refresh only while the total so far plus its expected cost stays within one cache miss (writing the context again, less the cached read), so the last one can take the total past it";
+const RULE = "keep warm while you are away: re-sends your last request with a one-token answer shortly before the cache expires, for up to 2 h after Pi goes idle; at the idle period's start it counts how many refreshes one cache miss pays for (the miss's cost divided by a refresh's expected cost, at providers.dev's prices for the request) and sends at most that many; warming also ends once the period's refreshes have together written a tenth of the context, at a refresh that misses the cache, at an answer from a gateway's fallback account, and when the request's size moves to another price tier";
 // One idle period: Pi goes idle after a real answer, the extension decides, the refresh is due 25 s before expiry.
 async function nextPeriod(h: ReturnType<typeof harness>, first = false, ms = 300_000) {
 	if (!first) {
@@ -2040,7 +2057,7 @@ test("R9: one miss ends only its period; the next period is owned and refreshes,
 	assert.equal(countOf(), 1);
 	// The miss keeps its own line in the transcript, a saved entry, with what it read and cost.
 	assert.deepEqual(h.entries.map((e) => [e.customType, e.data.level, e.data.text]), [
-		["cache-keeper-refresh", "warning", "Keeping the cache warm read only 50% of 600k from the cache, so it wrote the context again: $1.22; $1.22 spent, a miss costs $2.07. Stopped until your next message."],
+		["cache-keeper-refresh", "warning", `Keeping the cache warm read only 50% of 600k from the cache, so it wrote the context again: $1.22; 1 of 11 refreshes, $1.22 spent ${E}, a miss costs $2.07. Stopped until your next message.`],
 	]);
 	assert.deepEqual(await nextPeriod(h), { decided: { action: "stop" }, refreshed: 1 }, "the next period is owned and refreshes");
 	assert.equal(countOf(), 0, "a hit sets it back to zero");
@@ -2229,7 +2246,7 @@ test("the period's rule: a refresh that fails before it leaves ends warming (\"f
 	assert.deepEqual(records.map((r) => [r.action, r.stop, r.reason]), [["failed", "failed", "no API key for provimux"]]);
 	assert.equal(records[0].budget.spent, 0, "nothing spent");
 	assert.equal(countOf(), 0, "nothing counted toward two in a row");
-	assert.deepEqual(h.said.filter((n) => n.text.includes("could not keep the cache warm")), [{ level: "warning", text: "pi-cache-keeper could not keep the cache warm: no API key for provimux (nothing was sent); $0 spent, a miss costs $2.07. Stopped until your next message." }]);
+	assert.deepEqual(h.said.filter((n) => n.text.includes("could not keep the cache warm")), [{ level: "warning", text: `pi-cache-keeper could not keep the cache warm: no API key for provimux (nothing was sent); 0 of 11 refreshes, $0 spent ${E}, a miss costs $2.07. Stopped until your next message.` }]);
 	assert.deepEqual(h.entries, [], "nothing was sent: a notice, not a refresh's line");
 });
 
@@ -2451,7 +2468,7 @@ test("route lifetimes: a plain marker on a route whose data gives the short tier
 	assert.equal(h.warms.length, 1);
 	const refresh = traces().find((r) => r.event === "warm" && r.action === "warm");
 	assert.equal(refresh.lifetimeSeconds, 3600);
-	assert.equal(refresh.budget.unit, "usd", "counted in money at providers.dev's prices");
+	assert.equal(refresh.budget.unit, "count", "counted in refreshes at the period's start quote");
 	assert.equal(refresh.stop, undefined, "warming goes on");
 });
 
@@ -3553,8 +3570,8 @@ test("R9: with Pi's real Anthropic adapter, a refresh whose stream fails after r
 	const record = traces().find((r) => r.action === "failed");
 	assert.ok(record?.usage, JSON.stringify(traces()));
 	assert.deepEqual([record.usage.cacheRead, record.usage.cacheWrite], [0, 120_000]);
-	// Writing 120,000 tokens costs more than the miss it was to avoid: warming ends on the budget, and it is a miss.
-	assert.equal(record.stop, "budget");
+	// Writing 120,000 tokens read none from the cache: warming ends as a miss (its writes are past the token rule too).
+	assert.equal(record.stop, "missed");
 	assert.equal(countOf("anthropic/claude-sonnet-4-6"), 1);
 });
 
@@ -3688,7 +3705,7 @@ test("prices in tiers count as prices: four zero base rates and a paid tier are 
 	discounted.emit("agent_settled");
 	assert.deepEqual(discounted.decide(), { action: "stop" });
 	const line = (await discounted.command("cache-keeper")).split("\n").find((l) => l.startsWith("keep warm while you are away:"));
-	assert.match(line ?? "", /so far \$0 spent, a miss costs \$0\.54/);
+	assert.match(line ?? "", /so far 0 of \d+ refreshes, \$0 spent \(estimated at providers\.dev's published prices\), a miss costs \$0\.54/);
 });
 
 test("a published price of 0 is a price: a model that charges only for output is counted in money, and left to Pi where a refresh costs as much as a miss; no price published at all is Pi's", async (t) => {
@@ -3796,7 +3813,7 @@ test("footer: a GPT request counts the conversation's lifetime it asked for, Ope
 			{ provider: "openai", id: "gpt-6.2-astra", api: "openai-responses" },
 			{ model: "gpt-6.2-astra", input: [{ role: "developer", content: "s" }, { role: "user", content: "hi" }], prompt_cache_key: "s1", prompt_cache_options: { ttl: "30m" }, max_output_tokens: 8192, store: false, stream: true },
 			// Kept warm by the extension (no shared prefix in this request), at the 30 minutes.
-			"cache warm · 30m left · keep-warm 2h until UNTIL, $0 spent of $2.07 · short 30m (in use) · long 12h · sent 30m (retention long) · api $3/$15 per M",
+			"cache warm · 30m left · keep-warm 2h until UNTIL, 0 of 11 refreshes · short 30m (in use) · long 12h · sent 30m (retention long) · api $3/$15 per M",
 		],
 		[
 			"on OpenAI's API with the shared 12-hour prefix: the conversation's 30 minutes",
@@ -3844,7 +3861,7 @@ test("footer: after a model switch, the new model's lifetimes and price, and not
 	h.emit("agent_settled");
 	// The retention in force is Pi's short default, so the request's hour is said against it.
 	// Kept warm by the extension (keep-warm 2 h): the goal, until when, and its budget.
-	assert.equal(lastFooter(h), `cache warm · 60m left · keep-warm 2h until ${clockText(Date.now() + 2 * HOUR)}, $0 spent of $2.07 · long 1h (in use) · short 1h · sent 1h (retention short) · api $3/$15 per M`);
+	assert.equal(lastFooter(h), `cache warm · 60m left · keep-warm 2h until ${clockText(Date.now() + 2 * HOUR)}, 0 of 11 refreshes · long 1h (in use) · short 1h · sent 1h (retention short) · api $3/$15 per M`);
 	const gemini = { provider: "google", id: "gemini-3.8-pro", api: "google-generative-ai", contextWindow: 1_000_000, maxTokens: 64_000, cost: { input: 1.25, output: 10, cacheRead: 0.125, cacheWrite: 0 } };
 	h.ctx.model = gemini as never;
 	h.emit("model_select");
@@ -4127,13 +4144,13 @@ test("footer: keep-warm's goal, with the time it runs to and the budget, while t
 	const h = harness({ ui: true, lifetime: 300, cost: WITH_WRITE });
 	h.emit("agent_settled");
 	const until = clockText(Date.now() + 2 * HOUR);
-	assert.equal(lastFooter(h), `cache warm · 5m left · keep-warm 2h until ${until}, $0 spent of $2.07${values}`);
+	assert.equal(lastFooter(h), `cache warm · 5m left · keep-warm 2h until ${until}, 0 of 11 refreshes${values}`);
 	// After a refresh: what it cost, and the countdown starts again.
 	await h.idle(280_000);
 	await flush();
 	assert.equal(h.warms.length, 1);
 	// The refresh went out 25 s before expiry, 5 s ago: the countdown started again from it.
-	assert.equal(lastFooter(h), `cache warm · 4m left · keep-warm 2h until ${until}, $0.18 spent of $2.07${values}`);
+	assert.equal(lastFooter(h), `cache warm · 4m left · keep-warm 2h until ${until}, 1 of 11 refreshes${values}`);
 	// During a run the extension keeps nothing warm: the setting only.
 	h.state.idle = false;
 	h.emit("agent_start");
@@ -4222,7 +4239,7 @@ test("stop: from another window, in a period the extension warms: nothing more l
 	const stops = stopRecords();
 	assert.deepEqual(stops.map((r) => [r.action, r.reason, r.model]), [["skip", `given at ${hhmm(given.at)}`, "provimux/sub/claude"]], "one record, at the next tick");
 	assert.equal(stops[0].at, new Date(given.at + 1000).toISOString());
-	assert.deepEqual(stops[0].budget, { unit: "usd", spent: 0, limit: stops[0].budget.limit, next: stops[0].budget.next }, "the new period had spent nothing");
+	assert.deepEqual([stops[0].budget.unit, stops[0].budget.refreshes, stops[0].budget.spent], ["count", 0, 0], "the new period had spent nothing");
 	const told = traces().filter((r) => r.action === "pi-stopped");
 	assert.deepEqual(told.map((r) => r.reason), [`/cache-keeper-stop (given at ${hhmm(given.at)}) holds until your next message (Pi would have refreshed)`]);
 	assert.ok(existsSync(STOP_FILE), "the record stays");
@@ -4573,7 +4590,7 @@ test("stop, the command: the record on disk, the same effects at once, the secon
 	const text = await commandText(h);
 	const saidSoFar = h.said.length;
 	assert.ok(existsSync(STOP_FILE), "the record");
-	assert.equal(text, [first, "This window: the extension was keeping this idle period warm, and that has ended ($0.18 spent, a miss costs $2.07).", ...THEN].join("\n"));
+	assert.equal(text, [first, `This window: the extension was keeping this idle period warm, and that has ended (1 of 11 refreshes, $0.18 spent ${E}, a miss costs $2.07).`, ...THEN].join("\n"));
 	assert.equal(h.said.at(-1)?.level, "info");
 	assert.equal(stopRecords().length, 1, "ended at once");
 	await h.idle(HOUR);
@@ -4661,7 +4678,7 @@ test("stop, after warming ended on a miss: /cache-keeper keeps its keep warm lin
 	assert.equal(shown.split("\n").find((l) => l.startsWith("keep warm while you are away:")), before, "unchanged");
 	assert.equal(
 		shown.split("\n").find((l) => l.startsWith("stopped:")),
-		`stopped: by /cache-keeper-stop at ${hhmm(given.at)}, until your next message: nothing is sent to keep this window's cache warm, and Pi's own warming is told to stop when it asks; this idle period's refreshes: $1.22 spent, a miss costs $2.07`,
+		`stopped: by /cache-keeper-stop at ${hhmm(given.at)}, until your next message: nothing is sent to keep this window's cache warm, and Pi's own warming is told to stop when it asks; this idle period's refreshes: 1 of 11 refreshes, $1.22 spent ${E}, a miss costs $2.07`,
 	);
 	// A period warming as usual: the rule alone, and the stopped line with compacting before expiry.
 	clock();
@@ -4673,7 +4690,7 @@ test("stop, after warming ended on a miss: /cache-keeper keeps its keep warm lin
 	assert.equal(lines.find((l) => l.startsWith("keep warm while you are away:")), RULE);
 	assert.equal(
 		lines.find((l) => l.startsWith("stopped:")),
-		`stopped: by /cache-keeper-stop at ${hhmm(at.at)}, until your next message: nothing is sent to keep this window's cache warm, and Pi's own warming is told to stop when it asks; compacting before expiry still runs; this idle period's refreshes: $0 spent, a miss costs $2.07`,
+		`stopped: by /cache-keeper-stop at ${hhmm(at.at)}, until your next message: nothing is sent to keep this window's cache warm, and Pi's own warming is told to stop when it asks; compacting before expiry still runs; this idle period's refreshes: 0 of 11 refreshes, $0 spent ${E}, a miss costs $2.07`,
 	);
 });
 
@@ -4700,7 +4717,7 @@ test("stop, its notice: said once in a window another stopped, with the period's
 	await h.idle(2000);
 	const notice = (at: number, amounts?: string) => `Warming is stopped in this window until your next message: /cache-keeper-stop was given at ${hhmm(at)}.${amounts ? ` This idle period's refreshes: ${amounts}.` : ""}`;
 	const stopsSaid = () => h.said.filter((n) => n.text.startsWith("Warming is stopped in this window"));
-	assert.deepEqual(stopsSaid(), [{ text: notice(given.at, "$0.18 spent, a miss costs $2.07"), level: "info" }]);
+	assert.deepEqual(stopsSaid(), [{ text: notice(given.at, `1 of 11 refreshes, $0.18 spent ${E}, a miss costs $2.07`), level: "info" }]);
 	// A later period that starts stopped (a run without a message), and /reload: nothing more.
 	mock.timers.tick(1000);
 	h.run(true);
@@ -4897,8 +4914,8 @@ test("what is logged is said: in every flow, each warm record has its line, a re
 	h.emit("agent_settled");
 	await h.idle(560_000);
 	assert.deepEqual(h.entries.map((e) => e.data.text), [
-		"Cache warmed (pi-cache-keeper, refresh 1): 99% of 600k from the cache, $0.18; $0.18 spent, a miss costs $2.07",
-		"Cache warmed (pi-cache-keeper, refresh 2): 99% of 600k from the cache, $0.18; $0.36 spent, a miss costs $2.07",
+		`Cache warmed (pi-cache-keeper, refresh 1): 99% of 600k from the cache, $0.18; 1 of 11 refreshes, $0.18 spent ${E}, a miss costs $2.07`,
+		`Cache warmed (pi-cache-keeper, refresh 2): 99% of 600k from the cache, $0.18; 2 of 11 refreshes, $0.36 spent ${E}, a miss costs $2.07`,
 	]);
 	assert.deepEqual(h.entries.map((e) => e.customType), ["cache-keeper-refresh", "cache-keeper-refresh"]);
 	// Each line is on the branch as a custom entry after the answer, and Pi draws it with the extension's renderer.
@@ -5058,7 +5075,7 @@ test("review 5: the same with the fallback compaction model on: Pi's own compact
 	assert.deepEqual(on, UNKNOWN_EXPIRY_ON_090);
 });
 
-test("the budget as the code applies it: a refresh estimated within the miss can report more, and the line says what was spent", async (t) => {
+test("the limit as the code applies it: a refresh expected to hit can report a miss; warming ends as a miss and the line says what was spent, estimated", async (t) => {
 	// The reviewer's case: the gate lets one refresh go (its estimate fits within one miss), the provider reports it read
 	// nothing from the cache, and the total passes the miss. The rule says the last refresh can do that; the end says "more than".
 	clock();
@@ -5069,10 +5086,10 @@ test("the budget as the code applies it: a refresh estimated within the miss can
 	await h.idle(280_000);
 	assert.equal(h.warms.length, 1);
 	const line = (await h.command("cache-keeper")).split("\n").find((l) => l.startsWith("keep warm while"))!;
-	assert.match(line, /sends a refresh only while the total so far plus its expected cost stays within one cache miss \(writing the context again, less the cached read\), so the last one can take the total past it/);
-	assert.match(line, /keep-warm ended \(budget reached\): \$0\.64 spent, a miss costs \$0\.41/);
-	assert.match(line, /refreshing has cost \$0\.64 since the last answer, more than the \$0\.41 one cache miss costs/);
-	assert.doesNotMatch(line, /as much as/);
+	assert.match(line, /at the idle period's start it counts how many refreshes one cache miss pays for \(the miss's cost divided by a refresh's expected cost, at providers\.dev's prices for the request\) and sends at most that many; warming also ends once the period's refreshes have together written a tenth of the context, at a refresh that misses the cache, at an answer from a gateway's fallback account, and when the request's size moves to another price tier/);
+	// It read nothing from the cache: warming ends as a miss, and the line says what it cost, estimated (display only).
+	assert.match(line, /keep-warm ended \(a refresh missed the cache\): 1 of \d+ refreshes, \$0\.64 spent \(estimated at providers\.dev's published prices\), a miss costs \$0\.41/);
+	assert.match(line, /the refresh read only 37% from the cache, so it wrote the context again/);
 });
 
 test("with Pi's automatic compaction off, /cache-keeper says this extension's compactions don't run either, and none runs", async (t) => {

@@ -5,8 +5,9 @@
  * disk, latched), the route that will serve (its entry and the gateway's account marker), what the period rests on, the
  * request's size and the lifetime its answer showed. It returns a priced quote, or why not.
  *
- * The quote is what the ledger books and every text says: the entry, the account marker, the price tier for the
- * request's size (R3), the lifetime (R5), the four prices, the size. Any part unknown, no quote: the action is Pi's.
+ * The quote is what every text says the request rests on: the entry, the account marker, the price tier for the
+ * request's size (R3), the lifetime (R5), the four prices, the size. Any part unknown, no quote: the action is Pi's. What
+ * a call cost afterwards is the ledger's (`estimate`), display only, from its own reported usage.
  */
 import { askedLifetime, type Dataset, type Route, type Situation } from "./reading.ts";
 import { accountsRoute, namesOf, optionValue, priceSizes, shownValues, withoutAdds } from "./shown.ts";
@@ -62,9 +63,28 @@ export interface DispatchInput {
 	serviceTier: string | null;
 	/** The instant of the request (R4), ISO 8601. */
 	at: string;
-	/** A refresh's budget: spent so far in the period, its limit (one cache miss), and the last refresh's booked cost. */
-	budget?: { spent: number; limit: number; last?: number };
+	/**
+	 * A refresh's limit in its idle period, none of it in money: the refreshes sent so far and how many one cache miss pays
+	 * for at the period's start quote (`refreshLimit`), and the cache-write tokens they reported against a tenth of the
+	 * context (`writeLimit`).
+	 */
+	budget?: WarmLimit;
 }
+
+/** A refresh's limit in its idle period (see DispatchInput.budget). */
+export interface WarmLimit {
+	refreshes: number;
+	refreshLimit: number;
+	written: number;
+	writeLimit: number;
+}
+
+/**
+ * How close under a published price-tier boundary a request's size may be (a share of the boundary): within it, a
+ * refresh is refused (the few tokens a re-sent request adds could take it over), and a summary needs a complete price in
+ * the next tier too. 1%: 2,720 tokens under 272,000.
+ */
+export const TIER_MARGIN = 0.01;
 
 /** A priced quote: what the request costs, per million tokens, and what it rests on. */
 export interface Quote {
@@ -102,7 +122,11 @@ export const REFUSED = {
 	window: "the model's context window is unknown (providers.dev publishes none for it)",
 	output: "the model's output limit is unknown (providers.dev publishes none for it)",
 	price: "providers.dev publishes no complete price for this request (input, output, cache read, and the cache write for its lifetime)",
-	budget: "another refresh would pass what one cache miss costs",
+	budget: "another refresh would pass the idle period's limit: as many refreshes as one cache miss pays for at the period's quote, or a tenth of the context written by refreshes",
+	lifetimeZero: "providers.dev publishes a cache lifetime of 0 seconds for this request, so there is no cache to keep warm",
+	nearTier: `the request's size is within ${TIER_MARGIN * 100}% under a price tier boundary, so the tier it is billed in is not known before it leaves`,
+	nextTier: `the request's size is within ${TIER_MARGIN * 100}% under a price tier boundary, and providers.dev publishes no complete price in the tier above it`,
+	noAnswerEntry: "the latest answer named its account but no providers.dev entry, so its price is not known",
 	noRows: "the gateway lists no accounts for the model, so which account serves a request is not known",
 	priority: "the gateway gives no priority for an account of the model, so which account serves a request is not known",
 	noMarker: "the latest answer named no account (no marker), so which account serves a request is not known",
@@ -164,34 +188,40 @@ export const inTier = (tier: Quote["tier"], size: number): boolean => (tier.abov
 
 /** The gate. Pure: the same input, the same verdict. */
 export function mayDispatch(input: DispatchInput): Verdict {
-	return gate(input, false);
+	return gate(input);
 }
 
 /**
- * What a request the gate approved cost where its answer came from another account than the quote's (a fallback took
- * it): its usage priced at the answering account's entry, with no rule of which account may serve. Unknown: none.
+ * The route that serves a request and its account marker, as the gate decides it, else why not. Through a gateway, which
+ * account serves is decided from the listed rows and the latest answer, never from a route narrowed beforehand; a
+ * gateway's route without its listing (before pi-provimux sent it, or on a resume before it came) is refused.
+ * `anyAccount`: the answering account, whichever it is (pricing what was answered, not deciding what may be sent).
  */
-export function repriceAt(input: DispatchInput & { gateway: GatewayServing }): Quote | undefined {
-	const verdict = gate(input, true);
-	return verdict.ok ? verdict.quote : undefined;
+function servingOf(input: DispatchInput, anyAccount: boolean): { reason: string } | { route: Route; marker: string | null } {
+	if (input.gateway) {
+		const rows = input.gateway.rows ?? [];
+		const answer = input.gateway.answer;
+		const own = rows.filter((row) => row.account !== undefined && row.account === answer?.marker);
+		const found = anyAccount ? (own.length === 1 ? { row: own[0] as ListedAccount } : { reason: REFUSED.unlisted }) : topAccount(input.gateway);
+		if ("reason" in found) return found;
+		// The answer named its account but no entry: never priced at the entry the row expects.
+		if (!answer?.entry) return { reason: REFUSED.noAnswerEntry };
+		return { route: accountRoute(input.gateway, found.row), marker: found.row.account ?? null };
+	}
+	// A gateway's route is priced only from its listing.
+	if (input.route.kind === "provimux") return { reason: REFUSED.noRows };
+	return { route: input.route, marker: input.marker };
 }
 
-function gate(input: DispatchInput, anyAccount: boolean): Verdict {
+function gate(input: DispatchInput): Verdict {
 	const no = (reason: string, halt = true): Verdict => ({ ok: false, reason, halt });
 	if (!input.modelDataOn) return no(REFUSED.modelDataOff);
-	let served = input.route;
-	let marker = input.marker;
-	if (input.gateway) {
-		// Which account serves is the gate's to decide, from the listed rows and the latest answer: never narrowed before.
-		const rows = input.gateway.rows ?? [];
-		const own = rows.filter((row) => row.account !== undefined && row.account === input.gateway?.answer?.marker);
-		const found = anyAccount ? (own.length === 1 ? { row: own[0] as ListedAccount } : { reason: REFUSED.unlisted }) : topAccount(input.gateway);
-		if ("reason" in found) return no(found.reason);
-		served = accountRoute(input.gateway, found.row);
-		marker = found.row.account ?? null;
-	} else if (served.kind === "provimux" && served.accounts.length !== 1) return no(served.accounts.length === 0 ? REFUSED.noEntry : REFUSED.severalAccounts);
-	const { route, lifetime } = requestLifetime(input.data, served, input.evidence, input.carried);
-	const values = shownValues(input.data, route, { input_tokens: input.size, lifetime, service_tier: input.serviceTier, at: input.at });
+	const serving = servingOf(input, false);
+	if ("reason" in serving) return no(serving.reason);
+	const { marker } = serving;
+	const { route, lifetime } = requestLifetime(input.data, serving.route, input.evidence, input.carried);
+	const situation = (size: number) => ({ input_tokens: size, lifetime, service_tier: input.serviceTier, at: input.at });
+	const values = shownValues(input.data, route, situation(input.size));
 	if (values.entries.length === 0) return no(REFUSED.noEntry);
 	if (values.entries.length > 1) return no(REFUSED.severalEntries);
 	const entry = values.entries[0] as string;
@@ -201,20 +231,30 @@ function gate(input: DispatchInput, anyAccount: boolean): Verdict {
 		return no(`${REFUSED.routeChanged}: ${was}, now ${now}`);
 	}
 	// A refresh keeps a cache alive: its lifetime must be known, from providers.dev or from the answer's whole write in one
-	// cache (R5, evidence first). A summary asks no lifetime of its own.
+	// cache (R5, evidence first), and longer than nothing. A summary asks no lifetime of its own.
 	const seconds = values.lifetime_s ?? (input.evidence === "hour" ? 3600 : input.evidence === "five minutes" ? 300 : null);
 	if (input.kind === "refresh" && seconds === null) return no(REFUSED.lifetime);
+	if (input.kind === "refresh" && !((seconds as number) > 0)) return no(REFUSED.lifetimeZero);
 	if (values.window === null || !(values.window > 0)) return no(REFUSED.window);
 	if (values.max_output === null || !(values.max_output > 0)) return no(REFUSED.output);
 	const { input: pin, output, cache_read, cache_write } = values.price;
 	if (pin === null || output === null || cache_read === null || cache_write === null) return no(REFUSED.price);
 	const price = { input: pin, output, cache_read, cache_write };
+	const tier = tierOf(priceSizes(input.data, route), input.size);
+	// Just under a published tier boundary (TIER_MARGIN): a refresh is refused; a summary, whose request is a little larger
+	// than the size it is quoted at, needs a complete price in the tier above too.
+	if (tier.below !== null && input.size > tier.below * (1 - TIER_MARGIN)) {
+		if (input.kind === "refresh") return no(REFUSED.nearTier);
+		const next = shownValues(input.data, route, situation(tier.below + 1));
+		const p = next.price;
+		if (next.entries.length !== 1 || next.entries[0] !== entry || p.input === null || p.output === null || p.cache_read === null || p.cache_write === null) return no(REFUSED.nextTier);
+	}
 	const expected = (input.size * cache_read + output) / PER_MILLION;
 	const quote: Quote = {
 		kind: input.kind,
 		entry,
 		marker,
-		tier: tierOf(priceSizes(input.data, route), input.size),
+		tier,
 		// The value the request reaches the provider with (R5): what the account's gateway adds, else its own, else the default.
 		lifetime: { value: askedLifetime((input.data.summaries as Array<{ ref?: string }>).find((one) => one.ref === entry), { lifetime }, route.kind === "provimux" && route.accounts.length === 1 ? route.accounts[0]?.adds : {}).value, seconds },
 		price,
@@ -224,22 +264,80 @@ function gate(input: DispatchInput, anyAccount: boolean): Verdict {
 		expected,
 	};
 	if (input.kind === "refresh" && input.budget) {
-		const next = Math.max(expected, input.budget.last ?? 0);
-		if (input.budget.spent + next > input.budget.limit) return no(REFUSED.budget, false);
+		const { refreshes, refreshLimit, written, writeLimit } = input.budget;
+		if (refreshes >= refreshLimit || written >= writeLimit) return no(REFUSED.budget, false);
 	}
 	return { ok: true, quote: quote as Approved };
 }
+
+/** How many refreshes one cache miss pays for at a quote (miss cost ÷ expected refresh cost); 0 where none does. */
+export function refreshLimitOf(quote: Pick<Quote, "price" | "size" | "expected">): number {
+	const miss = missCostOf(quote);
+	return quote.expected > 0 && miss > quote.expected ? Math.floor(miss / quote.expected) : 0;
+}
+
+/** The cache-write tokens an idle period's refreshes may report together: a tenth of the context. */
+export const writeLimitOf = (size: number): number => size / 10;
+
+/** A call's reported usage: Anthropic's `cacheWrite1h` is the part of the write in the 1-hour cache; none, no breakdown. */
+export interface ReportedUsage {
+	input: number;
+	output: number;
+	cacheRead: number;
+	cacheWrite: number;
+	cacheWrite1h?: number;
+}
+
+/** What a call cost, estimated at providers.dev's published prices, by part. */
+export interface Estimate {
+	input: number;
+	output: number;
+	cacheRead: number;
+	cacheWrite: number;
+	total: number;
+}
+
+/**
+ * The ledger (display only): what one call cost, estimated at providers.dev's published prices from its own reported
+ * usage: at the entry that answered it (through a gateway, the answering account's), in the price tier of its own size,
+ * its writes by the bucket they were reported in (5 minutes and 1 hour; a write without a breakdown at the lifetime
+ * the request reached the provider with). Null (unknown) where any part with tokens has no published price, the entry
+ * that answered is not known, or model data is off. Nothing here decides what is sent.
+ */
+export function estimate(input: DispatchInput, usage: ReportedUsage): Estimate | null {
+	if (!input.modelDataOn) return null;
+	const serving = servingOf(input, true);
+	if ("reason" in serving) return null;
+	const size = usage.input + usage.cacheRead + usage.cacheWrite;
+	const at = (route: Route, lifetime: string | null) => shownValues(input.data, route, { input_tokens: size, lifetime, service_tier: input.serviceTier, at: input.at });
+	const { route, lifetime } = requestLifetime(input.data, serving.route, input.evidence, input.carried);
+	const values = at(route, lifetime);
+	if (values.entries.length !== 1) return null;
+	const entry = values.entries[0];
+	const part = (tokens: number, price: number | null): number | null => (tokens > 0 ? (price === null ? null : (tokens * price) / PER_MILLION) : 0);
+	// The write price of one bucket: the long or the short option's value, read without what a gateway adds.
+	const bucket = (tokens: number, profile: "short" | "long"): number | null => {
+		if (!(tokens > 0)) return 0;
+		const value = optionValue(input.data, serving.route, profile);
+		if (!value) return null;
+		const shown = at(withoutAdds(serving.route), value);
+		return shown.entries.length === 1 && shown.entries[0] === entry ? part(tokens, shown.price.cache_write) : null;
+	};
+	const hour = usage.cacheWrite1h === undefined ? undefined : Math.min(usage.cacheWrite, Math.max(0, usage.cacheWrite1h));
+	const write = hour === undefined ? part(usage.cacheWrite, values.price.cache_write) : sum([bucket(usage.cacheWrite - hour, "short"), bucket(hour, "long")]);
+	const parts = [part(usage.input, values.price.input), part(usage.output, values.price.output), part(usage.cacheRead, values.price.cache_read), write];
+	const total = sum(parts);
+	if (total === null) return null;
+	const [i, o, r, w] = parts as number[];
+	return { input: i as number, output: o as number, cacheRead: r as number, cacheWrite: w as number, total };
+}
+
+const sum = (parts: Array<number | null>): number | null => (parts.some((one) => one === null) ? null : (parts as number[]).reduce((a, b) => a + b, 0));
 
 /** What a cache miss costs at a quote: the size written again (the input price where there is no write price), less its cached read. */
 export function missCostOf(quote: Pick<Quote, "price" | "size">): number {
 	const write = quote.price.cache_write > 0 ? quote.price.cache_write : quote.price.input;
 	return Math.max(0, (quote.size * write - quote.size * quote.price.cache_read) / PER_MILLION);
-}
-
-/** What a request cost at a quote's prices, from its reported usage: the ledger's one way of booking. */
-export function book(quote: Pick<Quote, "price">, usage: { input: number; output: number; cacheRead: number; cacheWrite: number }): number {
-	const { price } = quote;
-	return (usage.input * price.input + usage.output * price.output + usage.cacheRead * price.cache_read + usage.cacheWrite * price.cache_write) / PER_MILLION;
 }
 
 /** A quote in words, for the log and the texts: "anthropic/claude-opus-5-5, $4/$20 per M, cache read $0.2, write $5 (5 min)". */
@@ -252,3 +350,25 @@ export function quoteText(quote: Quote): string {
 
 /** The situation the reader reads a quote's prices at (for a text that names them). */
 export const situationOf = (quote: Quote, at: string): Situation => ({ input_tokens: quote.size, lifetime: quote.lifetime.value, service_tier: null, at });
+
+/**
+ * The Pi APIs whose adapters hand their HTTP request to the `fetch` a caller passes (pi-ai's StreamOptions.fetch), so the
+ * gate can quote a request again at the moment it is sent. A paid request on any other API (Bedrock's SDK, Claude through
+ * pi-claude-bridge, an extension's own stream) can't be checked at its send, so this extension does not send one.
+ */
+export const FETCH_APIS: ReadonlySet<string> = new Set([
+	"anthropic-messages",
+	"openai-completions",
+	"openai-responses",
+	"openai-codex-responses",
+	"azure-openai-responses",
+	"google-generative-ai",
+	"google-vertex",
+	"mistral-conversations",
+	"pi-messages",
+]);
+/** Why a summary request can't be sent on a model's API: it can't be quoted again at its send. */
+export const unsentApi = (api: string): string =>
+	api === "claude-bridge"
+		? "a summary through pi-claude-bridge can't be checked by the gate at the moment it is sent, so this extension doesn't send one"
+		: `its requests (${api}) can't be checked by the gate at the moment they are sent, so this extension sends none`;

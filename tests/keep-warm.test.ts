@@ -14,7 +14,7 @@ import {
 	payloadThinking,
 	payloadTier,
 	REFRESH_LIMITS,
-	reserveFor,
+	WARM_LIMIT_RULE,
 	hasPrices,
 	refreshCanPay,
 	requestCache,
@@ -46,7 +46,7 @@ test("the budget is one cache miss, worked out as Pi's own warming does", () => 
 	assert.ok(Math.abs(claude.missCost - (3.75 - 0.3)) < 1e-12, "the prompt at the cache-write price, less the read");
 	const gpt = warmBudget(WITHOUT_WRITE, 1_000_000);
 	assert.ok(Math.abs(gpt.missCost - (2 - 0.2)) < 1e-12, "without a cache-write price: the input price, less the read");
-	assert.deepEqual(warmBudget(NO_PRICES, 1_000_000), { priced: false, refreshCost: 0, missCost: 0 });
+	assert.deepEqual(warmBudget(NO_PRICES, 1_000_000), { priced: false, refreshCost: 0, missCost: 0, refreshLimit: 10, writeLimit: 100_000 });
 	assert.equal(warmBudget(WITH_WRITE, 0).priced, false, "an unknown prompt size");
 	const cheaperWrite = warmBudget(model({ input: 3, output: 15, cacheRead: 0.3, cacheWrite: 0.1 }), 1_000_000);
 	assert.equal(cheaperWrite.missCost, 0, "never below 0");
@@ -64,36 +64,36 @@ test("the budget matches Pi's own evaluateCacheWarming", () => {
 	}
 });
 
-test("the gate: what was spent plus the next refresh's reserve stays within one miss; without prices, within 10 refreshes", () => {
-	// How many refreshes fit, each settling at its expected cost: the same for every lifetime.
+test("the gate: as many refreshes as one miss pays for, and a tenth of the context written; nothing the ledger books moves it", () => {
+	// How many refreshes fit, each a hit that wrote nothing: the same for every lifetime.
 	const fit = (budget: ReturnType<typeof warmBudget>) => {
-		const spending = { spent: 0, refreshes: 0 };
+		const spending = { spent: 0, refreshes: 0, written: 0 };
 		while (gateAllows(budget, spending)) {
-			spending.spent += reserveFor(budget, spending);
+			// What the ledger books does not count: a refresh that cost a fortune is still one refresh.
+			spending.spent += 1_000;
 			spending.refreshes++;
 		}
 		return spending.refreshes;
 	};
 	assert.equal(fit(warmBudget(WITH_WRITE, 600_000)), 11, "3.45 / 0.3 = 11.5");
-	assert.equal(fit(warmBudget(WITHOUT_WRITE, 600_000)), 8, "1.8 / 0.2 = 9, and the output token tips the 9th over");
+	assert.equal(fit(warmBudget(WITHOUT_WRITE, 600_000)), 8, "1.62 / 0.180015 = 8.99");
 	assert.equal(fit(warmBudget(NO_PRICES, 600_000)), 10);
 	const budget = warmBudget(WITH_WRITE, 600_000);
-	// The reserve is the larger of the expected cost and what the last refresh really cost.
-	assert.equal(reserveFor(budget, { spent: 0, refreshes: 0 }), budget.refreshCost);
-	assert.equal(reserveFor(budget, { spent: 0.1, refreshes: 1, last: 0.1 }), budget.refreshCost, "a cheaper last refresh does not lower it");
-	assert.equal(reserveFor(budget, { spent: 1.8, refreshes: 10, last: 0.28 }), 0.28);
-	assert.equal(gateAllows(budget, { spent: 1.8, refreshes: 10, last: budget.refreshCost }), true);
-	assert.equal(gateAllows(budget, { spent: 1.8, refreshes: 10, last: 0.28 }), false, "$1.80 + $0.28 passes $2.07");
-	// After a settlement: at the limit or past it, warming ends.
-	assert.equal(budgetReached(budget, { spent: budget.missCost - 0.01, refreshes: 11 }), false);
-	assert.equal(budgetReached(budget, { spent: budget.missCost, refreshes: 11 }), true);
-	assert.equal(budgetReached(warmBudget(NO_PRICES, 600_000), { spent: 10, refreshes: 10 }), true);
-	assert.equal(spendingText(budget, { spent: 1.98, refreshes: 11 }), "$1.98 spent, a miss costs $2.07");
-	assert.equal(spendingText(warmBudget(NO_PRICES, 600_000), { spent: 3, refreshes: 3 }), "3 of 10 refreshes");
+	assert.deepEqual([budget.refreshLimit, budget.writeLimit], [11, 60_000]);
+	// The token rule: writes that hits add up to end it at a tenth of the context.
+	assert.equal(gateAllows(budget, { spent: 0, refreshes: 2, written: 59_999 }), true);
+	assert.equal(gateAllows(budget, { spent: 0, refreshes: 2, written: 60_000 }), false);
+	// After a settlement: at a limit, warming ends.
+	assert.equal(budgetReached(budget, { spent: 0, refreshes: 10, written: 0 }), false);
+	assert.equal(budgetReached(budget, { spent: 0, refreshes: 11, written: 0 }), true);
+	assert.equal(budgetReached(budget, { spent: 0, refreshes: 1, written: 60_000 }), true);
+	assert.equal(spendingText(budget, { spent: 1.98, refreshes: 11, written: 0 }), "11 of 11 refreshes, $1.98 spent (estimated at providers.dev's published prices), a miss costs $2.07");
+	assert.equal(spendingText(budget, { spent: 0.5, unknown: true, refreshes: 3, written: 0 }), "3 of 11 refreshes, cost unknown (a refresh reported no usage, or a price it needs is not published), a miss costs $2.07");
 });
 
 test("the rule as the settings say it", () => {
-	assert.equal(keepWarmRule(120, true), "re-sends your last request with a one-token answer shortly before the cache expires, for up to 2 h after Pi goes idle; sends a refresh only while the total so far plus its expected cost stays within one cache miss (writing the context again, less the cached read), so the last one can take the total past it");
+	assert.equal(keepWarmRule(120, true), `re-sends your last request with a one-token answer shortly before the cache expires, for up to 2 h after Pi goes idle; ${WARM_LIMIT_RULE}`);
+	assert.match(WARM_LIMIT_RULE, /how many refreshes one cache miss pays for .* a tenth of the context/);
 	assert.equal(keepWarmRule(120, false), "re-sends your last request with a one-token answer shortly before the cache expires, for up to 2 h after Pi goes idle; sends none for this model and leaves keeping it warm to Pi (providers.dev publishes no price for this model, so the cost of a miss is unknown)");
 	assert.equal(keepWarmRule(0, true), "off");
 	assert.deepEqual([0, 0.0031, 0.14, 2.0700069].map(formatUsd), ["$0", "$0.0031", "$0.14", "$2.07"]);
@@ -199,10 +199,11 @@ test("the cache a request asks for, from every marker wherever it sits (R8)", ()
 });
 
 test("a refresh that cannot pay for itself; a reason for thinking by what the request carries", () => {
-	assert.equal(refreshCanPay({ priced: true, refreshCost: 0.18, missCost: 2.07 }), true);
-	assert.equal(refreshCanPay({ priced: true, refreshCost: 2.07, missCost: 2.07 }), false, "as much as a miss");
-	assert.equal(refreshCanPay({ priced: true, refreshCost: 0.6, missCost: 0 }), false, "no discount at all");
-	assert.equal(refreshCanPay({ priced: false, refreshCost: 0, missCost: 0 }), true, "without prices the budget counts refreshes");
+	const limits = { refreshLimit: 0, writeLimit: 100 };
+	assert.equal(refreshCanPay({ priced: true, refreshCost: 0.18, missCost: 2.07, ...limits, refreshLimit: 11 }), true);
+	assert.equal(refreshCanPay(warmBudget({ cost: { input: 2.07, output: 0, cacheRead: 2.07, cacheWrite: 4.14 } } as never, 1_000_000)), false, "as much as a miss");
+	assert.equal(refreshCanPay(warmBudget({ cost: { input: 0.6, output: 0, cacheRead: 0.6, cacheWrite: 0 } } as never, 1_000_000)), false, "no discount at all");
+	assert.equal(refreshCanPay({ priced: false, refreshCost: 0, missCost: 0, ...limits, refreshLimit: 10 }), true, "without prices the budget counts refreshes");
 	const model = (cost: Record<string, number>) => ({ cost }) as never;
 	assert.equal(warmBudget(model({ input: 0, output: 15, cacheRead: 0, cacheWrite: 0 }), 1000).priced, true, "an output price is a price");
 	assert.equal(warmBudget(model({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }), 1000).priced, false, "no price at all");
@@ -210,7 +211,7 @@ test("a refresh that cannot pay for itself; a reason for thinking by what the re
 	const tiered = (cacheRead: number) => model({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, tiers: [{ inputTokensAbove: 100_000, input: 1, output: 15, cacheRead, cacheWrite: 1 }] } as never);
 	assert.equal(hasPrices(tiered(1)), true, "a paid tier is a price");
 	assert.equal(hasPrices(model({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, tiers: [{ inputTokensAbove: 100_000, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }] } as never)), false, "every rate in every tier zero");
-	assert.deepEqual(warmBudget(tiered(1), 120_000), { priced: true, refreshCost: 0.120015, missCost: 0 }, "at the tier's rates: a miss costs nothing more");
+	assert.deepEqual(warmBudget(tiered(1), 120_000), { priced: true, refreshCost: 0.120015, missCost: 0, refreshLimit: 0, writeLimit: 12_000 }, "at the tier's rates: a miss costs nothing more");
 	assert.equal(refreshCanPay(warmBudget(tiered(1), 120_000)), false);
 	const below = warmBudget(tiered(1), 50_000);
 	assert.deepEqual([below.priced, below.refreshCost, below.missCost], [true, 0, 0], "below the tier: free, but still priced");
@@ -258,8 +259,8 @@ test("an unknown cache-read rate gives no dollar budget: the model is unpriced, 
 	// 0.11.4: priced, a refresh at a free read (one output token), 26 refreshes in two hours.
 	assert.equal(warmBudget(groq, 140_000).priced, true, "a rate Pi has stays Pi's");
 	const budget = warmBudget(groq, 140_000, true);
-	assert.deepEqual(budget, { priced: false, readPriceUnknown: true, refreshCost: 0, missCost: 0 });
-	assert.equal(gateAllows(budget, { spent: 9, refreshes: 9 }), true);
-	assert.equal(gateAllows(budget, { spent: 10, refreshes: 10 }), false, "the eleventh is refused");
+	assert.deepEqual(budget, { priced: false, readPriceUnknown: true, refreshCost: 0, missCost: 0, refreshLimit: 10, writeLimit: 14_000 });
+	assert.equal(gateAllows(budget, { spent: 9, refreshes: 9, written: 0 }), true);
+	assert.equal(gateAllows(budget, { spent: 10, refreshes: 10, written: 0 }), false, "the eleventh is refused");
 	assert.match(keepWarmRule(120, false, true), /sends none for this model and leaves keeping it warm to Pi \(providers.dev publishes no cache-read or cache-write price for this model, so what a refresh or a miss costs is unknown\)$/);
 });

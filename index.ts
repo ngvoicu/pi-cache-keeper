@@ -35,7 +35,7 @@ import {
 	type FallbackRow,
 	type LinePart,
 } from "./fallback-compaction.ts";
-import { book, inTier, mayDispatch, missCostOf, REFUSED, repriceAt, type Approved, type DispatchInput, type GatewayServing, type PaidKind, type Quote, type Verdict } from "./dispatch.ts";
+import { estimate, FETCH_APIS, inTier, mayDispatch, unsentApi, missCostOf, REFUSED, refreshLimitOf, writeLimitOf, type Approved, type DispatchInput, type Estimate, type GatewayServing, type PaidKind, type Quote, type Verdict } from "./dispatch.ts";
 import { cacheView, PeriodClock, startFacts, type CacheView, type StartFacts } from "./cache-clock.ts";
 import { written } from "./lifetime-evidence.ts";
 import {
@@ -108,8 +108,8 @@ import {
 	gateAllows,
 	keepWarmLabel,
 	keepWarmRule,
-	MAX_UNPRICED_REFRESHES,
 	MIN_WARM_CACHED_SHARE,
+	WARM_LIMIT_RULE,
 	limitWithinCap,
 	outputLimitKey,
 	payloadThinking,
@@ -117,7 +117,6 @@ import {
 	REPLAYABLE_APIS,
 	requestCache,
 	whyNotReplayable,
-	reserveFor,
 	spendingText,
 	wantsWarm,
 	warmLeadMs,
@@ -414,7 +413,6 @@ class DataNotApplied extends Error {
 const FALLBACK_ROW_LABEL = "When the cache can't be used, compact with";
 /** The fallback model list's first line, editing a session: drop its own value. Never a model reference (it has no slash). */
 const FALLBACK_DEFAULT_PICK = "default";
-const FORK_REQUEST_HEADER = "x-claude-bridge-fork";
 const EXPIRY_LEAD_MS = 20_000;
 const RETENTION_MARKER = "PI_CACHE_KEEPER_RETENTION";
 const INTERACTIVE_OWNER = Symbol.for("pi-cache-keeper.interactive-long-retention");
@@ -430,10 +428,15 @@ function sharedPrefixKey(cwd: string): string | undefined {
 	return `pi-${createHash("sha256").update(cwd).digest("hex").slice(0, 40)}`;
 }
 
-/** A request's usage for the log and every text, at the cost booked for it (never the cost Pi worked out from its price). */
-function traceUsage(usage: Usage, cost: number): TraceUsage {
-	return { input: usage.input, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite, output: usage.output, cost };
+/**
+ * A request's usage for the log and every text, at the ledger's estimate for it (never the cost Pi worked out from its
+ * price); null: unknown.
+ */
+function traceUsage(usage: Usage, cost: number | null): TraceUsage {
+	return { input: usage.input, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite, output: usage.output, cost: cost ?? 0, ...(cost === null ? { costUnknown: true as const } : {}) };
 }
+
+
 
 function applyRetention(preferLong: boolean, interactive: boolean): void {
 	const current = process.env.PI_CACHE_RETENTION;
@@ -795,7 +798,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		// Owned or left alone, never in between: where one refresh costs as much as the miss it avoids, the gate would
 		// stop the first refresh, so the period is not taken from Pi at all.
 		// providers.dev's prices are enough to say no: where they make a refresh cost as much as a miss, no budget makes it pay.
-		if (!(gated.quote.expected < missCostOf(gated.quote))) return no("a refresh costs a miss", "at this model's prices a refresh costs as much as a miss");
+		if (refreshLimitOf(gated.quote) < 1) return no("a refresh costs a miss", "at this model's prices a refresh costs as much as a miss");
 		return { clock: started.clock, quote: gated.quote };
 	};
 	// Pi is idle. After a run that brought a new real answer (or at a session's start) a new period starts; after one that
@@ -846,7 +849,10 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		// The budget at the gate's quote for the period's request (its size, its lifetime, the account that served it): a
 		// refresh's expected cost, and one cache miss.
 		const startQuote = "quote" in took ? took.quote : undefined;
-		const budget: WarmBudget | undefined = request && startQuote ? { priced: true, refreshCost: startQuote.expected, missCost: missCostOf(startQuote) } : undefined;
+		// The period's limit, fixed here from the quote: as many refreshes as one cache miss pays for, and a tenth of the
+		// context in reported cache writes. What the ledger books later never moves it.
+		const budget: WarmBudget | undefined =
+			request && startQuote ? { priced: true, refreshCost: startQuote.expected, missCost: missCostOf(startQuote), refreshLimit: refreshLimitOf(startQuote), writeLimit: writeLimitOf(startQuote.size) } : undefined;
 		const fixed = request && model && clock ? { model: `${model.provider}/${model.id}`, tier: requested, requested } : undefined;
 		period = {
 			warm: WAITING,
@@ -867,7 +873,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			request,
 			budget,
 			...(startQuote ? { quote: startQuote } : {}),
-			spending: { spent: 0, refreshes: 0 },
+			spending: { spent: 0, refreshes: 0, written: 0 },
 			fixed,
 		};
 	};
@@ -1011,9 +1017,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			if (running) return { goal: { minutes } };
 			if (p.ended) return { ended: { stop: p.ended.stop, limit: keepWarmLabel(minutes), amounts: spendingText(p.budget, p.spending) } };
 			// The extension keeps this period warm: until when (the time limit counts from Pi going idle), and its budget.
-			const budget = p.budget.priced
-				? { spent: formatUsd(p.spending.spent), of: formatUsd(p.budget.missCost) }
-				: { spent: String(p.spending.refreshes), of: String(MAX_UNPRICED_REFRESHES), refreshes: true as const };
+			const budget = { spent: String(p.spending.refreshes), of: String(p.budget.refreshLimit), refreshes: true as const };
 			return { goal: { minutes, until: p.idleSince + minutes * 60_000, budget } };
 		}
 		if (!p.onAtStart) return { pending: true };
@@ -1268,8 +1272,8 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	};
 	// A refusal (every one but the budget's) ends paid actions until the next real answer: no resume inside an idle period.
 	let paidHalted: string | undefined;
-	// What the extension's last summary request was booked at (its quote), for the compaction's result record.
-	let lastBooked: number | undefined;
+	// The ledger's estimate of the extension's last summary (null: unknown), for the compaction's result record.
+	let lastBooked: number | null | undefined;
 	interface QuoteAsk {
 		model: Model<Api>;
 		request?: { payload?: Payload; model?: Model<Api> };
@@ -1331,19 +1335,33 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			};
 		}
 	};
-	// A paid request whose own answer came from another account than its quote's (a fallback took it): booked at the
-	// answering entry's price, as the write it was, and paid actions stop until the next real answer (the bound).
-	const fellToFallback = (kind: PaidKind, ctx: ExtensionContext | undefined, quote: Quote, model: Model<Api>, usage: { input: number; output: number; cacheRead: number; cacheWrite: number; cacheWrite1h?: number }): { cost: number; reason: string } | undefined => {
+	// A paid request whose own answer came from another account than its quote's (a fallback took it): paid actions stop
+	// until the next real answer (the bound: at most one refresh or summary answered by the fallback).
+	const fellToFallback = (kind: PaidKind, quote: Quote, model: Model<Api>): { reason: string } | undefined => {
 		const answer = answeredFor(model);
 		const now = answer && answer.length === 1 ? answer[0] : undefined;
 		if (!now || quote.marker === null || (now.account ?? null) === quote.marker) return undefined;
-		// At its own size and the lifetime its own write shows.
-		const input = dispatchInput(kind, ctx, { model, size: usage.input + usage.cacheRead + usage.cacheWrite, served: answer, evidence: written(usage) });
-		const requoted = "ok" in input || !input.gateway ? undefined : repriceAt({ ...input, gateway: input.gateway });
 		const reason = `the ${kind} was answered by another account (${now.account ?? "not named"}) than ${quote.marker}; ${REFUSED.fallback}`;
 		paidHalted = reason;
-		return { cost: requoted ? book(requoted, usage) : book(quote, usage), reason };
+		return { reason };
 	};
+	// The ledger, display only: one call's cost estimated at providers.dev's published prices from its own reported usage
+	// (dispatch.ts's estimate): its own size's tier, its writes by bucket, the prices of the entry that answered it (the
+	// latest answer of the model: through a gateway, the answering account). Null: unknown. It decides nothing.
+	const ledger = (kind: PaidKind, ctx: ExtensionContext | undefined, model: Model<Api>, usage: Usage | undefined, request?: QuoteAsk["request"]): Estimate | null => {
+		if (!usage) return null;
+		const answer = answeredFor(model);
+		let input: ReturnType<typeof dispatchInput>;
+		try {
+			input = dispatchInput(kind, ctx, { model, ...(request ? { request } : {}), size: usage.input + usage.cacheRead + usage.cacheWrite, ...(answer ? { served: answer } : {}), evidence: written(usage) });
+		} catch {
+			return null;
+		}
+		return "ok" in input ? null : estimate(input, usage);
+	};
+	// Pi's record of an extension summary: its usage with the ledger's estimate as its cost (Pi stores the hook's usage as
+	// given); an unknown estimate leaves Pi's figure.
+	const withEstimate = (usage: Usage, cost: Estimate | null): Usage => (cost ? { ...usage, cost: { ...cost, totalFromProvider: false } as Usage["cost"] } : usage);
 	// The only two places a paid request leaves this extension; each takes a quote the gate approved (`Approved` is made
 	// by mayDispatch alone). A source test checks that no streamSimple or ctx.compact call is anywhere else.
 	const dispatchStream = (_approved: Approved, registry: ExtensionContext["modelRegistry"], ...args: Parameters<ExtensionContext["modelRegistry"]["streamSimple"]>) => registry.streamSimple(...args);
@@ -1854,6 +1872,8 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		}
 		const check = checkCachedPath(ctx, ctx.sessionManager.getBranch(), ctx.model);
 		if ("reason" in check) return skip(check.reason);
+		// Only a summary request the gate can quote again at its send (never through pi-claude-bridge).
+		if (!check.prefix || !FETCH_APIS.has(check.request.model.api)) return skip(unsentApi(check.request.model.api));
 		// The gate, last: the compaction it starts ends in a paid summary request.
 		const verdict = ctx.model ? quoteFor("summary", ctx, { model: ctx.model, request: check.request, size: contextTokens }) : undefined;
 		if (!verdict?.ok) return skip(verdict?.reason ?? "no model");
@@ -1945,10 +1965,15 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	};
 
 	// What the log and the footer say about a period's budget and why warming ended.
-	const budgetRecord = (p: WarmPeriod & { budget: WarmBudget }): WarmTrace["budget"] =>
-		p.budget.priced
-			? { unit: "usd", spent: p.spending.spent, limit: p.budget.missCost, next: reserveFor(p.budget, p.spending) }
-			: { unit: "refreshes", spent: p.spending.refreshes, limit: MAX_UNPRICED_REFRESHES };
+	const budgetRecord = (p: WarmPeriod & { budget: WarmBudget }): WarmTrace["budget"] => ({
+		unit: "count",
+		refreshes: p.spending.refreshes,
+		limit: p.budget.refreshLimit,
+		written: p.spending.written,
+		writeLimit: p.budget.writeLimit,
+		spent: p.spending.unknown ? null : p.spending.spent,
+		missCost: p.budget.missCost,
+	});
 	const endedStatus = (p: WarmPeriod & { budget: WarmBudget }): string | undefined =>
 		p.ended && `keep-warm ended (${stopLabel(p.ended.stop, keepWarmLabel(warmMinutes()))}): ${spendingText(p.budget, p.spending)}`;
 	const warmBase = (ctx: ExtensionContext, p: WarmPeriod, expiresAt: number, timer: TimerContext) => ({
@@ -1966,10 +1991,11 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	};
 	const budgetReason = (p: WarmPeriod & { budget: WarmBudget }, gate: boolean): string => {
 		const { budget, spending } = p;
-		if (!budget.priced) return `${spending.refreshes} refreshes since the last answer, the most without prices (the model has none, so the cost of a cache miss is unknown)`;
-		return gate
-			? `refreshing has cost ${formatUsd(spending.spent)} since the last answer; another refresh (${formatUsd(reserveFor(budget, spending))}) would pass the ${formatUsd(budget.missCost)} one cache miss costs`
-			: `refreshing has cost ${formatUsd(spending.spent)} since the last answer, ${formatUsd(spending.spent) === formatUsd(budget.missCost) ? "as much as" : "more than"} the ${formatUsd(budget.missCost)} one cache miss costs`;
+		const said = gate ? "another refresh would pass the limit" : "the limit is reached";
+		if (spending.written >= budget.writeLimit) {
+			return `the refreshes since the last answer wrote ${formatTokens(spending.written)} tokens to the cache, a tenth of the context (${formatTokens(budget.writeLimit * 10)}) or more; ${said}`;
+		}
+		return `${spending.refreshes} refreshes since the last answer, as many as one cache miss (${formatUsd(budget.missCost)}) pays for at ${formatUsd(budget.refreshCost)} a refresh; ${said}`;
 	};
 	const limitReason = () => `the cache lasts to the end of the ${keepWarmLabel(warmMinutes())} limit after Pi went idle`;
 
@@ -2186,15 +2212,16 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			trace(ctx, { ...base, action: "skip", ...endWarm(p, "budget", budgetReason(p, true)), budget: budgetRecord(p) });
 			return;
 		}
-		// The gate (dispatch.ts) on what this refresh rests on: the period's entry and account, its price, its budget.
-		const ask = (spent: number): QuoteAsk => ({
+		// The gate (dispatch.ts) on what this refresh rests on: the period's entry and account, its price, its limit (the
+		// refreshes sent before this one, and what they wrote).
+		const ask = (refreshes: number): QuoteAsk => ({
 			model: check.request.model,
 			request: check.request,
 			size: p.quote?.size ?? 0,
 			...(p.quote ? { expected: { entry: p.quote.entry, marker: p.quote.marker } } : {}),
-			budget: { spent, limit: p.budget.missCost, ...(p.spending.last !== undefined ? { last: p.spending.last } : {}) },
+			budget: { refreshes, refreshLimit: p.budget.refreshLimit, written: p.spending.written, writeLimit: p.budget.writeLimit },
 		});
-		const approved = quoteFor("refresh", ctx, ask(p.spending.spent));
+		const approved = quoteFor("refresh", ctx, ask(p.spending.refreshes));
 		if (!approved.ok) {
 			const stop: WarmStop = approved.reason === REFUSED.budget ? "budget" : "unable";
 			trace(ctx, { ...base, action: "skip", ...endWarm(p, stop, approved.reason), budget: budgetRecord(p) });
@@ -2207,7 +2234,6 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		const sent = request.payload as Payload;
 		const { budget, spending } = p;
 		let out = false;
-		let reserved = 0;
 		let late = false;
 		let held = false;
 		let settling = false;
@@ -2232,8 +2258,8 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		const started = Date.now();
 		// The level the cached request was sent with, as its payload shows it.
 		const thinkingLevel = payloadThinking(request.model.api, sent);
-		// It goes out once the last gate passed: reserved at the larger of its expected cost and what the last refresh really
-		// cost. `takeBack` undoes it where the check at the send stops it.
+		// It goes out once the last gate passed: counted among the period's refreshes. `takeBack` undoes it where the check at
+		// the send stops it.
 		let leftFrom: { before: WarmPeriod["warm"]; after: WarmPeriod["warm"] } | undefined;
 		const goesOut = () => {
 			out = true;
@@ -2243,8 +2269,6 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			leftFrom = { before, after: p.warm };
 			open.set(refreshId, Date.now());
 			misses.inFlight.set(p.fixed.model, open);
-			reserved = reserveFor(budget, spending);
-			spending.spent += reserved;
 			spending.refreshes += 1;
 			refreshNo = spending.refreshes;
 		};
@@ -2253,9 +2277,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			if (leftFrom && p.warm === leftFrom.after) p.warm = leftFrom.before;
 			open.delete(refreshId);
 			if (open.size === 0 && misses.inFlight.get(p.fixed.model) === open) misses.inFlight.delete(p.fixed.model);
-			spending.spent -= reserved;
 			spending.refreshes -= 1;
-			reserved = 0;
 			refreshNo = 0;
 		};
 		void (async () => {
@@ -2316,7 +2338,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 									return Promise.reject(new Error(last.refuse));
 								}
 								// The gate again, read fresh at the send: nothing is awaited between it and the request leaving.
-								const atSend = quoteFor("refresh", ctx, ask(spending.spent - reserved));
+								const atSend = quoteFor("refresh", ctx, ask(spending.refreshes - 1));
 								if (!atSend.ok) {
 									takeBack();
 									refused = atSend.reason;
@@ -2335,24 +2357,21 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			open.delete(refreshId);
 			if (open.size === 0 && misses.inFlight.get(p.fixed.model) === open) misses.inFlight.delete(p.fixed.model);
 			if (warming === controller) warming = undefined;
-			// What the refresh reported it cost replaces the reserve, where its usage shows a prompt; without that (an error or
-			// abort before any usage, usage omitted or output only, a model without prices) what it cost is unknown and the
-			// reserve stays.
 			const reportedPrompt = response?.usage ? response.usage.input + response.usage.cacheRead + response.usage.cacheWrite : 0;
-			// Booked at the gate's quote for this refresh, never at the cost Pi worked out from its own registered price.
 			const used0 = response?.usage;
-			// Its own answer came from another account (a fallback took it): booked at that entry's price, and paid actions
-			// stop until the next real answer.
-			const fell = out && reportedPrompt > 0 && used0 ? fellToFallback("refresh", ctx, sentQuote, request.model, used0) : undefined;
-			const reported = out && reportedPrompt > 0 && used0 ? (fell?.cost ?? book(sentQuote, used0)) : 0;
+			// Its own answer came from another account (a fallback took it): paid actions stop until the next real answer.
+			const fell = out && reportedPrompt > 0 && used0 ? fellToFallback("refresh", sentQuote, request.model) : undefined;
+			// The ledger (display only): its own usage at the answering entry's published prices; never Pi's own figure.
+			// One that left without reporting usage cost something unknown.
+			const booked = !out ? 0 : used0 && used0.input + used0.cacheRead + used0.cacheWrite + used0.output > 0 ? ledger("refresh", ctx, request.model, used0, request) : null;
+			if (booked === null) spending.unknown = true;
+			else if (booked) spending.spent += booked.total;
+			// The token rule counts what it reported writing, whatever it cost.
+			if (out && used0 && used0.cacheWrite > 0) spending.written += used0.cacheWrite;
 			// Its reported size in another price tier than the one it was quoted at: the quote no longer holds for the next.
 			const tierMoved = out && reportedPrompt > 0 && !inTier(sentQuote.tier, reportedPrompt);
-			if (reported > 0) {
-				spending.spent += reported - reserved;
-				spending.last = reported;
-			}
 			const used = response?.usage;
-			const usage = out && used && used.input + used.cacheRead + used.cacheWrite + used.output > 0 ? traceUsage(used, reported) : undefined;
+			const usage = out && used && used.input + used.cacheRead + used.cacheWrite + used.output > 0 ? traceUsage(used, booked === null ? null : booked ? booked.total : 0) : undefined;
 			const seconds = (Date.now() - started) / 1000;
 			const aborted = controller.signal.aborted || response?.stopReason === "aborted";
 			const failed = !aborted && !held && !settling && !waitingOut && !refused && !late && (!response || response.stopReason === "error");
@@ -2380,7 +2399,8 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			// one that settled any other way (a miss, a failure or a cancellation before it reported, no prompt in its usage)
 			// ends it.
 			if (out) {
-				ended = reached();
+				// A miss ends warming as a miss, whatever it wrote (the token rule is for writes that hits add up to).
+				ended = verdict === "miss" ? undefined : reached();
 				const why: [WarmStop, string] | undefined =
 					verdict === "hit"
 						? undefined
@@ -2891,8 +2911,9 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		// providers.dev's window, output limit, price at the size needed and access, for what may serve the model.
 		const { values, model: valued } = readFor(model, undefined, need === undefined ? {} : { tokens: need }, subscribed);
 		const { input, output } = values.price;
-		// What a summary by it needs, published or not: the list says it as the compaction does.
-		const paid = unusable ? undefined : summaryValuesUnknown(values);
+		// What a summary by it needs, published or not: the list says it as the compaction does (a request the gate can't
+		// check at its send first).
+		const paid = unusable ? undefined : FETCH_APIS.has(model.api) ? summaryValuesUnknown(values) : unsentApi(model.api);
 		return {
 			ref: formatModelRef(model),
 			...(model.name ? { name: model.name } : {}),
@@ -2920,6 +2941,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		const { model } = candidate;
 		// No prediction: whether it writes a summary depends on the part Pi cuts off at that compaction.
 		const parts = fallbackModelParts(fallbackChoiceOf(model, undefined, subscriptionReader(ctx)));
+		if (!FETCH_APIS.has(model.api)) return `${shown}${mark} · ${parts.join(" · ")} · can't be used: ${unsentApi(model.api)}`;
 		const valued = readFor(model, undefined, {}, subscriptionReader(ctx)).model;
 		if (!(valued.contextWindow > 0)) return `${shown}${mark} · ${parts.join(" · ")} · can't be used: providers.dev publishes no context window for it`;
 		const paid = summaryValuesUnknown(readFor(model, undefined, {}, subscriptionReader(ctx)).values);
@@ -2941,21 +2963,39 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		return undefined;
 	};
 
-	// The summary by the fallback compaction model, where the cached path can't write it: Pi's own compact() with the picked
-	// model, beside the session (its model and thinking level are not touched). Nothing returned is Pi's own compaction; a
-	// cancel is only for the user's abort. `base` is the compaction's record with the cached path's reason.
-	const fallbackSummary = async (ctx: ExtensionContext, event: SessionBeforeCompactEvent, base: CompactTrace) => {
-		const ref = inEffect().fallbackCompactionModel;
-		if (!ref) {
-			decision = trace(ctx, { ...base, outcome: "fallback" });
-			return undefined;
+	// A summary request's transport at its send (pi-ai's StreamOptions.fetch, which every adapter of FETCH_APIS hands its
+	// HTTP request to): `check` reads the gate again, fresh, and nothing is awaited between it and the request leaving.
+	// Refused, the request does not leave. `sent` is told each time a request really goes out through it.
+	const sendChecked = (check: () => string | undefined, sent: () => void, own?: typeof fetch) => (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+		let why: string | undefined;
+		try {
+			why = check();
+		} catch (error) {
+			why = error instanceof Error ? error.message : String(error);
 		}
-		const cold: ColdTrace = { model: ref };
-		const skip = (why: string) => {
-			cold.skipped = why;
-			decision = trace(ctx, { ...base, outcome: "fallback", cold });
-			return undefined;
+		if (why) return Promise.reject(new Error(why));
+		sent();
+		return (own ?? globalThis.fetch)(input, init);
+	};
+	// A paid request that went out without passing the transport above (an adapter that ignored it): nothing more is sent
+	// until the next real answer.
+	const BYPASSED_SEND = "a summary request left without the gate's check at its send (its adapter did not use the transport this extension passed), so paid actions stop until your next message";
+
+	// The summary by the fallback compaction model, where the cached path can't write it: Pi's own compact() with the picked
+	// model, beside the session (its model and thinking level are not touched). `base` is the compaction's record with the
+	// cached path's reason. `ownStarted`: a compaction this extension started (before expiry, when full) has one exit for
+	// every refusal and failure, a cancel; Pi's own (its threshold, /compact) is left to Pi's summarizer where this one
+	// writes none.
+	const fallbackSummary = async (ctx: ExtensionContext, event: SessionBeforeCompactEvent, base: CompactTrace, ownStarted: boolean) => {
+		const ref = inEffect().fallbackCompactionModel;
+		const cold: ColdTrace | undefined = ref ? { model: ref } : undefined;
+		const leave = (why?: string) => {
+			if (cold && why) cold.skipped = why;
+			decision = trace(ctx, { ...base, outcome: ownStarted ? "cancelled" : "fallback", ...(cold ? { cold } : {}) });
+			return ownStarted ? { cancel: true } : undefined;
 		};
+		if (!ref || !cold) return leave();
+		const skip = (why: string) => leave(why);
 		const cancel = () => {
 			cold.skipped = COMPACTION_ABORTED;
 			decision = trace(ctx, { ...base, outcome: "cancelled", reason: COMPACTION_ABORTED, cold });
@@ -2966,6 +3006,8 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		const candidate = fallbackCandidate(ctx, ref);
 		if ("why" in candidate) return skip(candidate.why);
 		const { model } = candidate;
+		// Only on an API whose request the gate can quote again at its send.
+		if (!FETCH_APIS.has(model.api)) return skip(unsentApi(model.api));
 		cold.needTokens = fallbackNeedTokens(fallbackRequestTokens(preparation, event.customInstructions));
 		// providers.dev's values for the model (its window and output limit decide the fit; Pi sends the request).
 		const read = readFor(model, undefined, { tokens: cold.needTokens }, subscriptionReader(ctx));
@@ -2984,42 +3026,55 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		// that doesn't end in a normal stop, or holds no summary once the file lists are taken out, is a failure, and nothing
 		// more is sent (a split turn's prefix included).
 		let failure: string | undefined;
-		// The gate's refusal of a request to the fallback model, and the quotes of those it approved.
+		// The gate's refusal of a request to the fallback model (before it is built, or at its send).
 		let refusedBy: string | undefined;
-		const quotes: Quote[] = [];
+		// The ledger's estimate of each reply (a split turn's prefix is a request of its own); null: one is unknown.
+		let booked: number | null = 0;
+		let parts: Estimate | null = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
 		cold.requests = 0;
 		const transport: StreamFn = (target, context, options) => {
 			if (signal.aborted) throw new Error(COMPACTION_ABORTED);
 			if (failure) throw new Error(failure);
-			// The gate, immediately before each request to the fallback model leaves.
-			const approved = quoteFor("summary", ctx, { model: target as Model<Api>, size: cold.needTokens ?? 0 });
+			const quote = () => quoteFor("summary", ctx, { model: target as Model<Api>, size: cold.needTokens ?? 0 });
+			// The gate, before the request is built; again at its send.
+			const approved = quote();
 			if (!approved.ok) {
 				refusedBy = approved.reason;
 				throw new Error(approved.reason);
 			}
-			quotes.push(approved.quote);
-			// Counted once it is really dispatched: its body was built (every adapter of Pi's hands it to onPayload just before
-			// sending), or a reply came that a provider wrote (a normal end, or tokens counted). A request that failed before
-			// leaving (no credentials at request time, say) is not counted.
+			// Counted once it is really dispatched: it went out through the transport at its send.
 			let dispatched = false;
 			const sent = () => {
 				if (dispatched) return;
 				dispatched = true;
 				cold.requests = (cold.requests ?? 0) + 1;
 			};
-			const onPayload = options?.onPayload;
 			const stream = dispatchStream(approved.quote, ctx.modelRegistry, target, context, {
 				...options,
 				maxTokens: Math.min(options?.maxTokens ?? Infinity, fit.maxTokens),
-				onPayload: (payload, model) => {
-					sent();
-					return onPayload?.(payload, model);
-				},
+				fetch: sendChecked(
+					() => {
+						const again = quote();
+						if (again.ok) return undefined;
+						refusedBy = again.reason;
+						return again.reason;
+					},
+					sent,
+					options?.fetch,
+				),
 			});
 			const checked = stream.result().then((reply) => {
 				const tokens = reply.usage ? reply.usage.input + reply.usage.output + reply.usage.cacheRead + reply.usage.cacheWrite : 0;
-				if ((reply.stopReason !== "error" && reply.stopReason !== "aborted") || tokens > 0) sent();
-				failure = replyFailure(reply);
+				if (tokens > 0) {
+					// Its answer came from another account than the quote's (a gateway's fallback): paid actions stop.
+					const fell = fellToFallback("summary", approved.quote, target as Model<Api>);
+					if (fell) failure = fell.reason;
+					if (!dispatched) paidHalted = BYPASSED_SEND;
+					const one = ledger("summary", ctx, target as Model<Api>, reply.usage);
+					booked = booked === null || one === null ? null : booked + one.total;
+					parts = parts === null || one === null ? null : { input: parts.input + one.input, output: parts.output + one.output, cacheRead: parts.cacheRead + one.cacheRead, cacheWrite: parts.cacheWrite + one.cacheWrite, total: parts.total + one.total };
+				}
+				failure = failure ?? replyFailure(reply);
 				if (failure) throw new Error(failure);
 				return reply;
 			});
@@ -3034,12 +3089,6 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			result = await compact(preparation, model, undefined, undefined, event.customInstructions, signal, thinking, transport);
 		} catch (error) {
 			if (signal.aborted) return cancel();
-			// Refused at the gate: a compaction this extension started is cancelled, never left to Pi's summarizer.
-			if (refusedBy && ownTrigger !== undefined) {
-				cold.skipped = refusedBy;
-				decision = trace(ctx, { ...base, outcome: "cancelled", reason: refusedBy, cold });
-				return { cancel: true };
-			}
 			return skip(refusedBy ?? failure ?? `its request failed: ${error instanceof Error ? error.message : String(error)}`);
 		}
 		if (signal.aborted) return cancel();
@@ -3048,17 +3097,16 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		if (!body) return skip("it returned no summary text");
 		const checkpoint = checkpointSummary(result.summary, preparation.fileOps, getLatestCompactionEntry(event.branchEntries)?.details);
 		const usage: Usage = result.usage ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
-		// Booked at the quotes the gate approved (a split turn's prefix is a request of its own, at the same quote).
-		const quoted = quotes[0];
-		lastBooked = quoted ? book(quoted, usage) : 0;
-		cold.response = { seconds: (Date.now() - started) / 1000, usage: traceUsage(usage, lastBooked), summaryChars: body.length };
+		// The ledger (display only): each request at its own usage, summed.
+		lastBooked = booked;
+		cold.response = { seconds: (Date.now() - started) / 1000, usage: traceUsage(usage, booked), summaryChars: body.length };
 		decision = trace(ctx, { ...base, outcome: "cold", cold });
 		return {
 			compaction: {
 				summary: checkpoint.summary,
 				firstKeptEntryId: preparation.firstKeptEntryId,
 				tokensBefore: preparation.tokensBefore,
-				usage,
+				usage: withEstimate(usage, parts),
 				details: { readFiles: checkpoint.readFiles, modifiedFiles: checkpoint.modifiedFiles },
 			},
 		};
@@ -3080,35 +3128,40 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			cwd: ctx.cwd,
 			sessionFile: ctx.sessionManager.getSessionFile(),
 		};
+		// One exit for a compaction this extension started (before expiry, when full): every refusal and failure is a cancel,
+		// never Pi's summarizer on its behalf (`fullStuck` keeps compacting when full from trying again in a loop; Pi still
+		// compacts at its own threshold). Pi's own (its threshold, its /compact) runs as Pi's where this one writes nothing.
+		const ownStarted = ownTrigger !== undefined;
+		const refused = (reason: string) => {
+			decision = trace(ctx, { ...record, outcome: ownStarted ? "cancelled" : "fallback", reason });
+			return ownStarted ? { cancel: true } : undefined;
+		};
 		// Where the cached path can't write the summary: before expiry, the compaction is cancelled; else the fallback compaction
-		// model writes it where one is set and can, and Pi's own compaction runs where it can't.
+		// model writes it where one is set and can (when this extension started it, a cancel where it can't).
 		const fallBack = async (reason: string, mismatch?: PrefixMismatch) => {
 			const diff = mismatch?.captured === undefined ? undefined : { captured: mismatch.captured, rebuilt: mismatch.rebuilt };
 			if (fromExpiry) {
 				decision = trace(ctx, { ...record, outcome: "cancelled", reason, mismatch: diff });
 				return { cancel: true };
 			}
-			// An unknown lifetime or expiry is never a reason to use the fallback compaction model: Pi's own compaction runs.
+			// An unknown lifetime or expiry is never a reason to use the fallback compaction model.
 			if (reason.startsWith(EXPIRY_UNKNOWN)) {
-				decision = trace(ctx, { ...record, outcome: "fallback", reason, mismatch: diff });
-				return undefined;
+				decision = trace(ctx, { ...record, outcome: ownStarted ? "cancelled" : "fallback", reason, mismatch: diff });
+				return ownStarted ? { cancel: true } : undefined;
 			}
-			return fallbackSummary(ctx, event, { ...record, reason, mismatch: diff });
+			return fallbackSummary(ctx, event, { ...record, reason, mismatch: diff }, ownStarted);
 		};
 		// The gate: a summary request is paid. Refused, no summary request of this extension's, by the cache or the fallback
-		// model: a compaction this extension started (before expiry, when full) is cancelled, never left to Pi's summarizer;
-		// Pi's own (its /compact, its threshold) runs as Pi's.
-		const ownStarted = ownTrigger !== undefined;
+		// model.
 		const first = ctx.model ? quoteFor("summary", ctx, { model: ctx.model, request: requestOf(ctx.model), size: preparation.tokensBefore }) : undefined;
-		if (!first?.ok) {
-			const reason = first?.reason ?? "no model";
-			decision = trace(ctx, { ...record, outcome: ownStarted ? "cancelled" : "fallback", reason });
-			return ownStarted ? { cancel: true } : undefined;
-		}
+		if (!first?.ok) return refused(first?.reason ?? "no model");
 		if (event.reason === "overflow") return fallBack("the last request overflowed the context window");
 		const check = checkCachedPath(ctx, event.branchEntries, ctx.model);
 		if ("reason" in check) return fallBack(check.reason);
 		const { request, prefix, trailing, cache } = check;
+		// Only a request the gate can quote again at its send: never through pi-claude-bridge, or on an API whose adapter
+		// takes no transport of this extension's.
+		if (!prefix || !FETCH_APIS.has(request.model.api)) return fallBack(unsentApi(request.model.api));
 		const lastUsage = getLastAssistantUsage(event.branchEntries);
 		record.lastRequest = {
 			secondsAgo: Math.round((Date.now() - request.at) / 1000),
@@ -3163,25 +3216,17 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		};
 		const thinkingLevel = pi.getThinkingLevel();
 		const controller = new AbortController();
-		const disableTools = prefix !== undefined && isOpenAiResponses(request.model);
+		const disableTools = isOpenAiResponses(request.model);
 		const cacheNeutral = new Set(disableTools ? ["tool_choice"] : []);
-		const shared = prefix ? sharedFor(request.model, ctx.cwd) : undefined;
-		const requestInfo = { thinking: thinkingLevel, bridgeFork: prefix === undefined, toolChoiceNone: disableTools, sharedPrefix: false };
+		const shared = sharedFor(request.model, ctx.cwd);
+		const requestInfo = { thinking: thinkingLevel, bridgeFork: false, toolChoiceNone: disableTools, sharedPrefix: false };
 		record.request = requestInfo;
-		// Through pi-claude-bridge there is no payload hook: the last check is just before the request is handed to it.
-		if (!prefix) {
-			try {
-				gate();
-			} catch {
-				return fallBack(expiredAtGate ?? "the prompt cache expired before the summary request left");
-			}
-		}
-		// The gate, immediately before the request leaves: its quote is what this summary is booked at.
-		const approved = quoteFor("summary", ctx, { model: request.model, request, size: preparation.tokensBefore });
-		if (!approved.ok) {
-			decision = trace(ctx, { ...record, outcome: ownStarted ? "cancelled" : "fallback", reason: approved.reason });
-			return ownStarted ? { cancel: true } : undefined;
-		}
+		// The gate, before the request is built; at its send (`fetch`) it is read again, fresh.
+		const ask = (): Verdict => quoteFor("summary", ctx, { model: request.model, request, size: preparation.tokensBefore });
+		const approved = ask();
+		if (!approved.ok) return refused(approved.reason);
+		let refusedAtSend: string | undefined;
+		let leftThroughSend = false;
 		const started = Date.now();
 		const sent = [...request.transcript, ...trailing, instruction];
 		let response: AssistantMessage;
@@ -3192,32 +3237,49 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 				sessionId: ctx.sessionManager.getSessionId(),
 				signal: AbortSignal.any([event.signal, controller.signal]),
 				...(disableTools ? { toolChoice: "none" as const } : {}),
-				...(prefix
-					? {
-						onPayload: (params: unknown) => {
-							gate();
-							const built = summaryPayload(params, prefix, shared, cacheNeutral);
-							requestInfo.sharedPrefix = built.sharedPrefix;
-							if ("reason" in built) {
-								mismatch = built;
-								throw new Error(PREFIX_MISMATCH);
-							}
-							return built.payload;
-						},
+				onPayload: (params: unknown) => {
+					gate();
+					const built = summaryPayload(params, prefix, shared, cacheNeutral);
+					requestInfo.sharedPrefix = built.sharedPrefix;
+					if ("reason" in built) {
+						mismatch = built;
+						throw new Error(PREFIX_MISMATCH);
 					}
-					: { headers: { [FORK_REQUEST_HEADER]: "1" }, cacheRetention: "none" as const }),
-				}).result();
+					return built.payload;
+				},
+				// The check at the send: the cache's clock (before expiry) and the gate, read fresh, nothing awaited between them
+				// and the request leaving.
+				fetch: sendChecked(
+					() => {
+						gate();
+						const again = ask();
+						if (again.ok) return undefined;
+						refusedAtSend = again.reason;
+						return again.reason;
+					},
+					() => {
+						leftThroughSend = true;
+					},
+				),
+			}).result();
 		} catch (error) {
 			if (expiredAtGate) return fallBack(expiredAtGate);
+			if (refusedAtSend) return refused(refusedAtSend);
 			return fallBack(`the summary request failed: ${error instanceof Error ? error.message : String(error)}`);
 		}
-		// A bridge query that called a tool waits for the result until aborted.
-		if (response.stopReason === "toolUse") controller.abort();
+		if (refusedAtSend) return refused(refusedAtSend);
 		const summary = contentText(response.content).trim();
+		const reported = response.usage && response.usage.input + response.usage.cacheRead + response.usage.cacheWrite + response.usage.output > 0;
+		if (reported && !leftThroughSend) paidHalted = BYPASSED_SEND;
+		// Its answer came from another account than the quote's (a gateway's fallback): paid actions stop.
+		if (reported) fellToFallback("summary", approved.quote, request.model);
+		// The ledger (display only): its own usage at the answering entry's published prices.
+		const cost = reported ? ledger("summary", ctx, request.model, response.usage, request) : null;
+		lastBooked = cost ? cost.total : null;
 		record.response = {
 			stopReason: response.stopReason,
 			seconds: (Date.now() - started) / 1000,
-			usage: traceUsage(response.usage, (lastBooked = (fellToFallback("summary", ctx, approved.quote, request.model, response.usage)?.cost ?? book(approved.quote, response.usage)))),
+			usage: traceUsage(response.usage, reported ? lastBooked : 0),
 			summaryChars: summary.length,
 			error: mismatch ? undefined : response.errorMessage,
 		};
@@ -3248,7 +3310,8 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 				summary: checkpoint.summary,
 				firstKeptEntryId: preparation.firstKeptEntryId,
 				tokensBefore: preparation.tokensBefore,
-				usage: response.usage,
+				// Pi stores this usage as given: its cost is the ledger's estimate (unknown: Pi's own figure).
+				usage: withEstimate(response.usage, cost),
 				details: { readFiles: checkpoint.readFiles, modifiedFiles: checkpoint.modifiedFiles },
 			},
 		};
@@ -3489,7 +3552,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 				name: "keepWarmMinutes",
 				label: "Keep the cache warm when idle",
 				describe: () =>
-					`Up to this long after Pi goes idle, re-send the last request with a one-token answer shortly before the cache expires, so your next message still reads it cheaply. A refresh that hits reads at least 90% of its prompt from the cache (at about a tenth of the input price on Anthropic). A refresh goes out only while what refreshing has cost so far plus its expected cost stays within one cache miss (writing the context again, less the cached read), so the last one can take the total past it; a model without prices, or whose cache-read price is not published, gets at most ${MAX_UNPRICED_REFRESHES} refreshes. While keep-warm is on, this extension is the only thing that keeps an idle cache warm, and Pi's own idle warming is told to stop; Pi still warms during a run. Sessions this extension cannot refresh itself are left to Pi's own warming: no cache lifetime or one under a minute, or a request that cannot be re-sent (Claude through pi-claude-bridge, Claude's budget-based thinking, or an API other than Anthropic Messages, OpenAI Completions and OpenAI Responses, whose answer the extension cannot cap). When warming ends, compact before expiry, where it is on, can compact before the cache expires. /cache-keeper-stop stops it in every window. Now: ${keepWarmNote(ctx.model)}.`,
+					`Up to this long after Pi goes idle, re-send the last request with a one-token answer shortly before the cache expires, so your next message still reads it cheaply. A refresh that hits reads at least 90% of its prompt from the cache (at about a tenth of the input price on Anthropic). The limit: ${WARM_LIMIT_RULE}; a model without every price published (input, output, cache read and write) gets no refresh from this extension. What the refreshes cost is shown as an estimate at providers.dev's published prices, and decides nothing. While keep-warm is on, this extension is the only thing that keeps an idle cache warm, and Pi's own idle warming is told to stop; Pi still warms during a run. Sessions this extension cannot refresh itself are left to Pi's own warming: no cache lifetime or one under a minute, or a request that cannot be re-sent (Claude through pi-claude-bridge, Claude's budget-based thinking, or an API other than Anthropic Messages, OpenAI Completions and OpenAI Responses, whose answer the extension cannot cap). When warming ends, compact before expiry, where it is on, can compact before the cache expires. /cache-keeper-stop stops it in every window. Now: ${keepWarmNote(ctx.model)}.`,
 			},
 			{
 				name: "minContextTokens",
@@ -3905,12 +3968,14 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 				const cost = !piKeeps && !state.unknown && state.sendBy !== undefined && state.sendBy <= now ? "; your next message pays full price to write it again" : "";
 				cache = `${left} (lifetime ${formatDuration(state.lifetime.ms)}, ${state.lifetime.source})${why}${cost}`;
 			}
-			const check = checkCachedPath(ctx, entries, model);
+			const found = checkCachedPath(ctx, entries, model);
+			// A request the gate can't quote again at its send is not sent from the cache (unsentApi).
+			const check = "reason" in found || (found.prefix && FETCH_APIS.has(found.request.model.api)) ? found : { reason: unsentApi(found.request.model.api) };
 			const next = "reason" in check
 				? inEffect().fallbackCompactionModel && !check.reason.startsWith(EXPIRY_UNKNOWN)
 					? `not from the cache, because ${check.reason}; the fallback compaction model (below) is asked to write the summary, else Pi's own compaction runs`
 					: `Pi's own compaction, because ${check.reason}`
-				: `from the cache, as far as can be told now; last request ${formatDuration(Date.now() - check.request.at)} ago with ${check.request.transcript.length} messages, ${check.trailing.length} since. ${model?.api === BRIDGE_API ? "When it runs, it goes through pi-claude-bridge, where its request can't be checked against your last one." : "When it runs, it checks that its request begins with the same prefix as your last request, so the cache can be read."}`;
+				: `from the cache, as far as can be told now; last request ${formatDuration(Date.now() - check.request.at)} ago with ${check.request.transcript.length} messages, ${check.trailing.length} since. When it runs, it checks that its request begins with the same prefix as your last request, so the cache can be read.`;
 			const stopped = stopNote();
 			let log: string[];
 			try {

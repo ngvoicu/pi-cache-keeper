@@ -289,7 +289,7 @@ test("keep-warm through Provimux: a request without ttl whose answer wrote all o
 	mock.timers.tick(1_000);
 	assert.match(await w.command("cache-keeper"), /\ncache: 59m left \(lifetime 60 min, reported by the provider\)\n/);
 	// providers.dev publishes every part of the price the login is counted at: the budget is in dollars.
-	assert.match(w.footer() ?? "", /^cache warm · 59m left · keep-warm 2h until \S+, \$0 spent of \$[\d.]+ · long 1h \(in use\) · short 5m · sent short · sub, counted at \$4\/\$20 per M$/);
+	assert.match(w.footer() ?? "", /^cache warm · 59m left · keep-warm 2h until \S+, 0 of \d+ refreshes · long 1h \(in use\) · short 5m · sent short · sub, counted at \$4\/\$20 per M$/);
 	await w.idle(3_430_000);
 	assert.deepEqual(
 		w.warms.map((r) => r.at - answer.timestamp),

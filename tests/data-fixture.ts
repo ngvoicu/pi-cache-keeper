@@ -200,3 +200,33 @@ export function storeForModels(
 	const piProviders = Object.fromEntries(models.map((model) => [model.provider, { apiKey: [model.provider], login: [`${model.provider}-login`] }]));
 	return store(summaries, { ...extra, piProviders: { ...piProviders, ...extra.piProviders } });
 }
+
+/**
+ * The adapter's send, as Pi's adapters make it: the request goes out through the transport its caller passed (pi-ai's
+ * StreamOptions.fetch), which answers here without a network. A transport that refuses (the gate at the send) throws,
+ * as the adapter's request would.
+ */
+export async function sendThrough(options: { fetch?: typeof fetch } | undefined): Promise<void> {
+	if (!options?.fetch) return;
+	const real = globalThis.fetch;
+	globalThis.fetch = (async () => new Response("{}")) as typeof fetch;
+	try {
+		await options.fetch("https://fixture.invalid/v1/messages", { method: "POST" });
+	} finally {
+		globalThis.fetch = real;
+	}
+}
+
+/** A fixture transport behind the caller's own (`options.fetch`, where it passed one): the request goes through the caller's check at its send first. */
+export function viaCaller(caller: typeof fetch | undefined, fake: (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => Promise<Response>): typeof fetch {
+	if (!caller) return fake as typeof fetch;
+	return (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+		const real = globalThis.fetch;
+		globalThis.fetch = fake as typeof fetch;
+		try {
+			return await caller(input, init);
+		} finally {
+			globalThis.fetch = real;
+		}
+	}) as typeof fetch;
+}

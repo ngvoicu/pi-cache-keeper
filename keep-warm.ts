@@ -257,13 +257,11 @@ export function cachedShare(usage: { input: number; cacheRead: number; cacheWrit
 export const MAX_UNPRICED_REFRESHES = 10;
 
 /**
- * What a refresh and a cache miss cost for a prompt of `promptTokens` tokens, worked out as Pi's own warming does
- * (`evaluateCacheWarming` in pi-ai; computed here at the rates of the request's price tier): a refresh is the
- * prompt at the cache-read price plus one output token; a miss is the prompt at the cache-write price (the input price
- * when the model has none) minus the prompt at the cache-read price, not below 0. The model's prices are providers.dev's
- * for the request (shown.ts's valuedModel). `priced` is false when providers.dev publishes no price for it, a cache price
- * of it is not published (`readPriceUnknown`: the cache read or the cache write, so a refresh's cost or the miss it
- * avoids can't be counted), or the prompt size is unknown.
+ * An idle period's limit, fixed at its start from the gate's quote for the period's request (dispatch.ts): as many
+ * refreshes as one cache miss pays for (`refreshLimit`: the miss's cost ÷ a refresh's expected cost), and a tenth of the
+ * context in cache writes reported by them (`writeLimit`, tokens). Neither depends on what the ledger books. `refreshCost`
+ * and `missCost` are the quote's figures, said beside it. `priced` false (no quote: no prices) is a period the extension
+ * does not take; `warmBudget` builds one from Pi's prices for the texts that describe a model before any period.
  */
 export interface WarmBudget {
 	priced: boolean;
@@ -271,6 +269,8 @@ export interface WarmBudget {
 	readPriceUnknown?: true;
 	refreshCost: number;
 	missCost: number;
+	refreshLimit: number;
+	writeLimit: number;
 }
 
 function price(model: Model<Api>, tokens: Partial<Pick<Usage, "input" | "output" | "cacheRead" | "cacheWrite">>): number {
@@ -287,18 +287,22 @@ function price(model: Model<Api>, tokens: Partial<Pick<Usage, "input" | "output"
 }
 
 export function warmBudget(model: Model<Api>, promptTokens: number, readPriceUnknown = false): WarmBudget {
-	if (!model.cost) return { priced: false, refreshCost: 0, missCost: 0 };
+	if (!model.cost) return { priced: false, refreshCost: 0, missCost: 0, refreshLimit: MAX_UNPRICED_REFRESHES, writeLimit: promptTokens / 10 };
 	// A cache price nobody publishes is not free: no dollar budget is built on it.
-	if (readPriceUnknown && hasPrices(model)) return { priced: false, readPriceUnknown: true, refreshCost: 0, missCost: 0 };
+	if (readPriceUnknown && hasPrices(model)) return { priced: false, readPriceUnknown: true, refreshCost: 0, missCost: 0, refreshLimit: MAX_UNPRICED_REFRESHES, writeLimit: promptTokens / 10 };
 	const hit = price(model, { cacheRead: promptTokens });
 	// At the rates for the request's size, as Pi prices it: a price tier above a number of input tokens replaces the base.
 	const rates = ratesFor(model, promptTokens);
 	const miss = price(model, rates.cacheWrite > 0 ? { cacheWrite: promptTokens } : { input: promptTokens });
+	const priced = promptTokens > 0 && hasPrices(model);
+	const refreshCost = price(model, { cacheRead: promptTokens, output: 1 });
+	const missCost = Math.max(0, miss - hit);
 	return {
-		// Counted in refreshes only where the model has no price at all, in any tier; any price counts in money.
-		priced: promptTokens > 0 && hasPrices(model),
-		refreshCost: price(model, { cacheRead: promptTokens, output: 1 }),
-		missCost: Math.max(0, miss - hit),
+		priced,
+		refreshCost,
+		missCost,
+		refreshLimit: priced ? (refreshCost > 0 && missCost > refreshCost ? Math.floor(missCost / refreshCost) : 0) : MAX_UNPRICED_REFRESHES,
+		writeLimit: promptTokens / 10,
 	};
 }
 
@@ -331,41 +335,33 @@ export function hasPrices(model: Model<Api>): boolean {
 }
 
 /**
- * What the extension's refreshes have cost in one idle period (from one real answer to the next): in dollars, or, for a
- * model without prices, in refreshes. `last` is what the period's last refresh really cost, once one reported it.
+ * What the extension's refreshes did in one idle period (from one real answer to the next): how many went out, the
+ * cache-write tokens they reported (the token rule), and what they cost as the ledger estimates it at providers.dev's
+ * published prices (display only; `unknown` once one refresh's cost could not be estimated).
  */
 export interface WarmSpending {
 	spent: number;
+	unknown?: true;
 	refreshes: number;
-	last?: number;
+	written: number;
 }
 
-/** The period's limit: one cache miss, or `MAX_UNPRICED_REFRESHES` refreshes. */
-export function spendingLimit(budget: WarmBudget): number {
-	return budget.priced ? budget.missCost : MAX_UNPRICED_REFRESHES;
-}
-
-/** What the next refresh is reserved at: the larger of its expected cost and what the last refresh really cost (1 without prices). */
-export function reserveFor(budget: WarmBudget, spending: WarmSpending): number {
-	return budget.priced ? Math.max(budget.refreshCost, spending.last ?? 0) : 1;
-}
-
-/** The gate: a refresh may go out only if what has been spent plus what it is reserved at stays within the limit. */
+/** The gate: another refresh may go out while both the refresh count and the reported writes are under their limits. */
 export function gateAllows(budget: WarmBudget, spending: WarmSpending): boolean {
-	return spending.spent + reserveFor(budget, spending) <= spendingLimit(budget);
+	return spending.refreshes < budget.refreshLimit && spending.written < budget.writeLimit;
 }
 
 /**
- * Whether a refresh can pay for itself at all: with prices, one refresh must cost less than the miss it avoids (the
- * same figures as the gate). Where it does not, the extension does not take the period: Pi's own warming decides it.
+ * Whether a refresh can pay for itself at all: one cache miss must pay for at least one refresh at the quote. Where it
+ * does not, the extension does not take the period: Pi's own warming decides it.
  */
 export function refreshCanPay(budget: WarmBudget): boolean {
-	return !budget.priced || budget.refreshCost < spendingLimit(budget);
+	return budget.refreshLimit >= 1;
 }
 
-/** Whether the period's spending has reached its limit: warming ends ("budget"), whatever the last refresh's outcome. */
+/** Whether the period's refreshes reached a limit: warming ends ("budget"), whatever the last refresh's outcome. */
 export function budgetReached(budget: WarmBudget, spending: WarmSpending): boolean {
-	return spending.spent >= spendingLimit(budget);
+	return !gateAllows(budget, spending);
 }
 
 /** "$0.14", "$2.07", "$0.0031": enough digits to compare a refresh with a miss. */
@@ -374,19 +370,26 @@ export function formatUsd(amount: number): string {
 	return amount >= 0.1 ? `$${amount.toFixed(2)}` : `$${Number(amount.toPrecision(2))}`;
 }
 
-/** The amounts as the footer, /cache-keeper and the log say them: "$1.98 spent, a miss costs $2.07", "10 of 10 refreshes". */
-export function spendingText(budget: WarmBudget, spending: WarmSpending): string {
-	return budget.priced
-		? `${formatUsd(spending.spent)} spent, a miss costs ${formatUsd(budget.missCost)}`
-		: `${spending.refreshes} of ${MAX_UNPRICED_REFRESHES} refreshes`;
+/** The ledger's estimate, as the texts say it: "$0.08 spent (estimated at providers.dev's published prices)". */
+export function estimatedText(spending: Pick<WarmSpending, "spent" | "unknown">): string {
+	return spending.unknown ? "cost unknown (a refresh reported no usage, or a price it needs is not published)" : `${formatUsd(spending.spent)} spent (estimated at providers.dev's published prices)`;
 }
+
+/** The amounts as the footer, /cache-keeper and the log say them: "2 of 23 refreshes, $0.08 spent (estimated ...), a miss costs $0.96". */
+export function spendingText(budget: WarmBudget, spending: WarmSpending): string {
+	return `${spending.refreshes} of ${budget.refreshLimit} refreshes, ${estimatedText(spending)}, a miss costs ${formatUsd(budget.missCost)}`;
+}
+
+/** The idle period's limit, in words (the settings, /cache-keeper, the README). */
+export const WARM_LIMIT_RULE =
+	"at the idle period's start it counts how many refreshes one cache miss pays for (the miss's cost divided by a refresh's expected cost, at providers.dev's prices for the request) and sends at most that many; warming also ends once the period's refreshes have together written a tenth of the context, at a refresh that misses the cache, at an answer from a gateway's fallback account, and when the request's size moves to another price tier";
 
 /** The rule as the settings and /cache-keeper say it. */
 export function keepWarmRule(minutes: number, priced: boolean, readPriceUnknown = false): string {
 	if (minutes <= 0) return "off";
 	const why = readPriceUnknown ? "providers.dev publishes no cache-read or cache-write price for this model, so what a refresh or a miss costs is unknown" : "providers.dev publishes no price for this model, so the cost of a miss is unknown";
 	// A refresh is paid: without every price published, the extension sends none (keeping warm is left to Pi).
-	const cap = priced ? "sends a refresh only while the total so far plus its expected cost stays within one cache miss (writing the context again, less the cached read), so the last one can take the total past it" : `sends none for this model and leaves keeping it warm to Pi (${why})`;
+	const cap = priced ? WARM_LIMIT_RULE : `sends none for this model and leaves keeping it warm to Pi (${why})`;
 	return `re-sends your last request with a one-token answer shortly before the cache expires, for up to ${keepWarmLabel(minutes)} after Pi goes idle; ${cap}`;
 }
 

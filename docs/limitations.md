@@ -7,7 +7,7 @@ The extension is built and checked for Pi with this extension and a provider ext
 ## Compaction, keep-warm and stopping
 
 - Without a known cache lifetime, the extension can't tell a cold cache from a warm one. A compaction after a long break then pays to rewrite the whole session. The lifetime is providers.dev's ([Model data](model-data.md#model-data-from-providersdev)); a model it publishes none for has no countdown, and a lifetime you declare in Pi's `modelOverrides.promptCache` is Pi's, not read here.
-- Through pi-claude-bridge the extension can't check the request. If the bridge can't copy the whole Claude Code conversation, the summary is still correct but reads less from the cache, and the card shows the low cache share. Keeping the cache warm doesn't work there.
+- Through pi-claude-bridge the extension can't check a request at its send, so it sends no summary there and doesn't keep the cache warm: Pi's own compaction (or your fallback model) writes the summary.
 - Fields that extensions loaded before this one add to provider requests are copied into the summary request, such as codex-fast's `service_tier`. Changes from extensions loaded after it aren't seen, so the request can miss the cache. The summary is still correct, it just costs about what Pi's compaction would, and the card shows the low cache share.
 - When a later compaction falls back to Pi's own, its read and modified file lists start over. Pi doesn't carry the lists forward from an extension's compaction.
 - When the second refresh in a row without a hit settles while a session is being replaced (`/new`, `/reload`), the one-time warning can be lost: the old session can no longer show it. The footer, `/cache-keeper` and the settings still show that the model is left to Pi.

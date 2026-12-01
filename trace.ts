@@ -15,7 +15,10 @@ export interface TraceUsage {
 	cacheRead: number;
 	cacheWrite: number;
 	output: number;
+	/** The ledger's estimate at providers.dev's published prices (display only); 0 with `costUnknown`. */
 	cost: number;
+	/** A part of the call has no published price (or the entry that answered is not known): its cost is unknown. */
+	costUnknown?: true;
 }
 
 /**
@@ -127,10 +130,14 @@ export interface WarmTrace extends TimerContext {
 	seconds?: number;
 	usage?: TraceUsage;
 	/**
-	 * What the extension's refreshes have cost in this idle period against what they may: in dollars against one cache
-	 * miss, or, for a model without prices, in refreshes. `next`: what one more refresh is reserved at.
+	 * What the extension's refreshes did in this idle period against its limit ("count"): the refreshes sent against as
+	 * many as one cache miss pays for (`limit`), the cache writes they reported against a tenth of the context, and the
+	 * ledger's estimate of what they cost (display only; null: unknown), beside what a miss costs. "usd" and "refreshes"
+	 * are the records of earlier versions.
 	 */
-	budget?: { unit: "usd" | "refreshes"; spent: number; limit: number; next?: number };
+	budget?:
+		| { unit: "count"; refreshes: number; limit: number; written: number; writeLimit: number; spent: number | null; missCost: number }
+		| { unit: "usd" | "refreshes"; spent: number; limit: number; next?: number };
 	/** Set on the one record where keeping warm ended for the rest of the idle period. */
 	stop?: WarmStop;
 	/**
@@ -205,7 +212,20 @@ function cacheShare(usage: TraceUsage): string {
 	return `${pct}% of ${formatTokens(prompt)} from cache, ${formatTokens(usage.output)} out`;
 }
 
+/** A call's estimated cost, as the texts say it. */
+export const costText = (usage: TraceUsage): string => (usage.costUnknown ? "cost unknown" : formatCost(usage.cost));
+
+/** A budget record's amounts: "2 of 23 refreshes, $0.08 spent (estimated at providers.dev's published prices), a miss costs $0.96". */
+function amountsText(budget: NonNullable<WarmTrace["budget"]>): string {
+	if (budget.unit === "count") {
+		const spent = budget.spent === null ? "cost unknown (a refresh reported no usage, or a price it needs is not published)" : `${formatUsd(budget.spent)} spent (estimated at providers.dev's published prices)`;
+		return `${budget.refreshes} of ${budget.limit} refreshes, ${spent}, a miss costs ${formatUsd(budget.missCost)}`;
+	}
+	return budget.unit === "usd" ? `${formatUsd(budget.spent)} spent, a miss costs ${formatUsd(budget.limit)}` : `${budget.spent} of ${budget.limit} refreshes`;
+}
+
 function budgetText(budget: NonNullable<WarmTrace["budget"]>): string {
+	if (budget.unit === "count") return amountsText(budget);
 	return budget.unit === "usd"
 		? `${formatUsd(budget.spent)} of ${formatUsd(budget.limit)} (one cache miss) spent`
 		: `${budget.spent} of at most ${budget.limit} refreshes (no prices)`;
@@ -252,12 +272,12 @@ export function noticeOf(record: WarmTrace, limit?: string): Notice | undefined 
 	const info = (text: string): Notice => ({ level: "info", text });
 	const warning = (text: string): Notice => ({ level: "warning", text });
 	const { budget, usage, reason = "" } = record;
-	const amounts = !budget ? undefined : budget.unit === "usd" ? `${formatUsd(budget.spent)} spent, a miss costs ${formatUsd(budget.limit)}` : `${budget.spent} of ${budget.limit} refreshes`;
+	const amounts = !budget ? undefined : amountsText(budget);
 	const tail = amounts ? `; ${amounts}` : "";
 	const prompt = usage ? usage.input + usage.cacheRead + usage.cacheWrite : 0;
 	const read = usage && prompt > 0 ? `${Math.floor((100 * usage.cacheRead) / prompt)}% of ${formatTokens(prompt)} from the cache` : undefined;
 	// The cost, for a model with prices only.
-	const cost = usage && budget?.unit === "usd" ? formatUsd(usage.cost) : undefined;
+	const cost = usage && (budget?.unit === "usd" || budget?.unit === "count") ? (usage.costUnknown ? "cost unknown" : formatUsd(usage.cost)) : undefined;
 	const n = record.refresh === undefined ? "" : ` (refresh ${record.refresh})`;
 	const warmed = () => `Cache warmed (pi-cache-keeper${record.refresh === undefined ? "" : `, refresh ${record.refresh}`}): ${read ?? "what it read is unknown"}${cost ? `, ${cost}` : ""}${tail}`;
 	const readOnly = () => `read only ${read}${cost ? `: ${cost}` : ""}`;
@@ -326,7 +346,7 @@ export function comparison(record: CompactTrace): { text: string; ratio: number 
 	const { piEstimate, response } = record;
 	if (record.outcome !== "cached" || !piEstimate || !response) return undefined;
 	const { usage } = response;
-	const priced = piEstimate.cost > 0;
+	const priced = piEstimate.cost > 0 && !usage.costUnknown;
 	const ratio = priced ? usage.cost / piEstimate.cost : (usage.input + usage.cacheWrite) / piEstimate.input;
 	const delta = deltaText(ratio);
 	const text = priced
@@ -378,19 +398,19 @@ export function describeTrace(record: TraceRecord): string {
 				const { usage, seconds, summaryChars } = cold.response;
 				// What the requests recorded: a cost is shown as that cost (also through a route announced as a subscription);
 				// none, on a subscription login, is the subscription's.
-				const cost = usage.cost > 0 ? formatCost(usage.cost) : cold.via === "sub" ? "on a subscription" : "no price";
+				const cost = usage.costUnknown ? "cost unknown" : usage.cost > 0 ? formatCost(usage.cost) : cold.via === "sub" ? "on a subscription" : "no price";
 				const sent = usage.input + usage.cacheRead + usage.cacheWrite;
 				return `${time} ${what}: summary by ${cold.model}, ${record.reason}: ${formatTokens(sent)} in, ${formatTokens(usage.output)} out, ${cost}, ${seconds.toFixed(1)}s, summary ${summaryChars} chars`;
 			}
 			const then = record.outcome === "fallback" ? "Pi's compaction" : "cancelled";
 			const usage = record.response?.usage;
-			const spent = usage && usage.input + usage.cacheRead + usage.cacheWrite > 0 ? ` (the summary request used ${cacheShare(usage)}, ${formatCost(usage.cost)})` : "";
+			const spent = usage && usage.input + usage.cacheRead + usage.cacheWrite > 0 ? ` (the summary request used ${cacheShare(usage)}, ${costText(usage)})` : "";
 			const fallbackNote = record.outcome === "fallback" && cold?.skipped ? `; ${cold.model} did not write the summary: ${cold.skipped}` : "";
 			return `${time} ${what}: ${then}, ${record.reason}${spent}${fallbackNote}`;
 		}
 		case "result":
 			return record.by === "pi"
-				? `${time}   Pi's compaction saved${record.usage ? `: ${cacheShare(record.usage)}, ${formatCost(record.usage.cost)}` : ""}, summary ${record.summaryChars} chars`
+				? `${time}   Pi's compaction saved${record.usage ? `: ${cacheShare(record.usage)}, ${costText(record.usage)}` : ""}, summary ${record.summaryChars} chars`
 				: `${time}   saved, ${formatTokens(record.tokensBefore)} tokens summarized`;
 		case "failed":
 			return `${time} ${TRIGGER_LABELS[record.trigger]}: ${record.aborted ? "aborted" : (record.error ?? "failed")}`;
@@ -400,7 +420,7 @@ export function describeTrace(record: TraceRecord): string {
 				: `${time} cache expires in ${record.secondsLeft}s: not compacting, ${record.reason}`;
 		case "warm": {
 			const idle = record.idleMinutes === undefined ? "" : `, idle ${record.idleMinutes} min`;
-			const used = record.usage ? `: ${cacheShare(record.usage)}, ${formatCost(record.usage.cost)}` : "";
+			const used = record.usage ? `: ${cacheShare(record.usage)}, ${costText(record.usage)}` : "";
 			const budget = record.budget ? `; ${budgetText(record.budget)}` : "";
 			const ended = record.stop ? `; keep-warm ended (${stopLabel(record.stop)})` : "";
 			if (record.action === "warm") return `${time} kept the cache warm${idle}${used}${budget}${ended}`;

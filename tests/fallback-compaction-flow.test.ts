@@ -17,7 +17,7 @@ const ALL_OFF = { compactAtPercent: 0, compactAtTokens: 0, compactBeforeExpiry: 
 const writeSettings = (keeper: Record<string, unknown>) => writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheKeeper: { ...ALL_OFF, ...keeper } }));
 writeSettings({});
 const { default: cacheKeeper } = await import("../index.ts");
-const { storeForModels, writeStore } = await import("./data-fixture.ts");
+const { sendThrough, storeForModels, writeStore } = await import("./data-fixture.ts");
 test.after(() => {
 	globalThis.fetch = realFetch;
 	delete process.env.PI_CODING_AGENT_DIR;
@@ -148,10 +148,15 @@ function harness(o: Options = {}) {
 					const how = o.sessionAnswer ?? "summary";
 					if (how instanceof Error) throw how;
 					await options.onPayload?.({ ...sent, messages: [...sent.messages, { role: "user", content: "Summarize." }] });
+					await sendThrough(options);
 					if (how === "summary") return { ...answer("The cached summary."), provider: session.provider, model: session.id, usage: { ...usageOf(5, 2_000), cacheRead: 600_000 } };
 					return { ...answer(undefined), provider: session.provider, model: session.id, ...how };
 				}
-				const made = o.fallbackAnswer ? await o.fallbackAnswer(call, fallbackCalls().length) : answer(`Summary ${fallbackCalls().length}.\n\n<read-files>\nsrc/a.ts\n</read-files>`);
+				const made: Any = o.fallbackAnswer ? await o.fallbackAnswer(call, fallbackCalls().length) : answer(`Summary ${fallbackCalls().length}.\n\n<read-files>\nsrc/a.ts\n</read-files>`);
+				// The request went out through the caller's transport, but for an error with no tokens (a request-time failure
+				// before sending; a test whose request was sent and then failed sends it itself).
+				const tokens = made.usage ? made.usage.input + made.usage.output + made.usage.cacheRead + made.usage.cacheWrite : 0;
+				if (!(made.stopReason === "error" && tokens === 0)) await sendThrough(options);
 				return made;
 			})();
 			result.catch(() => {});
@@ -222,7 +227,9 @@ const assertFallbackCompaction = (result: Any, label: string, h: ReturnType<type
 	assert.match(c.summary, /^Summary 1\./, `${label}: the fake model's text`);
 	assert.equal(c.firstKeptEntryId, "u", label);
 	assert.equal(c.tokensBefore, 600_000, label);
-	assert.deepEqual(c.usage, answer("").usage, `${label}: the fake's usage`);
+	// The fake's usage, its cost the ledger's estimate at providers.dev's prices (48,000 in at $0.3, 3,000 out at $2.5):
+	// what Pi stores in its record.
+	assert.deepEqual(c.usage, { ...answer("").usage, cost: { input: 0.0144, output: 0.0075, cacheRead: 0, cacheWrite: 0, total: 0.0219, totalFromProvider: false } }, `${label}: the fake's usage`);
 	assert.deepEqual(c.details, { readFiles: ["src/a.ts", "src/old.ts"], modifiedFiles: ["src/b.ts", "src/older.ts"] }, `${label}: the file lists include the previous compaction's`);
 	assert.match(c.summary, /<read-files>\nsrc\/a\.ts\nsrc\/old\.ts\n<\/read-files>\n\n<modified-files>\nsrc\/b\.ts\nsrc\/older\.ts\n<\/modified-files>$/, label);
 	assert.equal(h.fallbackCalls().length, 1, `${label}: one request to the fallback model`);
@@ -464,6 +471,7 @@ test("after a summary by the fallback model: the session's model and thinking le
 			? {
 					result: async () => {
 						await options.onPayload({ model: "claude-opus-4-5", max_tokens: 64_000, system: "s", messages: [{ role: "user", content: "hi" }, { role: "user", content: "Summarize." }], thinking: { type: "adaptive" } });
+						await sendThrough(options);
 						return { ...answer("The cached summary."), usage: { ...usageOf(5, 2_000), cacheRead: 600_000 } };
 					},
 				}
@@ -644,6 +652,7 @@ test("round 2, the request count: a request-time credential failure counts no re
 	const noKey = () => answer(undefined, { stopReason: "error", errorMessage: "Provider is not configured: google", usage: usageOf(0, 0) });
 	const sentThenFailed = async (call: Call) => {
 		await call.options.onPayload?.({ contents: [] }, call.model);
+		await sendThrough(call.options);
 		return answer(undefined, { stopReason: "error", errorMessage: "500 internal error", usage: usageOf(0, 0) });
 	};
 	for (const [label, fallbackAnswer, requests, why] of [
@@ -741,4 +750,67 @@ test("no published output limit: no summary request on the cache nor on the fall
 	assert.equal(await fallbackOnly.compaction("manual"), undefined);
 	assert.equal(fallbackOnly.fallbackCalls().length, 0);
 	assert.equal(lastRecord().cold?.skipped, "providers.dev publishes no output limit for it");
+});
+
+// ------------------------------------------------------------------- one exit (the review of 2026-12-01)
+
+// A compaction this extension started (compacting when full, before expiry) has one exit for every refusal and failure:
+// a cancel, never Pi's own summarizer on its behalf (the review's case: the cached summary failed when full, and Pi's
+// default compaction ran on the session's model). `fullStuck` keeps it from trying again for the same mark; Pi still
+// compacts at its own threshold, as Pi's.
+test("one exit: a compaction the extension started is cancelled on every refusal or failure; Pi's own is left to Pi", async (t) => {
+	const empty = () => answer("  ");
+	const cases: [string, Options, string | RegExp][] = [
+		["no fallback model set", { cold: "", sessionAnswer: { stopReason: "toolUse", content: [{ type: "toolCall", id: "t", name: "read", arguments: {} }] } }, "the model called a tool instead of writing the summary"],
+		["the fallback model can't be used", { noAuth: ["google"], sessionAnswer: new Error("429 rate limited") }, "Pi has no credentials for google"],
+		["the fallback model wrote no summary text", { fallbackAnswer: empty, sessionAnswer: new Error("429 rate limited") }, "it returned no summary text"],
+	];
+	for (const [label, options, why] of cases) {
+		mock.timers.reset();
+		clock(t);
+		const h = harness({ ...options, settings: { compactAtPercent: 50 } });
+		assert.deepEqual(await h.full(), { cancel: true }, `${label}: compacting when full`);
+		const record = lastRecord();
+		assert.equal(record.outcome, "cancelled", label);
+		if (record.cold) assert.equal(record.cold.skipped, why, label);
+		else assert.equal(record.reason, why, label);
+		// The same failure in Pi's own compaction (its threshold): Pi's summarizer runs.
+		mock.timers.reset();
+		clock(t);
+		const pi = harness(options);
+		assert.equal(await pi.compaction("threshold"), undefined, `${label}: Pi's threshold`);
+		assert.equal(lastRecord().outcome, "fallback", label);
+	}
+});
+
+// Every summary request is quoted again at its send (`fetch`): model data switched off after the request was built
+// (between its payload and its send, a credential lookup say) stops it there. The fallback model's included.
+test("the fallback model's request is quoted again at its send: model data off by then, it does not leave, and a compaction the extension started is cancelled", async (t) => {
+	for (const trigger of ["threshold", "full"] as const) {
+		mock.timers.reset();
+		clock(t);
+		const h = harness({ sessionAnswer: new Error("429 rate limited"), settings: trigger === "full" ? { compactAtPercent: 50 } : {} });
+		const stream = h.ctx.modelRegistry.streamSimple;
+		h.ctx.modelRegistry.streamSimple = (model: Any, context: Any, options: Any) => {
+			// The request is built; then, before it leaves, model data is switched off on disk (another window, say).
+			if (model.provider === "google") writeSettings({ fallbackCompactionModel: GEMINI, modelData: false, ...(trigger === "full" ? { compactAtPercent: 50 } : {}) });
+			return stream(model, context, options);
+		};
+		const result = await (trigger === "full" ? h.full() : h.compaction(trigger));
+		assert.deepEqual(result, trigger === "full" ? { cancel: true } : undefined, trigger);
+		const record = lastRecord();
+		assert.equal(record.cold.requests, 0, `${trigger}: nothing left`);
+		assert.match(record.cold.skipped, /^model data from providers\.dev is off/, trigger);
+	}
+});
+
+// A fallback model on an API whose adapter takes no transport of the extension's (Bedrock's SDK) can't be quoted at its
+// send: it is never asked, and the list says so.
+test("a fallback model whose requests can't be checked at their send (Bedrock) is not asked; a compaction the extension started is cancelled", async (t) => {
+	clock(t);
+	const bedrock = { ...gemini(), provider: "amazon-bedrock", id: "us.anthropic.claude-haiku-4-5-20251001-v1:0", api: "bedrock-converse-stream" };
+	const h = harness({ cold: "amazon-bedrock/us.anthropic.claude-haiku-4-5-20251001-v1:0", models: [opus(), bedrock], sessionAnswer: new Error("429 rate limited"), settings: { compactAtPercent: 50 } });
+	assert.deepEqual(await h.full(), { cancel: true });
+	assert.equal(h.fallbackCalls().length, 0);
+	assert.equal(lastRecord().cold.skipped, "its requests (bedrock-converse-stream) can't be checked by the gate at the moment they are sent, so this extension sends none");
 });

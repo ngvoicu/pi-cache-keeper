@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { sendThrough } from "./data-fixture.ts";
 import { FALLBACK, dir, inWindow, saveModelData, settingsFile, type Any } from "./session-runtime.ts";
 
 const CATALOGS = ["1.6.0"] as const;
@@ -72,6 +73,7 @@ const withCatalog = (w: Any, models: Any[]) => {
 		if (!byRef.has(refOf(model))) return stream(model, context, options);
 		const reply = (async () => {
 			await options?.onPayload?.({}, model);
+			await sendThrough(options);
 			return { role: "assistant", content: [{ type: "text", text: "## Goal\nThe summary." }], api: model.api, provider: model.provider, model: model.id, usage: { input: 900, output: 90, cacheRead: 0, cacheWrite: 0, totalTokens: 990, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "stop", timestamp: Date.now() };
 		})();
 		return { result: () => reply };

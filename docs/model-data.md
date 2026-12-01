@@ -10,27 +10,39 @@ assumed for a model family, or to a value worked out from another entry or from 
 
 **A paid action only on published values: one gate.** Every request this extension pays for (a keep-warm refresh, a
 summary before expiry, when full, through the cached path on Pi's `/compact`, by the fallback compaction model) passes one
-gate, `mayDispatch` in `dispatch.ts`, immediately before it is sent, and every compaction it starts passes it before it
-starts. The gate reads, at that moment:
+gate, `mayDispatch` in `dispatch.ts`, before its request is built and again at its real send: the transport (`fetch`) this
+extension passes to Pi's adapter reads the gate once more, with nothing awaited between it and the request leaving, and
+a refusal there stops the request. A send path that can't be checked there (Claude through pi-claude-bridge, an API whose
+adapter takes no transport, such as Bedrock's) is not used for a paid action. Every compaction it starts passes the gate
+before it starts. The gate reads, at that moment:
 
 - **the model-data setting**, in this window and on disk (another window's switch counts at once). Seen off once, it stays
   off for paid actions until the session starts again;
 - **the route that will serve**: one providers.dev entry and, through a gateway, one account, which the gate decides from
   every account the gateway lists (with their priorities) and the latest answer's marker: the answering account must be
-  the sole one at the top priority. A pool (several at the top), a row without a priority, an answer without a marker or
-  from a fallback: no paid action, since the request's price is not known before it leaves. A change of entry or marker
+  the sole one at the top priority. A gateway's route without its account listing (answers that came before it, or a
+  resumed session before it came), a pool (several at the top), a row without a priority, an answer without a marker,
+  one with a marker but no entry, or one from a fallback: no paid action, since the request's price is not known before it
+  leaves. A change of entry or marker
   since the answer a refresh rests on is a refusal. Through a gateway with a fallback account, at most one refresh or summary can be served by the fallback (for example a paid API key while your subscription is exhausted). It costs about one write of the whole context at that key's price, then pi-cache-keeper stops until your next message. The request's tier and lifetime are read on the
   answering account's row, what the gateway adds there included;
 - **the whole price of exactly this request**: its own size (R3), its date (R4), and the lifetime it reaches the provider
   with (R5: the answer's whole write in one cache, else the request's value with what the gateway adds, else the default).
   The input, output, cache-read and cache-write price for that lifetime, the window and the output limit must all be
-  published, and, for a refresh, the cache lifetime;
-- **a refresh's budget**: what the refreshes so far cost plus this one, within one cache miss.
+  published, and, for a refresh, a cache lifetime longer than 0 seconds. Within 1% under a published price-tier boundary
+  (from 269,281 tokens under 272,000), a refresh is refused (the tokens a re-sent request adds could take it over), and a
+  summary needs a complete price in the tier above too;
+- **a refresh's limit** in its idle period: as many refreshes as one cache miss pays for at the period's start quote (the
+  miss's cost divided by a refresh's expected cost), and a tenth of the context in the cache writes they reported.
 
-It returns a quote (the entry, the account, the price tier, the lifetime, the four prices, the size): the ledger books
-exactly that quote, and every text says it; Pi's own cost of a request is never used. Refused, the action is Pi's: Pi's
+It returns a quote (the entry, the account, the price tier, the lifetime, the four prices, the size), which every text
+says the request rests on. What a call cost is the ledger's, display only, "estimated at providers.dev's published
+prices": each call from its own reported usage, in its own size's tier, its writes by the cache they were reported in (5
+minutes, 1 hour), at the prices of the entry that answered it, and "unknown" where a part with tokens has no published
+price. For a summary of the extension's, Pi's record of the compaction carries that estimate as its cost (Pi's own figure
+where it is unknown). Pi's own cost of a request is never used. Refused, the action is Pi's: Pi's
 own warming, Pi's own compaction. A compaction the extension started that is refused is cancelled, never handed to Pi's
-summarizer. A refusal (all but the budget's) ends paid actions until your next message. An unknown value is never taken
+summarizer. A refusal (all but the limit's) ends paid actions until your next message. An unknown value is never taken
 for 0 or for infinity.
 
 ## Where each value comes from

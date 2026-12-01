@@ -369,6 +369,12 @@ interface Case {
 	refreshServes?: { read: number; write: number; oneHour: number };
 	/** The prompt's size (by default 200,000). */
 	prompt?: number;
+	/** pi-provimux has not listed the model's accounts (yet): its answers come before the listing. */
+	unlisted?: boolean;
+	/** The gateway's answer names no account (no marker). */
+	noMarker?: boolean;
+	/** Called just before the extension's payload hook of a request it sends. */
+	beforeHook?: (kind: Kind) => void;
 }
 async function replay(c: Case, warm: boolean) {
 	const claude = c.claude ?? true;
@@ -379,7 +385,7 @@ async function replay(c: Case, warm: boolean) {
 	const upstream = { provider, entry: ref, subscription: !!c.login };
 	const accounts = (c.markers ?? ["a.aaaaaaaaaaaaaaaaaaaa"]).map((account, i) => ({ account, priority: c.priorities?.[i] ?? 1, subscription: !!c.login, answered: [], expected: c.entries?.[i] ?? ref, adds: c.adds?.[i] ?? (c.login && claude ? { "cache.retention": "1h" } : {}) }));
 	const prompt = c.prompt ?? PROMPT;
-	const upstreams = c.gateway ? { provimux: { [id]: { upstreams: [upstream], accounts } } } : {};
+	const upstreams = c.gateway && !c.unlisted ? { provimux: { [id]: { upstreams: [upstream], accounts } } } : {};
 	const store = storeOf(c.summaries ?? dataset.summaries, { piProviders: dataset.piProviders, upstreams, checkedAt: 1 });
 	const named = c.named === undefined ? ref : c.named;
 	const w = await session({
@@ -389,6 +395,7 @@ async function replay(c: Case, warm: boolean) {
 		ret: c.ret ?? "short",
 		settings: { keepWarmMinutes: warm ? 120 : 0, compactBeforeExpiry: !warm, ...c.settings },
 		prompt,
+		...(c.beforeHook ? { beforeHook: c.beforeHook } : {}),
 		answered: { read: prompt - 100, write: claude ? 100 : 0, oneHour: c.hour ? 100 : 0 },
 		serve: ({ kind }) => {
 			if (kind !== "answer") c.onServe?.(kind);
@@ -397,7 +404,7 @@ async function replay(c: Case, warm: boolean) {
 		},
 		whileOut: c.gateway
 			? (announce) => {
-					entryEvent?.({ provider: "provimux", model: id, entry: named, account: accounts[0].account });
+					entryEvent?.({ provider: "provimux", model: id, entry: named, ...(c.noMarker ? {} : { account: accounts[0].account }) });
 					announce(named === null ? [] : [{ ...upstream, entry: named }]);
 				}
 			: undefined,
@@ -473,7 +480,8 @@ test("a refresh is booked at providers.dev's prices, not Pi's: $0.040036, whatev
 			const [first] = refreshes(w);
 			assert.ok(first, "refreshed at 275 s");
 			assert.ok(near(first.budget.spent, 0.040036), JSON.stringify(first.budget));
-			assert.ok(near(first.budget.limit, 0.96), "a miss on the 5-minute write ($5) less the read");
+			assert.ok(near(first.budget.missCost, 0.96), "a miss on the 5-minute write ($5) less the read");
+			assert.equal(first.budget.limit, 23, "as many refreshes as the miss pays for: $0.96 / $0.04002");
 		} finally {
 			w.done();
 		}
@@ -489,8 +497,9 @@ test("the miss budget follows the lifetime R5 gives: a short request whose answe
 		await w.until(3600);
 		const [first] = refreshes(w);
 		assert.ok(first, "refreshed before the hour");
-		assert.ok(near(first.budget.limit, 1.56), JSON.stringify(first.budget));
-		assert.match(w.statuses.at(-1), /of \$1\.56/);
+		assert.ok(near(first.budget.missCost, 1.56), JSON.stringify(first.budget));
+		assert.equal(first.budget.limit, 38, "$1.56 / $0.04002");
+		assert.match(w.statuses.at(-1), /of 38 refreshes/);
 	} finally {
 		w.done();
 	}
@@ -617,28 +626,36 @@ test("the transcript says the booked cost, the quote's: $0.04, never Pi's $20.00
 		await w.until(280);
 		const [first] = refreshes(w);
 		assert.ok(near(first.usage.cost, 0.040036), JSON.stringify(first.usage));
-		assert.equal(noticeOf(first)?.text, "Cache warmed (pi-cache-keeper, refresh 1): 99% of 200k from the cache, $0.04; $0.04 spent, a miss costs $0.96");
+		assert.equal(noticeOf(first)?.text, "Cache warmed (pi-cache-keeper, refresh 1): 99% of 200k from the cache, $0.04; 1 of 23 refreshes, $0.04 spent (estimated at providers.dev's published prices), a miss costs $0.96");
 	} finally {
 		w.done();
 	}
 });
 
-// Item 5 and R3: GPT-6.2 Sol on OpenAI's API at 272,000 tokens, the edge of its price by size. The refresh is quoted at
-// the base tier for its size, booked at that quote and said at it; when what it reported is in another tier (272,004 is
-// above 272,000), the quote no longer holds for the next one, and warming ends.
-test("a refresh is booked and said at its quote; one whose reported size crossed the price tier ends warming", async () => {
+// R3, the review's case: GPT-6.2 Sol on OpenAI's API at 272,000 tokens, the edge of its price by size. Its refresh
+// reported 272,004 (above 272,000) and was billed in the tier above. A refresh within 1% under a published boundary
+// (TIER_MARGIN) is refused at the gate: the period is left to Pi, and nothing is sent. Further under it (268,000), the
+// refresh goes out, and is booked at its own size's tier.
+test("a refresh within 1% under a price tier boundary is never sent; further under it, it is, booked at its own tier", async () => {
 	const w = await replay({ claude: false, prompt: 272_000 }, true);
 	try {
 		await w.until(1800);
-		const [first] = refreshes(w);
-		assert.ok(first, "refreshed at 1,710 s");
-		assert.ok(near(first.usage.cost, first.budget.spent), "booked and said at one cost");
-		// 4 in at $2, 272,000 read at $0.10, 1 out at $10: the base tier it was quoted at.
-		assert.ok(near(first.usage.cost, 0.027218), `${first.usage.cost}`);
-		assert.equal(refreshes(w).length, 1);
-		assert.ok(w.traces().some((r: Any) => r.stop === "unable" && /price tier it was quoted at/.test(r.reason)));
+		assert.equal(refreshes(w).length, 0);
+		assert.equal(w.wires.filter((one: Wire) => one.kind === "refresh").length, 0, "nothing sent");
+		assert.match(await w.command(), /within 1% under a price tier boundary, so the tier it is billed in is not known before it leaves/);
 	} finally {
 		w.done();
+	}
+	const under = await replay({ claude: false, prompt: 268_000 }, true);
+	try {
+		await under.until(1800);
+		const [first] = refreshes(under);
+		assert.ok(first, "refreshed at 1,710 s");
+		assert.ok(near(first.usage.cost, first.budget.spent), "booked and said at one cost");
+		// 4 in at $2, 268,000 read at $0.10, 1 out at $10: the base tier of its own size.
+		assert.ok(near(first.usage.cost, 0.026818), `${first.usage.cost}`);
+	} finally {
+		under.done();
 	}
 });
 
@@ -738,7 +755,7 @@ test("the owner's shape (login at priority 5 adding the hour, a key at priority 
 		assert.deepEqual(warm.wires.map((one: Wire) => [one.kind, one.at]), [["refresh", 3420]]);
 		const [first] = refreshes(warm);
 		assert.equal(first.lifetimeSeconds, 3600);
-		assert.ok(near(first.budget.limit, 1.56), "a miss at the hour's write");
+		assert.ok(near(first.budget.missCost, 1.56), "a miss at the hour's write");
 	} finally {
 		warm.done();
 	}
@@ -748,5 +765,117 @@ test("the owner's shape (login at priority 5 adding the hour, a key at priority 
 		assert.deepEqual(summaries(expiry).map((one: Wire) => one.at), [3580]);
 	} finally {
 		expiry.done();
+	}
+});
+
+// ------------------------------------------------------------------------------- the review of 2026-12-01
+
+const { REFUSED } = await import("../dispatch.ts");
+
+// A1. pi-provimux's answers can come before its listing of the model's accounts (and a resumed session reads the last
+// answer's record before any listing): a gateway's route without its listing is refused in the gate itself, with or
+// without a marker. Before: refreshed at 275 s and summarized at 280 s on the answer's route alone.
+test("a gateway's answer before its account listing: no refresh and no summary, with or without a marker", async () => {
+	for (const noMarker of [false, true]) {
+		for (const warm of [true, false]) {
+			const w = await replay({ gateway: true, unlisted: true, ...(noMarker ? { noMarker } : {}) }, warm);
+			try {
+				await w.until(300);
+				const label = `${noMarker ? "no marker" : "a marker"}, ${warm ? "keep-warm" : "compact before expiry"}`;
+				assert.deepEqual(w.wires.filter((one: Wire) => one.kind !== "answer"), [], `${label}: nothing sent`);
+				assert.ok(w.traces().some((r: Any) => r.reason === REFUSED.noRows || r.notOwned === REFUSED.noRows || (typeof r.reason === "string" && r.reason.includes(REFUSED.noRows))), `${label}: ${JSON.stringify(w.traces())}`);
+			} finally {
+				w.done();
+			}
+		}
+	}
+});
+
+// A5. Model data switched off after the summary request was built, before it was sent (the review's case, during the
+// adapter's credential lookup): the gate reads again at the send (`fetch`), so it does not leave, and the compaction the
+// extension started is cancelled. Before: sent at 280 s with model data off.
+test("the cached summary is quoted again at its send: model data off after its payload was built, it does not leave", async () => {
+	const w = await replay({ beforeHook: (kind) => kind === "summary" && saveConfig({ modelData: false }) }, false);
+	try {
+		await w.until(300);
+		assert.deepEqual(w.wires.filter((one: Wire) => one.kind === "summary"), [], "nothing sent");
+		const record = w.traces().findLast((r: Any) => r.event === "compact");
+		assert.deepEqual([record?.trigger, record?.outcome, record?.reason], ["expiry", "cancelled", REFUSED.modelDataOff]);
+		assert.deepEqual(await w.compaction(), { cancel: true });
+	} finally {
+		w.done();
+	}
+});
+
+// C. Pi stores the usage an extension's summary returns as given: its cost is the ledger's estimate at providers.dev's
+// published prices, never the figure Pi worked out from its own registered price (here $100 a million for everything,
+// $20.0024): 4 in at $4, 200,000 read at $0.20, 20 out at $20 = $0.040416.
+test("Pi's record of an extension summary carries the ledger's estimate as its cost", async () => {
+	const w = await replay({ piCost: { input: 100, output: 100, cacheRead: 100, cacheWrite: 100 } }, false);
+	try {
+		await w.until(300);
+		const result = (await w.compaction()) as Any;
+		assert.ok(result?.compaction, JSON.stringify(result));
+		const cost = result.compaction.usage.cost;
+		assert.ok(near(cost.total, 0.040416), JSON.stringify(cost));
+		assert.ok(near(cost.cacheRead, 0.04) && near(cost.input, 0.000016) && near(cost.output, 0.0004), JSON.stringify(cost));
+		assert.equal(cost.totalFromProvider, false);
+	} finally {
+		w.done();
+	}
+});
+
+// B. The ledger is display only, each call at its own reported usage. A refresh the fallback key answered, the key's
+// entry publishing no cache-write price (the review's case, booked before at the quote's $1.60): unknown, said so; and
+// the limit is not moved by it (paid actions stop on the fallback answer, as before).
+test("the ledger: a fallback key's write with no published price is unknown, said so; the bound still stops paid actions", async () => {
+	const dataset = JSON.parse(readFileSync(new URL("./fixtures/review-dataset.json", import.meta.url), "utf8"));
+	const KEY = "anthropic/claude-opus-5-5";
+	const unpriced = dataset.summaries.map((one: Any) => (one.ref === KEY ? { ...one, price_at_publication: { ...one.price_at_publication, rates: one.price_at_publication.rates.filter((rate: Any) => rate.meter !== "text.cache_write"), tiers: [] } } : one));
+	let w: Any;
+	w = await replay(
+		{
+			gateway: true,
+			login: true,
+			hour: true,
+			summaries: unpriced,
+			markers: [A, B],
+			priorities: [5, 1],
+			entries: ["claude-subscription/claude-opus-5-5", KEY],
+			refreshServes: { read: 0, write: PROMPT, oneHour: 0 },
+			onServe: (kind) => {
+				if (kind === "refresh" && w) {
+					entryEvent?.({ provider: "provimux", model: "claude-opus-5-5", entry: KEY, account: B });
+					w.announce([{ provider: "anthropic", entry: KEY, subscription: false }]);
+				}
+			},
+		},
+		true,
+	);
+	try {
+		await w.until(3600 + 600);
+		assert.deepEqual(w.wires.filter((one: Wire) => one.kind === "refresh").map((one: Wire) => one.at), [3420]);
+		const [first] = refreshes(w);
+		assert.equal(first.usage.costUnknown, true, JSON.stringify(first.usage));
+		assert.equal(first.budget.spent, null);
+		assert.match(noticeOf(first)?.text ?? "", /cost unknown/);
+		assert.match(first.reason, /answered by another account/);
+	} finally {
+		w.done();
+	}
+});
+
+// B. Writes by the bucket they were reported in: a refresh that wrote 100,000 tokens in each cache (the review's case,
+// booked before at one write price): the 5-minute part at $5, the hour's at $8.
+test("the ledger books writes by their reported bucket: 5 minutes at $5, the hour at $8", async () => {
+	const w = await replay({ refreshServes: { read: 0, write: PROMPT, oneHour: 100_000 } }, true);
+	try {
+		await w.until(300);
+		const [first] = refreshes(w);
+		// 4 in at $4, 100,000 at $5, 100,000 at $8, 1 out at $20.
+		assert.ok(near(first.usage.cost, (4 * 4 + 100_000 * 5 + 100_000 * 8 + 20) / 1e6), JSON.stringify(first.usage));
+		assert.equal(first.stop, "missed", "a refresh that wrote the context is a miss");
+	} finally {
+		w.done();
 	}
 });
