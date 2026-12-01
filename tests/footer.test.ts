@@ -116,6 +116,9 @@ test("the cache lifetimes: the countdown's for the tier in use, the model's own 
 	assert.equal(formatFooter({ lifetimes: lifetimesView(undefined, { tier: "long", seconds: 1800 }) }), "long 30m (in use) · short unknown");
 	// Nothing known at all.
 	assert.equal(formatFooter({ lifetimes: lifetimesView(undefined, { tier: "long" }) }), "cache lifetime unknown");
+	// Which lifetime is in use can't be said before the first answer: the tier's lifetimes are shown, none as in use.
+	assert.equal(formatFooter({ lifetimes: lifetimesView({ short: 300, long: 3600 }, { unknown: true }) }), "lifetime in use: unknown till the answer · short 5m · long 1h");
+	assert.equal(formatFooter({ lifetimes: lifetimesView({ short: 300, long: 3600 }, { unknown: true }) }, 24), "in use ? · short 5m");
 	// Claude Code picks the tier for the bridge: short then long, neither in use.
 	assert.equal(formatFooter({ lifetimes: lifetimesView({ short: 3600, long: 3600 }, {}) }), "short 1h · long 1h");
 
@@ -153,6 +156,13 @@ test("what was sent: what the request's cache markers state, against the lifetim
 	const hourBoth = { short: 3600, long: 3600 };
 	assert.equal(sent(anthropic(), { tier: "long", ms: HOUR }, "short", hourBoth), "<dim>sent short</>");
 	assert.equal(sent(anthropic("1h"), { tier: "short", ms: HOUR }, "long", hourBoth), "<dim>sent 1h</>", "a stated hour, the hour in use under the short tier's name");
+	// No lifetime stated, and the route gave it longer than the tier's (the answer said so): said plainly, no warning.
+	const byRoute = (payload: Record<string, unknown>, inUse: { tier: "short" | "long"; ms: number }, retention: "short" | "long" = "short") =>
+		formatFooter({ sent: sentView(requestCache(payload), { ...inUse, byRoute: true }, both, retention) }, Infinity, paint);
+	assert.equal(byRoute(anthropic(), { tier: "long", ms: HOUR }), "<dim>sent short, 1h by the route</>", "it said ⚠ sent short");
+	assert.equal(byRoute(anthropic(), { tier: "long", ms: HOUR }, "long"), "<muted>sent short, 1h by the route (retention long)</>");
+	assert.equal(byRoute(anthropic(), { tier: "short", ms: 5 * MIN }), "<dim>sent short</>", "the tier's own lifetime: nothing to add");
+	assert.equal(byRoute(anthropic("5m"), { tier: "long", ms: HOUR }), "<warning>⚠ sent 5m</>", "a stated lifetime the answer contradicts");
 	// A stated lifetime that is not the one in use is a difference, whatever the route gives the tier.
 	assert.equal(sent(anthropic("5m"), { tier: "long", ms: HOUR }, "short", hourBoth), "<warning>⚠ sent 5m</>");
 	// No lifetime stated and none on the route for the tier asked: nothing to compare, no warning.

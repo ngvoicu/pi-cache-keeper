@@ -178,6 +178,11 @@ export interface LifetimeValue {
 /** The two cache lifetimes of the model and the tier in use (none for Claude through pi-claude-bridge: Claude Code picks it). */
 export interface LifetimesView {
 	inUse?: Tier;
+	/**
+	 * Which lifetime is in use can't be said yet: the request states none, its format's answers report which cache they
+	 * wrote, no answer on the branch has, and no answer of this route to such a request was kept (route-lifetimes.ts).
+	 */
+	unknownInUse?: true;
 	short: LifetimeValue;
 	long: LifetimeValue;
 }
@@ -194,6 +199,11 @@ export interface SentView {
 	what: "none" | "unreadable" | { lifetimes: number[]; tiers: Tier[] };
 	conflict: boolean;
 	retention?: Tier;
+	/**
+	 * The request states no lifetime and the route gave it a longer one than the tier's (the answer reported it, or the
+	 * route's last answer to such a request did): that lifetime, in milliseconds. Said plainly, it is no mistake.
+	 */
+	byRoute?: number;
 }
 
 /**
@@ -253,14 +263,14 @@ export interface FooterView {
  * your override, or providers.dev's value written into models.json). `found` marks a value that is providers.dev's
  * guess, or a tier only some of the possible entries have.
  */
-export function lifetimesView(declared: { short?: number; long?: number } | undefined, inUse: { tier?: Tier; seconds?: number }, found?: Found): LifetimesView {
+export function lifetimesView(declared: { short?: number; long?: number } | undefined, inUse: { tier?: Tier; seconds?: number; unknown?: boolean }, found?: Found): LifetimesView {
 	const states = found && found.refs.length > 0 ? fieldStates(found) : undefined;
 	const value = (tier: Tier): LifetimeValue => {
 		const seconds = tier === inUse.tier && inUse.seconds !== undefined ? inUse.seconds : declared?.[tier];
 		if (seconds !== undefined) return states?.[tier] === "assumed" && seconds === usableLifetime(found?.facts[tier]) ? { seconds, mark: "guess" } : { seconds };
 		return states?.[tier] === "unsure" ? { mark: "partial" } : {};
 	};
-	return { ...(inUse.tier ? { inUse: inUse.tier } : {}), short: value("short"), long: value("long") };
+	return { ...(inUse.tier ? { inUse: inUse.tier } : inUse.unknown ? { unknownInUse: true as const } : {}), short: value("short"), long: value("long") };
 }
 
 /**
@@ -293,10 +303,12 @@ export function tierInUse(o: { asked?: Tier; countdownMs?: number; route?: { sho
  * What the request asked for, against the lifetime in use (`inUse`), this route's lifetimes in seconds (`declared`), and
  * the retention in force. The lifetime asked for is the one the request states, else the route's lifetime for the tier
  * it asks; where neither is known there is nothing to compare, and different tier names alone are not a difference.
+ * `inUse.byRoute`: the lifetime in use is what the route gave a request that states none, as an answer reported it; a
+ * longer one than the tier's is said beside "sent" (`byRoute`), not warned of.
  */
 export function sentView(
 	cache: { tier: Tier; markers: CacheMarker[]; unreadable?: string; mixed: boolean },
-	inUse: { tier?: Tier; ms?: number },
+	inUse: { tier?: Tier; ms?: number; byRoute?: boolean },
 	declared: { short?: number; long?: number } | undefined,
 	retention: Tier,
 ): SentView {
@@ -312,6 +324,12 @@ export function sentView(
 	// The lifetime asked for: the one stated, else this route's for the tier asked.
 	const seconds = declared?.[cache.tier];
 	const ms = cache.mixed ? undefined : (lifetimes[0] ?? (seconds === undefined ? undefined : seconds * 1000));
+	// A request that states no lifetime, served longer by the route (the answer said so, or the route's last answer to
+	// such a request): what the route does, not a mistake. A stated lifetime the answer contradicts stays a difference.
+	const tierMs = ms ?? cache.markers.find((m) => m.implied)?.ms;
+	if (inUse.byRoute && !cache.mixed && lifetimes.length === 0 && inUse.ms !== undefined && tierMs !== undefined && inUse.ms > tierMs) {
+		return { what, conflict: false, byRoute: inUse.ms, ...(cache.tier !== retention ? { retention } : {}) };
+	}
 	const conflict = counted && (cache.mixed || (ms !== undefined && ms !== inUse.ms));
 	return { what, conflict, ...(!conflict && cache.tier !== retention ? { retention } : {}) };
 }
@@ -409,6 +427,10 @@ function lifetimeParts(view: LifetimesView): Part[] {
 		return { forms: forms[0].map((piece) => piece.text).join("") === forms[1].map((piece) => piece.text).join("") ? [forms[0]] : forms, priority: inUse ? PRIORITY.inUse : PRIORITY.other };
 	};
 	// The tier in use first; without one (Claude Code picks it), short then long.
+	if (view.unknownInUse) {
+		const unknown = plainPart(PRIORITY.inUse, ["lifetime in use: unknown till the answer", "in use: unknown", "in use ?"], "muted");
+		return [unknown, ...[one("short", short, false), one("long", long, false)].map((part) => ({ ...part, priority: PRIORITY.other }))];
+	}
 	if (!view.inUse) return [one("short", short, false), one("long", long, false)].map((part, i) => ({ ...part, priority: i === 0 ? PRIORITY.inUse : PRIORITY.other }));
 	const other: Tier = view.inUse === "long" ? "short" : "long";
 	return [one(view.inUse, view[view.inUse], true), one(other, view[other], false)];
@@ -420,6 +442,11 @@ function sentPart(view: SentView): Part {
 		if (view.what === "unreadable") return narrow ? "unreadable" : "a cache marker it can't read";
 		return [...view.what.lifetimes.map((ms) => lifetimeText(ms / 1000)), ...view.what.tiers].join(narrow ? "+" : " + ");
 	};
+	if (view.byRoute !== undefined) {
+		const by = lifetimeText(view.byRoute / 1000);
+		const retention = view.retention ? ` (retention ${view.retention})` : "";
+		return plainPart(PRIORITY.sent, [`sent ${text(false)}, ${by} by the route${retention}`, `sent ${text(true)}, ${by} by route`, `sent ${text(true)}`], view.retention ? "muted" : "dim");
+	}
 	if (view.conflict) return plainPart(PRIORITY.sentConflict, [`⚠ sent ${text(false)}`, `⚠ sent ${text(true)}`, ALERT], "warning");
 	if (view.retention) return plainPart(PRIORITY.sent, [`sent ${text(false)} (retention ${view.retention})`, `sent ${text(true)}`], "muted");
 	return plainPart(PRIORITY.sent, [`sent ${text(false)}`, `sent ${text(true)}`], "dim");

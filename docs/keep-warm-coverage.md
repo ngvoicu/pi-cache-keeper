@@ -101,13 +101,13 @@ The 4,896 combinations of the three APIs the extension re-sends (`anthropic-mess
 
 | Retention, route | Combinations | Kept warm (lifetimes) | Left to Pi |
 | --- | --- | --- | --- |
-| short, short tier 1 h | 2,448 | 1,934 (1 h) | 514 |
+| short, short tier 1 h | 2,448 | 1,964 (1 h) | 484 |
 | long, short tier 1 h | 2,448 | 1,968 (1 h) | 480 |
 | short, long tier 30 min | 2,448 | 1,996 (5 min) | 452 |
 | long, long tier 30 min | 2,448 | 1,475 (5 min, 30 min, 1 h) | 973 |
 
 | API | short, short tier 1 h | long, short tier 1 h | short, long tier 30 min | long, long tier 30 min |
 | --- | --- | --- | --- | --- |
-| anthropic-messages | warm 481 (1 h) · Pi 313 (thinking enabled 268, write ≠ request's lifetime 30, refresh costs a miss 15) | warm 511 (1 h) · Pi 283 (thinking enabled 268, refresh costs a miss 15) | warm 511 (5 min) · Pi 283 (thinking enabled 268, refresh costs a miss 15) | warm 62 (5 min, 1 h) · Pi 732 (stated lifetime ≠ data 464, thinking enabled 268) |
+| anthropic-messages | warm 511 (1 h) · Pi 283 (thinking enabled 268, refresh costs a miss 15) | warm 511 (1 h) · Pi 283 (thinking enabled 268, refresh costs a miss 15) | warm 511 (5 min) · Pi 283 (thinking enabled 268, refresh costs a miss 15) | warm 62 (5 min, 1 h) · Pi 732 (stated lifetime ≠ data 464, thinking enabled 268) |
 | openai-completions | warm 1201 (1 h) · Pi 185 (refresh costs a miss 115, thinking enabled 38, route's lifetime unconfirmed 32) | warm 1233 (1 h) · Pi 153 (refresh costs a miss 115, thinking enabled 38) | warm 1233 (5 min) · Pi 153 (refresh costs a miss 115, thinking enabled 38) | warm 1189 (5 min, 30 min) · Pi 197 (refresh costs a miss 115, stated lifetime ≠ data 44, thinking enabled 38) |
 | openai-responses | warm 252 (1 h) · Pi 16 (refresh costs a miss) | warm 224 (1 h) · Pi 44 (stated lifetime ≠ data 20, refresh costs a miss 16, two lifetimes 8) | warm 252 (5 min) · Pi 16 (refresh costs a miss) | warm 224 (5 min, 30 min) · Pi 44 (stated lifetime ≠ data 20, refresh costs a miss 16, two lifetimes 8) |

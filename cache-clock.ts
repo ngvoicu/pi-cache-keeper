@@ -35,6 +35,7 @@ import {
 	requestLifetime,
 	routeLifetime,
 	shortestMs,
+	writtenMs,
 	type Evidence,
 	type PeriodLifetime,
 	type Report,
@@ -87,13 +88,27 @@ interface How {
 	asked: RequestLifetime;
 	dataMs?: number;
 	markerAt?: string;
+	/**
+	 * The lifetime the route gives a request that states none, as the period's answer reported it, where the route's
+	 * data then (`startDataMs`) said otherwise (see `start`).
+	 */
+	reportedMs?: number;
+	startDataMs?: number;
 }
 
 /** A "no" of lifetime-evidence.ts in words, with what the footer says of it. */
 function disagreement(verdict: Exclude<Verdict, { agrees: true }>, lifetime: PeriodLifetime, how: How, atStart: boolean): { reason: string; label: string } {
 	const no = (label: string, reason: string) => ({ reason, label });
 	const period = formatDuration(lifetime.ms);
-	const by = lifetime.stated ? "as it states" : how.dataMs !== undefined ? "by the route's data" : how.markerAt ? "by its marker's default" : "by its format's default";
+	const by = lifetime.stated
+		? "as it states"
+		: how.reportedMs !== undefined
+			? "as the route's answer reported"
+			: how.dataMs !== undefined
+				? "by the route's data"
+				: how.markerAt
+					? "by its marker's default"
+					: "by its format's default";
 	const lasts = `the request's cache lasts ${period} ${by}`;
 	const what = (w: Written) => (w === "both" ? "a cache write partly in the 5-minute and partly in the 1-hour cache" : `a ${w === "hour" ? "60 min" : "5 min"} cache write`);
 	if (verdict.why === "unconfirmed") {
@@ -154,17 +169,26 @@ export class PeriodClock {
 
 	/**
 	 * The period's start: a clock where everything seen agrees with the lifetime the request came by, else why not. The
-	 * request's lifetime is the one its markers state, else the route's data for the tier asked (`dataMs`) with its
-	 * format's default; it must be the one the start facts count with.
+	 * request's lifetime is the one its markers state; else, in a format whose answers report which cache they wrote
+	 * (one with a default of its own), the lifetime the route gave it as the period's own answer reported it (a write all
+	 * of it in one cache: a gateway may serve a marker without ttl for an hour); else the route's data for the tier asked
+	 * (`dataMs`) with its format's default. It must be the one the start facts count with. Only the period's own answer
+	 * confirms a lifetime that is not the format's default (lifetime-evidence.ts), so nothing else is taken for it here:
+	 * neither an earlier answer's write nor the lifetime route-lifetimes.ts remembers for the route.
 	 */
 	static start(o: { facts: StartFacts; api: string; cache: RequestCache; dataMs: number | undefined; routeKey: string }): { clock: PeriodClock } | { declined: { reason: string; label: string } } {
 		const implied = o.cache.markers.find((m) => m.implied);
 		const asked = requestLifetime(o.api, o.cache.markers.find((m) => m.ms !== undefined && !m.implied)?.ms, implied?.ms);
-		const lifetime = periodLifetime(asked, o.dataMs);
+		const single = (w: Written | undefined) => (w === "hour" || w === "five minutes" ? writtenMs(w) : undefined);
+		const answerMs = asked.statedMs === undefined && asked.defaultMs !== undefined ? single(o.facts.answerWritten) : undefined;
+		const reportedMs = answerMs !== o.dataMs ? answerMs : undefined;
+		// The route's lifetime for the request: what its answer reported the route gives, over the data.
+		const routeData = reportedMs ?? o.dataMs;
+		const lifetime = periodLifetime(asked, routeData);
 		if (!lifetime) return { declined: { label: "no cache lifetime", reason: "the cache lifetime is unknown" } };
-		const how = { asked, ...(implied ? { markerAt: implied.at } : {}) };
+		const how = { asked, ...(implied ? { markerAt: implied.at } : {}), ...(reportedMs !== undefined ? { reportedMs, ...(o.dataMs !== undefined ? { startDataMs: o.dataMs } : {}) } : {}) };
 		const answered = answerReports(o.facts);
-		const verdict = agrees(lifetime, { reports: [...answered, ...piReports(o.facts)], routeMs: routeLifetime(asked, o.dataMs) }, true);
+		const verdict = agrees(lifetime, { reports: [...answered, ...piReports(o.facts)], routeMs: routeLifetime(asked, routeData) }, true);
 		if (!verdict.agrees) return { declined: disagreement(verdict, lifetime, { ...how, dataMs: o.dataMs }, true) };
 		// The lifetime the start facts count with (the model's latest write, else the data) is the period's.
 		if (o.facts.answeredAt === undefined || !o.facts.lifetime || lifetime.ms !== o.facts.lifetime.ms) {
@@ -200,7 +224,9 @@ export class PeriodClock {
 		// write of the model's placed before it since (an edited branch) is evidence too.
 		const evidence: Evidence = {
 			reports: [...answerReports(kept), ...piReports(kept), ...this.#own.map((w) => ({ from: "refresh" as const, written: w }))],
-			routeMs: routeLifetime(this.#how.asked, dataMs),
+			// A lifetime the period's answer reported the route gives stands for the route's while the route's data reads as
+			// it did at the start; data read otherwise since (another route, new data) is read as it is.
+			routeMs: routeLifetime(this.#how.asked, this.#how.reportedMs !== undefined && dataMs === this.#how.startDataMs ? this.#how.reportedMs : dataMs),
 		};
 		const verdict = agrees(this.#lifetime, evidence, false);
 		this.#floor = Math.min(this.#floor, shortestMs(this.#lifetime, evidence));

@@ -1786,7 +1786,6 @@ test("R8: an answer that reports cache writes in both buckets, or a bucket whose
 	const cases: [string, Record<string, unknown> | undefined, Record<string, number>, RegExp][] = [
 		["both tiers", oneHour, { cacheWrite: 120_000, cacheWrite1h: 8_000 }, /the answer reports cache writes in both tiers/],
 		["the 5-minute bucket for a 1-hour request", oneHour, { cacheWrite: 120_000, cacheWrite1h: 0 }, /an answer of this model reports a 5 min cache write; the request's cache lasts 60 min as it states/],
-		["the 1-hour bucket for a request with no marker", undefined, { cacheWrite: 120_000, cacheWrite1h: 120_000 }, /an answer of this model reports a 60 min cache write; the request's cache lasts 5 min by the route's data/],
 	];
 	for (const [label, sent, answer, reason] of cases) {
 		clock();
@@ -1803,6 +1802,12 @@ test("R8: an answer that reports cache writes in both buckets, or a bucket whose
 	fresh({ compactBeforeExpiry: false });
 	const same = harness({ cost: WITH_WRITE, model: { promptCache: FIVE_AND_HOUR }, sent: oneHour, answer: { cacheWrite: 120_000, cacheWrite1h: 120_000 } });
 	assert.equal(await ownedRefresh(same), 3_421_000);
+	// A request that states no lifetime takes the one its answer reports the route gave it: the 1-hour bucket for a
+	// request with no marker is the hour (0.11.3 left it to Pi: "the request's cache lasts 5 min by the route's data").
+	clock();
+	fresh({ compactBeforeExpiry: false });
+	const unstated = harness({ cost: WITH_WRITE, model: { promptCache: FIVE_AND_HOUR }, answer: { cacheWrite: 120_000, cacheWrite1h: 120_000 } });
+	assert.equal(await ownedRefresh(unstated), 3_421_000, "the 1-hour bucket for a request with no marker");
 });
 
 test("R8: without declared data, the tier the answer reports gives the lifetime; owned when the request asked for that tier", async (t) => {
@@ -1821,9 +1826,9 @@ test("R8: without declared data, the tier the answer reports gives the lifetime;
 	}
 	clock();
 	fresh({ compactBeforeExpiry: false });
+	// A marker without ttl whose answer reports 1-hour writes: the route serves it for an hour (0.11.3 left it to Pi).
 	const other = harness({ cost: WITH_WRITE, model: { provider: "gateway", promptCache: undefined }, sent: marked({ type: "ephemeral" }), answer: { cacheWrite: 120_000, cacheWrite1h: 120_000 } });
-	other.emit("agent_settled");
-	assert.equal(other.decide(), undefined, "a 5-minute request whose answer reports 1-hour writes");
+	assert.equal(await ownedRefresh(other), 3_421_000, "a marker without ttl whose answer reports 1-hour writes");
 });
 
 test("R8: a lifetime assumed for a model family is owned only on the provider's own API", async (t) => {
@@ -2349,15 +2354,13 @@ test("route lifetimes: the same request whose answer reports the 5-minute write 
 	const served = harness({ lifetime: 3600, sent: plainMarker, answer: FIVE_MINUTE_WRITE, report: { provider: "provimux", model: "sub/claude", upstreams: [{ provider: "anthropic", model: "claude-sonnet-5-5", subscription: false }] } });
 	assert.equal(await ownedRefresh(served, HOUR), 276_000, "25 s before the 5-minute expiry");
 	assert.equal(traces().find((r) => r.event === "warm" && r.action === "warm").lifetimeSeconds, 300);
-	// Nobody said so: the data gives the short tier an hour, the answer says five minutes. They disagree: Pi's.
+	// Nobody said so: the data gives the short tier an hour, the answer says five minutes. The request states no lifetime,
+	// so the answer's five minutes are the route's (0.11.3 left it to Pi): owned at 5 minutes, never at an hour.
 	clock();
 	fresh({ compactBeforeExpiry: false });
-	const unsaid = harness({ lifetime: 3600, sent: plainMarker, answer: FIVE_MINUTE_WRITE });
-	unsaid.emit("agent_settled");
-	assert.equal(unsaid.decide(), undefined, "not owned");
-	assert.match(await unsaid.command("cache-keeper"), /left to Pi's own warming: an answer of this model reports a 5 min cache write; the request's cache lasts 60 min by the route's data/);
-	await unsaid.idle(2 * HOUR);
-	assert.equal(unsaid.state.attempts, 0, "the extension sends nothing");
+	const unsaid = harness({ lifetime: 3600, cost: WITH_WRITE, sent: plainMarker, answer: FIVE_MINUTE_WRITE });
+	assert.equal(await ownedRefresh(unsaid, HOUR), 276_000, "25 s before the 5-minute expiry");
+	assert.equal(traces().find((r) => r.event === "warm" && r.action === "warm").lifetimeSeconds, 300);
 });
 
 test("route lifetimes: only the period's own answer confirms a route's lifetime: an answer that only read is Pi's, also after an earlier 1-hour write of the same model", async (t) => {
@@ -2739,7 +2742,9 @@ test("the confirmed short-hour route stays the extension's through refreshes tha
 
 // Every row of the probe (route data in seconds for the short and the long tier, the request's marker, the bucket the
 // answer reports), keep-warm on: owned at a lifetime, with the first refresh 5% (at least 25 s) before it expires, or
-// Pi's, with why. The bucket is evidence of a lifetime: owned only where it is the request's lifetime.
+// Pi's, with why. The bucket is evidence of a lifetime: owned only where it is the request's lifetime. A marker without
+// ttl states none: the lifetime its answer reports the route gave it is the request's (0.11.3 went by the data and left
+// a bucket that differed from it to Pi).
 const PROBE_ROUTES: Record<string, { short?: number; long?: number } | undefined> = {
 	"300/3600": { short: 300, long: 3600 },
 	"3600/3600": { short: 3600, long: 3600 },
@@ -2761,45 +2766,45 @@ const STATED = /the request's cache lifetime does not match the model data/;
 const UNKNOWN = /the cache lifetime is unknown/;
 const KEEP_WARM_ROWS: [string, keyof typeof PROBE_MARKERS, keyof typeof PROBE_BUCKETS, number | RegExp][] = [
 	["300/3600", "plain", "5m", 300],
-	["300/3600", "plain", "1h", DISAGREE],
+	["300/3600", "plain", "1h", 3600],
 	["300/3600", "plain", "none", 300],
 	["300/3600", "1h", "5m", DISAGREE],
 	["300/3600", "1h", "1h", 3600],
 	["300/3600", "1h", "none", 3600],
-	["3600/3600", "plain", "5m", DISAGREE],
+	["3600/3600", "plain", "5m", 300],
 	["3600/3600", "plain", "1h", 3600],
 	["3600/3600", "plain", "none", UNCONFIRMED],
 	["3600/3600", "1h", "5m", DISAGREE],
 	["3600/3600", "1h", "1h", 3600],
 	["3600/3600", "1h", "none", 3600],
-	["3600/-", "plain", "5m", DISAGREE],
+	["3600/-", "plain", "5m", 300],
 	["3600/-", "plain", "1h", 3600],
 	["3600/-", "plain", "none", UNCONFIRMED],
 	["3600/-", "1h", "5m", DISAGREE],
 	["3600/-", "1h", "1h", 3600],
 	["3600/-", "1h", "none", UNKNOWN],
-	["3600/7200", "plain", "5m", DISAGREE],
+	["3600/7200", "plain", "5m", 300],
 	["3600/7200", "plain", "1h", 3600],
 	["3600/7200", "plain", "none", UNCONFIRMED],
 	["3600/7200", "1h", "5m", STATED],
 	["3600/7200", "1h", "1h", STATED],
 	["3600/7200", "1h", "none", STATED],
 	["300/1800", "plain", "5m", 300],
-	["300/1800", "plain", "1h", DISAGREE],
+	["300/1800", "plain", "1h", 3600],
 	["300/1800", "plain", "none", 300],
 	["300/1800", "1h", "5m", STATED],
 	["300/1800", "1h", "1h", STATED],
 	["300/1800", "1h", "none", STATED],
-	["1800/3600", "plain", "5m", DISAGREE],
-	["1800/3600", "plain", "1h", DISAGREE],
+	["1800/3600", "plain", "5m", 300],
+	["1800/3600", "plain", "1h", 3600],
 	["1800/3600", "plain", "none", UNCONFIRMED],
 	["1800/3600", "1h", "5m", DISAGREE],
 	["1800/3600", "1h", "1h", 3600],
 	["1800/3600", "1h", "none", 3600],
 	["300/300", "plain", "5m", 300],
-	["300/300", "plain", "1h", DISAGREE],
+	["300/300", "plain", "1h", 3600],
 	["-/-", "plain", "5m", 300],
-	["-/-", "plain", "1h", DISAGREE],
+	["-/-", "plain", "1h", 3600],
 	["-/-", "plain", "none", UNKNOWN],
 	["-/-", "1h", "5m", DISAGREE],
 	["-/-", "1h", "1h", 3600],
@@ -2839,7 +2844,7 @@ test("route lifetimes: a period owned by the data for the tier asked names that 
 	assert.equal(traces().find((r) => r.event === "warm" && r.action === "warm").lifetimeSource, "declared by the model");
 });
 
-test("route lifetimes: Claude on the Anthropic API with Pi's real adapter, short and long, is kept warm as before; a plain marker whose answer reports the 1-hour write is not", async (t) => {
+test("route lifetimes: Claude on the Anthropic API with Pi's real adapter, short and long, is kept warm as before; a plain marker whose answer reports the 1-hour write is kept warm for the hour", async (t) => {
 	t.after(() => mock.timers.reset());
 	noNetwork(t);
 	for (const [retention, answer, at] of [
@@ -2860,9 +2865,9 @@ test("route lifetimes: Claude on the Anthropic API with Pi's real adapter, short
 	fresh({ compactBeforeExpiry: false });
 	const sent = await adapterPayload(claude(), { maxTokens: 8192, cacheRetention: "short" }, systemAndUser);
 	const h = harness({ model: { ...claude(), cost: WITH_WRITE }, sent, answer: HOUR_WRITE, stream: viaRealAdapter(claude()) });
-	h.emit("agent_settled");
-	assert.equal(h.decide(), undefined);
-	assert.match(await h.command("cache-keeper"), /an answer of this model reports a 60 min cache write; the request's cache lasts 5 min by the route's data/);
+	// The route served the marker without ttl for an hour (0.11.3: Pi's, "the request's cache lasts 5 min by the route's data").
+	assert.equal(await ownedRefresh(h, HOUR), 3_421_000);
+	assert.equal(traces().find((r) => r.event === "warm" && r.action !== "pi-stopped").lifetimeSource, "reported by the provider");
 });
 
 test("route lifetimes: a format whose answers report no bucket goes by the data, as before (GPT-6.1 Sol on OpenAI's API, 30 minutes)", async (t) => {

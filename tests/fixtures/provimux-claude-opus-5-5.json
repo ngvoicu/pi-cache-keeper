@@ -1,0 +1,19 @@
+{
+	"note": "Claude Opus 5.5 through Provimux on the Claude login, as the owner's Pi recorded it on 2026-12-01: the route pi-provimux names for provimux/claude-opus-5-5 (cache-keeper-models.json `upstreams`), its lifetimes in models.json (providers.dev's claude-subscription entry: short 300 s, long 3600 s), and the usage of the session's first answer (Pi's AssistantMessage.usage, read from Anthropic's `cache_creation` split). Pi sent `cache_control: { type: \"ephemeral\" }` without ttl (retention short); Provimux gives such a marker ttl 1h on a Claude login, so the answer reports all of its write as 1-hour writes. `anthropicUsage` is that usage in Anthropic's wire format, rebuilt from it (Pi keeps the usage as it parsed it, not the raw events).",
+	"route": { "upstreams": [{ "provider": "anthropic", "subscription": true }], "fallbacks": [{ "provider": "anthropic", "subscription": false }] },
+	"promptCache": { "short": 300, "long": 3600 },
+	"firstAnswer": {
+		"api": "anthropic-messages",
+		"provider": "provimux",
+		"model": "claude-opus-5-5",
+		"stopReason": "toolUse",
+		"usage": { "input": 2, "output": 236, "cacheRead": 2439, "cacheWrite": 7947, "cacheWrite1h": 7947 },
+		"anthropicUsage": {
+			"input_tokens": 2,
+			"output_tokens": 236,
+			"cache_read_input_tokens": 2439,
+			"cache_creation_input_tokens": 7947,
+			"cache_creation": { "ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 7947 }
+		}
+	}
+}

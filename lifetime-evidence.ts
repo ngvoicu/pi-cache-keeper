@@ -3,8 +3,9 @@
  *
  * A request asks for a tier (short, long); how long a tier lasts is the route's (its model data); what a provider reports
  * writing (Anthropic's 5-minute or 1-hour cache) is evidence of a lifetime, never the name of a tier. A period counts with
- * one lifetime: the one its request states (`ttl`, OpenAI's and Kimi's values), else the route's data for the tier asked,
- * else the request format's default. Everything else is a report about it, and this file answers one question from them:
+ * one lifetime: the one its request states (`ttl`, OpenAI's and Kimi's values), else the route's for the tier asked (what
+ * the period's own answer reported the route gave a request that states none, else its data), else the request format's
+ * default (cache-clock.ts reads which and passes it here as the route's). Everything else is a report about it, and this file answers one question from them:
  * does everything seen agree with that lifetime?
  *
  * - A report is usage seen for the period's model: the period's own answer; the model's latest write on the branch up to

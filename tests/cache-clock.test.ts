@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { cacheView, PeriodClock, startFacts, type CacheView, type RequestCache } from "../cache-clock.ts";
-import { agrees, FIVE_MINUTES_MS, ONE_HOUR_MS, periodLifetime, requestLifetime, routeLifetime, type Report } from "../lifetime-evidence.ts";
+import { agrees, FIVE_MINUTES_MS, ONE_HOUR_MS, periodLifetime, requestLifetime, routeLifetime, writtenMs, type Report } from "../lifetime-evidence.ts";
 
 const S = 1000;
 const HOUR = ONE_HOUR_MS;
@@ -190,11 +190,14 @@ test("the start: every start case of the evidence's own tests gives the same ver
 		const facts = startFacts(m, entries as never[], c.cache.tier);
 		// The verdict of lifetime-evidence.ts on the same facts.
 		const asked = requestLifetime("anthropic-messages", c.cache.markers.find((x) => !x.implied)?.ms, c.cache.markers.find((x) => x.implied)?.ms);
-		const lifetime = periodLifetime(asked, c.dataMs)!;
+		// A request that states no lifetime takes the one its own answer reports the route gave it (a write in one cache).
+		const reported = asked.statedMs === undefined && asked.defaultMs !== undefined && (c.answer === "hour" || c.answer === "five minutes") ? writtenMs(c.answer) : undefined;
+		const routeData = reported ?? c.dataMs;
+		const lifetime = periodLifetime(asked, routeData)!;
 		const reports: Report[] = [{ from: "answer", written: c.answer }];
 		if (c.earlier && (c.answer === "nothing" || c.answer === "no breakdown")) reports.push({ from: "earlier answer", written: c.earlier });
 		if (c.pi) reports.push({ from: "Pi's refresh", written: c.pi });
-		const verdict = agrees(lifetime, { reports, routeMs: routeLifetime(asked, c.dataMs) }, true);
+		const verdict = agrees(lifetime, { reports, routeMs: routeLifetime(asked, routeData) }, true);
 		// The start facts count with the period's lifetime where they agree (the data, or the bucket that confirms it).
 		const start = PeriodClock.start({ facts: { ...facts, lifetime: { ms: lifetime.ms, source: "declared by the model" } }, api: "anthropic-messages", cache: c.cache, dataMs: c.dataMs, routeKey: "A" });
 		assert.equal("clock" in start, verdict.agrees, c.label);

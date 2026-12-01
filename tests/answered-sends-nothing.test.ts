@@ -502,7 +502,7 @@ const N = 4000;
 const timeParts = (footer: string | undefined) =>
 	(footer ?? "")
 		.split(" · ")
-		.filter((part) => !/^(short|long) |^cache lifetime unknown$|^(sub|api|sub or api)\b|^price unknown$|^providers\.dev: no data|^no data/.test(part))
+		.filter((part) => !/^(short|long) |^cache lifetime unknown$|^lifetime in use: unknown till the answer$|^(sub|api|sub or api)\b|^price unknown$|^providers\.dev: no data|^no data/.test(part))
 		.join(" · ");
 
 for (const c of CASES) {

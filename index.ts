@@ -16,7 +16,7 @@ import {
 	type SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 import { Container, fuzzyFilter, getKeybindings, Input, SettingsList, Text, type Component, type SettingItem } from "@earendil-works/pi-tui";
-import { cacheTier, hasExplicitPromptCache, isKimiOnMoonshot, lifetimeFor } from "./cache-state.ts";
+import { answeredSinceCompaction, cacheTier, hasExplicitPromptCache, isKimiOnMoonshot, lifetimeFor, writtenTier } from "./cache-state.ts";
 import {
 	fallbackChoiceParts,
 	fallbackModelFit,
@@ -36,7 +36,8 @@ import {
 	type LinePart,
 } from "./fallback-compaction.ts";
 import { cacheView, PeriodClock, startFacts, type CacheView, type StartFacts } from "./cache-clock.ts";
-import { written } from "./lifetime-evidence.ts";
+import { ONE_HOUR_MS, written } from "./lifetime-evidence.ts";
+import { rememberAnswer, rememberedLifetime, reloadRouteLifetimes, routeLifetimeKey } from "./route-lifetimes.ts";
 import {
 	checkpointSummary,
 	isPlainObject,
@@ -1054,6 +1055,21 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	const answeredFor = (model: Model<Api> | undefined): Upstream[] | undefined =>
 		model && answered && answered.provider === model.provider && answered.id === model.id ? answered.upstreams : undefined;
 	const lookupKeys = (model: Model<Api>, access: Access) => lookupsFor(model, access, data.piProviders).map((one) => `${one.provider}/${one.model}`).sort().join(" ");
+	// The keys a model's remembered lifetime is kept under (route-lifetimes.ts), by the entries the footer's values are
+	// looked up at: the route that answered (`upstreams`, by default the last answer reported for the model), then the
+	// route as configured, so a new session finds it before any answer.
+	const lifetimeKeys = (ctx: ExtensionContext, model: Model<Api>, upstreams = answeredFor(model)): string[] => {
+		const lookups = [...(upstreams ? [lookupKeys(model, { upstreams })] : []), lookupKeys(model, accessReader(ctx)(model))];
+		return [...new Set(lookups.map((one) => routeLifetimeKey(model, one)))];
+	};
+	// The lifetime the route's last answer to a request that stated none reported, where one was kept.
+	const rememberedFor = (ctx: ExtensionContext, model: Model<Api>, upstreams?: Upstream[]): number | undefined => {
+		for (const key of lifetimeKeys(ctx, model, upstreams)) {
+			const ms = rememberedLifetime(key);
+			if (ms !== undefined) return ms;
+		}
+		return undefined;
+	};
 	// What answered (`upstreams`, by default the last answer reported for any model), when it is not what the values
 	// are for.
 	const servedOtherwise = (model: Model<Api> | undefined, upstreams = answeredFor(model)): Upstream[] | undefined => {
@@ -1232,13 +1248,37 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		// A period the extension took for this model knows the tier its request asked for, also once the request itself is
 		// forgotten (a model switch and back).
 		const askedTier = cache?.tier ?? fixed?.requested;
-		const tier = ownTier === undefined ? undefined : tierInUse({ asked: askedTier, countdownMs, route: served.promptCache, retention, fallback: ownTier });
+		// A period's tier, where its lifetime is the route's for one tier only (a request that states no lifetime, served for
+		// the hour an answer reported, is named by the long tier, as with keep-warm off).
+		const periodTier = (tier: "short" | "long"): "short" | "long" => {
+			const matching = (["short", "long"] as const).filter((one) => served.promptCache?.[one] !== undefined && (served.promptCache[one] as number) * 1000 === counted?.ms);
+			return matching.length === 1 && served.promptCache?.[tier] !== undefined && (served.promptCache[tier] as number) * 1000 !== counted?.ms ? matching[0] : tier;
+		};
+		const ownTierShown = fixed && ownTier !== undefined ? periodTier(ownTier) : ownTier;
+		let tier = ownTierShown === undefined ? undefined : tierInUse({ asked: askedTier, countdownMs, route: served.promptCache, retention, fallback: ownTierShown });
 		const declared = tier === undefined ? undefined : served.promptCache?.[tier];
 		// Where the model declares none for the tier, the countdown's own (the provider's report, a family's documented
 		// one), when the countdown runs on that tier.
-		const inUse = fixed ? counted && counted.ms / 1000 : (declared ?? (tier === countdownTier && counted && counted.source !== "declared by the model" ? counted.ms / 1000 : undefined));
-		const lifetimes = lifetimesView(served.promptCache, { tier, seconds: inUse }, found);
-		const sent = cache && tier ? sentView(cache, { tier, ms: inUse === undefined ? undefined : inUse * 1000 }, served.promptCache, retention) : undefined;
+		let inUse = fixed ? counted && counted.ms / 1000 : (declared ?? (tier === countdownTier && counted && counted.source !== "declared by the model" ? counted.ms / 1000 : undefined));
+		// A request that states no lifetime, in the format whose answers report which cache they wrote (Anthropic's
+		// Messages): its lifetime is the route's, read from the answer. Before any answer on the branch has reported a write
+		// (the first request, the first after a compaction), the one the route's last answer to such a request reported
+		// (route-lifetimes.ts), else unknown till the answer. Without the request (after /reload, a compaction), Pi's next
+		// request states none where the retention in force is short. Elsewhere, as the data says.
+		const unstated =
+			!bridge && model.api === "anthropic-messages" && (cache ? !cache.unreadable && !cache.mixed && cache.markers.every((m) => m.implied) : !request && retention === "short");
+		const wroteTier = unstated ? writtenTier(entries, model) : undefined;
+		const before = unstated && !fixed && ownTier !== undefined && wroteTier === undefined && !answeredSinceCompaction(entries, model);
+		const remembered = before ? rememberedFor(ctx, model, lastAnswer) : undefined;
+		if (before && remembered !== undefined) {
+			tier = tierInUse({ asked: cache?.tier ?? "short", countdownMs: remembered, route: served.promptCache, retention, fallback: remembered >= ONE_HOUR_MS ? "long" : "short" });
+			inUse = remembered / 1000;
+		} else if (before) tier = inUse = undefined;
+		const lifetimes = lifetimesView(served.promptCache, { tier, seconds: inUse, unknown: before && remembered === undefined }, found);
+		// The route's lifetime for a request that states none, as an answer reported it: said beside "sent", not warned of.
+		const byRoute = unstated && (remembered !== undefined || wroteTier !== undefined);
+		const sentTier = tier ?? (before ? cache?.tier : undefined);
+		const sent = cache && sentTier ? sentView(cache, { tier: sentTier, ms: inUse === undefined ? undefined : inUse * 1000, ...(byRoute ? { byRoute } : {}) }, served.promptCache, retention) : undefined;
 		const rates = hasPrices(model) ? priceAt(model.cost, ctx.getContextUsage()?.tokens ?? undefined) : undefined;
 		const priceState = found && found.refs.length > 0 ? fieldStates(found).price : undefined;
 		const price: PriceView = {
@@ -1298,7 +1338,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		const inUse = own.lifetimes?.inUse;
 		const counted = inUse ? own.lifetimes?.[inUse] : undefined;
 		const tier = inUse && counted?.seconds !== undefined ? inUse : undefined;
-		const entry = lifetimesView(shown.model.promptCache, { tier }, shown.found);
+		const entry = lifetimesView(shown.model.promptCache, { tier, unknown: own.lifetimes?.unknownInUse === true }, shown.found);
 		const lifetimes = tier && counted ? { ...entry, [tier]: counted } : entry;
 		return {
 			...own,
@@ -2221,8 +2261,22 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		}
 	});
 	// Which answer the captured request got, so a keep-warm period knows the request of its real answer.
-	pi.on("message_end", (event) => {
+	pi.on("message_end", (event, ctx) => {
 		const message = event.message;
+		// What the route gave a request that states no cache lifetime, as its answer reported it: kept for the next first
+		// request on this route (route-lifetimes.ts). Only Anthropic's Messages, whose answers say which cache they wrote.
+		const request = captured;
+		if (message.role === "assistant" && request?.payload && request.answeredAt === undefined && request.model.api === "anthropic-messages") {
+			const same = message.provider === request.model.provider && message.model === request.model.id;
+			const cache = request.cache ?? requestCache(request.payload);
+			if (same && !cache.unreadable && !cache.mixed && cache.markers.every((m) => m.implied)) {
+				try {
+					rememberAnswer(lifetimeKeys(ctx, request.model), message.usage, Date.now());
+				} catch {
+					// A session that is gone keeps nothing.
+				}
+			}
+		}
 		// Shown only: the named report of this answer's model since its previous answer is this answer's (a report comes
 		// with an attempt's first byte, the attempt that answered last).
 		if (message.role === "assistant" && message.stopReason !== "error" && message.stopReason !== "aborted") {
@@ -2251,8 +2305,9 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		noteLeft(ctx);
 		applyRetention(config.cacheRetention === "long", ctx.hasUI);
 		startTimer(ctx);
-		// Another Pi window may have refreshed the data since this one loaded it.
+		// Another Pi window may have refreshed the data, or kept a route's lifetime, since this one loaded it.
 		data = loadStore();
+		reloadRouteLifetimes();
 		showData(ctx);
 		if (upstreamsChanged && !dataRefresh) followUpstreams(ctx);
 		refreshDataIfDue(ctx);
