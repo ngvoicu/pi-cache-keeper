@@ -166,6 +166,9 @@ export interface AccountRow {
 	account?: string;
 	/** A subscription login (true) or an API key (false); absent when not known. */
 	subscription?: boolean;
+	/** The gateway's priority of the account (an integer; the highest free one is tried first, accounts sharing it take
+	 * turns); absent where it gives none or it can't be read: unknown. */
+	priority?: number;
 	/** The entries its recorded answers named, newest first. */
 	answered: string[];
 	/** The entry the gateway expects for the model on this account; null where its routing leaves a choice. */
@@ -687,7 +690,8 @@ function parseAccountRows(value: unknown): AccountRow[] | undefined {
 		const adds: Record<string, string> = {};
 		if (isPlainObject(row.adds)) for (const [id, one] of Object.entries(row.adds)) if (typeof one === "string" && cleanEntryId(id) === id) adds[id] = one;
 		const account = cleanReportedId(row.account);
-		rows.push({ ...(account ? { account } : {}), ...(typeof row.subscription === "boolean" ? { subscription: row.subscription } : {}), answered: answered as string[], expected, adds });
+		const priority = typeof row.priority === "number" && Number.isInteger(row.priority) ? row.priority : undefined;
+		rows.push({ ...(account ? { account } : {}), ...(priority !== undefined ? { priority } : {}), ...(typeof row.subscription === "boolean" ? { subscription: row.subscription } : {}), answered: answered as string[], expected, adds });
 	}
 	return rows;
 }

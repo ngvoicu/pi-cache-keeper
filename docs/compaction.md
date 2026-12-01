@@ -70,6 +70,8 @@ So after a turn, once the context fills `compactAtPercent` of the model's window
 
 The summary request may use the model's output limit, reduced so the conversation and the summary fit the window, as Pi's own compaction does. When less than 16k tokens would be left, the extension doesn't try the cached path and Pi's compaction runs.
 
+**Through a gateway**, a summary of the extension's goes out only where the latest answer came from the one account at the top priority the gateway lists (not a pool, not a fallback). Through a gateway with a fallback account, at most one refresh or summary can be served by the fallback (for example a paid API key while your subscription is exhausted). It costs about one write of the whole context at that key's price, then pi-cache-keeper stops until your next message. That summary is booked at the fallback's own price.
+
 **The window, the output limit and the price are providers.dev's.** A summary request is paid, so where [providers.dev](model-data.md#model-data-from-providersdev) publishes no context window, no output limit or no complete price for the model as it is served now (its last answer's entry), or model data is off, this extension starts no compaction of its own (not by the percentage, not by the token cap, not before expiry) and sends no summary request, through the cache or the fallback compaction model, whatever starts a compaction: Pi's own compaction runs, or the model's extension cancels it. (A model registered with an unknown window, 0, makes Pi run its threshold compaction after every answer; pi-provimux cancels it for its models.)
 
 ## Compacting before the cache expires

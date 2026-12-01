@@ -250,7 +250,8 @@ function harness(options: Options = {}) {
 		emit("context_with_system", { messages });
 		if (options.bridge) emit("message_start", { message: answer });
 		else emit("before_provider_request", { payload });
-		if (first && options.report) bus.get("model-upstreams:answered")?.(options.report);
+		const report = options.report ?? gatewayReport;
+		if (first && report) bus.get("model-upstreams:answered")?.(report);
 		first = false;
 		emit("message_end", { message: answer });
 	};
@@ -348,7 +349,10 @@ const fresh = (keepWarm: Record<string, unknown> = {}) => {
 	writeFileSync(join(dir, "cache-keeper.jsonl"), "");
 	rmSync(join(dir, "cache-keeper-models.json"), { force: true });
 	harnessModels = [];
+	gatewayReport = undefined;
 };
+// What pi-provimux tells of the period's answer through the gateway (set by `gateway`): the login, by its marker.
+let gatewayReport: unknown;
 const clock = (now = 1_000) => {
 	mock.timers.reset();
 	mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"], now });
@@ -2296,6 +2300,10 @@ test("the owned period's expiry: Pi's refresh entries, or when they were recorde
 // A gateway (the harness's provimux/sub/claude) whose model comes from a Claude login, with the API key's facts
 // beside it: the key route's short cache lasts `keyShort` seconds.
 // The login's lifetimes are `login` (both tiers), its price and the key's `cost`.
+const LOGIN_MARKER = "a.llllllllllllllllllll";
+const KEY_MARKER = "a.kkkkkkkkkkkkkkkkkkkk";
+const LOGIN_UPSTREAM = { provider: "claude-subscription", model: "claude-sonnet-5-5", subscription: true, entry: "claude-subscription/claude-sonnet-5-5", account: LOGIN_MARKER };
+const KEY_UPSTREAM = { provider: "anthropic", model: "claude-sonnet-5-5", subscription: false, entry: "anthropic/claude-sonnet-5-5", account: KEY_MARKER };
 const gateway = (t: { after: (fn: () => void) => void }, keyShort: number, login = 3600, cost: typeof WITH_WRITE = WITH_WRITE) => {
 	const path = join(dir, "cache-keeper-models.json");
 	// providers.dev's data saved: the login's lifetime for both tiers (null: none published).
@@ -2307,13 +2315,28 @@ const gateway = (t: { after: (fn: () => void) => void }, keyShort: number, login
 					summary("claude-subscription/claude-sonnet-5-5", { window: 1_000_000, maxOutput: 64_000, short: loginSeconds, long: loginSeconds, cost, access: "subscription", piRef: null }),
 					summary("anthropic/claude-sonnet-5-5", { window: 1_000_000, maxOutput: 64_000, short: keyShort, long: 3600, cost, piRef: null }),
 				],
-				{ upstreams: { provimux: { "sub/claude": { upstreams: [{ provider: "claude-subscription", model: "claude-sonnet-5-5", subscription: true, entry: "claude-subscription/claude-sonnet-5-5" }] } } } },
+				{
+					upstreams: {
+						provimux: {
+							"sub/claude": {
+								upstreams: [LOGIN_UPSTREAM],
+								// The gateway lists the login over the API key: the login serves, the key is its fallback.
+								accounts: [
+									{ account: LOGIN_MARKER, priority: 1, subscription: true, answered: [], expected: LOGIN_UPSTREAM.entry, adds: {} },
+									{ account: KEY_MARKER, priority: 0, subscription: false, answered: [], expected: KEY_UPSTREAM.entry, adds: {} },
+								],
+							},
+						},
+					},
+				},
 			),
 		);
 	save(login);
 	t.after(() => rmSync(path, { force: true }));
-	// What the proxy says once a request was served by the API key: the entry it named.
-	const keyRoute = (h: ReturnType<typeof harness>) => h.signal("model-upstreams:answered", { provider: "provimux", model: "sub/claude", upstreams: [{ provider: "anthropic", model: "claude-sonnet-5-5", subscription: false, entry: "anthropic/claude-sonnet-5-5" }] });
+	// The period's answer comes from the login, by its marker.
+	gatewayReport = { provider: "provimux", model: "sub/claude", upstreams: [LOGIN_UPSTREAM] };
+	// What the proxy says once a request was served by the API key: the entry it named, and its account.
+	const keyRoute = (h: ReturnType<typeof harness>) => h.signal("model-upstreams:answered", { provider: "provimux", model: "sub/claude", upstreams: [KEY_UPSTREAM] });
 	return Object.assign(keyRoute, { login: save });
 };
 
@@ -2383,11 +2406,11 @@ test("the owned period never counts a longer lifetime than the one read now: a r
 	keyRoute(h);
 	await flush();
 	await h.idle(15_000);
-	assert.match(lastFooter(h) ?? "", /^cache cold/);
+	// The key named by its marker: its own 150 s, counted from Pi's refresh it served, never the login's 10 minutes.
+	assert.match(lastFooter(h) ?? "", /^cache warm · 2m left/);
 	await h.idle(HOUR);
 	assert.equal(h.state.compacts, 0, "no summary after the shorter lifetime passed");
-	assert.deepEqual(h.warms, []);
-	assert.equal(traces().find((r) => r.stop)?.stop, "unable");
+	assert.deepEqual(h.warms, [], "nothing sent on the fallback's cache");
 });
 
 test("the owned period never counts a longer lifetime than the one read now: where none can be read any more, it counts as expired (no automatic summary)", async (t) => {
@@ -2432,16 +2455,20 @@ test("route lifetimes: a plain marker on a route whose data gives the short tier
 	assert.equal(refresh.stop, undefined, "warming goes on");
 });
 
-test("route lifetimes: the same request whose answer reports the 5-minute write (the proxy fell back to an API key): owned at 5 minutes by the served route's data, or Pi's; never at an hour", async (t) => {
+test("route lifetimes: the same request whose answer reports the 5-minute write (the proxy fell back to an API key): Pi's, never kept warm on the fallback, nor at an hour", async (t) => {
 	t.after(() => mock.timers.reset());
 	withRetention(t, undefined);
-	// The proxy said the API key served it: that route's data (5 minutes short) holds, and the 5-minute write agrees.
+	// The proxy said the API key served it, the fallback below the login: no paid action rests on a fallback (the
+	// gateway may move back to the login at any time), so the period is Pi's.
 	clock();
 	fresh({ compactBeforeExpiry: false });
 	gateway(t, 300);
-	const served = harness({ lifetime: 3600, sent: plainMarker, answer: FIVE_MINUTE_WRITE, report: { provider: "provimux", model: "sub/claude", upstreams: [{ provider: "anthropic", model: "claude-sonnet-5-5", subscription: false, entry: "anthropic/claude-sonnet-5-5" }] } });
-	assert.equal(await ownedRefresh(served, HOUR), 276_000, "25 s before the 5-minute expiry");
-	assert.equal(traces().find((r) => r.event === "warm" && r.action === "warm").lifetimeSeconds, 300);
+	const served = harness({ lifetime: 3600, sent: plainMarker, answer: FIVE_MINUTE_WRITE, report: { provider: "provimux", model: "sub/claude", upstreams: [KEY_UPSTREAM] } });
+	served.emit("agent_settled");
+	assert.equal(served.decide(), undefined, "not owned on the fallback");
+	assert.match(await served.command("cache-keeper"), /left to Pi's own warming: the latest answer came from a fallback account \(a\.k+\), not the one at the top priority; through a gateway with a fallback account, at most one refresh or summary/);
+	await served.idle(2 * HOUR);
+	assert.equal(served.state.attempts, 0);
 	// Nobody said so: the data gives the short tier an hour, the answer says five minutes. They disagree: Pi's.
 	clock();
 	fresh({ compactBeforeExpiry: false });
@@ -3183,7 +3210,7 @@ function everyState(t: { after: (fn: () => void) => void }, o: { respond?: (n: n
 		(entry as { parentId: string | null }).parentId = parentId;
 		return entry;
 	};
-	const loginRoute = () => h.signal("model-upstreams:answered", { provider: "provimux", model: "sub/claude", upstreams: [{ provider: "claude-subscription", model: "claude-sonnet-5-5", subscription: true, entry: "claude-subscription/claude-sonnet-5-5" }] });
+	const loginRoute = () => h.signal("model-upstreams:answered", { provider: "provimux", model: "sub/claude", upstreams: [LOGIN_UPSTREAM] });
 	return { h, sent, keyRoute: () => keyRoute(h), login: (seconds: number | null) => keyRoute.login(seconds), loginRoute, release: () => release?.(), compaction: () => compaction };
 }
 type Run = ReturnType<typeof everyState>;

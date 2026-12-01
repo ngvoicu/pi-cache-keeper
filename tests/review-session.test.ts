@@ -357,6 +357,16 @@ interface Case {
 	piCost?: Any;
 	/** The gateway's accounts that name the entry, by marker (the first one answers); by default one. */
 	markers?: string[];
+	/** Each marker's priority at the gateway (by default 1 for each: alone, the top; several, a pool). */
+	priorities?: number[];
+	/** Each marker's entry (by default the model's own on its route). */
+	entries?: string[];
+	/** What the gateway adds on each marker's account (by default the hour on a Claude login, nothing on a key). */
+	adds?: Array<Record<string, string>>;
+	/** Called as the provider serves a request (a refresh or a summary), before it answers. */
+	onServe?: (kind: string) => void;
+	/** What a refresh reads and writes, where it is not the whole prompt read. */
+	refreshServes?: { read: number; write: number; oneHour: number };
 	/** The prompt's size (by default 200,000). */
 	prompt?: number;
 }
@@ -367,7 +377,7 @@ async function replay(c: Case, warm: boolean) {
 	const ref = `${claude && c.login ? "claude-subscription" : provider}/${id}`;
 	const model = { ...MODELS[provider][id], ...(c.gateway ? { provider: "provimux" } : {}), ...(c.piCost ? { cost: c.piCost } : {}) };
 	const upstream = { provider, entry: ref, subscription: !!c.login };
-	const accounts = (c.markers ?? ["a.aaaaaaaaaaaaaaaaaaaa"]).map((account) => ({ account, subscription: !!c.login, answered: [], expected: ref, adds: c.login && claude ? { "cache.retention": "1h" } : {} }));
+	const accounts = (c.markers ?? ["a.aaaaaaaaaaaaaaaaaaaa"]).map((account, i) => ({ account, priority: c.priorities?.[i] ?? 1, subscription: !!c.login, answered: [], expected: c.entries?.[i] ?? ref, adds: c.adds?.[i] ?? (c.login && claude ? { "cache.retention": "1h" } : {}) }));
 	const prompt = c.prompt ?? PROMPT;
 	const upstreams = c.gateway ? { provimux: { [id]: { upstreams: [upstream], accounts } } } : {};
 	const store = storeOf(c.summaries ?? dataset.summaries, { piProviders: dataset.piProviders, upstreams, checkedAt: 1 });
@@ -380,7 +390,11 @@ async function replay(c: Case, warm: boolean) {
 		settings: { keepWarmMinutes: warm ? 120 : 0, compactBeforeExpiry: !warm, ...c.settings },
 		prompt,
 		answered: { read: prompt - 100, write: claude ? 100 : 0, oneHour: c.hour ? 100 : 0 },
-		serve: () => ({ read: prompt, write: 0, oneHour: 0 }),
+		serve: ({ kind }) => {
+			if (kind !== "answer") c.onServe?.(kind);
+			if (kind === "refresh" && c.refreshServes) return c.refreshServes;
+			return { read: prompt, write: 0, oneHour: 0 };
+		},
 		whileOut: c.gateway
 			? (announce) => {
 					entryEvent?.({ provider: "provimux", model: id, entry: named, account: accounts[0].account });
@@ -525,41 +539,74 @@ test("model data turned off in another window (on disk): no refresh at 275 s and
 // Item 4: through Provimux two accounts name the one entry; A answers, then the gateway names B (idle, or during the
 // first refresh). The period rests on A: a change of marker ends it, and paid actions wait for the next answer (no
 // summary before expiry either). /cache-keeper names each account by its marker.
-test("a change of account marker since the period began ends it: B named while idle sends no refresh (nor a summary); B named during the first refresh sends no second", async () => {
-	const w = await replay({ gateway: true, markers: [A, B] }, true);
+test("the pool rule, in the gate: A and B at one priority send nothing after A answers; with B a lower fallback, A's answer is kept warm, and B named since stops paid actions", async () => {
+	// A pool: either may serve the next request, so its price is not known before it leaves, also after A answered.
+	const pool = await replay({ gateway: true, markers: [A, B] }, true);
 	try {
-		assert.match(await w.command(), new RegExp(`the last answer came from [^:]* via account ${A.replace(/\./g, "\\.")}:`));
-		w.tell(B);
-		await w.until(300);
-		assert.deepEqual(w.wires, [], "no refresh on B's cache");
-		assert.match(await w.command(), new RegExp(`via account ${B.replace(/\./g, "\\.")}:`));
+		await pool.until(300);
+		assert.deepEqual(pool.wires, [], "no refresh in a pool");
+		assert.match(pool.statuses.at(-1), /keep-warm: Pi's \(several accounts\)/);
+		assert.match(await pool.command(), /left to Pi's own warming: more than one account shares the top priority \(a pool\)/);
+	} finally {
+		pool.done();
+	}
+	// A over B: A's answer is the top account's, alone there: kept warm.
+	const top = await replay({ gateway: true, markers: [A, B], priorities: [5, 1] }, true);
+	try {
+		assert.match(await top.command(), new RegExp(`the last answer came from [^:]* via account ${A.replace(/\./g, "\\.")}:`));
+		await top.until(280);
+		assert.deepEqual(top.wires.map((one: Wire) => [one.kind, one.at]), [["refresh", 275]]);
+	} finally {
+		top.done();
+	}
+	// B, the fallback, named while idle: the latest answer is no longer the top account's: nothing more is sent (nor a
+	// summary before expiry), and /cache-keeper names B by its marker.
+	const fell = await replay({ gateway: true, markers: [A, B], priorities: [5, 1], settings: { compactBeforeExpiry: true } }, true);
+	try {
+		fell.tell(B);
+		await fell.until(300);
+		assert.deepEqual(fell.wires, [], "no refresh, and no summary before expiry");
+		assert.match(await fell.command(), new RegExp(`via account ${B.replace(/\./g, "\\.")}:`));
+	} finally {
+		fell.done();
+	}
+});
+
+// The bound: one paid request may land on the fallback. The refresh at 275 s is answered by B (an API key below the
+// login): booked at B's entry, as the write it was, and nothing more is sent until the next real answer.
+test("a refresh the fallback answers: booked at the answering entry, as a write, and paid actions stop until the next answer", async () => {
+	let w: Any;
+	w = await replay(
+		{
+			gateway: true,
+			login: true,
+			hour: true,
+			markers: [A, B],
+			priorities: [5, 1],
+			entries: ["claude-subscription/claude-opus-5-5", "anthropic/claude-opus-5-5"],
+			// The key has no copy of the login's cache: it writes the whole context, into its own 5-minute cache.
+			refreshServes: { read: 0, write: PROMPT, oneHour: 0 },
+			onServe: (kind) => {
+				if (kind === "refresh" && w) {
+					entryEvent?.({ provider: "provimux", model: "claude-opus-5-5", entry: "anthropic/claude-opus-5-5", account: B });
+					w.announce([{ provider: "anthropic", entry: "anthropic/claude-opus-5-5", subscription: false }]);
+				}
+			},
+		},
+		true,
+	);
+	try {
+		await w.until(3600 + 600);
+		const sent = w.wires.filter((one: Wire) => one.kind === "refresh");
+		assert.deepEqual(sent.map((one: Wire) => one.at), [3420], "one refresh, and none after it landed on the fallback");
+		const [first] = refreshes(w);
+		// As the write it was, at the API key's price for its own lifetime (no addition: 5 minutes, $5), not the quote's hour
+		// ($8): 4 in at $4, 200,000 written at $5, 1 out at $20.
+		assert.ok(near(first.usage.cost, (4 * 4 + 200_000 * 5 + 20) / 1e6), JSON.stringify(first.usage));
+		assert.ok(near(first.budget.spent, first.usage.cost), "booked as said");
+		assert.match(first.reason, /^the refresh was answered by another account \(a\.b+\) than a\.a+; through a gateway with a fallback account, at most one refresh or summary can be served by the fallback \(for example a paid API key while your subscription is exhausted\)\. It costs about one write of the whole context at that key's price, then pi-cache-keeper stops until your next message$/);
 	} finally {
 		w.done();
-	}
-	// With compacting before expiry on too: the refused refresh ends paid actions until the next answer.
-	const both = await replay({ gateway: true, markers: [A, B], settings: { compactBeforeExpiry: true } }, true);
-	try {
-		both.tell(B);
-		await both.until(300);
-		assert.deepEqual(both.wires, [], "no refresh, and no summary before expiry");
-	} finally {
-		both.done();
-	}
-	// B named while the first refresh is out: the second (at 550 s) does not go.
-	let refreshed = 0;
-	const during = await replay({ gateway: true, markers: [A, B] }, true);
-	try {
-		const serve = during.wires;
-		await during.until(270);
-		assert.equal(serve.length, 0);
-		await during.until(276);
-		assert.deepEqual(serve.map((one: Wire) => [one.kind, one.at]), [["refresh", 275]]);
-		during.tell(B);
-		refreshed = serve.length;
-		await during.until(600);
-		assert.equal(during.wires.length, refreshed, "no second refresh");
-	} finally {
-		during.done();
 	}
 });
 
@@ -663,5 +710,43 @@ test("a compaction the extension started and the gate refuses is cancelled, not 
 	} finally {
 		w.done();
 		restore();
+	}
+});
+
+// The owner's own setup (the advisor's replay): Opus 5.5 through Provimux, his Claude login at priority 5 (the gateway adds
+// the hour there) and an Anthropic API key at priority 1 as its fallback, on another entry (it adds nothing); Pi's
+// cacheRetention "short". The login answers and writes its whole prompt to the hour. The request's tier and lifetime are
+// read on the login's row, its addition included (never on both accounts' listed route, which read "short, 300 s"): kept
+// warm for the hour, refreshed at 3,420 s; with keep-warm off, the summary before expiry at 3,580 s.
+const SUB = "s.ssssssssssssssssssss";
+const KEY = "k.kkkkkkkkkkkkkkkkkkkk";
+const owner: Case = {
+	gateway: true,
+	login: true,
+	hour: true,
+	ret: "short",
+	markers: [SUB, KEY],
+	priorities: [5, 1],
+	entries: ["claude-subscription/claude-opus-5-5", "anthropic/claude-opus-5-5"],
+	adds: [{ "cache.retention": "1h" }, {}],
+};
+test("the owner's shape (login at priority 5 adding the hour, a key at priority 1 adding nothing, Pi short): refreshed at 3,420 s; the summary before expiry at 3,580 s", async () => {
+	const warm = await replay(owner, true);
+	try {
+		assert.match(warm.statuses.at(-1), /long 1h \(in use\)/, "the tier the login's row gives");
+		await warm.until(3600);
+		assert.deepEqual(warm.wires.map((one: Wire) => [one.kind, one.at]), [["refresh", 3420]]);
+		const [first] = refreshes(warm);
+		assert.equal(first.lifetimeSeconds, 3600);
+		assert.ok(near(first.budget.limit, 1.56), "a miss at the hour's write");
+	} finally {
+		warm.done();
+	}
+	const expiry = await replay(owner, false);
+	try {
+		await expiry.until(3600);
+		assert.deepEqual(summaries(expiry).map((one: Wire) => one.at), [3580]);
+	} finally {
+		expiry.done();
 	}
 });

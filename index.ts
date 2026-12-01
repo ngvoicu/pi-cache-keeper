@@ -35,7 +35,7 @@ import {
 	type FallbackRow,
 	type LinePart,
 } from "./fallback-compaction.ts";
-import { book, inTier, mayDispatch, missCostOf, REFUSED, type Approved, type DispatchInput, type PaidKind, type Quote, type Verdict } from "./dispatch.ts";
+import { book, inTier, mayDispatch, missCostOf, REFUSED, repriceAt, type Approved, type DispatchInput, type GatewayServing, type PaidKind, type Quote, type Verdict } from "./dispatch.ts";
 import { cacheView, PeriodClock, startFacts, type CacheView, type StartFacts } from "./cache-clock.ts";
 import { written } from "./lifetime-evidence.ts";
 import {
@@ -684,7 +684,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	// the route that serves it and for the tier its latest request asked for; undefined where the evidence agrees.
 	const expiryAgainst = (model: Model<Api>, entries: SessionEntry[]): string | undefined => {
 		const key = `${model.provider}/${model.id}`;
-		const asked = (captured && `${captured.model.provider}/${captured.model.id}` === key ? shownTier(captured) : undefined) ?? gatewayTier(routeOf(model)) ?? (process.env.PI_CACHE_RETENTION === "long" ? "long" : "short");
+		const asked = (captured && `${captured.model.provider}/${captured.model.id}` === key ? shownTier(captured) : undefined) ?? gatewayTier(routeOf(model, servedNow(model))) ?? (process.env.PI_CACHE_RETENTION === "long" ? "long" : "short");
 		return expiryEvidence(servedModel(model), entries, asked);
 	};
 	// The last moment a refresh for a cache counted from `from` may leave: half the warm lead before its expiry.
@@ -803,7 +803,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	const goIdle = (ctx: ExtensionContext, fresh = false) => {
 		lastCtx = ctx;
 		running = false;
-		const requested = answerRequest?.tier ?? answerRequest?.cache?.tier ?? "short";
+		let requested = answerRequest?.tier ?? answerRequest?.cache?.tier ?? "short";
 		const model = ctx.model;
 		// The route of the period's answer: the report of its model that came while the answer's request was out, between
 		// its sending and the answer's end (none reported: the configured upstreams stand in). Reports in that window that
@@ -817,6 +817,9 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		const inWindow = ofModel.filter((r) => r.seq > sentSeq && r.seq < answeredSeq);
 		const reported = inWindow[0];
 		const later = ofModel.filter((r) => r.seq > answeredSeq);
+		// The period's tier, read on the row of the account its answer named (its additions included): the tier the request
+		// reached the provider on, not the one read on every account the gateway lists when it was sent.
+		if (reported && reported.upstreams.length === 1 && reported.upstreams[0]?.account && asked) requested = shownTier(asked, reported.upstreams) ?? requested;
 		const route = {
 			identity: reported?.identity ?? (model ? standIn(model) : "none reported"),
 			// An answer whose report names no route (`upstreams: []`) has an unknown route: nothing is warmed on a guess.
@@ -1183,7 +1186,9 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	const shownTier = (request: { model: Model<Api>; payload?: Payload } | undefined, served?: Upstream[]): "short" | "long" | undefined => {
 		if (!request?.payload) return undefined;
 		const held = dataset();
-		const route = routeOf(request.model, served);
+		// Through a gateway, once an answer names its account, on that account's row (its additions included), never on
+		// every account the gateway lists.
+		const route = routeOf(request.model, served ?? servedNow(request.model));
 		const carried = carriedLifetime(held, route, request.payload);
 		const profile = carried === undefined ? undefined : profileOf(held, route, carried);
 		return profile ?? payloadTier(request.model.api, request.payload);
@@ -1274,15 +1279,29 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		served?: Upstream[];
 		expected?: DispatchInput["expected"];
 		budget?: DispatchInput["budget"];
+		/** The lifetime evidence, where it is not the model's latest answer's (a fallback's own write). */
+		evidence?: DispatchInput["evidence"];
 	}
 	const quoteFor = (kind: PaidKind, ctx: ExtensionContext | undefined, ask: QuoteAsk): Verdict => {
 		// Halted by a refusal since the last real answer: the same refusal, until the next answer.
 		if (paidHalted) return { ok: false, reason: paidHalted, halt: false };
-		const verdict = (() => {
+		const input = dispatchInput(kind, ctx, ask);
+		const verdict = "ok" in input ? input : mayDispatch(input);
+		if (!verdict.ok && verdict.halt) paidHalted = verdict.reason;
+		return verdict;
+	};
+	// What the gate reads, fresh: for a gateway's model, every account it lists (with their priorities) and the latest
+	// answer's account and entry, never a route narrowed to one account beforehand (the gate decides which serves).
+	const dispatchInput = (kind: PaidKind, ctx: ExtensionContext | undefined, ask: QuoteAsk): DispatchInput | Extract<Verdict, { ok: false }> => {
+		{
 			const held = dataset();
 			const served = ask.served ?? servedNow(ask.model);
 			const route = routeOf(ask.model, served);
 			const marker = served && served.length === 1 ? (served[0]?.account ?? null) : null;
+			const listed = data.upstreams[ask.model.provider];
+			const gateway: GatewayServing | undefined = listed
+				? { model: ask.model.id, rows: listed[ask.model.id]?.accounts, answer: served && served.length === 1 ? { marker, entry: served[0]?.entry ?? null } : undefined }
+				: undefined;
 			const payload = ask.request?.payload;
 			const read = payload ? carriedLifetime(held, route, payload) : null;
 			// Undefined: several values, or no entry to say where to look (then the gate finds no entry).
@@ -1295,23 +1314,35 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			} catch {
 				// A session that is gone: no evidence.
 			}
-			return mayDispatch({
+			return {
 				kind,
 				modelDataOn: modelDataOn(),
 				data: held,
 				route,
 				marker,
+				...(gateway ? { gateway } : {}),
 				...(ask.expected ? { expected: ask.expected } : {}),
 				size: ask.size,
 				carried,
-				evidence: latestWrite(branch, ask.model),
+				evidence: ask.evidence !== undefined ? ask.evidence : latestWrite(branch, ask.model),
 				serviceTier: typeof payload?.service_tier === "string" ? payload.service_tier : null,
 				at: new Date().toISOString(),
 				...(ask.budget ? { budget: ask.budget } : {}),
-			});
-		})();
-		if (!verdict.ok && verdict.halt) paidHalted = verdict.reason;
-		return verdict;
+			};
+		}
+	};
+	// A paid request whose own answer came from another account than its quote's (a fallback took it): booked at the
+	// answering entry's price, as the write it was, and paid actions stop until the next real answer (the bound).
+	const fellToFallback = (kind: PaidKind, ctx: ExtensionContext | undefined, quote: Quote, model: Model<Api>, usage: { input: number; output: number; cacheRead: number; cacheWrite: number; cacheWrite1h?: number }): { cost: number; reason: string } | undefined => {
+		const answer = answeredFor(model);
+		const now = answer && answer.length === 1 ? answer[0] : undefined;
+		if (!now || quote.marker === null || (now.account ?? null) === quote.marker) return undefined;
+		// At its own size and the lifetime its own write shows.
+		const input = dispatchInput(kind, ctx, { model, size: usage.input + usage.cacheRead + usage.cacheWrite, served: answer, evidence: written(usage) });
+		const requoted = "ok" in input || !input.gateway ? undefined : repriceAt({ ...input, gateway: input.gateway });
+		const reason = `the ${kind} was answered by another account (${now.account ?? "not named"}) than ${quote.marker}; ${REFUSED.fallback}`;
+		paidHalted = reason;
+		return { cost: requoted ? book(requoted, usage) : book(quote, usage), reason };
 	};
 	// The only two places a paid request leaves this extension; each takes a quote the gate approved (`Approved` is made
 	// by mayDispatch alone). A source test checks that no streamSimple or ctx.compact call is anywhere else.
@@ -1319,7 +1350,21 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	const dispatchCompact = (_approved: Approved, ctx: ExtensionContext, options: Parameters<ExtensionContext["compact"]>[0]) => ctx.compact(options);
 	// The footer's few words for a refusal.
 	const refusalLabel = (reason: string): string =>
-		reason === REFUSED.modelDataOff ? "model data off" : reason === REFUSED.severalAccounts || reason === REFUSED.severalEntries ? "several accounts" : reason.startsWith(REFUSED.routeChanged) ? "route changed" : reason === REFUSED.budget ? "budget" : "price unknown";
+		reason === REFUSED.modelDataOff
+			? "model data off"
+			: reason === REFUSED.severalAccounts || reason === REFUSED.severalEntries || reason === REFUSED.pool
+				? "several accounts"
+				: reason.startsWith(REFUSED.routeChanged)
+					? "route changed"
+					: reason === REFUSED.budget
+						? "budget"
+						: reason.endsWith(REFUSED.fallback)
+							? "fallback account"
+							: reason === REFUSED.noMarker || reason === REFUSED.unlisted || reason === REFUSED.noRows || reason === REFUSED.priority
+								? "account unknown"
+								: reason === REFUSED.noEntry
+									? "no entry"
+									: "price unknown";
 	// The model with the values of what may serve it, before any answer (the period's route where none was reported).
 	const configuredModel = (model: Model<Api>, asked: Asked = { request: requestOf(model) }): Model<Api> => readFor(model, undefined, asked).model;
 	// The long option of a model's route for its request's endpoint (row 15), where providers.dev publishes one.
@@ -2296,7 +2341,10 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			const reportedPrompt = response?.usage ? response.usage.input + response.usage.cacheRead + response.usage.cacheWrite : 0;
 			// Booked at the gate's quote for this refresh, never at the cost Pi worked out from its own registered price.
 			const used0 = response?.usage;
-			const reported = out && reportedPrompt > 0 && used0 ? book(sentQuote, used0) : 0;
+			// Its own answer came from another account (a fallback took it): booked at that entry's price, and paid actions
+			// stop until the next real answer.
+			const fell = out && reportedPrompt > 0 && used0 ? fellToFallback("refresh", ctx, sentQuote, request.model, used0) : undefined;
+			const reported = out && reportedPrompt > 0 && used0 ? (fell?.cost ?? book(sentQuote, used0)) : 0;
 			// Its reported size in another price tier than the one it was quoted at: the quote no longer holds for the next.
 			const tierMoved = out && reportedPrompt > 0 && !inTier(sentQuote.tier, reportedPrompt);
 			if (reported > 0) {
@@ -2346,6 +2394,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 				p.warm = settled.state;
 				if (settled.hitSentAt !== undefined) p.clock.hit(settled.hitSentAt);
 				if (!ended && why && p.warm !== before) ended = { stop: why[0], reason: why[1] };
+				if (!ended && fell) ended = endWarm(p, "unable", fell.reason);
 				if (!ended && tierMoved) {
 					const reason = `the refresh's size (${formatTokens(reportedPrompt)}) is not in the price tier it was quoted at, so its price is not known before it leaves`;
 					paidHalted = reason;
@@ -2360,6 +2409,8 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			ifSessionAlive(() => {
 				after = look(ctx, {}, (handed) => (ended = { ...ended, ...handed }));
 			});
+			// A refresh the fallback answered: what is said is the bound, whatever the clock read of the route since.
+			if (fell && ended) ended = { ...ended, reason: fell.reason };
 			// Tried again for the same expiry only when it never left; a refresh that left is never sent again.
 			if (!out && (aborted || held || settling || waitingOut) && p.doneFor === expiresAt) p.doneFor = undefined;
 			const fallback = fellBack ? { leftToPi: fallbackLine(p.fixed.model, started) } : {};
@@ -3166,7 +3217,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		record.response = {
 			stopReason: response.stopReason,
 			seconds: (Date.now() - started) / 1000,
-			usage: traceUsage(response.usage, (lastBooked = book(approved.quote, response.usage))),
+			usage: traceUsage(response.usage, (lastBooked = (fellToFallback("summary", ctx, approved.quote, request.model, response.usage)?.cost ?? book(approved.quote, response.usage)))),
 			summaryChars: summary.length,
 			error: mismatch ? undefined : response.errorMessage,
 		};

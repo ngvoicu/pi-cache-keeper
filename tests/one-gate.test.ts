@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
-import { book, inTier, mayDispatch, missCostOf, REFUSED, type DispatchInput } from "../dispatch.ts";
+import { book, inTier, mayDispatch, missCostOf, REFUSED, repriceAt, type DispatchInput, type GatewayServing, type ListedAccount } from "../dispatch.ts";
 import type { DataStore } from "../model-data.ts";
 import { accountsRoute, datasetOf, piRoute } from "../shown.ts";
 import { store, summary } from "./data-fixture.ts";
@@ -23,9 +23,12 @@ const ROUTE = piRoute({ provider: "acme", id: "model" }, false);
 const BASE: DispatchInput = { kind: "refresh", modelDataOn: true, data: DATA, route: ROUTE, marker: null, size: 200_000, carried: null, evidence: undefined, serviceTier: null, at: "2026-12-01T12:00:00.000Z" };
 const without = (meter: string) => dataOf([entry((one) => (one.price_at_publication.rates = one.price_at_publication.rates.filter((rate: { meter: string }) => rate.meter !== meter)))]);
 const row = (account: string) => ({ account, subscription: false, answered: [], expected: REF, adds: {} });
+const listed = (account: string, priority: number | undefined, adds: Record<string, string> = {}, expected = REF): ListedAccount => ({ account, ...(priority !== undefined ? { priority } : {}), subscription: false, answered: [], expected, adds });
+const served = (rows: ListedAccount[] | undefined, marker: string | null, entry: string | null = REF): GatewayServing => ({ model: "model", rows, answer: { marker, entry } });
 
 const cases: Array<[string, Partial<DispatchInput>, string | { ok: true; check?: (quote: any) => void }]> = [
-	["the ordinary case: a quote", {}, { ok: true, check: (q) => assert.deepEqual([q.entry, q.price, q.tier, q.lifetime, q.size], [REF, { input: 4, output: 20, cache_read: 0.2, cache_write: 5 }, { above: null, below: 272_000 }, { value: null, seconds: 300 }, 200_000]) }],
+	// The lifetime it names is the one the request reaches the provider with: here the entry's default, 5 minutes.
+	["the ordinary case: a quote", {}, { ok: true, check: (q) => assert.deepEqual([q.entry, q.price, q.tier, q.lifetime, q.size], [REF, { input: 4, output: 20, cache_read: 0.2, cache_write: 5 }, { above: null, below: 272_000 }, { value: "5m", seconds: 300 }, 200_000]) }],
 	["a summary: a quote", { kind: "summary" }, { ok: true }],
 	// The setting.
 	["model data off (in memory, on disk, or latched)", { modelDataOn: false }, REFUSED.modelDataOff],
@@ -64,6 +67,19 @@ const cases: Array<[string, Partial<DispatchInput>, string | { ok: true; check?:
 	["the same entry and marker as the period's", { route: accountsRoute({ id: "model" }, [row("a.a")]), marker: "a.a", expected: { entry: REF, marker: "a.a" } }, { ok: true }],
 	["another marker than the period's", { route: accountsRoute({ id: "model" }, [row("a.b")]), marker: "a.b", expected: { entry: REF, marker: "a.a" } }, `${REFUSED.routeChanged}: ${REF} (account a.a), now ${REF} (account a.b)`],
 	["another entry than the period's", { expected: { entry: "acme/other", marker: null } }, `${REFUSED.routeChanged}: acme/other, now ${REF}`],
+	// A gateway's listed rows (pi-provimux's model-upstreams `accounts`, with their priorities) and the latest answer's
+	// account: the gate decides which serves. Only the sole account at the top priority, by the latest answer's marker.
+	["the top account alone, a fallback below; the top answered", { gateway: served([listed("a.a", 5), listed("a.b", 1)], "a.a") }, { ok: true, check: (q) => assert.deepEqual([q.marker, q.entry], ["a.a", REF]) }],
+	["a pool: two at the top priority, one entry; A answered", { gateway: served([listed("a.a", 5), listed("a.b", 5)], "a.a") }, REFUSED.pool],
+	["the fallback answered", { gateway: served([listed("a.a", 5), listed("a.b", 1)], "a.b") }, `the latest answer came from a fallback account (a.b), not the one at the top priority; ${REFUSED.fallback}`],
+	["a row without a priority", { gateway: served([listed("a.a", 5), listed("a.b", undefined)], "a.a") }, REFUSED.priority],
+	["the answer named no account (no marker)", { gateway: served([listed("a.a", 5)], null) }, REFUSED.noMarker],
+	["no answer yet", { gateway: { model: "model", rows: [listed("a.a", 5)], answer: undefined } }, REFUSED.noMarker],
+	["an answer from an account the gateway does not list", { gateway: served([listed("a.a", 5)], "a.z") }, REFUSED.unlisted],
+	["a gateway that lists no accounts", { gateway: served(undefined, "a.a") }, REFUSED.noRows],
+	["the route narrowed beforehand does not count: the listed pool does", { route: accountsRoute({ id: "model" }, [row("a.a")]), marker: "a.a", gateway: served([listed("a.a", 5), listed("a.b", 5)], "a.a") }, REFUSED.pool],
+	["what the top account adds: the hour on its row", { gateway: served([listed("a.a", 5, { "cache.retention": "1h" }), listed("a.b", 1)], "a.a") }, { ok: true, check: (q) => assert.deepEqual([q.lifetime, q.price.cache_write], [{ value: "1h", seconds: 3600 }, 8]) }],
+	["the period rests on A, and A still answers", { gateway: served([listed("a.a", 5), listed("a.b", 1)], "a.a"), expected: { entry: REF, marker: "a.a" } }, { ok: true }],
 	// The budget (a refresh: 200,000 read at $0.2 and one output token, $0.04002).
 	["within the budget", { budget: { spent: 0.9, limit: 0.96 } }, { ok: true }],
 	["past the budget", { budget: { spent: 0.93, limit: 0.96 } }, REFUSED.budget],
@@ -128,4 +144,22 @@ test("no streamSimple or ctx.compact call outside the gate's two wrappers, and e
 	const gate = source("dispatch.ts");
 	assert.equal(calls(gate, /as Approved/g), 1);
 	for (const name of sources.filter((one) => one !== "dispatch.ts")) assert.doesNotMatch(source(name), /as Approved|\[APPROVED\]/, name);
+});
+
+// The bound: a paid request whose answer came from the fallback is booked at the answering account's entry, as the write it
+// was (its own lifetime: the key adds nothing, 5 minutes), with no rule of which account may serve.
+test("a request the fallback answered: re-priced at the answering entry, as the write it was", () => {
+	const KEY = "acme-key/model";
+	const data = dataOf([entry(), { ...entry(), ref: KEY, provider: "acme-key" }]);
+	const rows = [listed("a.a", 5, { "cache.retention": "1h" }), listed("a.b", 1, {}, KEY)];
+	const quoted = mayDispatch({ ...BASE, data, gateway: served(rows, "a.a") });
+	assert.ok(quoted.ok && quoted.quote.price.cache_write === 8, "quoted at the login's hour");
+	const requote = repriceAt({ ...BASE, data, gateway: served(rows, "a.b", KEY), evidence: "five minutes" });
+	assert.ok(requote);
+	assert.deepEqual([requote?.entry, requote?.marker, requote?.price.cache_write], [KEY, "a.b", 5]);
+	// 4 in at $4, 200,000 written at $5, 1 out at $20.
+	assert.ok(Math.abs(book(requote!, { input: 4, output: 1, cacheRead: 0, cacheWrite: 200_000 }) - 1.000036) < 1e-12);
+	// The gate itself never approves the fallback.
+	const gate = mayDispatch({ ...BASE, data, gateway: served(rows, "a.b", KEY) });
+	assert.ok(!gate.ok && gate.halt);
 });

@@ -15,9 +15,12 @@ starts. The gate reads, at that moment:
 
 - **the model-data setting**, in this window and on disk (another window's switch counts at once). Seen off once, it stays
   off for paid actions until the session starts again;
-- **the route that will serve**: one providers.dev entry and, through a gateway, one account, by its marker. Where more than
-  one account or entry can serve, the request's price is not known before it leaves: no paid action. A change of entry or
-  marker since the answer a refresh rests on is a refusal;
+- **the route that will serve**: one providers.dev entry and, through a gateway, one account, which the gate decides from
+  every account the gateway lists (with their priorities) and the latest answer's marker: the answering account must be
+  the sole one at the top priority. A pool (several at the top), a row without a priority, an answer without a marker or
+  from a fallback: no paid action, since the request's price is not known before it leaves. A change of entry or marker
+  since the answer a refresh rests on is a refusal. Through a gateway with a fallback account, at most one refresh or summary can be served by the fallback (for example a paid API key while your subscription is exhausted). It costs about one write of the whole context at that key's price, then pi-cache-keeper stops until your next message. The request's tier and lifetime are read on the
+  answering account's row, what the gateway adds there included;
 - **the whole price of exactly this request**: its own size (R3), its date (R4), and the lifetime it reaches the provider
   with (R5: the answer's whole write in one cache, else the request's value with what the gateway adds, else the default).
   The input, output, cache-read and cache-write price for that lifetime, the window and the output limit must all be

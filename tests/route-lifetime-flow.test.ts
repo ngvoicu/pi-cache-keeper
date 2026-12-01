@@ -36,9 +36,16 @@ const provimux = { ...direct, provider: "provimux", baseUrl: "https://provimux.f
 // The entries pi-provimux names for it: the Claude login first, the API key when it fails.
 const LOGIN_ENTRY = "claude-subscription/claude-opus-5-5";
 const KEY_ENTRY = "anthropic/claude-opus-5-5";
+// Each account with its marker and priority, as pi-provimux lists them: the login at 5, the key at 1.
+const LOGIN_MARKER = "a.llllllllllllllllllll";
+const KEY_MARKER = "a.kkkkkkkkkkkkkkkkkkkk";
 const ROUTE = {
-	upstreams: [{ provider: "claude-subscription", model: "claude-opus-5-5", subscription: true, entry: LOGIN_ENTRY }],
-	fallbacks: [{ provider: "anthropic", model: "claude-opus-5-5", subscription: false, entry: KEY_ENTRY }],
+	upstreams: [{ provider: "claude-subscription", model: "claude-opus-5-5", subscription: true, entry: LOGIN_ENTRY, account: LOGIN_MARKER }],
+	fallbacks: [{ provider: "anthropic", model: "claude-opus-5-5", subscription: false, entry: KEY_ENTRY, account: KEY_MARKER }],
+	accounts: [
+		{ account: LOGIN_MARKER, priority: 5, subscription: true, answered: [], expected: LOGIN_ENTRY, adds: {} },
+		{ account: KEY_MARKER, priority: 1, subscription: false, answered: [], expected: KEY_ENTRY, adds: {} },
+	],
 };
 // What answered the request, as pi-provimux reports it: the entry the answer named.
 const REPORT = { provider: "provimux", model: "claude-opus-5-5", upstreams: ROUTE.upstreams };

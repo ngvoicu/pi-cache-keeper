@@ -101,12 +101,19 @@ interface Setup {
 	piWarmer?: boolean;
 	/** What happens while the period's request is out, after it was sent and before its answer ends (a proxy's report). */
 	whileOut?: (announce: (upstreams: readonly unknown[]) => void) => void;
+	/** The period's answer goes unreported (by default a gateway's answer names the account the gateway tries first). */
+	unreported?: boolean;
 	/** What happens in the period's run after its answer, before Pi goes idle (a proxy's reports, say). */
 	afterAnswer?: (run: { announce: (upstreams: readonly unknown[]) => void; until: (at: number) => Promise<void> }) => Promise<void> | void;
 }
 
-// An upstream as pi-provimux names it: the providers.dev entry of its provider and model (the model's own id by default).
-const named = (upstream: Any, modelId: string) => (upstream && typeof upstream === "object" && upstream.entry === undefined && typeof upstream.provider === "string" ? { ...upstream, entry: `${upstream.provider}/${upstream.model ?? modelId}` } : upstream);
+// An upstream as pi-provimux names it: the providers.dev entry of its provider and model (the model's own id by default),
+// and the marker of its account (one account per provider, model and way in, as Provimux would mark it).
+const markerOf = (upstream: Any, modelId: string) => `a.${upstream.provider}.${upstream.model ?? modelId}.${upstream.subscription === true ? "login" : "key"}`.replace(/[^A-Za-z0-9._-]/g, "_");
+const named = (upstream: Any, modelId: string) =>
+	upstream && typeof upstream === "object" && typeof upstream.provider === "string"
+		? { ...upstream, ...(upstream.entry === undefined ? { entry: `${upstream.provider}/${upstream.model ?? modelId}` } : {}), ...(upstream.account === undefined ? { account: markerOf(upstream, modelId) } : {}) }
+		: upstream;
 /**
  * The saved data a case describes, as the extension saves it: each upstream naming its entry; each provider's values
  * (`providers`, in Pi's words, with the model's window and output limit where they give none) as that entry publishes
@@ -121,7 +128,25 @@ function storeFor(old: Any, model: Any): Record<string, unknown> {
 	for (const [provider, models] of Object.entries((old.upstreams ?? {}) as Record<string, Record<string, Any>>)) {
 		for (const [id, route] of Object.entries(models)) {
 			const all = (list: Any[] | undefined) => (list ?? []).map((one) => named(one, id));
-			const fixed = { ...route, upstreams: all(route.upstreams), ...(route.fallbacks ? { fallbacks: all(route.fallbacks) } : {}) };
+			// The gateway's account rows: the upstreams tried first at the top priority, the fallbacks below (pi-provimux's
+			// model-upstreams with Provimux's priorities).
+			const row = (one: Any, priority: number) => ({ account: one.account, priority, subscription: one.subscription === true, answered: [], expected: one.entry ?? null, adds: {} });
+			const fixed = {
+				...route,
+				upstreams: all(route.upstreams),
+				...(route.fallbacks ? { fallbacks: all(route.fallbacks) } : {}),
+				// Given as [upstream, priority] pairs, or by default: the upstreams at the top, the fallbacks and every other
+				// provider the case gives values for (a login and a key of each) below.
+				accounts: route.accounts
+					? (route.accounts as Array<[Any, number]>).map(([one, priority]) => row(named(one, id), priority))
+					: [
+							...all(route.upstreams).map((one) => row(one, 1)),
+							...all(route.fallbacks).map((one) => row(one, 0)),
+							...Object.keys(old.providers ?? {})
+								.filter((other) => ![...(route.upstreams ?? []), ...(route.fallbacks ?? [])].some((one: Any) => one.provider === other))
+								.flatMap((other) => [true, false].map((subscription) => row(named({ provider: other, model: id, subscription }, id), 0))),
+						],
+			};
 			(upstreams[provider] ??= {})[id] = fixed;
 			for (const one of [...fixed.upstreams, ...(fixed.fallbacks ?? [])]) {
 				if (one.entry && one.subscription === true) logins.add(one.entry);
@@ -251,6 +276,9 @@ async function session(s: Setup) {
 	// What a proxy says served a request of a model (by default the period's).
 	const announceFor = (model: string, upstreams: readonly unknown[]) => bus.get("model-upstreams:answered")?.({ provider: s.model.provider, model, upstreams: upstreams.map((one) => named(one, model)) });
 	const announce = (upstreams: readonly unknown[]) => announceFor(s.model.id, upstreams);
+	// pi-provimux names the account of every answer (its marker): by default the one the gateway tries first.
+	const first = (s.store.upstreams as Any)?.[s.model.provider]?.[s.model.id]?.upstreams?.[0];
+	const reportFirst = first && !s.unreported ? (report: (upstreams: readonly unknown[]) => void) => report([first]) : undefined;
 	const until = async (at: number, each?: () => void | Promise<void>) => {
 		while (sec() < at) {
 			mock.timers.tick(1000);
@@ -292,7 +320,7 @@ async function session(s: Setup) {
 		for (let leg = 1; leg <= s.send.legs; leg++) {
 			const reply = await ask(messages, "answer");
 			assert.notEqual(reply.stopReason, "error", reply.errorMessage);
-			if (leg === s.send.legs) s.whileOut?.(announce);
+			if (leg === s.send.legs) (s.whileOut ?? reportFirst)?.(announce);
 			emit("message_end", { message: reply });
 			branch.push({ type: "message", id: leg === s.send.legs ? "a" : `a${leg}`, parentId: branch.at(-1).id, timestamp: new Date(START).toISOString(), message: reply });
 			if (leg === s.send.legs) break;
@@ -320,7 +348,7 @@ async function session(s: Setup) {
 		const { read, write, oneHour } = s.answered;
 		const usage = { input: s.prompt - read - write, output: 5, cacheRead: read, cacheWrite: write, ...(s.model.api === "anthropic-messages" ? { cacheWrite1h: oneHour } : {}), totalTokens: s.prompt + 5, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, total: 0 } };
 		const reply = { role: "assistant", content: [{ type: "text", text: "Here are the changes." }], api: s.model.api, provider: s.model.provider, model: s.model.id, timestamp: START, stopReason: "stop", usage };
-		s.whileOut?.(announce);
+		(s.whileOut ?? reportFirst)?.(announce);
 		emit("message_end", { message: reply });
 		branch.push({ type: "message", id: "u", parentId: null, timestamp: new Date(START - 100).toISOString(), message: user });
 		branch.push({ type: "message", id: "a", parentId: "u", timestamp: new Date(START).toISOString(), message: reply });
@@ -558,7 +586,7 @@ test("another route with the same hour announced at 100 s, the first again at 13
 	const stops = s.traces().filter((r: Any) => r.stop);
 	assert.deepEqual(stops.map((r: Any) => r.stop), ["unable"]);
 	// The two reports, whole, as the proxy sent them.
-	assert.match(stops[0].reason, /^the period's answer was served by \{.*"provider":"account-a","subscription":true\}\]\}, and a request of the model was served by \{.*"provider":"account-b","subscription":false\}\]\} since: a cache on one route says nothing about the other's$/);
+	assert.match(stops[0].reason, /^the period's answer was served by \{.*"provider":"account-a","subscription":true\}\]\}( account [^ ,]+)?, and a request of the model was served by \{.*"provider":"account-b","subscription":false\}\]\}( account [^ ]+)? since: a cache on one route says nothing about the other's$/);
 	assert.match(s.statuses.at(-1) ?? "", /^cache cold · next message full price · keep-warm: Pi's \(the route changed\)/);
 	assert.match(await s.command(), /\ncache: expiry not known \(lifetime 60 min, providers.dev\): the route changed \(the proxy's report of what answered differs from its report for the answer that wrote this cache, so the next request may not read this cache\); this extension counts it as expired and sends no refresh or summary on it\n/);
 });
@@ -650,7 +678,8 @@ test("a covered period handed over: Pi's question at 543 s is not stopped, its o
 const LOGIN = { provider: "claude-subscription", model: CLAUDE_ID, subscription: true };
 const KEY = { provider: "anthropic", model: CLAUDE_ID, subscription: false };
 const loginOverKey = () => ({
-	upstreams: { "gateway-fixture": { [CLAUDE_ID]: { upstreams: [KEY] } } },
+	// The gateway lists the login over the key (the login's priority higher): the login serves, the key is its fallback.
+	upstreams: { "gateway-fixture": { [CLAUDE_ID]: { upstreams: [KEY], accounts: [[LOGIN, 1], [KEY, 0]] } } },
 	providers: { anthropic: { [CLAUDE_ID]: { short: 300, long: 3600 } }, "claude-subscription": { [CLAUDE_ID]: { short: 3600, long: 3600 } } },
 });
 // A provider, each account with a cache of its own; `account` says which one serves now.
@@ -697,7 +726,8 @@ test("a reported switch from a subscription to an API key of one upstream is a c
 	const key = { provider: "compat-upstream", model: CLAUDE_ID, subscription: false };
 	const s = await session({
 		model: claudeGateway(),
-		store: { upstreams: { "gateway-fixture": { [CLAUDE_ID]: { upstreams: [key] } } }, providers: { "compat-upstream": { [CLAUDE_ID]: { short: 3600, long: 3600 } } } },
+		// The login over the key, one upstream: the login serves, the key is its fallback.
+		store: { upstreams: { "gateway-fixture": { [CLAUDE_ID]: { upstreams: [key], accounts: [[login, 1], [key, 0]] } } }, providers: { "compat-upstream": { [CLAUDE_ID]: { short: 3600, long: 3600 } } } },
 		settings: { keepWarmMinutes: 120, compactBeforeExpiry: false },
 		prompt: N,
 		answered: { read: 0, write: N, oneHour: N },
@@ -1120,7 +1150,7 @@ test("an answer whose own report names no route: the period is Pi's from its sta
 // The review's probe: DeepSeek on Chat Completions through a gateway, otherwise kept warm by the extension. An answer
 // whose report names no route is Pi's for that reason, said as such, not as a missing lifetime.
 for (const unnamed of [false, true]) {
-	test(`an otherwise replayable openai-completions gateway period: ${unnamed ? "an unnamed answer is Pi's, the route is unknown" : "unreported, it is kept warm"}`, async (t) => {
+	test(`an otherwise replayable openai-completions gateway period: ${unnamed ? "an unnamed answer is Pi's, the route is unknown" : "its answer naming its account is kept warm; unreported (no marker), it is Pi's"}`, async (t) => {
 		const N = 600_000;
 		const routed = deepseek("gateway-fixture", { short: 300, long: 3600 }, DEEPSEEK_PRICES);
 		const s = await session({
@@ -1137,6 +1167,23 @@ for (const unnamed of [false, true]) {
 		const refreshes = s.wires.filter((w) => w.kind === "refresh").length;
 		if (!unnamed) {
 			assert.equal(refreshes, 1);
+			// Unreported: no answer named its account (no marker), so which account serves is not known: Pi's.
+			const quiet = await session({
+				model: routed,
+				store: { providers: { deepseek: { [routed.id]: { short: 300, long: 3600 } } }, upstreams: { "gateway-fixture": { [routed.id]: { upstreams: [{ provider: "deepseek", model: routed.id }] } } } },
+				settings: { keepWarmMinutes: 120, compactBeforeExpiry: false },
+				prompt: N,
+				answered: { read: N, write: 0, oneHour: 0 },
+				serve: () => ({ read: N, write: 0, oneHour: 0 }),
+				unreported: true,
+			});
+			try {
+				await quiet.until(280);
+				assert.equal(quiet.wires.filter((w) => w.kind === "refresh").length, 0);
+				assert.match(await quiet.command(), /left to Pi's own warming: the latest answer named no account \(no marker\)/);
+			} finally {
+				quiet.done();
+			}
 			return;
 		}
 		assert.equal(refreshes, 0);
