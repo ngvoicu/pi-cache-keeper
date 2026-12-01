@@ -41,7 +41,9 @@ test("the lifetime is the one the latest write reported whole, whatever the data
 	const long = reply("a", 1, { cacheWrite: 500, cacheWrite1h: 500 });
 
 	assert.deepEqual(lifetime(claude, [long]), { ms: 3_600_000, source: "reported by the provider" });
-	assert.deepEqual(lifetime(claude, [long, reply("b", 2, { cacheWrite: 40, cacheWrite1h: 0 })]), { ms: 300_000, source: "reported by the provider" });
+	// A later write whose split was not told (Pi's 0) is no evidence: the earlier hour says nothing of it, and the model
+	// declares nothing here.
+	assert.equal(lifetime(claude, [long, reply("b", 2, { cacheWrite: 40, cacheWrite1h: 0 })]), undefined);
 	assert.deepEqual(lifetime(claude, [long, reply("b", 2, { cacheRead: 500 })]), { ms: 3_600_000, source: "reported by the provider" }, "a turn that only read keeps the tier");
 	assert.deepEqual(cacheState(claude, [reply("a", 1, { cacheWrite: 500 })]), { lifetime: undefined, cached: true, expiresAt: undefined, refreshedAt: 1, replied: true, answeredAt: 1, answerPrompt: 501 });
 	assert.deepEqual(lifetime(claude, [reply("a", 1, { cacheWrite: 500, cacheWrite1h: 500 }, "error")]), { ms: 3_600_000, source: "reported by the provider" }, "a failed turn still reports the tier it wrote");
@@ -51,7 +53,8 @@ test("the lifetime is the one the latest write reported whole, whatever the data
 	// and a whole 5-minute write five minutes where it declares an hour for its short one.
 	assert.deepEqual(lifetime(declared, [long]), { ms: 3_600_000, source: "reported by the provider" });
 	const hourShort = { ...claude, promptCache: { short: 3600, long: 3600 } } as Model<Api>;
-	assert.deepEqual(lifetime(hourShort, [reply("a", 1, { cacheWrite: 500, cacheWrite1h: 0 })]), { ms: 300_000, source: "reported by the provider" });
+	// A split not told: the tier asked's declared lifetime, never five minutes from Pi's 0.
+	assert.deepEqual(lifetime(hourShort, [reply("a", 1, { cacheWrite: 500, cacheWrite1h: 0 })]), { ms: 3_600_000, source: "providers.dev" });
 	const anthropic = { ...claude, promptCache: { short: 300, long: 3600 } } as Model<Api>;
 	assert.deepEqual(lifetime(anthropic, [long]), { ms: 3_600_000, source: "providers.dev" }, "where the data agrees, its source");
 	assert.deepEqual(lifetime(declared, [reply("a", 1, {})]), { ms: 60_000, source: "providers.dev" }, "no write reported: the tier asked");
@@ -68,8 +71,8 @@ test("the cache tier in use is the one the latest write reported, else the one P
 		assert.equal(cacheTier([]), "short");
 		process.env.PI_CACHE_RETENTION = "long";
 		assert.equal(cacheTier([]), "long");
-		// Anthropic says which tier it wrote: that is the one in use, whatever was asked.
-		assert.equal(cacheTier([reply("a", 1, { cacheWrite: 500, cacheWrite1h: 0 })]), "short");
+		// A 1-hour count of 0 is not told (a split left out reads 0): the tier asked.
+		assert.equal(cacheTier([reply("a", 1, { cacheWrite: 500, cacheWrite1h: 0 })]), "long");
 		delete process.env.PI_CACHE_RETENTION;
 		assert.equal(cacheTier([reply("a", 1, { cacheWrite: 500, cacheWrite1h: 500 })]), "long");
 		// A read writes nothing and says nothing; a compaction starts over.
@@ -154,8 +157,11 @@ test("compacting before expiry relies on the cache's lifetime only where the mod
 	const hour = own({ cacheWrite: 500, cacheWrite1h: 500 });
 	const five = own({ cacheWrite: 500, cacheWrite1h: 0 });
 	assert.equal(expiryEvidence(route, [hour], "long"), undefined, "whole 1 h on a 1 h tier");
-	assert.equal(expiryEvidence(route, [five], "short"), undefined, "whole 5 min on a 5 min tier");
-	assert.match(expiryEvidence(route, [five], "long")!, /wrote a 5-minute cache, and the long tier the request asked for is declared 3600 s/, "an omitted split reads as 5 min: no evidence for the hour");
+	assert.equal(expiryEvidence(route, [five], "short"), undefined, "a split not told on a 5 min tier: its declared 5 min");
+	assert.match(expiryEvidence(claude, [five], "short")!, /declares no lifetime for the short tier/, "not told, and nothing declared: Pi's");
+	// Pi's split is never five-minute evidence: a 0 is a split not told, and R5's next source decides, the request's
+	// default (five minutes): relied on where the tier asked is declared that; a declared hour needs a write that confirms it.
+	assert.match(expiryEvidence(route, [five], "long")!, /did not report which cache it wrote, and the long tier the request asked for is declared 3600 s, which only a write all in that cache confirms/);
 	assert.match(expiryEvidence(route, [hour], "short")!, /wrote a 1-hour cache/);
 	assert.match(expiryEvidence(route, [own({ cacheWrite: 500, cacheWrite1h: 200 })], "long")!, /split between the 5-minute and the 1-hour cache/);
 	assert.match(expiryEvidence(route, [own({ cacheWrite: 500 })], "long")!, /did not report which cache it wrote/);

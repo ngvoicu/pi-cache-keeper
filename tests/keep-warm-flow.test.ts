@@ -341,7 +341,7 @@ const online = (t: { after: (fn: () => void) => void }) => {
 	});
 };
 // A price where a refresh costs nearly as much as a miss.
-const NEAR_MISS_PRICE = { input: 3, output: 0, cacheRead: 1.4, cacheWrite: 0 };
+const NEAR_MISS_PRICE = { input: 3, output: 0, cacheRead: 1.4, cacheWrite: 3 };
 // Each test starts with no model data saved: the harness saves its model's own values as providers.dev's, unless the
 // test saved others first.
 const fresh = (keepWarm: Record<string, unknown> = {}) => {
@@ -703,10 +703,23 @@ test("R2: a message queued at the refresh moment that clears before the last saf
 
 // ---------------------------------------------------------------------------------------------------------------- R3
 
-for (const [label, cost, allowed] of [
-	["a cache-write price", WITH_WRITE, 11],
-	["no cache-write price", WITHOUT_WRITE, 8],
-] as const) {
+// A published zero write price is a miss that costs nothing more (never the input price in its place): nothing is kept
+// warm, whatever the lifetime, and the period is Pi's from its start (the review's case: 18 refreshes on a $0.76 miss).
+for (const lifetime of [150, 300, 1800, 3600]) {
+	test(`R3: with a published zero cache-write price, a ${lifetime} s cache is not refreshed: a miss costs nothing more`, async (t) => {
+		clock();
+		t.after(() => mock.timers.reset());
+		fresh({ keepWarmMinutes: 1440, compactBeforeExpiry: false });
+		const h = harness({ ui: true, lifetime, cost: WITHOUT_WRITE, ...(lifetime === 300 ? { answer: FIVE_MINUTE_SLICE } : { model: NO_BREAKDOWN }) });
+		h.emit("agent_settled");
+		await h.idle(24 * HOUR);
+		assert.equal(h.warms.length, 0);
+		assert.match(lastFooter(h) ?? "", /keep-warm: Pi's \(a miss costs nothing\)/);
+		assert.match(await h.command("cache-keeper"), /this session is left to Pi's own warming: providers\.dev publishes a cache-write price for this request that makes a miss cost nothing more than a read, so there is nothing to keep warm/);
+	});
+}
+
+for (const [label, cost, allowed] of [["a cache-write price", WITH_WRITE, 11]] as const) {
 	for (const lifetime of [150, 300, 1800, 3600]) {
 		// Compacting before expiry takes over only on the 5-minute route, whose answer reported its whole write in the
 		// 5-minute cache; on routes whose answers report no breakdown it is left to Pi.
@@ -1615,7 +1628,10 @@ test("R7c/1: with the default settings (long retention) and Pi's tools, Claude o
 		fresh({ compactBeforeExpiry: false });
 		const real = MODELS[provider][id];
 		const sent = await adapterPayload(real, { maxTokens: 8192, cacheRetention: "long" }, systemAndUser);
-		const h = harness({ model: { ...real, promptCache: real.promptCache ?? (provider === "openai" ? GPT_DATA : { short: 3600, long: 3600 }) }, sent, stream: viaRealAdapter(real) });
+		// The write price providers.dev publishes (Kimi K3: $3, its input price), where Pi's catalog has none: a published 0
+		// would be a miss that costs nothing more.
+		const cost = { ...real.cost, cacheWrite: real.cost.cacheWrite || real.cost.input };
+		const h = harness({ model: { ...real, cost, promptCache: real.promptCache ?? (provider === "openai" ? GPT_DATA : { short: 3600, long: 3600 }) }, sent, stream: viaRealAdapter(real) });
 		h.emit("agent_settled");
 		assert.deepEqual(h.decide(), decision, id);
 		const shown = await h.command("cache-keeper");
@@ -1880,7 +1896,6 @@ test("R8: an answer that reports cache writes in both buckets, or a bucket whose
 	const oneHour = { model: "claude", max_tokens: 64_000, system: [{ type: "text", text: "s", cache_control: { type: "ephemeral", ttl: "1h" } }], messages: [{ role: "user", content: "hi" }], thinking: { type: "adaptive" } };
 	const cases: [string, Record<string, unknown> | undefined, Record<string, number>, RegExp][] = [
 		["both tiers", oneHour, { cacheWrite: 120_000, cacheWrite1h: 8_000 }, /the answer reports cache writes in both tiers/],
-		["the 5-minute bucket for a 1-hour request", oneHour, { cacheWrite: 120_000, cacheWrite1h: 0 }, /an answer of this model reports a 5 min cache write; the request's cache lasts 60 min as it states/],
 	];
 	for (const [label, sent, answer, reason] of cases) {
 		clock();
@@ -1897,6 +1912,11 @@ test("R8: an answer that reports cache writes in both buckets, or a bucket whose
 	fresh({ compactBeforeExpiry: false });
 	const same = harness({ cost: WITH_WRITE, model: { promptCache: FIVE_AND_HOUR }, sent: oneHour, answer: { cacheWrite: 120_000, cacheWrite1h: 120_000 } });
 	assert.equal(await ownedRefresh(same), 3_421_000);
+	// Its split not told (Pi's 1-hour count of 0, never five minutes): the hour the request states, owned.
+	clock();
+	fresh({ compactBeforeExpiry: false });
+	const untold = harness({ cost: WITH_WRITE, model: { promptCache: FIVE_AND_HOUR }, sent: oneHour, answer: { cacheWrite: 120_000, cacheWrite1h: 0 } });
+	assert.equal(await ownedRefresh(untold), 3_421_000, "the 1-hour request, its split not told");
 	// A request that states no lifetime, whose answer wrote all of it as 1-hour writes where the route's data gives 5
 	// minutes: the route served it for the hour (0.11.3 left it to Pi: "the request's cache lasts 5 min by the route's data").
 	clock();
@@ -1909,16 +1929,19 @@ test("R8: without declared data, the tier the answer reports gives the lifetime;
 	t.after(() => mock.timers.reset());
 	withRetention(t, "long");
 	const marked = (control: Record<string, unknown>) => ({ model: "claude", max_tokens: 64_000, system: [{ type: "text", text: "s", cache_control: control }], messages: [{ role: "user", content: "hi" }], thinking: { type: "adaptive" } });
-	for (const [control, answer, at] of [
-		[{ type: "ephemeral", ttl: "1h" }, { cacheWrite: 120_000, cacheWrite1h: 120_000 }, 3_421_000],
-		[{ type: "ephemeral" }, { cacheWrite: 120_000, cacheWrite1h: 0 }, 276_000],
-	] as const) {
+	for (const [control, answer, at] of [[{ type: "ephemeral", ttl: "1h" }, { cacheWrite: 120_000, cacheWrite1h: 120_000 }, 3_421_000]] as const) {
 		clock();
 		fresh({ compactBeforeExpiry: false });
 		const h = harness({ cost: WITH_WRITE, model: { provider: "gateway", promptCache: undefined }, sent: marked(control), answer });
 		assert.equal(await ownedRefresh(h), at);
 		assert.equal(traces().find((r) => r.event === "warm" && r.action !== "pi-stopped").lifetimeSource, "reported by the provider");
 	}
+	// A marker without ttl whose answer's split was not told (Pi's 0): no lifetime from it, and none declared: Pi's.
+	clock();
+	fresh({ compactBeforeExpiry: false });
+	const untold = harness({ cost: WITH_WRITE, model: { provider: "gateway", promptCache: undefined }, sent: marked({ type: "ephemeral" }), answer: { cacheWrite: 120_000, cacheWrite1h: 0 } });
+	untold.emit("agent_settled");
+	assert.equal(untold.decide(), undefined, "a split not told is never five minutes");
 	clock();
 	fresh({ compactBeforeExpiry: false });
 	// A marker without ttl whose answer wrote all of it as 1-hour writes: the route served it for an hour (0.11.3 left it to Pi).
@@ -1995,9 +2018,11 @@ test("a period left to Pi reads its cache as with keep-warm off: GPT-6.1 Sol ask
 
 test("owned or left alone: where one refresh costs as much as the miss it avoids, the period is Pi's from its start", async (t) => {
 	t.after(() => mock.timers.reset());
-	// A cached read priced like an uncached one, no cache-write price: a miss costs nothing more than a refresh.
-	const flat = { input: 1, output: 1, cacheRead: 1, cacheWrite: 0 };
+	// A cached read priced almost like a write: a miss costs less than a refresh.
+	const flat = { input: 1, output: 1, cacheRead: 0.9, cacheWrite: 1 };
 	await leftToPi(() => harness({ lifetime: 300, cost: flat }), /at this model's prices a refresh costs as much as a miss/);
+	// A published zero write price (never the input price in its place): a miss costs nothing more.
+	await leftToPi(() => harness({ lifetime: 300, cost: { input: 1, output: 1, cacheRead: 0.1, cacheWrite: 0 } }), /providers\.dev publishes a cache-write price for this request that makes a miss cost nothing more than a read, so there is nothing to keep warm/);
 	// A real discount: owned, and the refresh goes out.
 	clock();
 	fresh({ compactBeforeExpiry: false });
@@ -2486,13 +2511,14 @@ test("route lifetimes: the same request whose answer reports the 5-minute write 
 	assert.match(await served.command("cache-keeper"), /left to Pi's own warming: the latest answer came from a fallback account \(a\.k+\), not the one at the top priority; through a gateway with a fallback account, at most one refresh or summary/);
 	await served.idle(2 * HOUR);
 	assert.equal(served.state.attempts, 0);
-	// Nobody said so: the data gives the short tier an hour, the answer says five minutes. They disagree: Pi's.
+	// Nobody said so: the data gives the short tier an hour, the answer's split was not told (Pi's 0, never five minutes):
+	// nothing confirms the hour, so Pi's.
 	clock();
 	fresh({ compactBeforeExpiry: false });
 	const unsaid = harness({ lifetime: 3600, cost: WITH_WRITE, sent: plainMarker, answer: FIVE_MINUTE_WRITE });
 	unsaid.emit("agent_settled");
 	assert.equal(unsaid.decide(), undefined, "not owned");
-	assert.match(await unsaid.command("cache-keeper"), /left to Pi's own warming: an answer of this model reports a 5 min cache write; the request's cache lasts 60 min by the route's data/);
+	assert.match(await unsaid.command("cache-keeper"), /left to Pi's own warming: the request states no cache lifetime \(system\[0\]\.cache_control\), and the route's lifetime for its tier \(60 min\) is not the 5 min that marker defaults to; the answer did not report a cache write, all of it in that cache, that confirms it/);
 	await unsaid.idle(2 * HOUR);
 	assert.equal(unsaid.state.attempts, 0, "the extension sends nothing");
 });
@@ -2550,7 +2576,7 @@ test("evidence since the start: Pi's refresh reporting a write of another lifeti
 	t.after(() => mock.timers.reset());
 	online(t);
 	withRetention(t, undefined);
-	const receipt = { input: 5, output: 1, cacheRead: 570_000, cacheWrite: 30_000, cacheWrite1h: 0 };
+	const receipt = { input: 5, output: 1, cacheRead: 570_000, cacheWrite: 30_000, cacheWrite1h: 1_000 };
 	for (const evidence of ["the receipt and the route", "the receipt only", "the route only"] as const) {
 		clock();
 		fresh({ compactBeforeExpiry: false });
@@ -2575,7 +2601,7 @@ test("evidence since the start: Pi's refresh reporting a write of another lifeti
 		);
 		assert.match(
 			stops[0].reason,
-			evidence === "the receipt only" ? /^a refresh of Pi's after the answer reports a 5 min cache write; the request's cache lasts 60 min by the route's data$/ : /^the request's cache now lasts 5 min by the route's data, the cached request was written with 60 min$/,
+			evidence === "the receipt only" ? /^a refresh of Pi's after the answer reports a cache write partly in the 5-minute and partly in the 1-hour cache; the request's cache lasts 60 min by the route's data$/ : /^the request's cache now lasts 5 min by the route's data, the cached request was written with 60 min$/,
 			evidence,
 		);
 		const shown = await h.command("cache-keeper");
@@ -2592,9 +2618,10 @@ test("evidence since the start: Pi's refresh reporting a write of another lifeti
 	early.ctx.sessionManager.appendUsage("cache_warm", early.model.provider, early.model.id, receipt);
 	early.emit("agent_settled");
 	assert.equal(early.decide(), undefined);
-	assert.match(await early.command("cache-keeper"), /left to Pi's own warming: a refresh of Pi's after the answer reports a 5 min cache write/);
+	assert.match(await early.command("cache-keeper"), /left to Pi's own warming: a refresh of Pi's after the answer reports a cache write partly in the 5-minute and partly in the 1-hour cache/);
 	// A receipt that reports a 1-hour write, or that only read, is no evidence against the hour: still the extension's.
-	for (const usage of [{ ...receipt, cacheWrite1h: 30_000 }, { ...receipt, cacheRead: 600_000, cacheWrite: 0 }]) {
+	// (Also a receipt whose split was not told, Pi's 0: never five minutes.)
+	for (const usage of [{ ...receipt, cacheWrite1h: 30_000 }, { ...receipt, cacheRead: 600_000, cacheWrite: 0 }, { ...receipt, cacheWrite1h: 0 }]) {
 		clock();
 		fresh({ compactBeforeExpiry: false });
 		gateway(t, 300);
@@ -2710,11 +2737,11 @@ test("the extension's own refresh is a report: a hit that wrote the rest into th
 	withRetention(t, undefined);
 	clock();
 	fresh({ compactBeforeExpiry: false, keepWarmMinutes: 240 });
-	const h = harness({ lifetime: 3600, cost: WITH_WRITE, ui: true, sent: plainMarker, answer: CONFIRMING_HOUR, respond: () => ({ usage: { cacheRead: 570_000, cacheWrite: 30_000, cacheWrite1h: 0 } }) });
+	const h = harness({ lifetime: 3600, cost: WITH_WRITE, ui: true, sent: plainMarker, answer: CONFIRMING_HOUR, respond: () => ({ usage: { cacheRead: 570_000, cacheWrite: 30_000, cacheWrite1h: 1_000 } }) });
 	assert.equal(await ownedRefresh(h, HOUR), 3_421_000);
 	const refresh = traces().find((r) => r.event === "warm" && r.action === "warm");
 	assert.equal(refresh.stop, "unable");
-	assert.equal(refresh.reason, "the extension's refresh reports a 5 min cache write; the request's cache lasts 60 min by the route's data");
+	assert.equal(refresh.reason, "the extension's refresh reports a cache write partly in the 5-minute and partly in the 1-hour cache; the request's cache lasts 60 min by the route's data");
 	assert.ok(refresh.budget.spent > 0, "a hit, counted in the budget");
 	assert.equal(h.decide(), undefined, "Pi's warming decides");
 	assert.match(await h.command("cache-keeper"), /\(lifetime 5 min, /);
@@ -2761,7 +2788,7 @@ test("a period whose warming ended on its time limit is still asked: evidence ag
 	t.after(() => mock.timers.reset());
 	online(t);
 	withRetention(t, undefined);
-	const receipt = { input: 5, output: 1, cacheRead: 570_000, cacheWrite: 30_000, cacheWrite1h: 0 };
+	const receipt = { input: 5, output: 1, cacheRead: 570_000, cacheWrite: 30_000, cacheWrite1h: 1_000 };
 	const covered = () => {
 		clock();
 		fresh({ compactBeforeExpiry: false, keepWarmMinutes: 30 });
@@ -2902,26 +2929,28 @@ const UNCONFIRMED = /the request states no cache lifetime .* the answer did not 
 const DISAGREE = /an answer of this model reports a \d+ min cache write; the request's cache lasts \d+ min/;
 const STATED = /the request's cache lifetime does not match the model data/;
 const UNKNOWN = /the cache lifetime is unknown/;
+// The "5m" bucket is a write whose 1-hour count is 0: Pi's split is never five-minute evidence, so it reads as "none"
+// (not told): R5's next source decides.
 const KEEP_WARM_ROWS: [string, keyof typeof PROBE_MARKERS, keyof typeof PROBE_BUCKETS, number | RegExp][] = [
 	["300/3600", "plain", "5m", 300],
 	["300/3600", "plain", "1h", 3600],
 	["300/3600", "plain", "none", 300],
-	["300/3600", "1h", "5m", DISAGREE],
+	["300/3600", "1h", "5m", 3600],
 	["300/3600", "1h", "1h", 3600],
 	["300/3600", "1h", "none", 3600],
-	["3600/3600", "plain", "5m", DISAGREE],
+	["3600/3600", "plain", "5m", UNCONFIRMED],
 	["3600/3600", "plain", "1h", 3600],
 	["3600/3600", "plain", "none", UNCONFIRMED],
-	["3600/3600", "1h", "5m", DISAGREE],
+	["3600/3600", "1h", "5m", 3600],
 	["3600/3600", "1h", "1h", 3600],
 	["3600/3600", "1h", "none", 3600],
-	["3600/-", "plain", "5m", DISAGREE],
+	["3600/-", "plain", "5m", UNCONFIRMED],
 	["3600/-", "plain", "1h", 3600],
 	["3600/-", "plain", "none", UNCONFIRMED],
-	["3600/-", "1h", "5m", DISAGREE],
+	["3600/-", "1h", "5m", UNKNOWN],
 	["3600/-", "1h", "1h", 3600],
 	["3600/-", "1h", "none", UNKNOWN],
-	["3600/7200", "plain", "5m", DISAGREE],
+	["3600/7200", "plain", "5m", UNCONFIRMED],
 	["3600/7200", "plain", "1h", 3600],
 	["3600/7200", "plain", "none", UNCONFIRMED],
 	["3600/7200", "1h", "5m", STATED],
@@ -2933,18 +2962,18 @@ const KEEP_WARM_ROWS: [string, keyof typeof PROBE_MARKERS, keyof typeof PROBE_BU
 	["300/1800", "1h", "5m", STATED],
 	["300/1800", "1h", "1h", STATED],
 	["300/1800", "1h", "none", STATED],
-	["1800/3600", "plain", "5m", DISAGREE],
+	["1800/3600", "plain", "5m", UNCONFIRMED],
 	["1800/3600", "plain", "1h", 3600],
 	["1800/3600", "plain", "none", UNCONFIRMED],
-	["1800/3600", "1h", "5m", DISAGREE],
+	["1800/3600", "1h", "5m", 3600],
 	["1800/3600", "1h", "1h", 3600],
 	["1800/3600", "1h", "none", 3600],
 	["300/300", "plain", "5m", 300],
 	["300/300", "plain", "1h", 3600],
-	["-/-", "plain", "5m", 300],
+	["-/-", "plain", "5m", UNKNOWN],
 	["-/-", "plain", "1h", 3600],
 	["-/-", "plain", "none", UNKNOWN],
-	["-/-", "1h", "5m", DISAGREE],
+	["-/-", "1h", "5m", UNKNOWN],
 	["-/-", "1h", "1h", 3600],
 	["-/-", "1h", "none", UNKNOWN],
 ];
@@ -3095,7 +3124,7 @@ test("compaction before expiry, the launch reviews' cases: it dispatches only wh
 	const gpt = { provider: "openai", id: "gpt-6.1-sol", api: "openai-responses", promptCache: { short: 1800, long: 1800 } };
 	const cases: [string, Options, number | undefined, string?][] = [
 		["whole 1-hour write, 1-hour tier asked (ttl 1h)", { model: { promptCache: ROUTE }, sent: STATED_HOUR, answer: HOUR_WRITE_ALL }, 3580],
-		["whole 5-minute write, 5-minute tier asked", { model: { promptCache: ROUTE }, sent: plainMarker, answer: FIVE_WRITE_ALL }, 280],
+		["a write whose split was not told (Pi's 0), the 5-minute tier asked: its default", { model: { promptCache: ROUTE }, sent: plainMarker, answer: FIVE_WRITE_ALL }, 280],
 		[
 			"Claude's 1-hour write, then GPT's answer that only read (review T-1098)",
 			{ model: gpt, before: [claudeHour], sent: { model: gpt.id, input: [{ role: "system", content: "s" }, { role: "user", content: "hi" }], prompt_cache_key: "s1" }, answer: { cacheRead: 600_000, cacheWrite: 0 } },
@@ -3103,10 +3132,10 @@ test("compaction before expiry, the launch reviews' cases: it dispatches only wh
 			"the last answer wrote nothing to the cache, so it reported no lifetime: compacting is left to Pi",
 		],
 		[
-			"an omitted split (read as all 5-minute) on a route declaring an hour for the tier asked (review T-1098)",
+			"an omitted split (Pi's 0: not told) on a route declaring an hour for the tier asked (review T-1098)",
 			{ model: { promptCache: { short: 3600, long: 3600 } }, sent: plainMarker, answer: FIVE_WRITE_ALL },
 			undefined,
-			"the last answer wrote a 5-minute cache, and the short tier the request asked for is declared 3600 s: compacting is left to Pi",
+			"the last answer did not report which cache it wrote, and the short tier the request asked for is declared 3600 s, which only a write all in that cache confirms: compacting is left to Pi",
 		],
 		[
 			"a whole 1-hour write on a model declaring 2 hours (review T-1071)",
@@ -3179,8 +3208,8 @@ test("compaction before expiry, keep-warm on: the gateway shows the 5-minute rou
 // refresh answers as `respond` says (a hit by default); `holdFirst` keeps the first one out until `release`. A summary's
 // credential lookup takes 25 s, longer than compaction before expiry's 20-s lead, so the summary's last check falls after
 // the expiry it was started for.
-const NEAR_MISS = { input: 3, output: 0, cacheRead: 1.4, cacheWrite: 0 };
-const FIVE_RECEIPT = { input: 5, output: 1, cacheRead: 570_000, cacheWrite: 30_000, cacheWrite1h: 0 };
+const NEAR_MISS = { input: 3, output: 0, cacheRead: 1.4, cacheWrite: 3 };
+const FIVE_RECEIPT = { input: 5, output: 1, cacheRead: 570_000, cacheWrite: 30_000, cacheWrite1h: 1_000 };
 function everyState(t: { after: (fn: () => void) => void }, o: { respond?: (n: number) => { stopReason?: string; errorMessage?: string; usage?: Fields }; holdFirst?: boolean; params?: unknown }) {
 	const keyRoute = gateway(t, 1800, 1800, NEAR_MISS);
 	const sent: { at: number; kind: "refresh" | "summary" }[] = [];
@@ -3291,7 +3320,7 @@ test("one clock: in every state of the warmer, after every kind of later evidenc
 			const label = `${s.state}; ${e.evidence}`;
 			clock();
 			fresh({ minContextTokens: 100_000, ...s.settings });
-			const own = e.own ? { respond: () => ({ usage: { cacheRead: 570_000, cacheWrite: 30_000, cacheWrite1h: 0 } }) } : {};
+			const own = e.own ? { respond: () => ({ usage: { cacheRead: 570_000, cacheWrite: 30_000, cacheWrite1h: 1_000 } }) } : {};
 			const r = everyState(t, { ...s.options, ...own });
 			r.h.emit("agent_settled");
 			const reached = await s.reach(r);
@@ -3695,7 +3724,7 @@ test("prices in tiers count as prices: four zero base rates and a paid tier are 
 	const flat = harness({ lifetime: 300, cost: tier(1) as never });
 	flat.emit("agent_settled");
 	assert.equal(flat.decide(), undefined);
-	assert.match(await flat.command("cache-keeper"), /left to Pi's own warming: at this model's prices a refresh costs as much as a miss/);
+	assert.match(await flat.command("cache-keeper"), /left to Pi's own warming: providers\.dev publishes a cache-write price for this request that makes a miss cost nothing more than a read, so there is nothing to keep warm/);
 	await flat.idle(HOUR);
 	assert.equal(flat.state.attempts, 0);
 	// A tier with a discounted read: owned, with a money budget (not ten refreshes).
@@ -3715,7 +3744,7 @@ test("a published price of 0 is a price: a model that charges only for output is
 	const outputOnly = harness({ lifetime: 300, cost: { input: 0, output: 15, cacheRead: 0, cacheWrite: 0 } });
 	outputOnly.emit("agent_settled");
 	assert.equal(outputOnly.decide(), undefined);
-	assert.match(await outputOnly.command("cache-keeper"), /left to Pi's own warming: at this model's prices a refresh costs as much as a miss/);
+	assert.match(await outputOnly.command("cache-keeper"), /left to Pi's own warming: providers\.dev publishes a cache-write price for this request that makes a miss cost nothing more than a read, so there is nothing to keep warm/);
 	clock();
 	fresh({ compactBeforeExpiry: false });
 	const free = harness({ lifetime: 300 });
@@ -4054,7 +4083,7 @@ test("footer: after a hand-over to a five-minute write, the countdown, the lifet
 	online(t);
 	shortRetention(t);
 	fresh({ compactBeforeExpiry: false, keepWarmMinutes: 240 });
-	const h = harness({ lifetime: 3600, cost: WITH_WRITE, ui: true, sent: plainMarker, answer: CONFIRMING_HOUR, respond: () => ({ usage: { cacheRead: 570_000, cacheWrite: 30_000, cacheWrite1h: 0 } }) });
+	const h = harness({ lifetime: 3600, cost: WITH_WRITE, ui: true, sent: plainMarker, answer: CONFIRMING_HOUR, respond: () => ({ usage: { cacheRead: 570_000, cacheWrite: 30_000, cacheWrite1h: 1_000 } }) });
 	h.emit("agent_settled");
 	await h.idle(3_430_000);
 	await flush();
@@ -4087,20 +4116,17 @@ test("footer, sent: Anthropic's API, retention short (the short tier, 5 minutes 
 	assert.equal(lastFooter(long), "cache warm · 60m left · long 1h (in use) · short 5m · api $3/$15 per M");
 });
 
-test("footer, sent: a stated lifetime the provider did not write is a difference, said with a warning", async (t) => {
+test("footer, sent: a stated hour whose answer's split was not told (Pi's 0, never five minutes) is the hour in use, with nothing to warn about", async (t) => {
 	clock();
 	t.after(() => mock.timers.reset());
 	online(t);
 	retentionFor(t, "long");
 	fresh({ keepWarmMinutes: 0 });
-	// The request states an hour; the answer reports a 5-minute write, so the countdown runs on 5 minutes: the 5-minute
-	// tier is what is in use, said truthfully, and the request's hour is a difference.
+	// The request states an hour; the answer's 1-hour count is 0, which Pi also reports for a split the provider left out:
+	// not told, so the hour the request states (R5's next source) is what the countdown runs on.
 	const h = harness({ ui: true, cost: WITH_WRITE, model: anthropicApi, sent: claudeSent("1h"), answer: { cacheWrite: 1, cacheWrite1h: 0 } });
 	h.emit("agent_settled");
-	assert.equal(lastFooter(h), "cache warm · 5m left · short 5m (in use) · long 1h · ⚠ sent 1h · api $3/$15 per M");
-	// After /reload the request is not known: the 5 minutes in use are the short tier's; nothing to warn about.
-	reload(h, t);
-	assert.equal(lastFooter(h), "cache warm · 5m left · short 5m (in use) · long 1h · api $3/$15 per M");
+	assert.equal(lastFooter(h), "cache warm · 60m left · long 1h (in use) · short 5m · sent 1h · api $3/$15 per M");
 });
 
 test("footer: a subscription login shows the prices the extension counts with; without any, no per-token price", async (t) => {

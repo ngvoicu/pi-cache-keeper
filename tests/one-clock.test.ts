@@ -32,11 +32,10 @@ test("the two owners do not see each other: the clock imports no warmer, the war
 	for (const module of ["./cache-clock.ts", "./lifetime-evidence.ts", "./cache-state.ts"]) assert.ok(!from("warm-period.ts").includes(module), `warm-period.ts imports ${module}`);
 });
 
-test("one door per paid request, one read: index.ts sends through dispatchStream in three places, reads the cache in `look` and starts a period's facts in `goIdle`", () => {
+test("one door per paid request, one read: index.ts sends through dispatchStream in two places, reads the cache in `look` and starts a period's facts in `goIdle`", () => {
 	const index = source("index.ts");
 	assert.equal(count(index, "streamSimple("), 1, "the one call, inside dispatchStream (tests/one-gate.test.ts)");
-	assert.equal(count(index, "dispatchStream("), 3, "the refresh, the cached summary, and the fallback model's summary (0.10.0)");
-	assert.equal(count(body(index, "fallbackSummary"), "dispatchStream("), 1, "the fallback model's, inside fallbackSummary");
+	assert.equal(count(index, "dispatchStream("), 2, "the refresh and the cached summary (the fallback model's is gone in 0.12)");
 	assert.equal(count(index, "cacheView("), 1);
 	assert.equal(count(body(index, "look"), "cacheView("), 1, "inside look");
 	assert.equal(count(index, "startFacts("), 1);

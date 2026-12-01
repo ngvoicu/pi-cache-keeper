@@ -1,41 +1,21 @@
 import { createHash } from "node:crypto";
-import type { AgentMessage, StreamFn } from "@earendil-works/pi-agent-core";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { calculateCost, contentText, type Api, type AssistantMessage, type Model, type Usage } from "@earendil-works/pi-ai";
 import {
-	compact,
 	convertToLlm,
+	estimateTokens,
 	getLastAssistantUsage,
 	getLatestCompactionEntry,
-	getSelectListTheme,
 	getSettingsListTheme,
 	keyHint,
 	type ExtensionAPI,
 	type ExtensionCommandContext,
 	type ExtensionContext,
-	type SessionBeforeCompactEvent,
 	type SessionEntry,
 } from "@earendil-works/pi-coding-agent";
-import { Container, fuzzyFilter, getKeybindings, Input, SettingsList, Text, type Component, type SettingItem } from "@earendil-works/pi-tui";
+import { Container, SettingsList, Text, type SettingItem } from "@earendil-works/pi-tui";
 import { cacheTier, DATA_LIFETIME, expiryEvidence, latestWrite, lifetimeFor } from "./cache-state.ts";
-import {
-	fallbackChoiceParts,
-	fallbackModelFit,
-	fallbackModelLabel,
-	fallbackModelParts,
-	fallbackNeedTokens,
-	fallbackRequestTokens,
-	fallbackRowLines,
-	fallbackUnusable,
-	formatModelRef,
-	modelSearchText,
-	orderFallbackChoices,
-	parseModelRef,
-	summaryBody,
-	type FallbackChoice,
-	type FallbackRow,
-	type LinePart,
-} from "./fallback-compaction.ts";
-import { estimate, FETCH_APIS, inTier, mayDispatch, unsentApi, missCostOf, REFUSED, refreshLimitOf, writeLimitOf, type Approved, type DispatchInput, type Estimate, type GatewayServing, type PaidKind, type Quote, type Verdict } from "./dispatch.ts";
+import { estimate, FETCH_APIS, mayDispatch, unsentApi, missCostOf, REFUSED, refreshesThatFit, refreshLimitOf, samePriceAt, writeLimitOf, type Approved, type DispatchInput, type Estimate, type GatewayServing, type PaidKind, type Quote, type Verdict } from "./dispatch.ts";
 import { cacheView, PeriodClock, startFacts, type CacheView, type StartFacts } from "./cache-clock.ts";
 import { written } from "./lifetime-evidence.ts";
 import {
@@ -91,7 +71,6 @@ import {
 	TRACE_PATH_LABEL,
 	stopLabel,
 	traceDetails,
-	type ColdTrace,
 	type CompactTrace,
 	type TimerContext,
 	type TraceEvent,
@@ -177,8 +156,8 @@ import { formatFooter, lifetimesView, NOTE_ID_COLUMNS, sentView, servedText, ser
 
 /** A session's own value of a setting. */
 type SessionValue = number | boolean | string;
-/** The settings whose menu row steps through its values on Enter (the fallback compaction model opens a list instead). */
-type CycledKey = Exclude<SessionKey, "fallbackCompactionModel">;
+/** The settings whose menu row steps through its values on Enter. */
+type CycledKey = SessionKey;
 
 interface CapturedRequest {
 	transcript: AgentMessage[];
@@ -393,9 +372,11 @@ const WINDOW_UNKNOWN = "the model's context window is unknown (providers.dev pub
 /** Why the extension takes no paid action: model data is off, so it knows no value from providers.dev. */
 const MODEL_DATA_OFF_WARM = "model data from providers.dev is off, so this extension sends no refresh; keeping the cache warm is left to Pi";
 /** Why no summary request is sent: a value it needs is not published (or model data is off). */
+/** Why /compact with instructions of your own is Pi's: the extension writes no summary for it. */
+const CUSTOM_INSTRUCTIONS = "/compact was given instructions of your own, so Pi's own compaction writes the summary (this extension sends no summary request for it)";
 const OUTPUT_UNKNOWN = "the model's output limit is unknown (providers.dev publishes none for it)";
 const PRICE_UNKNOWN_WARM = "providers.dev publishes no complete price for this request (input, output, cache read and cache write), so what a refresh costs and the miss it avoids are unknown; keeping the cache warm is left to Pi";
-/** The cached path's reason where a taken period's expiry is unknown: Pi's own compaction runs, never the fallback model. */
+/** The cached path's reason where a taken period's expiry is unknown: no summary of this extension's on it. */
 const EXPIRY_UNKNOWN = "the prompt cache's expiry is unknown";
 /** The model data was downloaded and is in use in this window, but could not be saved, or put into models.json. */
 /**
@@ -410,9 +391,6 @@ class DataNotApplied extends Error {
 		this.stage = cause instanceof DataNotApplied ? cause.stage : stage;
 	}
 }
-const FALLBACK_ROW_LABEL = "When the cache can't be used, compact with";
-/** The fallback model list's first line, editing a session: drop its own value. Never a model reference (it has no slash). */
-const FALLBACK_DEFAULT_PICK = "default";
 const EXPIRY_LEAD_MS = 20_000;
 const RETENTION_MARKER = "PI_CACHE_KEEPER_RETENTION";
 const INTERACTIVE_OWNER = Symbol.for("pi-cache-keeper.interactive-long-retention");
@@ -474,73 +452,6 @@ type Handed = { stop?: WarmStop; reason: string; handedOver: "evidence" | "let g
 /** A clock time for what the user reads: "14:02". */
 const hhmm = (at: number) => new Date(at).toTimeString().slice(0, 5);
 
-/** A row of the fallback compaction model's list: the value it picks, how it is drawn, and the text it is searched by. */
-interface FallbackEntry {
-	value: string;
-	row: FallbackRow;
-	search: string;
-}
-
-/**
- * The fallback compaction model's list, drawn as Pi's /model picker draws its models (Pi 1.6.0, model-selector.js
- * updateList): "→ " on the selected row and its id in the accent colour, "✓ " on the value in effect, the distinct name
- * and the `[provider]` badge muted; then the window, access and fit, muted. Its keys and its `maxVisible` rows around
- * the selection are Pi's select list's. Each row is laid out by fallbackRowLines: the id, name and badge whole, over a
- * second line where they need it; the window, access and fit cut first.
- */
-function fallbackModelList(
-	items: FallbackEntry[],
-	current: string | undefined,
-	searched: boolean,
-	maxVisible: number,
-	done: (value?: string) => void,
-): Component & { handleInput: (data: string) => void } {
-	// As Pi's picker: the list opens on the value in effect; a search selects its best match, the first.
-	let selected = searched ? 0 : Math.max(0, items.findIndex((entry) => entry.value === current));
-	let cached: { width: number; rows: LinePart[][][] } | undefined;
-	const rowsAt = (width: number) => {
-		if (cached?.width !== width) cached = { width, rows: fallbackRowLines(items.map((item) => item.row), width) };
-		return cached.rows;
-	};
-	return {
-		render: (width: number) => {
-			const theme = getSelectListTheme();
-			if (items.length === 0) return [theme.noMatch("  No matching models")];
-			// As Pi's picker: the selection marker and the mark of the current model, 2 columns each; and, as Pi's select
-			// list, 2 columns kept free at the right.
-			const rows = rowsAt(Math.max(1, width - 6));
-			const start = Math.max(0, Math.min(selected - Math.floor(maxVisible / 2), items.length - maxVisible));
-			const end = Math.min(start + maxVisible, items.length);
-			const lines: string[] = [];
-			for (let i = start; i < end; i++) {
-				const isSelected = i === selected;
-				const draw = (part: LinePart) =>
-					part.kind === "gap" ? part.text : part.kind === "id" || part.kind === "label" ? (isSelected ? theme.selectedText(part.text) : part.text) : theme.description(part.text);
-				rows[i].forEach((parts, at) => {
-					const marks = at > 0 ? "    " : `${isSelected ? theme.selectedPrefix("→ ") : "  "}${items[i].value === current ? theme.selectedPrefix("✓ ") : "  "}`;
-					lines.push(`${marks}${parts.map(draw).join("")}`);
-				});
-			}
-			if (start > 0 || end < items.length) lines.push(theme.scrollInfo(`  (${selected + 1}/${items.length})`.slice(0, Math.max(0, width - 2))));
-			return lines;
-		},
-		invalidate: () => {
-			cached = undefined;
-		},
-		handleInput: (data: string) => {
-			const keys = getKeybindings();
-			const last = items.length - 1;
-			if (keys.matches(data, "tui.select.up")) selected = selected === 0 ? last : selected - 1;
-			else if (keys.matches(data, "tui.select.down")) selected = selected === last ? 0 : selected + 1;
-			else if (keys.matches(data, "tui.select.pageUp")) selected = Math.max(0, selected - maxVisible);
-			else if (keys.matches(data, "tui.select.pageDown")) selected = Math.max(0, Math.min(last, selected + maxVisible));
-			else if (keys.matches(data, "tui.select.confirm")) {
-				const item = items[selected];
-				if (item) done(item.value);
-			} else if (keys.matches(data, "tui.select.cancel")) done();
-		},
-	};
-}
 
 export default function cacheKeeper(pi: ExtensionAPI) {
 	// The /cache-keeper-stop record in place when the process first loaded the extension stops nothing (stop-record.ts).
@@ -690,6 +601,8 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		const asked = (captured && `${captured.model.provider}/${captured.model.id}` === key ? shownTier(captured) : undefined) ?? gatewayTier(routeOf(model, servedNow(model))) ?? (process.env.PI_CACHE_RETENTION === "long" ? "long" : "short");
 		return expiryEvidence(servedModel(model), entries, asked);
 	};
+	// How often a cache of this lifetime is refreshed: its lifetime less the lead the refresh leaves before expiry.
+	const refreshInterval = (lifetimeMs: number) => (lifetimeMs > 0 ? lifetimeMs - warmLeadMs(lifetimeMs, EXPIRY_LEAD_MS) : 0);
 	// The last moment a refresh for a cache counted from `from` may leave: half the warm lead before its expiry.
 	const lastSafeMoment = (from: number, lifetimeMs: number) => from + lifetimeMs - Math.floor(warmLeadMs(lifetimeMs, EXPIRY_LEAD_MS) / 2);
 	// R9: each model's run of refreshes without a hit, and the models two in a row left to Pi (see WARM_MISSES).
@@ -767,7 +680,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		if (!request.payload) return no("no request to re-send", `${request.model.api} requests cannot be re-sent`);
 		// The same checks the refresh makes, on the payload as it was sent: only where a refresh is proven to go out with
 		// its output capped (see REPLAYABLE_APIS) does the extension keep the cache warm and stop Pi's warming.
-		if (!REPLAYABLE_APIS.has(request.model.api)) return no(`${request.model.api} not re-sent`, `this API's requests are not re-sent by the extension (${request.model.api})`);
+		if (!REPLAYABLE_APIS.has(request.model.api) || !FETCH_APIS.has(request.model.api)) return no(`${request.model.api} not re-sent`, `this API's requests are not re-sent by the extension (${request.model.api})`);
 		if (!messageArrayKey(request.payload)) return no("request not checkable", `the ${request.model.api} request has no message list the extension can check`);
 		if (!outputLimitKey(request.payload)) return no("no output limit", "the request carries no output limit the extension can cap");
 		const thinking = whyNotReplayable(request.payload);
@@ -798,6 +711,8 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		// Owned or left alone, never in between: where one refresh costs as much as the miss it avoids, the gate would
 		// stop the first refresh, so the period is not taken from Pi at all.
 		// providers.dev's prices are enough to say no: where they make a refresh cost as much as a miss, no budget makes it pay.
+		// A published zero write price is a miss that costs nothing more: nothing to keep warm.
+		if (!(missCostOf(gated.quote) > 0)) return no("a miss costs nothing", "providers.dev publishes a cache-write price for this request that makes a miss cost nothing more than a read, so there is nothing to keep warm");
 		if (refreshLimitOf(gated.quote) < 1) return no("a refresh costs a miss", "at this model's prices a refresh costs as much as a miss");
 		return { clock: started.clock, quote: gated.quote };
 	};
@@ -852,7 +767,16 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		// The period's limit, fixed here from the quote: as many refreshes as one cache miss pays for, and a tenth of the
 		// context in reported cache writes. What the ledger books later never moves it.
 		const budget: WarmBudget | undefined =
-			request && startQuote ? { priced: true, refreshCost: startQuote.expected, missCost: missCostOf(startQuote), refreshLimit: refreshLimitOf(startQuote), writeLimit: writeLimitOf(startQuote.size) } : undefined;
+			request && startQuote
+				? {
+						priced: true,
+						refreshCost: startQuote.expected,
+						missCost: missCostOf(startQuote),
+						// Never more than fit in the period: a published zero read price leaves the count to the time limit.
+						refreshLimit: refreshLimitOf(startQuote, refreshesThatFit(warmMinutes(true), refreshInterval(state?.lifetime?.ms ?? 0) / 1000)),
+						writeLimit: writeLimitOf(startQuote.size),
+					}
+				: undefined;
 		const fixed = request && model && clock ? { model: `${model.provider}/${model.id}`, tier: requested, requested } : undefined;
 		period = {
 			warm: WAITING,
@@ -1245,16 +1169,6 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	// Whether providers.dev publishes a context window for the model as it is served now: without one this extension
 	// starts no compaction and sends no summary request (WINDOW_UNKNOWN).
 	const windowKnown = (model: Model<Api> | undefined): boolean => model !== undefined && servedModel(model).contextWindow > 0;
-	// Why a summary by a model can't be paid for on values providers.dev publishes: its window, its output limit, else its
-	// price, not published (a subscription providers.dev says has no per-token price is a published price). Undefined: both are.
-	const summaryValuesUnknown = (values: ShownValues): string | undefined =>
-		values.window === null || values.window <= 0
-			? "providers.dev publishes no context window for it"
-			: values.max_output === null || values.max_output <= 0
-			? "providers.dev publishes no output limit for it"
-			: values.billing !== "not_applicable" && !fullyPriced(values.price)
-				? "providers.dev publishes no complete price for it (input, output, cache read and cache write)"
-				: undefined;
 	// ---- The one gate of every paid action (dispatch.ts): what it reads, fresh, at the moment of sending.
 	// Model data seen off, in memory or on disk, latches: no paid action until the session starts again.
 	let modelDataSeenOff = false;
@@ -1279,6 +1193,8 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		request?: { payload?: Payload; model?: Model<Api> };
 		/** The request's own input tokens. */
 		size: number;
+		/** A summary: the largest size its request may reach (see DispatchInput.upTo). */
+		upTo?: number;
 		/** What answered (else what the extension knows serves the model now). */
 		served?: Upstream[];
 		expected?: DispatchInput["expected"];
@@ -1327,6 +1243,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 				...(gateway ? { gateway } : {}),
 				...(ask.expected ? { expected: ask.expected } : {}),
 				size: ask.size,
+				...(ask.upTo !== undefined ? { upTo: ask.upTo } : {}),
 				carried,
 				evidence: ask.evidence !== undefined ? ask.evidence : latestWrite(branch, ask.model),
 				serviceTier: typeof payload?.service_tier === "string" ? payload.service_tier : null,
@@ -1358,6 +1275,16 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			return null;
 		}
 		return "ok" in input ? null : estimate(input, usage);
+	};
+	// Whether the reader's price at `size`, in the quote's situation, is still the quote's (false: not known).
+	const priceHoldsAt = (ctx: ExtensionContext | undefined, request: QuoteAsk["request"] & { model: Model<Api> }, quote: Quote, size: number): boolean => {
+		try {
+			const answer = answeredFor(request.model);
+			const input = dispatchInput(quote.kind, ctx, { model: request.model, request, size, ...(answer ? { served: answer } : {}) });
+			return "ok" in input ? false : samePriceAt(input, quote, size);
+		} catch {
+			return false;
+		}
 	};
 	// Pi's record of an extension summary: its usage with the ledger's estimate as its cost (Pi stores the hook's usage as
 	// given); an unknown estimate leaves Pi's figure.
@@ -2368,8 +2295,9 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			else if (booked) spending.spent += booked.total;
 			// The token rule counts what it reported writing, whatever it cost.
 			if (out && used0 && used0.cacheWrite > 0) spending.written += used0.cacheWrite;
-			// Its reported size in another price tier than the one it was quoted at: the quote no longer holds for the next.
-			const tierMoved = out && reportedPrompt > 0 && !inTier(sentQuote.tier, reportedPrompt);
+			// Its reported size at another price than the one it was quoted at (the reader's, in the quote's situation): the
+			// quote no longer holds for the next.
+			const tierMoved = out && reportedPrompt > 0 && !priceHoldsAt(ctx, request, sentQuote, reportedPrompt);
 			const used = response?.usage;
 			const usage = out && used && used.input + used.cacheRead + used.cacheWrite + used.output > 0 ? traceUsage(used, booked === null ? null : booked ? booked.total : 0) : undefined;
 			const seconds = (Date.now() - started) / 1000;
@@ -2416,7 +2344,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 				if (!ended && why && p.warm !== before) ended = { stop: why[0], reason: why[1] };
 				if (!ended && fell) ended = endWarm(p, "unable", fell.reason);
 				if (!ended && tierMoved) {
-					const reason = `the refresh's size (${formatTokens(reportedPrompt)}) is not in the price tier it was quoted at, so its price is not known before it leaves`;
+					const reason = `the refresh's size (${formatTokens(reportedPrompt)}) is not at the price it was quoted at (a price by size, service tier or date), so the next one's price is not known before it leaves`;
 					paidHalted = reason;
 					ended = endWarm(p, "unable", reason);
 				}
@@ -2879,90 +2807,6 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		return { request, prefix, trailing: trailing.messages, cache };
 	};
 
-	// The fallback compaction model named by `ref`, if this session can hand it a summary now (before anything is measured):
-	// not the session's own model, listed by Pi, of an API that can take the request, and with credentials.
-	const fallbackCandidate = (ctx: ExtensionContext, ref: string): { model: Model<Api> } | { why: string } => {
-		const parsed = parseModelRef(ref);
-		if (!parsed) return { why: "it is not a model reference" };
-		if (ctx.model?.provider === parsed.provider && ctx.model.id === parsed.id) return { why: "it is the session's own model" };
-		const model = ctx.modelRegistry.find(parsed.provider, parsed.id);
-		if (!model) return { why: "Pi no longer lists it" };
-		const unusable = fallbackUnusable(model);
-		if (unusable) return { why: unusable };
-		if (!ctx.modelRegistry.hasConfiguredAuth(model)) return { why: `Pi has no credentials for ${model.provider}` };
-		return { model };
-	};
-
-	// What this session would send a fallback model now, in tokens: the context as it stands, as text the way Pi's summarizer
-	// writes it (an upper bound: a compaction sends only the part before the messages it keeps). Undefined where the
-	// session can't be read.
-	const fallbackSessionNeed = (ctx: ExtensionContext): number | undefined => {
-		try {
-			const messages = ctx.sessionManager.buildSessionProjection().messages;
-			return fallbackNeedTokens(fallbackRequestTokens({ messagesToSummarize: messages, turnPrefixMessages: [], isSplitTurn: false, previousSummary: undefined }));
-		} catch {
-			return undefined;
-		}
-	};
-	// One model as the menu and /cache-keeper show it: its window, its price at the size needed or that it is a
-	// subscription, and whether it holds this session now.
-	const fallbackChoiceOf = (model: Model<Api>, need: number | undefined, subscribed?: (model: Model<Api>) => boolean): FallbackChoice => {
-		const unusable = fallbackUnusable(model);
-		// providers.dev's window, output limit, price at the size needed and access, for what may serve the model.
-		const { values, model: valued } = readFor(model, undefined, need === undefined ? {} : { tokens: need }, subscribed);
-		const { input, output } = values.price;
-		// What a summary by it needs, published or not: the list says it as the compaction does (a request the gate can't
-		// check at its send first).
-		const paid = unusable ? undefined : FETCH_APIS.has(model.api) ? summaryValuesUnknown(values) : unsentApi(model.api);
-		return {
-			ref: formatModelRef(model),
-			...(model.name ? { name: model.name } : {}),
-			...(values.window !== null ? { window: values.window } : {}),
-			...(input !== null && output !== null && values.billing !== "not_applicable" ? { price: { input, output } } : {}),
-			subscription: values.access === "subscription",
-			// The fit the compaction itself uses (fallbackModelFit), so the two can't disagree.
-			...(unusable ? { unusable } : paid ? { unusable: paid } : need === undefined ? {} : { fit: fallbackModelFit(valued, need).fit }),
-		};
-	};
-	// A pick Pi can't use now: the model is gone, or its credentials are (the setting is kept).
-	const fallbackUnavailable = (ctx: ExtensionContext, ref: string): boolean => {
-		const parsed = parseModelRef(ref);
-		const model = parsed && ctx.modelRegistry.find(parsed.provider, parsed.id);
-		return !model || !ctx.modelRegistry.hasConfiguredAuth(model);
-	};
-	const fallbackNote = (ctx: ExtensionContext): string => {
-		const ref = inEffect().fallbackCompactionModel;
-		const mark = ownMark("fallbackCompactionModel");
-		if (!ref) return `off${mark}: when the cache can't be read, Pi's own compaction writes the summary on this session's model`;
-		const candidate = fallbackCandidate(ctx, ref);
-		// As Pi's picker names it: "devin/claude-opus-5-5 [provimux]".
-		const shown = fallbackModelLabel(ref);
-		if ("why" in candidate) return `${shown}${mark} · ${fallbackUnavailable(ctx, ref) ? "not available now" : "can't be used"}: ${candidate.why}`;
-		const { model } = candidate;
-		// No prediction: whether it writes a summary depends on the part Pi cuts off at that compaction.
-		const parts = fallbackModelParts(fallbackChoiceOf(model, undefined, subscriptionReader(ctx)));
-		if (!FETCH_APIS.has(model.api)) return `${shown}${mark} · ${parts.join(" · ")} · can't be used: ${unsentApi(model.api)}`;
-		const valued = readFor(model, undefined, {}, subscriptionReader(ctx)).model;
-		if (!(valued.contextWindow > 0)) return `${shown}${mark} · ${parts.join(" · ")} · can't be used: providers.dev publishes no context window for it`;
-		const paid = summaryValuesUnknown(readFor(model, undefined, {}, subscriptionReader(ctx)).values);
-		if (paid) return `${shown}${mark} · ${parts.join(" · ")} · can't be used: ${paid}`;
-		const never = fallbackModelFit(valued, 0).fit;
-		if (!never.fits && never.never) return `${shown}${mark} · ${parts.join(" · ")} · can't be used: ${never.why}`;
-		return `${shown}${mark} · ${parts.join(" · ")} · whether it writes a summary is decided at each compaction, from the part Pi cuts off`;
-	};
-
-	// Why a reply of the fallback compaction model is no summary, or undefined: anything but a normal stop (an error, an abort,
-	// the output limit, a tool call, whatever text came before it), or no text once the file lists are taken out.
-	const replyFailure = (reply: AssistantMessage): string | undefined => {
-		if (reply.stopReason === "toolUse" || reply.content.some((block) => block.type === "toolCall")) return "the model called a tool instead of writing the summary";
-		if (reply.stopReason === "length") return "the summary hit the output limit";
-		if (reply.stopReason === "aborted") return `its request ended early (aborted)${reply.errorMessage ? `: ${reply.errorMessage}` : ""}`;
-		if (reply.stopReason === "error") return `its request failed: ${reply.errorMessage ?? "unknown error"}`;
-		if (reply.stopReason !== "stop") return `its request ended with ${reply.stopReason}`;
-		if (!summaryBody(contentText(reply.content))) return "it returned no summary text";
-		return undefined;
-	};
-
 	// A summary request's transport at its send (pi-ai's StreamOptions.fetch, which every adapter of FETCH_APIS hands its
 	// HTTP request to): `check` reads the gate again, fresh, and nothing is awaited between it and the request leaving.
 	// Refused, the request does not leave. `sent` is told each time a request really goes out through it.
@@ -2980,137 +2824,6 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	// A paid request that went out without passing the transport above (an adapter that ignored it): nothing more is sent
 	// until the next real answer.
 	const BYPASSED_SEND = "a summary request left without the gate's check at its send (its adapter did not use the transport this extension passed), so paid actions stop until your next message";
-
-	// The summary by the fallback compaction model, where the cached path can't write it: Pi's own compact() with the picked
-	// model, beside the session (its model and thinking level are not touched). `base` is the compaction's record with the
-	// cached path's reason. `ownStarted`: a compaction this extension started (before expiry, when full) has one exit for
-	// every refusal and failure, a cancel; Pi's own (its threshold, /compact) is left to Pi's summarizer where this one
-	// writes none.
-	const fallbackSummary = async (ctx: ExtensionContext, event: SessionBeforeCompactEvent, base: CompactTrace, ownStarted: boolean) => {
-		const ref = inEffect().fallbackCompactionModel;
-		const cold: ColdTrace | undefined = ref ? { model: ref } : undefined;
-		const leave = (why?: string) => {
-			if (cold && why) cold.skipped = why;
-			decision = trace(ctx, { ...base, outcome: ownStarted ? "cancelled" : "fallback", ...(cold ? { cold } : {}) });
-			return ownStarted ? { cancel: true } : undefined;
-		};
-		if (!ref || !cold) return leave();
-		const skip = (why: string) => leave(why);
-		const cancel = () => {
-			cold.skipped = COMPACTION_ABORTED;
-			decision = trace(ctx, { ...base, outcome: "cancelled", reason: COMPACTION_ABORTED, cold });
-			return { cancel: true };
-		};
-		const { preparation, signal } = event;
-		if (signal.aborted) return cancel();
-		const candidate = fallbackCandidate(ctx, ref);
-		if ("why" in candidate) return skip(candidate.why);
-		const { model } = candidate;
-		// Only on an API whose request the gate can quote again at its send.
-		if (!FETCH_APIS.has(model.api)) return skip(unsentApi(model.api));
-		cold.needTokens = fallbackNeedTokens(fallbackRequestTokens(preparation, event.customInstructions));
-		// providers.dev's values for the model (its window and output limit decide the fit; Pi sends the request).
-		const read = readFor(model, undefined, { tokens: cold.needTokens }, subscriptionReader(ctx));
-		cold.via = viaOf(read.values.access);
-		// A summary by the fallback model is paid: its output limit and its price must be published (as the list says).
-		const paid = summaryValuesUnknown(read.values);
-		if (paid) return skip(paid);
-		if (read.model.contextWindow > 0) cold.window = read.model.contextWindow;
-		// The fit the menu shows (fallbackModelFit): the output cap is the one the fit assumed, passed with every request, less
-		// what the lowest thinking level adds.
-		const { fit, thinking } = fallbackModelFit(read.model, cold.needTokens);
-		cold.thinking = thinking;
-		if (!fit.fits) return skip(fit.why);
-		cold.maxTokens = fit.maxTokens;
-		// Pi's credentials at request time, through the registry. Each reply is checked before Pi's summarizer sees it: one
-		// that doesn't end in a normal stop, or holds no summary once the file lists are taken out, is a failure, and nothing
-		// more is sent (a split turn's prefix included).
-		let failure: string | undefined;
-		// The gate's refusal of a request to the fallback model (before it is built, or at its send).
-		let refusedBy: string | undefined;
-		// The ledger's estimate of each reply (a split turn's prefix is a request of its own); null: one is unknown.
-		let booked: number | null = 0;
-		let parts: Estimate | null = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
-		cold.requests = 0;
-		const transport: StreamFn = (target, context, options) => {
-			if (signal.aborted) throw new Error(COMPACTION_ABORTED);
-			if (failure) throw new Error(failure);
-			const quote = () => quoteFor("summary", ctx, { model: target as Model<Api>, size: cold.needTokens ?? 0 });
-			// The gate, before the request is built; again at its send.
-			const approved = quote();
-			if (!approved.ok) {
-				refusedBy = approved.reason;
-				throw new Error(approved.reason);
-			}
-			// Counted once it is really dispatched: it went out through the transport at its send.
-			let dispatched = false;
-			const sent = () => {
-				if (dispatched) return;
-				dispatched = true;
-				cold.requests = (cold.requests ?? 0) + 1;
-			};
-			const stream = dispatchStream(approved.quote, ctx.modelRegistry, target, context, {
-				...options,
-				maxTokens: Math.min(options?.maxTokens ?? Infinity, fit.maxTokens),
-				fetch: sendChecked(
-					() => {
-						const again = quote();
-						if (again.ok) return undefined;
-						refusedBy = again.reason;
-						return again.reason;
-					},
-					sent,
-					options?.fetch,
-				),
-			});
-			const checked = stream.result().then((reply) => {
-				const tokens = reply.usage ? reply.usage.input + reply.usage.output + reply.usage.cacheRead + reply.usage.cacheWrite : 0;
-				if (tokens > 0) {
-					// Its answer came from another account than the quote's (a gateway's fallback): paid actions stop.
-					const fell = fellToFallback("summary", approved.quote, target as Model<Api>);
-					if (fell) failure = fell.reason;
-					if (!dispatched) paidHalted = BYPASSED_SEND;
-					const one = ledger("summary", ctx, target as Model<Api>, reply.usage);
-					booked = booked === null || one === null ? null : booked + one.total;
-					parts = parts === null || one === null ? null : { input: parts.input + one.input, output: parts.output + one.output, cacheRead: parts.cacheRead + one.cacheRead, cacheWrite: parts.cacheWrite + one.cacheWrite, total: parts.total + one.total };
-				}
-				failure = failure ?? replyFailure(reply);
-				if (failure) throw new Error(failure);
-				return reply;
-			});
-			checked.catch(() => {});
-			return { result: () => checked } as unknown as ReturnType<StreamFn>;
-		};
-		const started = Date.now();
-		let result: Awaited<ReturnType<typeof compact>>;
-		try {
-			// No API key of the extension's own, no headers, no retry policy (one attempt), and no session id: Pi's summarizer
-			// gives the request a routing id of its own and asks for no cache.
-			result = await compact(preparation, model, undefined, undefined, event.customInstructions, signal, thinking, transport);
-		} catch (error) {
-			if (signal.aborted) return cancel();
-			return skip(refusedBy ?? failure ?? `its request failed: ${error instanceof Error ? error.message : String(error)}`);
-		}
-		if (signal.aborted) return cancel();
-		// Checked again on the whole: no summary once the file lists are taken out is no summary.
-		const body = summaryBody(result.summary);
-		if (!body) return skip("it returned no summary text");
-		const checkpoint = checkpointSummary(result.summary, preparation.fileOps, getLatestCompactionEntry(event.branchEntries)?.details);
-		const usage: Usage = result.usage ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
-		// The ledger (display only): each request at its own usage, summed.
-		lastBooked = booked;
-		cold.response = { seconds: (Date.now() - started) / 1000, usage: traceUsage(usage, booked), summaryChars: body.length };
-		decision = trace(ctx, { ...base, outcome: "cold", cold });
-		return {
-			compaction: {
-				summary: checkpoint.summary,
-				firstKeptEntryId: preparation.firstKeptEntryId,
-				tokensBefore: preparation.tokensBefore,
-				usage: withEstimate(usage, parts),
-				details: { readFiles: checkpoint.readFiles, modifiedFiles: checkpoint.modifiedFiles },
-			},
-		};
-	};
 
 	pi.on("session_before_compact", async (event, ctx) => {
 		// Before expiry, Pi's own compaction would pay full price for nothing urgent, so a failed cached path cancels;
@@ -3132,28 +2845,28 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		// never Pi's summarizer on its behalf (`fullStuck` keeps compacting when full from trying again in a loop; Pi still
 		// compacts at its own threshold). Pi's own (its threshold, its /compact) runs as Pi's where this one writes nothing.
 		const ownStarted = ownTrigger !== undefined;
-		const refused = (reason: string) => {
-			decision = trace(ctx, { ...record, outcome: ownStarted ? "cancelled" : "fallback", reason });
+		// Where the cached path can't write the summary, or the gate refuses it: a compaction this extension started is
+		// cancelled; Pi's own is Pi's summarizer's.
+		const fallBack = (reason: string, mismatch?: PrefixMismatch) => {
+			const diff = mismatch?.captured === undefined ? undefined : { captured: mismatch.captured, rebuilt: mismatch.rebuilt };
+			decision = trace(ctx, { ...record, outcome: ownStarted ? "cancelled" : "fallback", reason, mismatch: diff });
 			return ownStarted ? { cancel: true } : undefined;
 		};
-		// Where the cached path can't write the summary: before expiry, the compaction is cancelled; else the fallback compaction
-		// model writes it where one is set and can (when this extension started it, a cancel where it can't).
-		const fallBack = async (reason: string, mismatch?: PrefixMismatch) => {
-			const diff = mismatch?.captured === undefined ? undefined : { captured: mismatch.captured, rebuilt: mismatch.rebuilt };
-			if (fromExpiry) {
-				decision = trace(ctx, { ...record, outcome: "cancelled", reason, mismatch: diff });
-				return { cancel: true };
-			}
-			// An unknown lifetime or expiry is never a reason to use the fallback compaction model.
-			if (reason.startsWith(EXPIRY_UNKNOWN)) {
-				decision = trace(ctx, { ...record, outcome: ownStarted ? "cancelled" : "fallback", reason, mismatch: diff });
-				return ownStarted ? { cancel: true } : undefined;
-			}
-			return fallbackSummary(ctx, event, { ...record, reason, mismatch: diff }, ownStarted);
+		const refused = (reason: string) => fallBack(reason);
+		// /compact with instructions of your own: Pi's summarizer writes it (the instructions' size is not the request's to
+		// guess at its price).
+		if (event.customInstructions?.trim()) return fallBack(CUSTOM_INSTRUCTIONS);
+		// The summary's size: the last answer's reported prompt, and what is estimated beyond it (the messages since, as Pi
+		// counts them in tokensBefore, and the summary instruction once it is known). Quoted at the reported size and the
+		// estimate; the same complete price must hold at the reported size and half again the estimate (`upTo`).
+		const lastUsage = getLastAssistantUsage(event.branchEntries);
+		const reportedPrompt = lastUsage ? lastUsage.input + lastUsage.cacheRead + lastUsage.cacheWrite : 0;
+		const sizeOf = (instructionTokens: number) => {
+			const estimated = Math.max(0, preparation.tokensBefore - reportedPrompt) + instructionTokens;
+			return { size: reportedPrompt + estimated, upTo: Math.ceil(reportedPrompt + 1.5 * estimated) };
 		};
-		// The gate: a summary request is paid. Refused, no summary request of this extension's, by the cache or the fallback
-		// model.
-		const first = ctx.model ? quoteFor("summary", ctx, { model: ctx.model, request: requestOf(ctx.model), size: preparation.tokensBefore }) : undefined;
+		// The gate: a summary request is paid. Refused, no summary request of this extension's.
+		const first = ctx.model ? quoteFor("summary", ctx, { model: ctx.model, request: requestOf(ctx.model), ...sizeOf(0) }) : undefined;
 		if (!first?.ok) return refused(first?.reason ?? "no model");
 		if (event.reason === "overflow") return fallBack("the last request overflowed the context window");
 		const check = checkCachedPath(ctx, event.branchEntries, ctx.model);
@@ -3162,7 +2875,6 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		// Only a request the gate can quote again at its send: never through pi-claude-bridge, or on an API whose adapter
 		// takes no transport of this extension's.
 		if (!prefix || !FETCH_APIS.has(request.model.api)) return fallBack(unsentApi(request.model.api));
-		const lastUsage = getLastAssistantUsage(event.branchEntries);
 		record.lastRequest = {
 			secondsAgo: Math.round((Date.now() - request.at) / 1000),
 			messages: request.transcript.length,
@@ -3222,7 +2934,8 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		const requestInfo = { thinking: thinkingLevel, bridgeFork: false, toolChoiceNone: disableTools, sharedPrefix: false };
 		record.request = requestInfo;
 		// The gate, before the request is built; at its send (`fetch`) it is read again, fresh.
-		const ask = (): Verdict => quoteFor("summary", ctx, { model: request.model, request, size: preparation.tokensBefore });
+		const sized = sizeOf(estimateTokens(instruction));
+		const ask = (): Verdict => quoteFor("summary", ctx, { model: request.model, request, ...sized });
 		const approved = ask();
 		if (!approved.ok) return refused(approved.reason);
 		let refusedAtSend: string | undefined;
@@ -3457,7 +3170,6 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	// A session's own value, as the menu and the transcript say it.
 	const valueLabel = (name: SessionKey, value: SessionValue): string => {
 		// A model as Pi's picker names it, "devin/claude-opus-5-5 [provimux]"; the value saved stays "provimux/devin/claude-opus-5-5".
-		if (name === "fallbackCompactionModel") return value === "" ? "off" : fallbackModelLabel(String(value));
 		if (name === "compactAtPercent") return percentLabel(value as number);
 		if (name === "compactAtTokens") return capLabel(value as number);
 		if (name === "compactBeforeExpiry") return value ? "on" : "off";
@@ -3496,7 +3208,6 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			`compactAtPercent: ${layer("compactAtPercent")} · compactAtTokens: ${layer("compactAtTokens")} (${fullNote(ctx.model)})`,
 			`compactBeforeExpiry: ${layer("compactBeforeExpiry")} · minContextTokens: ${layer("minContextTokens")}`,
 			`keepWarmMinutes: ${layer("keepWarmMinutes")} (${keepWarmNote(ctx.model)})`,
-			`fallbackCompactionModel: ${layer("fallbackCompactionModel")} (${fallbackNote(ctx)})`,
 			`cacheRetention: ${config.cacheRetention} (all sessions)`,
 			`modelData: ${config.modelData} (all sessions) (${config.modelData ? `from providers.dev: ${dataNote(ctx)}` : "off"})`,
 			ownKeys().length > 0 ? `This session's own: ${describeOwn(own, true)}; every other setting follows the defaults.` : "This session has no settings of its own: every setting follows the defaults.",
@@ -3560,100 +3271,6 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 				describe: () => "The smallest context compacted before the cache expires; smaller sessions are cheap to write again, so they are left to cool. Keeping the cache warm doesn't use it: its budget grows and shrinks with the context.",
 			},
 		];
-		// The fallback compaction model's row: Enter opens a list of the models instead of stepping through values.
-		const FALLBACK = "fallbackCompactionModel";
-		const fallbackText =
-			"When the cached path can't write a compaction's summary (the cache is cold, this session's model refuses the summary, or the conversation no longer fits it), this model writes it with Pi's own summarizer, and the session goes on with its own model; where it can't either, Pi's own compaction runs as before. What goes to that model's provider is the part of the conversation being summarized, as Pi's summarizer writes it out: your messages in full, with the full output of shell commands you ran with !; the assistant's answers and its tool calls with their arguments; the first 2,000 characters of each tool result; the previous summary; any /compact instructions.";
-		const fallbackValue = (ref: string) => `${valueLabel(FALLBACK, ref)}${ref && fallbackUnavailable(ctx, ref) ? " · not available now" : ""}`;
-		const fallbackList = (_current: string, done: (value?: string) => void): Component => {
-			// "This session now" is measured once, when the list opens.
-			const need = fallbackSessionNeed(ctx);
-			const subscribed = subscriptionReader(ctx);
-			let models: Model<Api>[] = [];
-			try {
-				models = ctx.modelRegistry.getAvailable();
-			} catch {
-				// No models to offer: default and off stay.
-			}
-			// The session's own model is refused by the compaction (fallbackCandidate), so the list says so too.
-			const ownModel = (model: Model<Api>) => ctx.model?.provider === model.provider && ctx.model.id === model.id;
-			const choices = orderFallbackChoices(
-				models
-					.filter((model) => !fallbackUnusable(model))
-					.map((model): FallbackChoice => {
-						const choice = fallbackChoiceOf(model, need, subscribed);
-						if (!ownModel(model)) return choice;
-						const { fit: _fit, ...rest } = choice;
-						return { ...rest, unusable: "it is the session's own model" };
-					}),
-			);
-			const ownRow = (label: string, value: string): FallbackEntry => ({ value, row: { label }, search: label });
-			const entries: FallbackEntry[] = [
-				...(scope === "session" ? [ownRow(`default (${valueLabel(FALLBACK, defaultOf(FALLBACK))})`, FALLBACK_DEFAULT_PICK)] : []),
-				ownRow("off", ""),
-				...choices.map((choice): FallbackEntry => {
-					const parsed = parseModelRef(choice.ref) ?? { provider: "", id: choice.ref };
-					// Searched as Pi's picker searches: the provider, the id and the name.
-					return { value: choice.ref, row: { ref: choice.ref, name: choice.name, rest: fallbackChoiceParts(choice) }, search: modelSearchText({ ...parsed, name: choice.name }) };
-				}),
-			];
-			// The value in effect at this level, marked as Pi marks the current model, and selected when the list opens.
-			const current = scope === "session" ? (own[FALLBACK] ?? FALLBACK_DEFAULT_PICK) : (defaultOf(FALLBACK) as string);
-			const input = new Input();
-			input.focused = true;
-			let list: Component & { handleInput: (data: string) => void };
-			const filter = () => {
-				const query = input.getValue().trim();
-				list = fallbackModelList(query ? fuzzyFilter(entries, query, (entry) => entry.search) : entries, current, query !== "", 12, done);
-			};
-			filter();
-			const size = need === undefined ? "its size is unknown" : `about ${formatTokens(need)} tokens as text`;
-			const header =
-				scope === "session"
-					? `When the cache can't be used, compact with, in this session · "holds this session" speaks of this session now (${size})`
-					: `When the cache can't be used, compact with, by default · "holds this session" speaks of the session this menu was opened in (${size})`;
-			const keys = ["tui.select.up", "tui.select.down", "tui.select.pageUp", "tui.select.pageDown", "tui.select.confirm", "tui.select.cancel"] as const;
-			return {
-				render: (width: number) => [...new Text(header, 0, 0).render(width), ...input.render(width), ...list.render(width), ...new Text("Type to search · Enter picks · Esc goes back", 0, 0).render(width)],
-				invalidate: () => {
-					input.invalidate();
-					list.invalidate();
-				},
-				handleInput: (data: string) => {
-					const bindings = getKeybindings();
-					if (keys.some((key) => bindings.matches(data, key))) list.handleInput(data);
-					else {
-						input.handleInput(data);
-						filter();
-					}
-				},
-			};
-		};
-		const fallbackRow = (): SettingItem => {
-			const fallback = defaultOf(FALLBACK) as string;
-			const mine = own[FALLBACK];
-			if (scope === "defaults") {
-				return {
-					id: FALLBACK,
-					label: FALLBACK_ROW_LABEL,
-					currentValue: fallbackValue(fallback),
-					description: `${fallbackText}${mine === undefined ? "" : ` This session has its own value (${valueLabel(FALLBACK, mine)}), which wins in it.`}`,
-					submenu: fallbackList,
-				};
-			}
-			return {
-				id: FALLBACK,
-				label: FALLBACK_ROW_LABEL,
-				currentValue: mine === undefined ? `${fallbackValue(fallback)}${DEFAULT_SUFFIX}` : `${fallbackValue(mine)}${OWN_SUFFIX}`,
-				description: `${fallbackText} ${mine === undefined ? `This session follows the default (${valueLabel(FALLBACK, fallback)}).` : `This session's own value; the default is ${valueLabel(FALLBACK, fallback)}.`}`,
-				submenu: fallbackList,
-			};
-		};
-		// After "Or once it holds".
-		const withFallbackRow = (rows: SettingItem[]) => {
-			const at = rows.findIndex((row) => row.id === "compactAtTokens") + 1;
-			return [...rows.slice(0, at), fallbackRow(), ...rows.slice(at)];
-		};
 		const retentionText = "long asks for the longer cache in interactive sessions (writing it can cost more: providers.dev publishes the price of each lifetime); short keeps Pi's default. Applies from the next request.";
 		const dataText = `Once a day, read each model's input window, output limit, cache lifetimes and prices from ${DATA_SOURCE} (a public API: no key, and nothing about your sessions is sent). The footer, keep-warm and compaction use these values and no other, and what is published is put into ~/.pi/agent/models.json in place of Pi's own; a value providers.dev does not publish is unknown. Values you set in models.json yourself are never touched. off: model data is off, so pi-cache-keeper knows no lifetimes or prices; compaction and warming are left to Pi. Nothing is fetched; the values this extension wrote into models.json are taken out again, and nothing more is written.`;
 		const ALL_SESSIONS = "The same for every session (a session can't set its own): a change here changes the default.";
@@ -3704,7 +3321,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			const drop = count > 0 ? `drop ${count} own value${count === 1 ? "" : "s"}` : "nothing to drop";
 			return [
 				scopeItem(),
-				...withFallbackRow(rows),
+				...rows,
 				{ id: "reset", label: "Back to the defaults", currentValue: drop, values: [drop], description: "Drops this session's own values: every setting follows the defaults again, here and in what you resume or fork from here on." },
 				...globalItems(true),
 			];
@@ -3721,7 +3338,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 					description: `${describe()}${mine === undefined ? "" : ` This session has its own value (${valueLabel(name, mine)}), which wins in it.`}`,
 				};
 			});
-			return [scopeItem(), ...withFallbackRow(rows), ...globalItems(false)];
+			return [scopeItem(), ...rows, ...globalItems(false)];
 		};
 		// The value a row's label stands for.
 		const parse = (name: CycledKey, label: string, current: SessionValue) => choicesOf(name, current).find((value) => valueLabel(name, value) === label);
@@ -3754,20 +3371,6 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 					const dropped = ownKeys();
 					setOwn({});
 					afterChange(ctx, dropped);
-					return build(id);
-				}
-				if (id === FALLBACK) {
-					// The list's pick: a model, off (""), or the default (this session drops its own value).
-					const picked = value === FALLBACK_DEFAULT_PICK ? undefined : value;
-					try {
-						if (scope === "session") setOwn(withSessionValue(own, FALLBACK, picked));
-						else if (picked !== undefined) {
-							config = saveConfig({ fallbackCompactionModel: picked });
-							latest = config;
-						}
-					} catch (error) {
-						ctx.ui.notify(`pi-cache-keeper could not set it: ${error instanceof Error ? error.message : String(error)}`, "error");
-					}
 					return build(id);
 				}
 				const name = ROWS.find((row) => row.name === id)?.name;
@@ -3855,7 +3458,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	};
 
 	pi.registerCommand("cache-keeper-settings", {
-		description: "Change when sessions compact, which model summarizes when the cache can't be used, and how long the cache is kept warm, for this session or all",
+		description: "Change when sessions compact and how long the cache is kept warm, for this session or all",
 		handler: async (args, ctx) => {
 			ignoredArgs("cache-keeper-settings", args, ctx);
 			await openSettings(ctx);
@@ -3972,9 +3575,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			// A request the gate can't quote again at its send is not sent from the cache (unsentApi).
 			const check = "reason" in found || (found.prefix && FETCH_APIS.has(found.request.model.api)) ? found : { reason: unsentApi(found.request.model.api) };
 			const next = "reason" in check
-				? inEffect().fallbackCompactionModel && !check.reason.startsWith(EXPIRY_UNKNOWN)
-					? `not from the cache, because ${check.reason}; the fallback compaction model (below) is asked to write the summary, else Pi's own compaction runs`
-					: `Pi's own compaction, because ${check.reason}`
+				? `Pi's own compaction, because ${check.reason}`
 				: `from the cache, as far as can be told now; last request ${formatDuration(Date.now() - check.request.at)} ago with ${check.request.transcript.length} messages, ${check.trailing.length} since. When it runs, it checks that its request begins with the same prefix as your last request, so the cache can be read.`;
 			const stopped = stopNote();
 			let log: string[];
@@ -3994,7 +3595,6 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 					`cache: ${cache}`,
 					`next compaction: ${next}`,
 					`compact when full: ${fullNote(model, true, compactionBlocked(ctx))}`,
-					`fallback compaction model (asked to write the summary when the cache can't be used): ${fallbackNote(ctx)}`,
 					`keep warm while you are away${ownMark("keepWarmMinutes")}: ${keepWarmNote(model)}`,
 					...(stopped ? [`stopped: ${stopped}`] : []),
 					`compact before expiry: ${expiryNote(true, compactionBlocked(ctx))}`,

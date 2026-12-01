@@ -7,7 +7,7 @@ The extension is built and checked for Pi with this extension and a provider ext
 ## Compaction, keep-warm and stopping
 
 - Without a known cache lifetime, the extension can't tell a cold cache from a warm one. A compaction after a long break then pays to rewrite the whole session. The lifetime is providers.dev's ([Model data](model-data.md#model-data-from-providersdev)); a model it publishes none for has no countdown, and a lifetime you declare in Pi's `modelOverrides.promptCache` is Pi's, not read here.
-- Through pi-claude-bridge the extension can't check a request at its send, so it sends no summary there and doesn't keep the cache warm: Pi's own compaction (or your fallback model) writes the summary.
+- Through pi-claude-bridge the extension can't check a request at its send, so it sends no summary there and doesn't keep the cache warm: Pi's own compaction writes the summary.
 - Fields that extensions loaded before this one add to provider requests are copied into the summary request, such as codex-fast's `service_tier`. Changes from extensions loaded after it aren't seen, so the request can miss the cache. The summary is still correct, it just costs about what Pi's compaction would, and the card shows the low cache share.
 - When a later compaction falls back to Pi's own, its read and modified file lists start over. Pi doesn't carry the lists forward from an extension's compaction.
 - When the second refresh in a row without a hit settles while a session is being replaced (`/new`, `/reload`), the one-time warning can be lost: the old session can no longer show it. The footer, `/cache-keeper` and the settings still show that the model is left to Pi.
@@ -30,17 +30,10 @@ The extension is built and checked for Pi with this extension and a provider ext
 - A stop can, rarely, be undone in part. If Pi's own warming comes due while a `/reload` is loading the extensions, it sends a refresh, and one at each due time while a slow extension keeps the loading going. And if a message of yours has not brought an answer yet (another extension handled it, or its run sent nothing), `/reload`, `/new`, `/resume` or `/fork` lifts the stop before the next answer.
 - A refresh that settles while a `/reload` is under way, or after `/new`, `/resume` or `/fork` replaced its session, may leave no saved line in the session. The log (`cache-keeper.jsonl`) keeps its record.
 
-## The fallback compaction model
+## Compaction
 
-- The fallback compaction model writes compactions only: `/tree` branch summaries still use the session's model.
-- Virtual models and Claude through pi-claude-bridge can't be picked as the fallback compaction model.
-- A model providers.dev publishes no context window for can't be used as the fallback compaction model.
-- The fallback compaction model gets one attempt: a request that fails is not retried, and Pi's own compaction follows.
-- The fallback compaction model's fit is an estimate, not the model's tokenizer: prose is counted about 1.3 times its size and code about 1.6, so a model near the limit can be refused that would have fit; dense text in short ASCII words (hex split into words of up to 20 characters) can be counted low.
-- The fallback compaction model sees what Pi's compaction sees, tool results cut to 2,000 characters, not the whole conversation the cached path reads from the cache.
-- The footer says nothing about the fallback compaction model; `/cache-keeper` does.
 - A summary your session's model refuses is not told from any other failed summary request: the card shows the provider's words, not "quota".
-- When Pi's own compaction fails for size and no fallback compaction model is set, nothing suggests picking one.
+- The fallback compaction model is gone in 0.12: a saved `fallbackCompactionModel` is read as none. Where the cache can't write the summary, Pi's own compaction runs (a compaction this extension started is cancelled).
 
 ## Through Provimux
 

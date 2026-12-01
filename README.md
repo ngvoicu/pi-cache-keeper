@@ -13,7 +13,7 @@ Measured with pi-cache-keeper 0.11.1 on 2026-11-30. Both compactions, the $0.53 
 pi install npm:pi-cache-keeper
 ```
 
-**On by default, and what costs money.** In interactive sessions it asks for the longer cache: 1 hour instead of 5 minutes on Anthropic, where a cache write then costs more (on Opus 5.5, $8 instead of $5 per million tokens; reads cost the same). With Pi's automatic compaction on, it compacts after a turn once the chat fills 90% of the model's window, and, for an idle chat of 140k tokens or more, 20 s before the cache expires, where the last answer reported writing the cache in the lifetime the model declares (Anthropic's 5-minute/1-hour split; elsewhere that is Pi's). It writes providers.dev's cache lifetimes, input limits and prices for your models into Pi's `models.json`. Keeping the cache warm during breaks is off, and so is a fallback model for summaries. Each is a [setting](#settings).
+**On by default, and what costs money.** In interactive sessions it asks for the longer cache: 1 hour instead of 5 minutes on Anthropic, where a cache write then costs more (on Opus 5.5, $8 instead of $5 per million tokens; reads cost the same). With Pi's automatic compaction on, it compacts after a turn once the chat fills 90% of the model's window, and, for an idle chat of 140k tokens or more, 20 s before the cache expires, where the last answer reported writing the cache in the lifetime the model declares (Anthropic's 5-minute/1-hour split; elsewhere that is Pi's). It writes providers.dev's cache lifetimes, input limits and prices for your models into Pi's `models.json`. Keeping the cache warm during breaks is off. Each is a [setting](#settings).
 
 Based on Nico Bailon's [pi-cached-compaction](https://github.com/nicobailon/pi-cached-compaction): compaction from the cache and compacting before the cache expires are his work.
 
@@ -37,7 +37,6 @@ Also on by default:
 Off until you turn them on:
 
 - **Keeps the cache warm during breaks** (`keepWarmMinutes`). Shortly before the cache expires, it sends a small refresh, timed by the cache lifetime that providers.dev supplies where Pi has none. It works on the Anthropic Messages, OpenAI Chat Completions and OpenAI Responses connections where it can safely re-send your last request. Claude through pi-claude-bridge, `openai-codex`, Gemini and other APIs are left to Pi's own warmer. At the idle period's start it counts how many refreshes one cache miss pays for at providers.dev's prices (23 for Opus 5.5 at 200k tokens on the 5-minute cache) and sends at most that many; warming also ends once the refreshes have together written a tenth of the context, or at a miss. What they cost is shown as an estimate at providers.dev's published prices, and decides nothing. Without every price published, it sends no refresh. *See it:* the footer, e.g. `keep-warm 2h until 16:40, 2 of 11 refreshes`. [Keeping the cache warm](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/keep-warm.md).
-- **A cheaper model you choose when the cache is cold** (`fallbackCompactionModel`). For a manual or size-triggered summary that can't use the cache, a model you selected (a cheaper one, or one on a login with spare quota) can try first. It also steps in when your session's model refuses the summary, or the chat no longer fits that model. Otherwise Pi uses its usual summarizer. A summary attempted only to beat cache expiry is skipped if the cache can't be used. If you choose a model with another provider, that provider receives the conversation text being summarized.
 
 On small chats, and on chats that mostly read big files, Pi's own compaction is often cheaper: it has little to send. When it takes over from this extension, Pi starts its lists of read and modified files over.
 
@@ -72,7 +71,6 @@ pi-cache-keeper is based on [pi-cached-compaction](https://github.com/nicobailon
 |---|---|---|
 | When to compact | Pi's own automatic compaction, near the end of the window | adds a configurable after-turn threshold (90% by default, `compactAtPercent`) and a token cap (`compactAtTokens`) |
 | Summary length | at most 80% of Pi's `reserveTokens` (about 13k tokens) | up to the model's output limit, fitted to the window |
-| A model you choose for fallback | no | yes (`fallbackCompactionModel`), also when your model refuses the summary or is too small |
 | Cache warming during breaks, within an estimated budget | no | optional (`keepWarmMinutes`) |
 | Stopping new idle refreshes in every window | no | `/cache-keeper-stop` |
 | Warming a model again after two misses | no | `/cache-keeper-warm` |
@@ -109,7 +107,6 @@ Change them with `/cache-keeper-settings`, or under `cacheKeeper` in `~/.pi/agen
 |---|---|---|---|
 | `compactAtPercent` | `90` | yes | Compact once the context fills this share of the window. `0` is off. |
 | `compactAtTokens` | `0` (off) | yes | Also compact once the context holds this many tokens, on any model. |
-| `fallbackCompactionModel` | `""` (off) | yes | The model (`"provider/modelId"`) that writes the summary when the cache can't be used. |
 | `compactBeforeExpiry` | `true` | yes | Compact 20 s before the cache expires, when Pi is idle and the last answer's write agrees with the declared lifetime. |
 | `minContextTokens` | `140000` | yes | Compact before expiry only from this many tokens. |
 | `keepWarmMinutes` | `0` (off) | yes | Keep the cache warm up to this many minutes after Pi goes idle. |
@@ -125,11 +122,11 @@ Cached compaction, the footer's countdown and the model data are three separate 
 | Provider | Compaction from the cache | Countdown in the footer | Compact before expiry | Longer cache |
 |---|---|---|---|---|
 | Anthropic API, Claude on opencode-go | yes | 1 hour (5 minutes with `"cacheRetention": "short"`) | where the last answer wrote all of it in the lifetime declared for the tier asked | 1 hour instead of 5 minutes |
-| Claude through pi-claude-bridge | no: the gate can't check a request at its send there, so this extension sends no summary through the bridge; Pi's own compaction (or your fallback model) writes it | 1 hour | no | Claude Code decides |
+| Claude through pi-claude-bridge | no: the gate can't check a request at its send there, so this extension sends no summary through the bridge; Pi's own compaction writes it | 1 hour | no | Claude Code decides |
 | GPT-5.6, GPT-6 and Daybreak on `openai` | yes, not tested live yet | 30 minutes, the conversation cache the request asks for | no: its answers report no 5-minute/1-hour split, so Pi's compaction runs | a 12-hour shared system prompt on the models whose request starts with it ([which ones](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/providers.md#providers)); 30 minutes on the others |
 | GPT-5.6 Luna and GPT-6 Luna on opencode-go | yes | after a flag in `models.json` | no, as for GPT above | after the flag |
 | Kimi K3 on `moonshotai`, `moonshotai-cn` | yes, not tested live yet | 5 minutes or 1 hour | no: its answers report no 5-minute/1-hour split, so Pi's compaction runs | 1 hour instead of 5 minutes |
-| `openai-codex` (ChatGPT sign-in) | yes, not tested live yet | with providers.dev's lifetime | no: its answers report no 5-minute/1-hour split, so Pi's compaction runs | no |
+| `openai-codex` (ChatGPT sign-in) | no: Pi's Codex adapter tries a WebSocket first, where the gate can't check a request at its send, so in 0.12 this extension sends no summary or refresh on it; Pi's own compaction runs | with providers.dev's lifetime | no | no |
 | Other Responses and Chat Completions APIs | yes | with a lifetime from providers.dev, or the write an Anthropic Messages answer reports | only an Anthropic Messages answer that reports the split, as for Anthropic | the provider's own |
 | Google and others | no: Pi's compaction runs | when providers.dev publishes a lifetime and the answer reports cache use | no cached pre-expiry summary on this API | no |
 
@@ -140,6 +137,10 @@ Details, and the opencode-go flag: [Providers](https://github.com/ngvoicu/pi-cac
 **Using a proxy** such as Provimux? The values are those of the providers.dev entry the gateway named, and the footer says which account really answered: [Through a proxy](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/proxies.md).
 
 **The fallback bound.** Through a gateway with a fallback account (a paid API key behind your subscription, say), pi-cache-keeper refreshes and summarizes only while the latest answer came from the one account at the top priority. A gateway can still hand one request to the fallback without warning: so one refresh or summary may be answered by the fallback key, and it costs at most about one write of the context at that key's price. pi-cache-keeper then sends nothing more until your next message.
+
+**The reverse case: the gateway adds an hour, the provider writes five minutes.** Where the gateway lists an account as adding the 1-hour cache (`adds: 1h`) and Pi's answer does not say which cache was written (Pi reports a split the provider left out as 0, which is never taken for five minutes), the period counts with the hour the gateway adds. If the provider in fact wrote the 5-minute cache, the first refresh, about 57 minutes later, finds it gone and writes the whole context again; that write is past a tenth of the context, so warming ends after it. The bound is one write of the context at that account's price, beside the fallback bound above.
+
+**Codex in 0.12.** Pi's Codex adapter (`openai-codex-responses`), and pi-provimux's copy of it for Provimux's Codex format (`provimux-codex-responses`), try a WebSocket first and fall back to HTTP only after it fails, so a request can leave before the gate's check at its send runs. This extension sends no summary request and no refresh on them in 0.12: Pi's own compaction and Pi's own warming apply.
 
 ## Works with
 
@@ -221,7 +222,6 @@ Where providers.dev's match can't be read and none was saved, and for a provider
 - [The footer](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/footer.md): every part of the footer line.
 - [Settings](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/settings.md): both layers, and common tasks.
 - [Compaction](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/compaction.md): from the cache, the card and the log, when full, before expiry, and how it works.
-- [Compacting with another model](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/fallback-model.md): the fallback model, and where your conversation goes.
 - [Keeping the cache warm](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/keep-warm.md): the budget, who warms what, and stopping it.
 - [Model data from providers.dev](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/model-data.md): what is fetched and written, and privacy.
 - [Through a proxy](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/proxies.md): the `model-upstreams` events, and Provimux.

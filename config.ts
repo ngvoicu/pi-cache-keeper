@@ -15,12 +15,13 @@ export interface CacheKeeperConfig {
 	keepWarmMinutes: number;
 	/** Read each model's input window, cache lifetimes and prices from providers.dev and put them into pi's models.json. */
 	modelData: boolean;
-	/**
-	 * The model (`"provider/modelId"`) that writes a compaction's summary where the cached path can't (a cold cache, a
-	 * summary the session's model refuses, a conversation that doesn't fit it); `""` is off.
-	 */
-	fallbackCompactionModel: string;
 }
+
+/**
+ * Settings of earlier versions this one reads as none: `fallbackCompactionModel` (the fallback compaction model, removed
+ * in 0.12). A saved value is accepted, in the defaults and in a session's own values, and does nothing.
+ */
+export const RETIRED_KEYS: ReadonlySet<string> = new Set(["fallbackCompactionModel"]);
 
 const DEFAULTS: CacheKeeperConfig = {
 	cacheRetention: "long",
@@ -30,7 +31,6 @@ const DEFAULTS: CacheKeeperConfig = {
 	compactAtTokens: 0,
 	keepWarmMinutes: 0,
 	modelData: true,
-	fallbackCompactionModel: "",
 };
 
 /** The values `/cache-keeper-settings` offers for compactAtPercent; 0 is "off". */
@@ -63,7 +63,7 @@ export function loadConfig(): CacheKeeperConfig {
 	const saved: unknown = settings[SETTINGS_KEY];
 	if (saved === undefined) return DEFAULTS;
 	if (!isPlainObject(saved)) throw new Error(`${SETTINGS_KEY} in ${path} must be an object`);
-	const unknown = Object.keys(saved).filter((name) => !(name in DEFAULTS));
+	const unknown = Object.keys(saved).filter((name) => !(name in DEFAULTS) && !RETIRED_KEYS.has(name));
 	if (unknown.length > 0) throw new Error(`${SETTINGS_KEY} in ${path} has unknown keys: ${unknown.join(", ")}`);
 	const {
 		cacheRetention = DEFAULTS.cacheRetention,
@@ -73,9 +73,8 @@ export function loadConfig(): CacheKeeperConfig {
 		compactAtTokens = DEFAULTS.compactAtTokens,
 		keepWarmMinutes = DEFAULTS.keepWarmMinutes,
 		modelData = DEFAULTS.modelData,
-		fallbackCompactionModel = DEFAULTS.fallbackCompactionModel,
 	} = saved;
-	const values = { cacheRetention, compactBeforeExpiry, minContextTokens, compactAtPercent, compactAtTokens, keepWarmMinutes, modelData, fallbackCompactionModel };
+	const values = { cacheRetention, compactBeforeExpiry, minContextTokens, compactAtPercent, compactAtTokens, keepWarmMinutes, modelData };
 	for (const name of Object.keys(DEFAULTS) as (keyof CacheKeeperConfig)[]) {
 		const problem = valueProblem(name, values[name]);
 		if (problem) throw new Error(`${SETTINGS_KEY}.${name} in ${path} ${problem}`);
@@ -101,17 +100,7 @@ function valueProblem(name: keyof CacheKeeperConfig, value: unknown): string | u
 			return wholeNumber(value) ? undefined : "must be a whole number of tokens, or 0 for off";
 		case "keepWarmMinutes":
 			return wholeNumber(value, 1440) ? undefined : "must be a whole number of minutes from 0 (off) to 1440";
-		case "fallbackCompactionModel":
-			return isModelRefOrOff(value) ? undefined : 'must be "provider/modelId", or "" for off';
 	}
-}
-
-/** `""`, or a non-empty provider, a slash and a non-empty model id (split at the first slash, as fallback-compaction.ts does). */
-function isModelRefOrOff(value: unknown): boolean {
-	if (typeof value !== "string") return false;
-	if (value === "") return true;
-	const slash = value.indexOf("/");
-	return slash > 0 && slash < value.length - 1;
 }
 
 /**
@@ -119,7 +108,7 @@ function isModelRefOrOff(value: unknown): boolean {
  * follows the defaults. cacheRetention (the process-wide PI_CACHE_RETENTION) and modelData (Pi's models.json) are the
  * same for every session.
  */
-export const SESSION_KEYS = ["compactAtPercent", "compactAtTokens", "compactBeforeExpiry", "minContextTokens", "keepWarmMinutes", "fallbackCompactionModel"] as const;
+export const SESSION_KEYS = ["compactAtPercent", "compactAtTokens", "compactBeforeExpiry", "minContextTokens", "keepWarmMinutes"] as const;
 export type SessionKey = (typeof SESSION_KEYS)[number];
 export type SessionSettings = Partial<Pick<CacheKeeperConfig, SessionKey>>;
 /** The settings that stay the same for every session. */
@@ -143,7 +132,8 @@ export function readSessionSettings(data: unknown): { settings: SessionSettings;
 	const ignored: string[] = [];
 	for (const [name, value] of Object.entries(raw)) {
 		if (isSessionKey(name) && valueProblem(name, value) === undefined) settings[name] = value;
-		else ignored.push(name);
+		// A retired setting (the fallback compaction model) is read as none, and not named.
+		else if (!RETIRED_KEYS.has(name)) ignored.push(name);
 	}
 	return { settings: settings as SessionSettings, ignored };
 }

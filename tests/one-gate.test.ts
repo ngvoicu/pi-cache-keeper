@@ -3,9 +3,9 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
-import { estimate, inTier, mayDispatch, missCostOf, REFUSED, refreshLimitOf, TIER_MARGIN, writeLimitOf, type DispatchInput, type GatewayServing, type ListedAccount } from "../dispatch.ts";
+import { estimate, FETCH_APIS, mayDispatch, missCostOf, REFUSED, refreshesThatFit, refreshLimitOf, samePriceAt, situationOf, TIER_MARGIN, WEBSOCKET_APIS, writeLimitOf, type DispatchInput, type GatewayServing, type ListedAccount } from "../dispatch.ts";
 import type { DataStore } from "../model-data.ts";
-import { accountsRoute, datasetOf, piRoute } from "../shown.ts";
+import { accountsRoute, datasetOf, piRoute, shownValues } from "../shown.ts";
 import { store, summary } from "./data-fixture.ts";
 
 const REF = "acme/model";
@@ -22,13 +22,22 @@ const DATA = dataOf([entry()]);
 const ROUTE = piRoute({ provider: "acme", id: "model" }, false);
 const BASE: DispatchInput = { kind: "refresh", modelDataOn: true, data: DATA, route: ROUTE, marker: null, size: 200_000, carried: null, evidence: undefined, serviceTier: null, at: "2026-12-01T12:00:00.000Z" };
 const without = (meter: string) => dataOf([entry((one) => (one.price_at_publication.rates = one.price_at_publication.rates.filter((rate: { meter: string }) => rate.meter !== meter)))]);
+// A "priority" service tier priced $6/$30, and above 200,000 tokens $12/$45 (the base has its own tier at 272,000).
+const withPriority = (one: Record<string, any>) => {
+	const scaled = (k: number) => one.price_at_publication.rates.map((rate: Record<string, any>) => ({ ...rate, amount: rate.amount * k }));
+	one.price_at_publication.service_tiers = [{ value: "priority", rates: scaled(1.5), tiers: [{ input_tokens_above: 200_000, input: 12, output: 45, cache_read: 0.6, cache_write: 15, cache_write_lifetimes: [] }], next_change: null }];
+};
+// A change dated in the past, with a price by size at 200,000 tokens the published one lacks.
+const withChange = (one: Record<string, any>) => {
+	one.price_at_publication.next_change = { at: "2026-01-01T00:00:00Z", rates: one.price_at_publication.rates, tiers: [{ input_tokens_above: 200_000, input: 8, output: 30, cache_read: 0.4, cache_write: 10, cache_write_lifetimes: [] }] };
+};
 const row = (account: string) => ({ account, subscription: false, answered: [], expected: REF, adds: {} });
 const listed = (account: string, priority: number | undefined, adds: Record<string, string> = {}, expected = REF): ListedAccount => ({ account, ...(priority !== undefined ? { priority } : {}), subscription: false, answered: [], expected, adds });
 const served = (rows: ListedAccount[] | undefined, marker: string | null, entry: string | null = REF): GatewayServing => ({ model: "model", rows, answer: { marker, entry } });
 
 const cases: Array<[string, Partial<DispatchInput>, string | { ok: true; check?: (quote: any) => void }]> = [
 	// The lifetime it names is the one the request reaches the provider with: here the entry's default, 5 minutes.
-	["the ordinary case: a quote", {}, { ok: true, check: (q) => assert.deepEqual([q.entry, q.price, q.tier, q.lifetime, q.size], [REF, { input: 4, output: 20, cache_read: 0.2, cache_write: 5 }, { above: null, below: 272_000 }, { value: "5m", seconds: 300 }, 200_000]) }],
+	["the ordinary case: a quote", {}, { ok: true, check: (q) => assert.deepEqual([q.entry, q.price, q.serviceTier, q.lifetime, q.size], [REF, { input: 4, output: 20, cache_read: 0.2, cache_write: 5 }, null, { value: "5m", seconds: 300 }, 200_000]) }],
 	["a summary: a quote", { kind: "summary" }, { ok: true }],
 	// The setting.
 	["model data off (in memory, on disk, or latched)", { modelDataOn: false }, REFUSED.modelDataOff],
@@ -48,7 +57,10 @@ const cases: Array<[string, Partial<DispatchInput>, string | { ok: true; check?:
 	["no cache-write price, a summary", { kind: "summary", data: without("text.cache_write") }, REFUSED.price],
 	// The lifetime evidence and the write price for it (R5).
 	["the answer's whole 1-hour write: the hour's write price", { evidence: "hour" }, { ok: true, check: (q) => assert.deepEqual([q.lifetime, q.price.cache_write], [{ value: "1h", seconds: 3600 }, 8]) }],
-	["the answer's whole 5-minute write: the 5 minutes", { evidence: "five minutes" }, { ok: true, check: (q) => assert.deepEqual([q.lifetime.value, q.price.cache_write], ["5m", 5]) }],
+	// Pi's split is never five-minute evidence: a write whose split was not told goes by the request's own value, else the
+	// default (here 5 minutes); the hour where the request carries it.
+	["a write whose split was not told: the request's lifetime", { evidence: "no breakdown" }, { ok: true, check: (q) => assert.deepEqual([q.lifetime.value, q.price.cache_write], ["5m", 5]) }],
+	["a write whose split was not told, the request carrying the hour: the hour", { evidence: "no breakdown", carried: "1h" }, { ok: true, check: (q) => assert.deepEqual([q.lifetime.value, q.price.cache_write], ["1h", 8]) }],
 	["the request carries the hour", { carried: "1h" }, { ok: true, check: (q) => assert.equal(q.price.cache_write, 8) }],
 	[
 		"the hour's write price not published, the answer on the hour",
@@ -56,16 +68,23 @@ const cases: Array<[string, Partial<DispatchInput>, string | { ok: true; check?:
 		REFUSED.price,
 	],
 	// The size tier (R3).
-	["a summary of 272,000 tokens: the base tier", { kind: "summary", size: 272_000 }, { ok: true, check: (q) => assert.deepEqual([q.tier, q.price.input], [{ above: null, below: 272_000 }, 4]) }],
-	["272,001 tokens: the tier above 272,000", { size: 272_001 }, { ok: true, check: (q) => assert.deepEqual([q.tier, q.price.input], [{ above: 272_000, below: null }, 8]) }],
-	// Near a boundary (TIER_MARGIN, 1%: 2,720 tokens under 272,000). The review's case: a refresh quoted at 272,000 whose
-	// re-sent request reported 272,004, in the tier above.
-	["a refresh 1% under the boundary (269,280): the base tier", { size: 269_280 }, { ok: true, check: (q) => assert.equal(q.price.input, 4) }],
-	["a refresh within 1% under the boundary (269,281)", { size: 269_281 }, REFUSED.nearTier],
+	["a summary of 260,000 tokens: the base price", { kind: "summary", size: 260_000 }, { ok: true, check: (q) => assert.equal(q.price.input, 4) }],
+	["272,001 tokens: the tier above 272,000", { size: 272_001 }, { ok: true, check: (q) => assert.equal(q.price.input, 8) }],
+	// Near a point where the price changes (TIER_MARGIN, 1%): the reader's price at the size and at 1% more differ. The
+	// review's case: a refresh quoted at 272,000 whose re-sent request reported 272,004, in the tier above.
+	["a refresh at 269,306 (1% more is 272,000): the base price", { size: 269_306 }, { ok: true, check: (q) => assert.equal(q.price.input, 4) }],
+	["a refresh at 269,307 (1% more passes 272,000)", { size: 269_307 }, REFUSED.nearTier],
 	["a refresh at the boundary (272,000, the review's 272,004 case)", { size: 272_000 }, REFUSED.nearTier],
-	["a summary within 1% under the boundary, the tier above fully priced", { kind: "summary", size: 271_000 }, { ok: true, check: (q) => assert.equal(q.price.input, 4) }],
-	["a summary within 1% under the boundary, the tier above without a write price for its lifetime", { kind: "summary", size: 271_000, data: dataOf([entry((one) => Object.assign(one.price_at_publication.tiers[0], { cache_write: null, cache_write_lifetimes: [{ lifetime_s: 3600, lifetime_value: null, price: 16 }] }))]) }, REFUSED.nextTier],
-	["a summary further under the boundary needs nothing of the tier above", { kind: "summary", size: 200_000, data: dataOf([entry((one) => Object.assign(one.price_at_publication.tiers[0], { cache_write: null, cache_write_lifetimes: [{ lifetime_s: 3600, lifetime_value: null, price: 16 }] }))]) }, { ok: true }],
+	["a summary near the boundary, even with the tier above priced", { kind: "summary", size: 271_000 }, REFUSED.nearTier],
+	// A summary's estimated part counted half again (`upTo`): the same complete price there too.
+	["a summary whose estimate, half again, stays under the boundary", { kind: "summary", size: 250_000, upTo: 265_000 }, { ok: true }],
+	["a summary whose estimate, half again, passes the boundary", { kind: "summary", size: 250_000, upTo: 275_000 }, REFUSED.upTo],
+	// Boundaries without a list of sizes: a service tier's own price by size, and a dated change's (the review's cases;
+	// without them, at 199,000 the base price holds).
+	["no service tier at 199,000: the base price", { size: 199_000, data: dataOf([entry(withPriority)]) }, { ok: true, check: (q) => assert.equal(q.price.input, 4) }],
+	["a service tier with a price by size: near its boundary", { serviceTier: "priority", size: 199_000, data: dataOf([entry(withPriority)]) }, REFUSED.nearTier],
+	["a service tier with a price by size: well under it, that tier's price", { serviceTier: "priority", size: 150_000, data: dataOf([entry(withPriority)]) }, { ok: true, check: (q) => assert.deepEqual([q.serviceTier, q.price.input], ["priority", 6]) }],
+	["a dated change in effect with a price by size: near its boundary", { size: 199_000, data: dataOf([entry(withChange)]) }, REFUSED.nearTier],
 	// A lifetime of 0 seconds keeps nothing warm.
 	["a refresh on a 0-second lifetime", { data: dataOf([entry((one) => (one.safe.cache_short = { value: 0 }))]) }, REFUSED.lifetimeZero],
 	// The route's kind and the accounts.
@@ -127,10 +146,11 @@ test("the limit at the period's start: as many refreshes as one miss pays for (2
 	assert.equal(refreshLimitOf(verdict.quote), 23);
 	assert.equal(writeLimitOf(verdict.quote.size), 20_000);
 	// The Sol case: 272,000 tokens read at $0.1, written at $2.5 (the review's $0.6528 miss, $0.0272 refresh).
-	const sol = mayDispatch({ ...BASE, kind: "summary", size: 272_000, data: dataOf([entry((one) => (one.price_at_publication.rates = one.price_at_publication.rates.map((rate: { meter: string; lifetime_s?: number }) => ({ ...rate, price: { "text.input": 2, "text.output": 10, "text.cache_read": 0.1, "text.cache_write": 2.5 }[rate.meter] }))))]) });
+	const sol = mayDispatch({ ...BASE, size: 260_000, data: dataOf([entry((one) => (one.price_at_publication.rates = one.price_at_publication.rates.map((rate: { meter: string; lifetime_s?: number }) => ({ ...rate, amount: ({ "text.input": 2, "text.output": 10, "text.cache_read": 0.1, "text.cache_write": 2.5 } as Record<string, number>)[rate.meter] }))))]) });
 	assert.ok(sol.ok);
 	if (sol.ok) assert.equal(refreshLimitOf(sol.quote), 23);
-	assert.ok(inTier(verdict.quote.tier, 200_000) && inTier(verdict.quote.tier, 272_000) && !inTier(verdict.quote.tier, 272_004));
+	// What a settled refresh's reported size is checked against: the reader's price there, in the quote's situation.
+	assert.ok(samePriceAt(BASE, verdict.quote, 200_004) && samePriceAt(BASE, verdict.quote, 272_000) && !samePriceAt(BASE, verdict.quote, 272_004));
 	assert.equal(TIER_MARGIN, 0.01);
 });
 
@@ -187,7 +207,7 @@ test("no streamSimple or ctx.compact call outside the gate's two wrappers, and e
 		assert.match(wrapper("dispatchCompact"), /^const dispatchCompact = \(_approved: Approved, [^\n]*ctx\.compact\(/);
 		// Every call of a wrapper passes a quote the gate gave (`<verdict>.quote`).
 		for (const match of text.matchAll(/\bdispatch(Stream|Compact)\(([^,]+),/g)) assert.match(match[2] as string, /^\w+\.quote$/, `a call of dispatch${match[1]} passes ${match[2]}`);
-		assert.equal(calls(text, /\bdispatchStream\(/g), 3, "the refresh, the cached summary, the fallback model's summary");
+		assert.equal(calls(text, /\bdispatchStream\(/g), 2, "the refresh, the cached summary (the fallback model's is gone in 0.12)");
 		assert.equal(calls(text, /\bdispatchCompact\(/g), 2, "compacting before expiry, compacting when full");
 	}
 	// Approved is made by mayDispatch alone.
@@ -223,28 +243,83 @@ test("every send path re-quotes at fetch, or is not used for a paid action", () 
 		throw new Error("unbalanced");
 	};
 	const sends = [...text.matchAll(/\bdispatchStream\(/g)].map((match) => callAt(match.index as number)).filter((call) => !call.startsWith("dispatchStream = "));
-	assert.equal(sends.length, 3, "the refresh, the cached summary, the fallback model's summary");
+	assert.equal(sends.length, 2, "the refresh, the cached summary");
 	const quoter = (name: string) => new RegExp(`const ${name} = \\([^)]*\\)(: \\w+)? => quoteFor\\("(summary|refresh)"`);
 	for (const call of sends) {
 		assert.match(call, /\bfetch: /, `a transport at the send: ${call.slice(0, 120)}`);
 		const at = call.slice(call.indexOf("fetch: "));
-		// The refresh quotes inline; the summaries through `ask` and `quote`, both quoteFor.
-		assert.match(at, /quoteFor\("refresh"|\bask\(\)|\bquote\(\)/, "the gate again at the send");
+		// The refresh quotes inline; the summary through `ask`, quoteFor.
+		assert.match(at, /quoteFor\("refresh"|\bask\(\)/, "the gate again at the send");
 		assert.match(at, /reject\(|return again\.reason/, "refused at the send, the request does not leave");
 	}
 	assert.match(text, quoter("ask"));
-	assert.match(text, quoter("quote"));
 	assert.match(source("index.ts"), /const sendChecked = [^\n]*\n[\s\S]{0,400}if \(why\) return Promise\.reject\(new Error\(why\)\);\n\t\tsent\(\);\n\t\treturn \(own \?\? globalThis\.fetch\)\(input, init\);/);
 	// Only on APIs whose adapters take the transport; pi-claude-bridge is not one, and its fork header is gone.
-	const apis = text.slice(text.indexOf("const FETCH_APIS"), text.indexOf("]);", text.indexOf("const FETCH_APIS")));
-	assert.doesNotMatch(apis, /claude-bridge|bedrock/);
+	for (const api of ["claude-bridge", "bedrock-converse-stream", "pi-virtual"]) assert.ok(!FETCH_APIS.has(api), api);
+	// The WebSocket-first Codex adapters (Pi's, and pi-provimux's copy, extensions/codex-stream.ts): never.
+	assert.deepEqual([...WEBSOCKET_APIS].sort(), ["openai-codex-responses", "provimux-codex-responses"]);
+	for (const api of WEBSOCKET_APIS) assert.ok(!FETCH_APIS.has(api), api);
 	assert.doesNotMatch(text, /x-claude-bridge-fork|FORK_REQUEST_HEADER/);
-	assert.match(text, /if \(!FETCH_APIS\.has\(model\.api\)\) return skip\(unsentApi\(model\.api\)\);/, "the fallback model");
+	// The refresh too: only on an API whose request is checked at its send.
+	assert.match(text, /if \(!REPLAYABLE_APIS\.has\(request\.model\.api\) \|\| !FETCH_APIS\.has\(request\.model\.api\)\)/);
 	assert.match(text, /if \(!prefix \|\| !FETCH_APIS\.has\(request\.model\.api\)\) return fallBack\(unsentApi\(request\.model\.api\)\);/, "the cached summary");
-	// One exit for a compaction the extension started: in the compaction handler and the fallback model's summary, no
-	// bare `return undefined`; each refusal or failure is `ownStarted ? { cancel: true } : undefined` or a cancel.
-	const handler = text.slice(text.indexOf("const fallbackSummary = async"), text.indexOf("const percentLabel = "));
+	// One exit for a compaction the extension started: in the compaction handler, no bare `return undefined`; each refusal
+	// or failure is `ownStarted ? { cancel: true } : undefined` or a cancel.
+	const handler = text.slice(text.indexOf('pi.on("session_before_compact"'), text.indexOf("const percentLabel = "));
 	// (The check at the send returns undefined for "passed": not an exit of the compaction.)
 	assert.doesNotMatch(handler.replaceAll("if (again.ok) return undefined;", ""), /return undefined;/);
 	for (const exit of handler.replaceAll("if (again.ok) return undefined;", "").matchAll(/return ([^;]*undefined[^;]*);/g)) assert.equal(exit[1], "ownStarted ? { cancel: true } : undefined");
+});
+
+// Fix 5: a text names the prices the quote used: its situation is the quote's, service tier included.
+test("situationOf: the quote's situation, its service tier included, reads back the quote's prices", () => {
+	const data = dataOf([entry(withPriority)]);
+	const verdict = mayDispatch({ ...BASE, data, serviceTier: "priority", size: 150_000 });
+	assert.ok(verdict.ok);
+	if (!verdict.ok) return;
+	const situation = situationOf(verdict.quote, BASE.at);
+	assert.equal(situation.service_tier, "priority");
+	const shown = shownValues(data, ROUTE, situation);
+	assert.deepEqual(shown.price, verdict.quote.price, "the priority tier's $6/$30, not the base $4/$20");
+	assert.notDeepEqual(shownValues(data, ROUTE, { ...situation, service_tier: null }).price, verdict.quote.price);
+});
+
+// Fix 6: Pi's split is never five-minute evidence. The owner's route (a login adding the hour at priority 5, a key at 1),
+// the hour's write rate removed, an answer whose split was left out (Pi's 0): the request reaches the provider on the
+// hour the gateway adds, whose write price is not published, so nothing is sent (before: priced at the 5 minutes).
+test("the owner's route with the hour's write rate removed and the split not told: no quote", () => {
+	const data = dataOf([entry((one) => (one.price_at_publication.rates = one.price_at_publication.rates.filter((rate: { lifetime_s?: number }) => rate.lifetime_s !== 3600)))]);
+	const rows = [listed("a.a", 5, { "cache.retention": "1h" }), listed("a.b", 1)];
+	for (const kind of ["refresh", "summary"] as const) {
+		const verdict = mayDispatch({ ...BASE, kind, data, gateway: served(rows, "a.a"), evidence: "no breakdown" });
+		assert.deepEqual(verdict.ok ? undefined : verdict.reason, REFUSED.price, kind);
+	}
+	// With the hour's rate published: the hour.
+	const priced = mayDispatch({ ...BASE, gateway: served(rows, "a.a"), evidence: "no breakdown" });
+	assert.ok(priced.ok && priced.quote.price.cache_write === 8 && priced.quote.lifetime.value === "1h");
+});
+
+// Fix 7: prices of zero as published.
+test("a published zero write price: a miss costs nothing more, nothing is kept warm; a published zero read price: the count is what fits in the period", () => {
+	const zeroWrite = mayDispatch({ ...BASE, data: dataOf([entry((one) => (one.price_at_publication.rates = one.price_at_publication.rates.map((rate: Record<string, any>) => (rate.meter === "text.cache_write" ? { ...rate, amount: 0 } : rate))))]) });
+	assert.ok(zeroWrite.ok);
+	if (zeroWrite.ok) {
+		// Never the input price in its place (before: $0.76, 18 refreshes, the review's case).
+		assert.equal(missCostOf(zeroWrite.quote), 0);
+		assert.equal(refreshLimitOf(zeroWrite.quote, 25), 0);
+	}
+	const zeroRead = mayDispatch({ ...BASE, data: dataOf([entry((one) => (one.price_at_publication.rates = one.price_at_publication.rates.map((rate: Record<string, any>) => (rate.meter === "text.cache_read" ? { ...rate, amount: 0 } : rate))))]) });
+	assert.ok(zeroRead.ok);
+	if (zeroRead.ok) {
+		// A refresh is its output token ($0.00002), a miss $1: 49,999 by the miss, a count with no meaning; capped at what
+		// fits in the period.
+		assert.equal(missCostOf(zeroRead.quote), 1);
+		assert.equal(refreshLimitOf(zeroRead.quote), 49_999);
+		// A 5-minute cache is refreshed every 275 s: 2 h fit 27 of them, and one more.
+		assert.equal(refreshesThatFit(120, 275), 28);
+		assert.equal(refreshLimitOf(zeroRead.quote, refreshesThatFit(120, 275)), 28, "capped at what fits: the time limit ends it");
+	}
+	// An ordinary read price: the miss decides, whatever fits.
+	const ordinary = mayDispatch(BASE);
+	assert.ok(ordinary.ok && refreshLimitOf(ordinary.quote, 3) === 23);
 });

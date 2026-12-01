@@ -9,7 +9,7 @@ the value is unknown. It does not fall back to Pi's own catalog, to a value you 
 assumed for a model family, or to a value worked out from another entry or from a model's name.
 
 **A paid action only on published values: one gate.** Every request this extension pays for (a keep-warm refresh, a
-summary before expiry, when full, through the cached path on Pi's `/compact`, by the fallback compaction model) passes one
+summary before expiry, when full, through the cached path on Pi's `/compact`) passes one
 gate, `mayDispatch` in `dispatch.ts`, before its request is built and again at its real send: the transport (`fetch`) this
 extension passes to Pi's adapter reads the gate once more, with nothing awaited between it and the request leaving, and
 a refusal there stops the request. A send path that can't be checked there (Claude through pi-claude-bridge, an API whose
@@ -61,7 +61,7 @@ reference reader, and providers.dev's [worked examples](https://providers.dev/re
 | Subscription or API key | the entry's `access` | "sub or api" |
 | Price (input, output, cache read, cache write) | `price_at_publication`: the rates in effect, the price by size of request (R3: the request's input tokens, cached ones included, as its answer reported them; never Pi's context total, which counts the answer's output too), at a dated change (R4), before an introductory price's `list_from` that price (`pricing.introductory`, R4), the cache write for the lifetime the request reached the provider with (R5: what the gateway adds, else the request's own; an answer that wrote its whole prompt to the 1-hour cache was on the hour), and a service tier's own price | "price unknown"; no refresh and no summary of the extension's |
 | What the price is | `pricing.billing`: billed per use; a reference price a subscription is counted at, the API list price of `price_from`; no per-token price | "billing not established" beside the rates |
-| Context window | `safe.input_window`, else the provider's listing (R7); `/cache-keeper` says "at least" where providers.dev publishes it as a lower bound (`at_least`) | no compaction of the extension's; a fallback compaction model without one can't be used |
+| Context window | `safe.input_window`, else the provider's listing (R7); `/cache-keeper` says "at least" where providers.dev publishes it as a lower bound (`at_least`) | no compaction of the extension's |
 | Output limit | `safe.max_output`, else the provider's listing (R7) | none assumed: no summary request of the extension's |
 | Cache lifetime | `safe.cache_short` or `safe.cache_long`, by the profile of the lifetime the request carries (R5); through Provimux the one measured for Pi with pi-provimux through it, where providers.dev publishes one (R6) | no countdown, no keep-warm, no compacting before expiry |
 | A request's default lifetime | the default of the entry's `cache.retention` control | none |

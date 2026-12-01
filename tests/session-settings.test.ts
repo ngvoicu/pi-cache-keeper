@@ -22,7 +22,7 @@ const {
 } = await import("../config.ts");
 // ------------------------------------------------------------------------------------------------- the two layers
 
-const DEFAULTS = { cacheRetention: "long", compactBeforeExpiry: true, minContextTokens: 140_000, compactAtPercent: 90, compactAtTokens: 0, keepWarmMinutes: 0, modelData: true, fallbackCompactionModel: "" } as const;
+const DEFAULTS = { cacheRetention: "long", compactBeforeExpiry: true, minContextTokens: 140_000, compactAtPercent: 90, compactAtTokens: 0, keepWarmMinutes: 0, modelData: true } as const;
 const entry = (settings: unknown) => ({ type: "custom", customType: SESSION_SETTINGS_TYPE, data: { settings } });
 
 test("the merge: the session's own value wins for each key it set; every other key follows the defaults, also a default changed later", () => {
@@ -38,7 +38,7 @@ test("the merge: the session's own value wins for each key it set; every other k
 });
 
 test("the global-only keys are refused per session: cacheRetention and modelData can't be set, and an entry holding them is read without them", () => {
-	assert.deepEqual([...SESSION_KEYS].sort(), ["compactAtPercent", "compactAtTokens", "compactBeforeExpiry", "fallbackCompactionModel", "keepWarmMinutes", "minContextTokens"]);
+	assert.deepEqual([...SESSION_KEYS].sort(), ["compactAtPercent", "compactAtTokens", "compactBeforeExpiry", "keepWarmMinutes", "minContextTokens"]);
 	assert.deepEqual([...GLOBAL_ONLY_KEYS], ["cacheRetention", "modelData"]);
 	assert.throws(() => withSessionValue({}, "cacheRetention", "short"), /cacheRetention is the same for every session/);
 	assert.throws(() => withSessionValue({}, "modelData", false), /modelData is the same for every session/);
@@ -55,19 +55,11 @@ test("the global-only keys are refused per session: cacheRetention and modelData
 	assert.deepEqual(readSessionSettings({ settings: [1] }).settings, {});
 });
 
-// Design 0.10.0, test 6 (session part): the fallback compaction model is the sixth session key.
-test("fallbackCompactionModel is a session key: \"\" and provider/id are valid per session, anything else is refused; an entry holding it is read, and one without it changes nothing", () => {
-	assert.ok((SESSION_KEYS as readonly string[]).includes("fallbackCompactionModel"));
-	assert.deepEqual(withSessionValue({}, "fallbackCompactionModel", "google/gemini-2.5-flash"), { fallbackCompactionModel: "google/gemini-2.5-flash" });
-	assert.deepEqual(withSessionValue({ keepWarmMinutes: 60 }, "fallbackCompactionModel", ""), { keepWarmMinutes: 60, fallbackCompactionModel: "" }, "off for this session is a value of its own");
-	assert.deepEqual(withSessionValue({ fallbackCompactionModel: "" }, "fallbackCompactionModel", undefined), {}, "dropped: it follows the default again");
-	for (const bad of ["gemini", "google/", 3]) assert.throws(() => withSessionValue({}, "fallbackCompactionModel", bad), /fallbackCompactionModel must be "provider\/modelId", or "" for off/);
-	const read = readSessionSettings({ settings: { fallbackCompactionModel: "google/gemini-2.5-flash", keepWarmMinutes: 240 } });
-	assert.deepEqual(read.settings, { fallbackCompactionModel: "google/gemini-2.5-flash", keepWarmMinutes: 240 });
-	assert.deepEqual(readSessionSettings({ settings: { fallbackCompactionModel: "nope" } }).ignored, ["fallbackCompactionModel"], "a bad value is left out and named");
-	// An entry of 0.9.0, without the key: the session follows the default.
-	const old = readSessionSettings({ settings: { keepWarmMinutes: 240 } }).settings;
-	assert.equal(settingsInEffect({ ...DEFAULTS, fallbackCompactionModel: "google/gemini-2.5-flash" }, old).fallbackCompactionModel, "google/gemini-2.5-flash");
+// 0.12 removed the fallback compaction model: a session's own fallbackCompactionModel is read as none, and not named.
+test("a session's own fallbackCompactionModel (removed in 0.12) is read as none, and not named", () => {
+	assert.ok(!(SESSION_KEYS as readonly string[]).includes("fallbackCompactionModel"));
+	assert.deepEqual(readSessionSettings({ settings: { fallbackCompactionModel: "google/gemini-2.5-flash", keepWarmMinutes: 240 } }), { settings: { keepWarmMinutes: 240 }, ignored: [] });
+	assert.throws(() => withSessionValue({}, "fallbackCompactionModel", "google/gemini-2.5-flash"), /fallbackCompactionModel is not a setting a session can set/);
 });
 
 test("a session's own coldCompactionModel (the setting's name in 0.10.0) is left out and named", () => {
@@ -275,10 +267,9 @@ test("outside the TUI, /cache-keeper-settings lists both layers", async () => {
 		assert.match(lines[1], /^compactAtPercent: 0 \[default\] · compactAtTokens: 400000 \[this session; default 0\] \(at the 400k-token cap from your settings on/);
 		assert.equal(lines[2], "compactBeforeExpiry: true [default] · minContextTokens: 140000 [default]");
 		assert.match(lines[3], /^keepWarmMinutes: 240 \[this session; default 120\] \(re-sends your last request with a one-token answer shortly before the cache expires, for up to 4 h after Pi goes idle/);
-		assert.equal(lines[4], `fallbackCompactionModel: "" [default] (off: when the cache can't be read, Pi's own compaction writes the summary on this session's model)`);
-		assert.equal(lines[5], "cacheRetention: short (all sessions)");
-		assert.match(lines[6], /^modelData: true \(all sessions\) \(from providers\.dev: anthropic\/claude-sonnet-4-6: API, window 1,000,000/);
-		assert.equal(lines[7], "This session's own: compactAtTokens 400k tokens (default off), keepWarmMinutes 4 h (default 2 h); every other setting follows the defaults.");
+		assert.equal(lines[4], "cacheRetention: short (all sessions)");
+		assert.match(lines[5], /^modelData: true \(all sessions\) \(from providers\.dev: anthropic\/claude-sonnet-4-6: API, window 1,000,000/);
+		assert.equal(lines[6], "This session's own: compactAtTokens 400k tokens (default off), keepWarmMinutes 4 h (default 2 h); every other setting follows the defaults.");
 	}, { mode: "rpc", persisted: true });
 	assert.deepEqual(result.thrown, []);
 });
@@ -629,277 +620,4 @@ test("a change of a default the session overrides does not try compacting when f
 	assert.deepEqual([seen.first, seen.unchanged, seen.changedDefault], [1, 1, 1]);
 	assert.match(seen.status, /^compact when full: at the 150k-token cap from your settings \(this session\) on /);
 	assert.equal(seen.changedOwn, 2, "the cap in effect changed: tried again");
-});
-
-// ------------------------------------------------------------------------------------------- the fallback compaction model
-
-// The models a test's registry lists, with credentials: the picked model's list is Pi's available models.
-const GEMINI = { provider: "google", id: "gemini-2.5-flash", api: "google-generative-ai", contextWindow: 1_048_576, maxTokens: 65_536, reasoning: true, input: ["text"], cost: { input: 0.3, output: 2.5, cacheRead: 0.03, cacheWrite: 0 } };
-const TINY = { ...GEMINI, provider: "acme", id: "tiny", contextWindow: 8_000, maxTokens: 4_000, cost: { input: 0.05, output: 0.1, cacheRead: 0, cacheWrite: 0 } };
-const NO_WINDOW = { ...GEMINI, provider: "local", id: "llama", contextWindow: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
-const VIRTUAL = { ...GEMINI, provider: "pi", id: "auto", api: "pi-virtual" };
-const fallbackModels = (w: Any) => {
-	const registry = w.runtime.session.extensionRunner.createContext().modelRegistry;
-	const listed = [GEMINI, TINY, NO_WINDOW, VIRTUAL];
-	const find = registry.find.bind(registry);
-	const auth = registry.hasConfiguredAuth.bind(registry);
-	registry.getAvailable = () => [...listed, w.runtime.session.model];
-	// providers.dev's values for each: the model's own.
-	saveModelData([...listed, w.runtime.session.model]);
-	registry.find = (provider: string, id: string) => listed.find((m) => m.provider === provider && m.id === id) ?? find(provider, id);
-	registry.hasConfiguredAuth = (model: Any) => listed.includes(model) || auth(model);
-};
-// What /cache-keeper says of the picked model: the setting, the model, its window and price; no prediction (review 7).
-const DECIDED = "whether it writes a summary is decided at each compaction, from the part Pi cuts off";
-const GEMINI_LINE = `fallback compaction model (asked to write the summary when the cache can't be used): gemini-2.5-flash [google] · 1.05M window · $0.30 in, $2.50 out per M · ${DECIDED}`;
-const NOT_CACHED = "the fallback compaction model (below) is asked to write the summary, else Pi's own compaction runs";
-
-// Design 0.10.0, test 7.
-test("the fallback compaction model: a session's own value wins over the default, its off wins over a default model, the default is read as saved now, and back to the defaults drops it", async () => {
-	writeDefaults({ fallbackCompactionModel: "google/gemini-2.5-flash" });
-	const result = await inWindow(
-		async (w) => {
-			fallbackModels(w);
-			await w.answer();
-			assert.equal(lineOf(await w.status(), "fallback compaction model ("), GEMINI_LINE, "the default, as saved");
-			// Off for this session over a default model: the list's second line.
-			let menu = await w.menu();
-			assert.match(menu.text(), /\n {2}When the cache can't be used, compact with +gemini-2\.5-flash \[google\] · default\n/);
-			menu.press(FALLBACK);
-			menu.keys("\x1b[B\r");
-			assert.match(menu.text(), /\n→ When the cache can't be used, compact with +off · this session\n/);
-			await menu.close();
-			assert.deepEqual(ownOf(w.manager()), { settings: { fallbackCompactionModel: "" } });
-			assert.equal(lineOf(await w.status(), "fallback compaction model ("), "fallback compaction model (asked to write the summary when the cache can't be used): off (this session): when the cache can't be read, Pi's own compaction writes the summary on this session's model");
-			// A default changed in another window: this session's off still wins.
-			saveConfig({ fallbackCompactionModel: "acme/tiny" });
-			assert.match(lineOf(await w.status(), "fallback compaction model (") ?? "", /^fallback compaction model \(asked to write the summary when the cache can't be used\): off \(this session\)/);
-			assert.match(lineOf(await w.status(), "settings:") ?? "", /fallbackCompactionModel off \(default tiny \[acme\]\)/);
-			// Back to the defaults: the default as saved now.
-			menu = await w.menu();
-			menu.press("Back to the defaults");
-			await menu.close();
-			assert.equal(lineOf(await w.status(), "fallback compaction model ("), `fallback compaction model (asked to write the summary when the cache can't be used): tiny [acme] · 8k window · $0.05 in, $0.10 out per M · ${DECIDED}`);
-			// A session's own model over the default, picked by typing.
-			menu = await w.menu();
-			menu.press(FALLBACK);
-			menu.keys("gemini\r");
-			assert.match(menu.text(), /\n→ When the cache can't be used, compact with +gemini-2\.5-flash \[google\] · this session\n/);
-			await menu.close();
-			assert.deepEqual(ownOf(w.manager()), { settings: { fallbackCompactionModel: "google/gemini-2.5-flash" } });
-			assert.match(lineOf(await w.status(), "fallback compaction model (") ?? "", /^fallback compaction model \(asked to write the summary when the cache can't be used\): gemini-2\.5-flash \[google\] \(this session\) · 1\.05M window/);
-			// The list opens on the session's own pick, marked as Pi marks the current model; its first line drops it again.
-			menu = await w.menu();
-			menu.press(FALLBACK);
-			assert.match(menu.text(), /\n→ ✓ gemini-2\.5-flash \[google\] · 1\.05M window/);
-			menu.keys("\x1b[A\x1b[A\r");
-			assert.match(menu.text(), /\n→ When the cache can't be used, compact with +tiny \[acme\] · default\n/);
-			await menu.close();
-			assert.deepEqual(ownOf(w.manager()), { settings: {} });
-		},
-		{ persisted: true },
-	);
-	assert.deepEqual(result.thrown, []);
-	assert.equal(JSON.parse(settingsText()).cacheKeeper.fallbackCompactionModel, "acme/tiny", "the session's values never went into settings.json");
-});
-
-// Design 0.10.0, test 8.
-test("the fallback compaction model's row, its list, its /cache-keeper lines and the next compaction; a pick Pi can't use now is kept and marked", async () => {
-	writeDefaults({});
-	const result = await inWindow(async (w) => {
-		fallbackModels(w);
-		await w.answer();
-		let menu = await w.menu();
-		assert.match(menu.text(), /\n {2}Or once it holds +[^\n]+\n {2}When the cache can't be used, compact with +off · default\n {2}Compact before the cache expires/, "after Or once it holds");
-		menu.press(FALLBACK);
-		const list = menu.text().split("\n");
-		assert.match(list.find((line) => line.startsWith("When the cache can't be used, compact with,")) ?? "", /^When the cache can't be used, compact with, in this session · "holds this session" speaks of this session now \(about \d+k? tokens as text\)$/);
-		// Each row as Pi's picker draws a model: the selection marker, the mark of the value in effect, the id, the badge.
-		const lines = list.filter((line) => /^(→ |  )(✓ |  )(default|off|gemini|tiny|llama|auto|claude)/.test(line)).map((line) => line.slice(4));
-		assert.deepEqual(list.filter((line) => /^(→ |  )(✓ |  )(default|off)/.test(line)), ["→ ✓ default (off)", "    off"]);
-		assert.ok(lines.includes("gemini-2.5-flash [google] · 1.05M window · $0.30 in, $2.50 out per M · holds this session"), lines.join("\n"));
-		assert.ok(lines.some((line) => /^tiny \[acme\] · 8k window · \$0\.05 in, \$0\.10 out per M · too small now \(needs about \d+k?\)$/.test(line)), lines.join("\n"));
-		assert.ok(lines.includes("llama [local] · window unknown · no price · can't be used: providers.dev publishes no context window for it"), lines.join("\n"));
-		assert.ok(!lines.some((line) => line.startsWith("auto [pi]")), "a virtual model is not offered");
-		// The models that hold this session come first.
-		assert.ok(lines.findIndex((line) => line.includes("holds this session")) < lines.findIndex((line) => line.startsWith("llama [local]")));
-		menu.keys("\x1b");
-		// The defaults: no default line in the list.
-		menu.press("Editing");
-		menu.press(FALLBACK);
-		assert.match(menu.text(), /\nWhen the cache can't be used, compact with, by default · "holds this session" speaks of the session this menu was opened in/);
-		assert.match(menu.text(), /\n→ ✓ off\n/, "off, the default in effect, marked and selected");
-		assert.doesNotMatch(menu.text(), /default \(/);
-		menu.keys("gemini\r");
-		assert.match(menu.text(), /\n→ When the cache can't be used, compact with +gemini-2\.5-flash \[google\]\n/);
-		await menu.close();
-		assert.equal(JSON.parse(settingsText()).cacheKeeper.fallbackCompactionModel, "google/gemini-2.5-flash");
-		// /cache-keeper: the line, and the next compaction on a cold cache (none since the session's model last answered
-		// is still warm: the cached path; a model switch makes it cold).
-		let status = await w.status();
-		assert.equal(lineOf(status, "fallback compaction model ("), GEMINI_LINE);
-		assert.match(lineOf(status, "next compaction:") ?? "", /^next compaction: from the cache, as far as can be told now;/);
-		const session = w.runtime.session;
-		const original = session.model;
-		session.agent.state.model = { ...original, id: "claude-sonnet-4-5" };
-		status = await w.status();
-		assert.equal(lineOf(status, "next compaction:"), `next compaction: not from the cache, because the model changed since the last request; ${NOT_CACHED}`);
-		saveConfig({ fallbackCompactionModel: "local/llama" });
-		status = await w.status();
-		assert.equal(lineOf(status, "next compaction:"), `next compaction: not from the cache, because the model changed since the last request; ${NOT_CACHED}`);
-		assert.equal(lineOf(status, "fallback compaction model ("), "fallback compaction model (asked to write the summary when the cache can't be used): llama [local] · window unknown · no price · can't be used: providers.dev publishes no context window for it");
-		session.agent.state.model = original;
-		// A pick Pi can't use now is kept, and marked on the row and in /cache-keeper.
-		saveConfig({ fallbackCompactionModel: "google/gemini-9" });
-		assert.equal(lineOf(await w.status(), "fallback compaction model ("), "fallback compaction model (asked to write the summary when the cache can't be used): gemini-9 [google] · not available now: Pi no longer lists it");
-		menu = await w.menu();
-		assert.match(menu.text(), /\n {2}When the cache can't be used, compact with +gemini-9 \[google\] · not available now · default\n/);
-		await menu.close();
-		assert.equal(JSON.parse(settingsText()).cacheKeeper.fallbackCompactionModel, "google/gemini-9");
-	});
-	assert.deepEqual(result.thrown, []);
-});
-
-// Findings 10 and 3 (review of 0.10.0, round 1), as 0.10.4 draws a row (Pi's /model picker): in a narrow terminal the
-// picker's rows keep the whole id and the whole [provider] badge, over a second line where they need it, and stay
-// distinct; and the row says what goes to the picked model's provider.
-test("review 10 and 3: at 40 and 60 columns the picker's rows keep the whole model id and provider, wrapping rather than cutting them, and stay distinct; the row's description names what is sent", async () => {
-	writeDefaults({});
-	const result = await inWindow(async (w) => {
-		const registry = w.runtime.session.extensionRunner.createContext().modelRegistry;
-		const long = [
-			{ ...GEMINI, provider: "amazon-bedrock", id: "anthropic.claude-sonnet-4-5-20250929-v1:0", contextWindow: 200_000, cost: { input: 3.3, output: 16.5, cacheRead: 0.33, cacheWrite: 4.125 } },
-			{ ...GEMINI, provider: "amazon-bedrock", id: "anthropic.claude-sonnet-4-6", contextWindow: 1_000_000, cost: { input: 3.3, output: 16.5, cacheRead: 0.33, cacheWrite: 4.125 } },
-		];
-		registry.getAvailable = () => long;
-		saveModelData([...long, w.runtime.session.model]);
-		registry.find = (provider: string, id: string) => long.find((m) => m.provider === provider && m.id === id);
-		registry.hasConfiguredAuth = () => true;
-		await w.answer();
-		const menu = await w.menu();
-		menu.press(FALLBACK);
-		for (const width of [40, 60]) {
-			// The list's rows below "off": a row's first line after the 4 columns of marks, its next lines indented 2 more.
-			const lines = menu.text(width).split("\n");
-			const list = lines.slice(lines.findIndex((line) => /^(→ |  )(✓ |  )off$/.test(line)) + 1, lines.findIndex((line) => line.startsWith("Type to search")));
-			const rows: string[] = [];
-			for (const line of list) {
-				if (/^ {6}\S/.test(line)) rows[rows.length - 1] += `\n${line.slice(6)}`;
-				else rows.push(line.slice(4));
-			}
-			assert.equal(rows.length, 2, `${width}: ${rows.join(" | ")}`);
-			assert.notEqual(rows[0], rows[1], `${width}: distinct`);
-			for (const line of list) assert.ok(line.length <= width - 2, `${width}: ${line}`);
-			// Each row holds its whole id (an id wider than a line goes on where the line ends) and its whole badge.
-			for (const model of long) assert.ok(rows.some((row) => row.replace(/\n/g, "").startsWith(model.id)), `${width}: ${model.id} in ${rows.join(" | ")}`);
-			for (const row of rows) assert.match(row, /(^|\s)\[amazon-bedrock\]/, `${width}: ${row}`);
-		}
-		// At 60 columns, the long id and its badge over two lines; the shorter one on one.
-		assert.match(menu.text(60), /\n {4}anthropic\.claude-sonnet-4-5-20250929-v1:0\n {6}\[amazon-bedrock\] · [^\n]+\n/);
-		assert.match(menu.text(60), /\n {4}anthropic\.claude-sonnet-4-6 \[amazon-bedrock\] · [^\n]+\n/);
-		menu.keys("\x1b");
-		const description = menu.text();
-		assert.match(description, /full output of shell commands you ran with !/);
-		await menu.close();
-	});
-	assert.deepEqual(result.thrown, []);
-});
-
-// 0.10.4: pi-provimux 105.0.5's models (provider provimux, the service and the access in each name) beside a plain
-// anthropic one: the list draws each model as Pi's /model picker does, at 80 and 120 columns; it is searched by provider
-// and by name; the access part agrees with the name; the pick shows as `model-id [provider]` and is saved as provider/id.
-const PROVIMUX_MODEL = { provider: "provimux", api: "anthropic-messages", baseUrl: "http://127.0.0.1:18399", reasoning: true, input: ["text"], contextWindow: 1_000_000, maxTokens: 128_000, cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 } };
-const PROVIMUX_MODELS = [
-	{ ...PROVIMUX_MODEL, id: "claude-opus-5-5", name: "Claude Opus 5.5 · Anthropic sub, fallback api" },
-	{ ...PROVIMUX_MODEL, id: "devin/claude-opus-5-5", name: "Claude Opus 5.5 (Devin) · Devin sub" },
-	{ ...PROVIMUX_MODEL, id: "anthropic/claude-opus-5.5", name: "Claude Opus 5.5 · OpenRouter api" },
-];
-// As pi-provimux says where they come from (its model-upstreams event): the providers.dev entries the gateway named.
-const PROVIMUX_ROUTES = {
-	provider: "provimux",
-	models: {
-		"claude-opus-5-5": { upstreams: [{ provider: "claude-subscription", model: "claude-opus-5-5", subscription: true, entry: "claude-subscription/claude-opus-5-5" }] },
-		"devin/claude-opus-5-5": { upstreams: [{ provider: "devin", model: "claude-opus-5-5", subscription: true, entry: "devin/claude-opus-5-5" }] },
-		"anthropic/claude-opus-5.5": { upstreams: [{ provider: "openrouter", model: "anthropic/claude-opus-5.5", subscription: false, entry: "openrouter/anthropic/claude-opus-5.5" }] },
-	},
-};
-// What providers.dev publishes for those entries: the Claude login counted at the API list price, Devin's login with no
-// per-token price, OpenRouter's key billed per token.
-const OPUS_PRICE = { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 };
-const PROVIMUX_ENTRIES = [
-	summary("claude-subscription/claude-opus-5-5", { window: 1_000_000, maxOutput: 128_000, cost: OPUS_PRICE, access: "subscription", billing: "reference", priceFrom: "anthropic/claude-opus-5-5", piRef: null }),
-	summary("devin/claude-opus-5-5", { window: 1_000_000, maxOutput: 128_000, access: "subscription", billing: "not_applicable", piRef: null }),
-	summary("openrouter/anthropic/claude-opus-5.5", { window: 1_000_000, maxOutput: 128_000, cost: OPUS_PRICE, piRef: null }),
-];
-test("0.10.4: Provimux models in the list as Pi's /model picker shows them, at 80 and 120 columns; searched by provider and name; the pick as model-id [provider]", async () => {
-	writeDefaults({ fallbackCompactionModel: "provimux/devin/claude-opus-5-5" });
-	const result = await inWindow(
-		async (w) => {
-			const registry = w.runtime.session.extensionRunner.createContext().modelRegistry;
-			const opus = { ...w.runtime.session.model, id: "claude-opus-4-5", name: "Claude Opus 4.5 (latest)", contextWindow: 200_000, maxTokens: 64_000, cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 } };
-			const listed = [...PROVIMUX_MODELS, opus];
-			registry.getAvailable = () => [...listed, w.runtime.session.model];
-			writeStore(dir, store([...PROVIMUX_ENTRIES, summary(`anthropic/${opus.id}`, valuesOfModel(opus)), summary("anthropic/claude-sonnet-4-6", valuesOfModel(w.runtime.session.model))]));
-			const find = registry.find.bind(registry);
-			registry.find = (provider: string, id: string) => listed.find((m) => m.provider === provider && m.id === id) ?? find(provider, id);
-			registry.hasConfiguredAuth = () => true;
-			w.runtime.services.resourceLoader.eventBus.emit("model-upstreams", PROVIMUX_ROUTES);
-			await w.answer();
-			// The current value and /cache-keeper: model-id [provider]; the Devin model's price is left out (its name says sub).
-			assert.equal(lineOf(await w.status(), "fallback compaction model ("), `fallback compaction model (asked to write the summary when the cache can't be used): devin/claude-opus-5-5 [provimux] · 1M window · subscription · ${DECIDED}`);
-			const menu = await w.menu();
-			assert.match(menu.text(), /\n {2}When the cache can't be used, compact with +devin\/claude-opus-5-5 \[provimux\] · default\n/);
-			menu.press(FALLBACK);
-			const listOf = (width: number) => {
-				const lines = menu.text(width).split("\n");
-				return lines.slice(lines.findIndex((line) => line.startsWith(">")) + 1, lines.findIndex((line) => line.startsWith("Type to search")));
-			};
-			assert.deepEqual(listOf(120), [
-				"→ ✓ default (devin/claude-opus-5-5 [provimux])",
-				"    off",
-				// The subscriptions first (providers.dev's entries say so, whatever the names say), the references breaking ties.
-				"    claude-opus-5-5 (Claude Opus 5.5 · Anthropic sub, fallback api) [provimux] · subscription · holds this session",
-				"    devin/claude-opus-5-5 (Claude Opus 5.5 (Devin) · Devin sub) [provimux] · subscription · holds this session",
-				// Then by price, the references breaking ties. The OpenRouter model's price: beside the fit there is no room for
-				// it at this width: the window and the fit stay.
-				"    claude-opus-4-5 (Claude Opus 4.5 (latest)) [anthropic] · $5.00 in, $25.00 out per M · holds this session",
-				"    anthropic/claude-opus-5.5 (Claude Opus 5.5 · OpenRouter api) [provimux] · 1M window · holds this session",
-				"    claude-sonnet-4-6 [anthropic] · $3.00 in, $15.00 out per M · can't be used: it is the session's own model",
-			]);
-			assert.deepEqual(listOf(80), [
-				"→ ✓ default (devin/claude-opus-5-5 [provimux])",
-				"    off",
-				"    claude-opus-5-5 (Claude Opus 5.5 · Anthropic sub, fallback api) [provimux]",
-				"    devin/claude-opus-5-5 (Claude Opus 5.5 (Devin) · Devin sub) [provimux]",
-				"    claude-opus-4-5 (Claude Opus 4.5 (latest)) [anthropic] · holds this sessi…",
-				"    anthropic/claude-opus-5.5 (Claude Opus 5.5 · OpenRouter api) [provimux]",
-				"    claude-sonnet-4-6 [anthropic] · can't be used: it is the session's own mo…",
-			]);
-			// Pi's colours: the selected id and its marks in the accent colour, the name and the badge muted.
-			const theme = getSelectListTheme();
-			const raw = menu.raw(120);
-			assert.ok(raw.includes(`${theme.selectedPrefix("→ ")}${theme.selectedPrefix("✓ ")}${theme.selectedText("default (devin/claude-opus-5-5 [provimux])")}`), raw.join("\n"));
-			assert.ok(raw.includes(`    claude-opus-5-5 ${theme.description("(Claude Opus 5.5 · Anthropic sub, fallback api)")} ${theme.description("[provimux]")}${theme.description(" · subscription · holds this session")}`), raw.join("\n"));
-			// Searched by provider and by name, as Pi's picker searches.
-			menu.keys("provimux");
-			assert.ok(listOf(120).every((line) => line.includes("[provimux]")), listOf(120).join("\n"));
-			assert.equal(listOf(120).filter((line) => / \[provimux\] · /.test(line)).length, 3);
-			menu.keys("\x7f".repeat(8));
-			menu.keys("devin");
-			assert.match(listOf(120)[0], /^→ {3}devin\/claude-opus-5-5 \(Claude Opus 5\.5 \(Devin\) · Devin sub\) \[provimux\]/, "the best match first, selected");
-			assert.ok(!listOf(120).some((line) => line.includes("[anthropic]")));
-			menu.keys("\x7f".repeat(5));
-			menu.keys("openrouter");
-			assert.deepEqual(listOf(120), ["→   anthropic/claude-opus-5.5 (Claude Opus 5.5 · OpenRouter api) [provimux] · 1M window · holds this session"]);
-			// Picked: saved as provider/id, shown as model-id [provider].
-			menu.keys("\r");
-			assert.match(menu.text(), /\n→ When the cache can't be used, compact with +anthropic\/claude-opus-5\.5 \[provimux\] · this session\n/);
-			await menu.close();
-			assert.deepEqual(ownOf(w.manager()), { settings: { fallbackCompactionModel: "provimux/anthropic/claude-opus-5.5" } });
-			// providers.dev's entry is billed per token: its price.
-			assert.equal(lineOf(await w.status(), "fallback compaction model ("), `fallback compaction model (asked to write the summary when the cache can't be used): anthropic/claude-opus-5.5 [provimux] (this session) · 1M window · $5.00 in, $25.00 out per M · ${DECIDED}`);
-		},
-		{ persisted: true },
-	);
-	assert.deepEqual(result.thrown, []);
 });

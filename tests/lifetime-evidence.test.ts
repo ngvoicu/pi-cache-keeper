@@ -5,16 +5,17 @@ import { agrees, FIVE_MINUTES_MS, ONE_HOUR_MS, periodLifetime, requestLifetime, 
 const HOUR = ONE_HOUR_MS;
 const FIVE = FIVE_MINUTES_MS;
 
-test("what a report wrote: nothing, all of it in the 1-hour cache, none of it there, some in each, or no breakdown", () => {
+test("what a report wrote: nothing, all of it in the 1-hour cache, some in each, or not told (no breakdown, or Pi's split read 0)", () => {
 	assert.equal(written({ cacheWrite: 0, cacheWrite1h: 0 }), "nothing");
 	assert.equal(written({ cacheWrite: 0 }), "nothing");
 	assert.equal(written({ cacheWrite: 120_000, cacheWrite1h: 120_000 }), "hour");
-	assert.equal(written({ cacheWrite: 120_000, cacheWrite1h: 0 }), "five minutes");
+	// Only a positive 1-hour count is evidence: Pi reports a split the provider left out as 0, so 0 is not told.
+	assert.equal(written({ cacheWrite: 120_000, cacheWrite1h: 0 }), "no breakdown");
 	assert.equal(written({ cacheWrite: 180_000, cacheWrite1h: 4_096 }), "both");
 	assert.equal(written({ cacheWrite: 120_000 }), "no breakdown");
 	assert.deepEqual(
-		(["nothing", "hour", "five minutes", "both", "no breakdown"] as const).map((w) => writtenMs(w)),
-		[undefined, HOUR, FIVE, FIVE, undefined],
+		(["nothing", "hour", "both", "no breakdown"] as const).map((w) => writtenMs(w)),
+		[undefined, HOUR, FIVE, undefined],
 		"a write in both counts as the shorter",
 	);
 });
@@ -53,7 +54,7 @@ const noBreakdown = { ms: 1_800_000, stated: false, confirm: false };
 
 test("confirmation: only the period's own answer, writing all of it into the cache of that lifetime", () => {
 	assert.deepEqual(agrees(confirmedHour, { reports: [answer("hour")], routeMs: HOUR }, true), { agrees: true });
-	for (const w of ["nothing", "five minutes", "no breakdown", "both"] as const) {
+	for (const w of ["nothing", "no breakdown", "both"] as const) {
 		assert.equal(agrees(confirmedHour, { reports: [answer(w)], routeMs: HOUR }, true).agrees, false, w);
 	}
 	// An earlier answer's hour write, a refresh's, Pi's: none of them confirms.
@@ -64,7 +65,7 @@ test("confirmation: only the period's own answer, writing all of it into the cac
 });
 
 test("against, for a lifetime the request does not state: any write of another lifetime or into both caches, from any report, at any ask; the route now giving another", () => {
-	for (const report of [earlier("both"), earlier("five minutes"), pi("five minutes"), pi("both"), own("five minutes"), own("both")]) {
+	for (const report of [earlier("both"), pi("both"), own("both")]) {
 		for (const atStart of [true, false]) {
 			const verdict = agrees(confirmedHour, { reports: [answer("hour"), report], routeMs: HOUR }, atStart);
 			assert.deepEqual(verdict.agrees ? undefined : verdict.why, "write", `${report.from} ${report.written}, ${atStart ? "at the start" : "later"}`);
@@ -72,7 +73,9 @@ test("against, for a lifetime the request does not state: any write of another l
 	}
 	assert.deepEqual(agrees(fiveDefault, { reports: [answer("both")], routeMs: FIVE }, true), { agrees: false, why: "write", report: answer("both"), ms: FIVE }, "the answer's own, into both");
 	// Longer is against too: not the lifetime counted with.
-	assert.equal(agrees(fiveDefault, { reports: [answer("five minutes"), pi("hour")], routeMs: FIVE }, false).agrees, false);
+	assert.equal(agrees(fiveDefault, { reports: [answer("no breakdown"), pi("hour")], routeMs: FIVE }, false).agrees, false);
+	// A write whose split was not told (Pi's 0) is never against: the review's case, an hour period whose refresh's split was left out.
+	assert.deepEqual(agrees(confirmedHour, { reports: [answer("hour"), pi("no breakdown"), own("no breakdown"), earlier("no breakdown")], routeMs: HOUR }, false), { agrees: true });
 	assert.deepEqual(agrees(confirmedHour, { reports: [answer("hour")], routeMs: FIVE }, false), { agrees: false, why: "route", routeMs: FIVE });
 	assert.deepEqual(agrees(noBreakdown, { reports: [answer("no breakdown")], routeMs: undefined }, false), { agrees: false, why: "route", routeMs: undefined }, "unknown");
 	// What agrees: writes of the same lifetime, reads, writes without breakdown.
@@ -84,25 +87,25 @@ test("against, for a lifetime the request states: at the start both ways (its an
 	// At the start (as Part A decides): the data must be the stated lifetime, the answer's write (or the latest before it) too.
 	assert.deepEqual(agrees(statedHour, { reports: [answer("nothing")], routeMs: 7_200_000 }, true), { agrees: false, why: "route", routeMs: 7_200_000 });
 	assert.deepEqual(agrees(statedHour, { reports: [answer("nothing")], routeMs: undefined }, true), { agrees: true }, "no data: the stated hour");
-	assert.equal(agrees(statedHour, { reports: [answer("five minutes")], routeMs: HOUR }, true).agrees, false);
+	assert.deepEqual(agrees(statedHour, { reports: [answer("no breakdown")], routeMs: HOUR }, true), { agrees: true }, "its split not told: the stated hour");
 	assert.equal(agrees(statedHour, { reports: [answer("nothing"), earlier("both")], routeMs: HOUR }, true).agrees, false, "a mixed write before it");
 	assert.equal(agrees({ ms: FIVE, stated: true, confirm: false }, { reports: [answer("hour")], routeMs: FIVE }, true).agrees, false, "the answer's own write, longer");
 	// After it: shorter only.
 	assert.deepEqual(agrees(statedHour, { reports: [answer("hour")], routeMs: 7_200_000 }, false), { agrees: true }, "the route now longer");
 	assert.deepEqual(agrees(statedHour, { reports: [answer("hour")], routeMs: undefined }, false), { agrees: true }, "the route now unknown: the stated hour");
 	assert.deepEqual(agrees(statedHour, { reports: [answer("hour")], routeMs: FIVE }, false), { agrees: false, why: "route", routeMs: FIVE });
-	for (const report of [pi("five minutes"), pi("both"), own("five minutes"), own("both")]) {
+	for (const report of [pi("both"), own("both")]) {
 		assert.equal(agrees(statedHour, { reports: [answer("hour"), report], routeMs: HOUR }, false).agrees, false, `${report.from} ${report.written}`);
 	}
-	assert.deepEqual(agrees({ ms: FIVE, stated: true, confirm: false }, { reports: [answer("five minutes"), pi("hour"), own("both")], routeMs: FIVE }, false), { agrees: true }, "longer, or both on a five-minute request");
+	assert.deepEqual(agrees({ ms: FIVE, stated: true, confirm: false }, { reports: [answer("no breakdown"), pi("hour"), own("both")], routeMs: FIVE }, false), { agrees: true }, "longer, or both on a five-minute request");
 });
 
 test("the countdown after a hand-over: the shortest lifetime read, a write in both as the shorter; when in doubt, expired", () => {
 	assert.equal(shortestMs(confirmedHour, { reports: [answer("hour"), pi("both")], routeMs: HOUR }), FIVE);
-	assert.equal(shortestMs(confirmedHour, { reports: [answer("hour"), own("five minutes")], routeMs: HOUR }), FIVE);
+	assert.equal(shortestMs(confirmedHour, { reports: [answer("hour"), own("no breakdown")], routeMs: HOUR }), HOUR, "a split not told says no shorter lifetime");
 	assert.equal(shortestMs(confirmedHour, { reports: [answer("hour")], routeMs: FIVE }), FIVE);
 	assert.equal(shortestMs(confirmedHour, { reports: [answer("hour")], routeMs: 7_200_000 }), HOUR, "never longer than the period's");
-	assert.equal(shortestMs({ ms: FIVE, stated: false, confirm: false }, { reports: [answer("five minutes")], routeMs: undefined }), 0, "unknown: expired");
+	assert.equal(shortestMs({ ms: FIVE, stated: false, confirm: false }, { reports: [answer("no breakdown")], routeMs: undefined }), 0, "unknown: expired");
 	assert.equal(shortestMs(noBreakdown, { reports: [], routeMs: undefined }), 0, "unknown: expired");
 	assert.equal(shortestMs(statedHour, { reports: [answer("hour")], routeMs: undefined }), HOUR);
 });

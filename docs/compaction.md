@@ -28,31 +28,17 @@ The provider reads what it still has cached at its cache-read price, and the mod
 | Cache lifetime | Pi's default (5 minutes on Anthropic) | 1 hour in interactive sessions, which Anthropic bills at 2× per write instead of 1.25× ([why](#compacting-before-the-cache-expires)) |
 | What you see | the summary | the summary, a card comparing the cost with Pi's compaction, and a cache countdown in the footer |
 
-Before sending, the extension checks that the request repeats your last one byte for byte up to the new part. When it can't prove that, Pi's own compaction runs as usual, or the [fallback compaction model](fallback-model.md#compacting-with-another-model-when-the-cache-cant-be-used) where you picked one. (Claude through pi-claude-bridge can't be checked at its send, so this extension sends no summary there; see [Providers](providers.md#providers).) [How it works](#how-it-works) has the details.
+Before sending, the extension checks that the request repeats your last one byte for byte up to the new part. When it can't prove that, Pi's own compaction runs as usual (a compaction this extension started is cancelled instead). (Claude through pi-claude-bridge can't be checked at its send, so this extension sends no summary there; see [Providers](providers.md#providers).) [How it works](#how-it-works) has the details.
 
 ## The compaction card and the log
 
-**The card** appears under the summary after each compaction (see the figure at the top). It's shown to you only, never sent to the model, and stays in the session after a resume. For a compaction read from the cache, its second line compares it with what Pi's would have cost for the same messages: green when this one cost at least 5% less, amber when it cost at least 5% more, and "about the same" in between. Models with no price, like Claude Code's subscription models through pi-claude-bridge, get the comparison in tokens not read from the cache instead of dollars. The comparison is for cached compactions only: a summary by the [fallback compaction model](fallback-model.md#compacting-with-another-model-when-the-cache-cant-be-used) shows that model's own recorded cost, with no comparison.
+**The card** appears under the summary after each compaction (see the figure at the top). It's shown to you only, never sent to the model, and stays in the session after a resume. For a compaction read from the cache, its second line compares it with what Pi's would have cost for the same messages: green when this one cost at least 5% less, amber when it cost at least 5% more, and "about the same" in between. Models with no price, like Claude Code's subscription models through pi-claude-bridge, get the comparison in tokens not read from the cache instead of dollars.
 
 **Pi's side is an estimate,** since Pi's compaction never runs. The extension serializes the messages exactly as Pi's compaction would, then counts tokens at the rate the provider counted for this summary request, so it follows each model's tokenizer. In Nico Bailon's tests for pi-cached-compaction ([live-tests.md](live-tests.md)) it came within 2–12% of what Pi's compaction actually sent, always a little high, so the card slightly overstates the saving.
 
 **When the cache can't be used,** the card says why and what Pi's compaction did instead. Expand it with ctrl+o to see what the decision rested on:
 
 ![The expanded card: "13:48:54 /compact: Pi's compaction, request field "reasoning" differs. cache: lifetime 30 min (OpenAI's minimum), 30 min left. last request: 4 s ago, 20 messages, 2k prompt tokens, 1 new since. request: thinking low, shared 12h prefix. last request had: {"effort":"high","summary":"auto"}. summary request had: {"effort":"low","summary":"auto"}. 13:48:59 Pi's compaction saved: 0% of 923 from cache, 384 out, $0.0003, summary 1243 chars. log: ~/.pi/agent/cache-keeper.jsonl"](../media/card-fallback.png)
-
-**When the picked model wrote the summary** ([Compacting with another model when the cache can't be used](fallback-model.md#compacting-with-another-model-when-the-cache-cant-be-used)), the card's header reads `fallback model compaction`, and the line is not in the warning colour: nothing went wrong.
-
-```text
-13:48:54 /compact: summary by google/gemini-2.5-flash, the prompt cache has expired: 148k in, 3k out, $0.052, 12.3s, summary 5120 chars
-13:48:54   saved, 412k tokens summarized
-```
-
-The line names the model, why the cached path couldn't write the summary, and what the requests cost as they recorded it: the dollars where a cost was recorded, `on a subscription` where none was and the model is reached through a subscription login, `no price` otherwise. There is no comparison with your session's model. Expanded, the card adds `fallback model: google/gemini-2.5-flash (API key), thinking off, about 148k tokens of a 1M window, 1 request`, counting the requests really sent. When the picked model couldn't write it, the line says why, in the warning colour as any fallback:
-
-```text
-13:48:54 /compact: Pi's compaction, the prompt cache has expired; google/gemini-2.5-flash did not write the summary: it needs about 260k tokens and its window is 200k
-13:48:59   Pi's compaction saved: 0% of 231k from cache, 2k out, $1.2, summary 4870 chars
-```
 
 **The log.** Every decision is also appended to `~/.pi/agent/cache-keeper.jsonl`, which moves to `.1` past 5 MB: compactions, compacting when full or before expiry (or why not), cache refreshes, and model data fetches. Each compaction line records what triggered it, the path it took and why, the request settings, the provider's cache usage, the estimate for Pi's compaction, and the timing. When the request didn't match, it includes up to 200 characters of each version around the first difference. The log stays on your machine.
 
@@ -72,7 +58,7 @@ The summary request may use the model's output limit, reduced so the conversatio
 
 **Through a gateway**, a summary of the extension's goes out only where the latest answer came from the one account at the top priority the gateway lists (not a pool, not a fallback). Through a gateway with a fallback account, at most one refresh or summary can be served by the fallback (for example a paid API key while your subscription is exhausted). It costs about one write of the whole context at that key's price, then pi-cache-keeper stops until your next message. That summary is booked at the fallback's own price.
 
-**The window, the output limit and the price are providers.dev's.** A summary request is paid, so where [providers.dev](model-data.md#model-data-from-providersdev) publishes no context window, no output limit or no complete price for the model as it is served now (its last answer's entry), or model data is off, this extension starts no compaction of its own (not by the percentage, not by the token cap, not before expiry) and sends no summary request, through the cache or the fallback compaction model, whatever starts a compaction: Pi's own compaction runs, or the model's extension cancels it. (A model registered with an unknown window, 0, makes Pi run its threshold compaction after every answer; pi-provimux cancels it for its models.)
+**The window, the output limit and the price are providers.dev's.** A summary request is paid, so where [providers.dev](model-data.md#model-data-from-providersdev) publishes no context window, no output limit or no complete price for the model as it is served now (its last answer's entry), or model data is off, this extension starts no compaction of its own (not by the percentage, not by the token cap, not before expiry) and sends no summary request, whatever starts a compaction: Pi's own compaction runs, or the model's extension cancels it. (A model registered with an unknown window, 0, makes Pi run its threshold compaction after every answer; pi-provimux cancels it for its models.)
 
 ## Compacting before the cache expires
 
@@ -102,7 +88,7 @@ The threshold is in tokens rather than percent because rewriting an expired cach
 3. The instruction can quote where the kept messages start (below).
 4. The rebuilt request is identical to the last one up to the new part. This runs on the exact request Pi would send, using Pi's own serializer, so a different thinking level (on most models), an edited message, or a field another extension changed all count. Nothing is sent when it fails.
 
-If any check fails, the [fallback compaction model](fallback-model.md#compacting-with-another-model-when-the-cache-cant-be-used) writes the summary where one is set and can, and otherwise Pi's own compaction runs. When compacting before expiry, nothing runs and the cache cools.
+If any check fails, Pi's own compaction runs; a compaction this extension started (before expiry, when full) is cancelled instead, and when compacting before expiry the cache cools. `/compact` with instructions of your own is always Pi's own compaction: the extension writes no summary for it.
 
 **Where the summary stops.** Pi keeps about the last 20k tokens of messages (its `keepRecentTokens` setting) word for word after the summary. The extension uses Pi's own cut point, so the summary has to stop where those messages begin. But the model reads the kept messages too, since they're part of the cached conversation:
 

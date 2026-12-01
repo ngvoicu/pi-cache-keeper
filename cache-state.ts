@@ -1,6 +1,6 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { written, writtenMs, type Written } from "./lifetime-evidence.ts";
+import { FIVE_MINUTES_MS, written, writtenMs, type Written } from "./lifetime-evidence.ts";
 
 /** The two caches an answer reports writing to, by the names of its own fields (5 minutes, 1 hour). */
 const REPORTED_TIER_SECONDS = { short: 300, long: 3600 } as const;
@@ -49,14 +49,14 @@ export function lifetimeFor(model: Model<Api>, asked: "short" | "long"): CacheSt
 }
 
 /**
- * The lifetime a request's cache lasts, by the evidence: the answer's write bucket where one reported it (the 1-hour
- * write an hour, a write with nothing in the 1-hour cache five minutes, whatever the data says for either tier; with the
- * data's source where the data gives the tier asked that same lifetime), else the route's data for the tier the request
- * asked for (`lifetimeFor`).
+ * The lifetime a request's cache lasts, by the evidence: the answer's whole write in the 1-hour cache where one reported
+ * it (an hour, whatever the data says for either tier; with the data's source where the data gives the tier asked that
+ * same lifetime), else the route's data for the tier the request asked for (`lifetimeFor`). A write with nothing in the
+ * 1-hour cache is not told (Pi's split left out reads 0), never five minutes.
  */
 export function evidencedLifetime(model: Model<Api>, asked: "short" | "long", latest: Written | undefined): CacheState["lifetime"] {
 	const data = lifetimeFor(model, asked);
-	const bucketMs = latest === "hour" || latest === "five minutes" ? writtenMs(latest) : undefined;
+	const bucketMs = latest === "hour" ? writtenMs(latest) : undefined;
 	if (bucketMs === undefined) return data;
 	return data?.ms === bucketMs ? data : { ms: bucketMs, source: "reported by the provider" };
 }
@@ -69,8 +69,8 @@ export function evidencedLifetime(model: Model<Api>, asked: "short" | "long", la
  * only: compacting before expiry asks `expiryEvidence`, which sends nothing on it.
  */
 function plainLifetime(model: Model<Api>, latest: Written | undefined, asked: "short" | "long"): CacheState["lifetime"] {
-	if (latest === "hour" || latest === "five minutes") {
-		const tier = latest === "hour" ? "long" : "short";
+	if (latest === "hour") {
+		const tier = "long";
 		const seconds = REPORTED_TIER_SECONDS[tier];
 		return model.promptCache?.[tier] === seconds ? { ms: seconds * 1000, source: DATA_LIFETIME } : { ms: seconds * 1000, source: "reported by the provider" };
 	}
@@ -93,7 +93,8 @@ export function cacheTier(entries: SessionEntry[], model?: { provider: string; i
 			// Given a model, only its own answers: another model's cache is another cache.
 			if (model && (entry.message.provider !== model.provider || entry.message.model !== model.id)) continue;
 			const { cacheWrite, cacheWrite1h } = entry.message.usage;
-			if (cacheWrite > 0 && cacheWrite1h !== undefined) reported = cacheWrite1h > 0 ? "long" : "short";
+			// Only a positive 1-hour count says which: a zero is a split left out (not told), the tier asked then decides.
+			if (cacheWrite > 0) reported = cacheWrite1h !== undefined && cacheWrite1h > 0 ? "long" : undefined;
 		}
 	}
 	return reported ?? requested ?? (process.env.PI_CACHE_RETENTION === "long" ? "long" : "short");
@@ -153,7 +154,9 @@ export function cacheState(model: Model<Api>, entries: SessionEntry[], warmedAt?
 			const { input, cacheRead, cacheWrite } = entry.message.usage;
 			const own = !keepWarmOn || (entry.message.provider === model.provider && entry.message.model === model.id);
 			const wrote = written(entry.message.usage);
-			if (own && wrote !== "nothing" && wrote !== "no breakdown") latest = wrote;
+			// The latest write decides: one whose split was not told (Pi's 0, or a format without one) is no evidence, and an
+			// earlier answer's says nothing of the cache this one wrote.
+			if (own && wrote !== "nothing") latest = wrote === "no breakdown" ? undefined : wrote;
 			const failed = entry.message.stopReason === "error" || entry.message.stopReason === "aborted";
 			if (cacheRead + cacheWrite > 0 || !failed) answer = { at: entry.message.timestamp, prompt: input + cacheRead + cacheWrite, written: wrote };
 			// A failed request may not have reached the cache.
@@ -198,10 +201,12 @@ export function cacheState(model: Model<Api>, entries: SessionEntry[], warmedAt?
 /**
  * Whether compacting before expiry may rely on the cache's lifetime; the reason it may not, else undefined. Only the
  * latest answer on the branch since the last compaction is read, and it must be `model`'s own (a switch of model, an
- * answer of another model after it, resets it). That answer must have written to the cache, all of it in one cache (5
- * minutes or 1 hour, Anthropic's split), and that lifetime must be the one `model` declares for the tier the request
- * asked for (`asked`). Pi's adapter reports a write whose split was left out exactly as an all-5-minute write, so a
- * 5-minute write is evidence only where the declared tier is 5 minutes. Every other case is Pi's.
+ * answer of another model after it, resets it). That answer must have written to the cache. Where it wrote all of it in
+ * the 1-hour cache (a positive count of Anthropic's split), the hour must be the lifetime `model` declares for the tier
+ * the request asked for (`asked`). Where its split was not told (Pi reports a split left out as 0), on Anthropic Messages
+ * R5's next source decides, the request's default, five minutes: relied on only where the tier asked is declared that
+ * (nothing to confirm); a longer declared lifetime needs a write all in that cache to confirm it, as a keep-warm period's
+ * does. A write never says five minutes. Every other case is Pi's.
  */
 export function expiryEvidence(model: Model<Api>, entries: SessionEntry[], asked: "short" | "long"): string | undefined {
 	let latest: { own: boolean; usage: { cacheRead: number; cacheWrite: number; cacheWrite1h?: number } } | undefined;
@@ -218,11 +223,18 @@ export function expiryEvidence(model: Model<Api>, entries: SessionEntry[], asked
 	if (!latest.own) return "the latest answer on this branch is another model's";
 	const wrote = written(latest.usage);
 	if (wrote === "nothing") return "the last answer wrote nothing to the cache, so it reported no lifetime";
+	// Not told on Anthropic Messages (Pi's split reads 0): the request's default, five minutes, where the tier asked is
+	// declared that; anything longer is unconfirmed.
+	if (wrote === "no breakdown" && latest.usage.cacheWrite1h !== undefined && model.api === "anthropic-messages") {
+		const declared = model.promptCache?.[asked];
+		if (declared === undefined) return `the model declares no lifetime for the ${asked} tier the request asked for`;
+		return declared * 1000 === FIVE_MINUTES_MS ? undefined : `the last answer did not report which cache it wrote, and the ${asked} tier the request asked for is declared ${declared} s, which only a write all in that cache confirms`;
+	}
 	if (wrote === "no breakdown") return "the last answer did not report which cache it wrote";
 	if (wrote === "both") return "the last cache write was split between the 5-minute and the 1-hour cache";
 	const declared = model.promptCache?.[asked];
 	if (declared === undefined) return `the model declares no lifetime for the ${asked} tier the request asked for`;
 	const ms = writtenMs(wrote) as number;
-	if (declared * 1000 !== ms) return `the last answer wrote ${wrote === "hour" ? "a 1-hour" : "a 5-minute"} cache, and the ${asked} tier the request asked for is declared ${declared} s`;
+	if (declared * 1000 !== ms) return `the last answer wrote a 1-hour cache, and the ${asked} tier the request asked for is declared ${declared} s`;
 	return undefined;
 }

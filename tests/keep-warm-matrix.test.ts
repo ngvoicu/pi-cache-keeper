@@ -189,7 +189,12 @@ async function runCombo(combo: Combo): Promise<Outcome> {
 	// Pi's model as Pi has it; providers.dev's values for it, saved as the extension saves them (none: no data).
 	const model: CatalogModel = combo.model;
 	const adapter = adapters.get(model.api) as Adapter;
-	writeStore(dir, combo.data === "catalog" ? store([]) : storeForModels([{ ...model, promptCache: { short: dataOf(combo.data).short, long: dataOf(combo.data).long } } as never]));
+	// The write price as providers.dev publishes one where Pi's catalog has none (the input price: Kimi K3's $3, GPT's
+	// rates): a published 0 would be a miss that costs nothing more, and nothing kept warm.
+	const withWrite = (rates: Record<string, any>) => ({ ...rates, cacheWrite: rates.cacheWrite || rates.input });
+	const cost = (model as { cost?: Record<string, any> }).cost;
+	const published = cost ? { ...withWrite(cost), ...(Array.isArray(cost.tiers) ? { tiers: cost.tiers.map(withWrite) } : {}) } : undefined;
+	writeStore(dir, combo.data === "catalog" ? store([]) : storeForModels([{ ...model, ...(published ? { cost: published } : {}), promptCache: { short: dataOf(combo.data).short, long: dataOf(combo.data).long } } as never]));
 
 	const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
 	const commands = new Map<string, (args: string, ctx: unknown) => unknown>();
@@ -461,6 +466,7 @@ const SHORT: [RegExp, string][] = [
 	[/^this API's requests are not re-sent/, "API not re-sent"],
 	[/^the request turns thinking on/, "thinking enabled"],
 	[/^at this model's prices a refresh costs as much as a miss$/, "refresh costs a miss"],
+	[/^providers\.dev publishes a cache-write price for this request that makes a miss cost nothing more than a read/, "a miss costs nothing"],
 	[/^the request carries a cache marker the extension does not read/, "unread marker"],
 	[/^the request's cache lifetime does not match the model data$/, "stated lifetime ≠ data"],
 	[/^the request states no cache lifetime .* the answer did not report a cache write, all of it in that cache, that confirms it$/, "route's lifetime unconfirmed"],

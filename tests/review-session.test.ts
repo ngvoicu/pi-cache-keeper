@@ -98,6 +98,8 @@ interface Setup {
 	settings: Record<string, unknown>;
 	/** The prompt's size; the period's answer, as the provider reports it. */
 	prompt: number;
+	/** What Pi counts in the context when it compacts (`preparation.tokensBefore`; by default the prompt). */
+	tokensBefore?: number;
 	answered: { read: number; write: number; oneHour: number };
 	/** The provider: given what is sent and when (and the request's body), what is read and written, and into which
 	 * cache; or that it rejects the request. */
@@ -225,7 +227,7 @@ async function session(s: Setup) {
 				reason: "manual",
 				branchEntries: [...branch],
 				signal: new AbortController().signal,
-				preparation: { tokensBefore: s.prompt, firstKeptEntryId: "u", messagesToSummarize: [], turnPrefixMessages: [], isSplitTurn: false, fileOps: { read: new Set(), written: new Set(), edited: new Set() }, settings: { reserveTokens: 16_384, keepRecentTokens: 20_000 } },
+				preparation: { tokensBefore: s.tokensBefore ?? s.prompt, firstKeptEntryId: "u", messagesToSummarize: [], turnPrefixMessages: [], isSplitTurn: false, fileOps: { read: new Set(), written: new Set(), edited: new Set() }, settings: { reserveTokens: 16_384, keepRecentTokens: 20_000 } },
 			}) as Promise<unknown>;
 		},
 	};
@@ -323,8 +325,8 @@ async function session(s: Setup) {
 		assert.ok(menu, "Pi's settings menu");
 		// The menu opens on this session: the first row switches it to the defaults for all sessions.
 		menu.handleInput(" ");
-		// Past compacting when full, its cap, the fallback compaction model (0.10.0) and compacting before expiry.
-		for (let i = 0; i < 5; i++) menu.handleInput("\x1b[B");
+		// Past compacting when full, its cap and compacting before expiry.
+		for (let i = 0; i < 4; i++) menu.handleInput("\x1b[B");
 		for (let i = 0; i < 24 && JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")).cacheKeeper.keepWarmMinutes !== 0; i++) menu.handleInput(" ");
 		assert.equal(JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")).cacheKeeper.keepWarmMinutes, 0);
 	};
@@ -375,6 +377,8 @@ interface Case {
 	noMarker?: boolean;
 	/** Called just before the extension's payload hook of a request it sends. */
 	beforeHook?: (kind: Kind) => void;
+	/** What Pi counts in the context when it compacts. */
+	tokensBefore?: number;
 }
 async function replay(c: Case, warm: boolean) {
 	const claude = c.claude ?? true;
@@ -396,6 +400,7 @@ async function replay(c: Case, warm: boolean) {
 		settings: { keepWarmMinutes: warm ? 120 : 0, compactBeforeExpiry: !warm, ...c.settings },
 		prompt,
 		...(c.beforeHook ? { beforeHook: c.beforeHook } : {}),
+		...(c.tokensBefore !== undefined ? { tokensBefore: c.tokensBefore } : {}),
 		answered: { read: prompt - 100, write: claude ? 100 : 0, oneHour: c.hour ? 100 : 0 },
 		serve: ({ kind }) => {
 			if (kind !== "answer") c.onServe?.(kind);
@@ -609,9 +614,10 @@ test("a refresh the fallback answers: booked at the answering entry, as a write,
 		const sent = w.wires.filter((one: Wire) => one.kind === "refresh");
 		assert.deepEqual(sent.map((one: Wire) => one.at), [3420], "one refresh, and none after it landed on the fallback");
 		const [first] = refreshes(w);
-		// As the write it was, at the API key's price for its own lifetime (no addition: 5 minutes, $5), not the quote's hour
-		// ($8): 4 in at $4, 200,000 written at $5, 1 out at $20.
-		assert.ok(near(first.usage.cost, (4 * 4 + 200_000 * 5 + 20) / 1e6), JSON.stringify(first.usage));
+		// As the write it was, at the API key's price: its split not told (a 1-hour count of 0 is never five minutes), so at
+		// the lifetime R5 gives it, what the gateway adds on the key's row (here the hour, $8): 4 in at $4, 200,000 written
+		// at $8, 1 out at $20.
+		assert.ok(near(first.usage.cost, (4 * 4 + 200_000 * 8 + 20) / 1e6), JSON.stringify(first.usage));
 		assert.ok(near(first.budget.spent, first.usage.cost), "booked as said");
 		assert.match(first.reason, /^the refresh was answered by another account \(a\.b+\) than a\.a+; through a gateway with a fallback account, at most one refresh or summary can be served by the fallback \(for example a paid API key while your subscription is exhausted\)\. It costs about one write of the whole context at that key's price, then pi-cache-keeper stops until your next message$/);
 	} finally {
@@ -642,7 +648,7 @@ test("a refresh within 1% under a price tier boundary is never sent; further und
 		await w.until(1800);
 		assert.equal(refreshes(w).length, 0);
 		assert.equal(w.wires.filter((one: Wire) => one.kind === "refresh").length, 0, "nothing sent");
-		assert.match(await w.command(), /within 1% under a price tier boundary, so the tier it is billed in is not known before it leaves/);
+		assert.match(await w.command(), /within 1% under a point where its price changes, so the price it is billed at is not known before it leaves/);
 	} finally {
 		w.done();
 	}
@@ -877,5 +883,86 @@ test("the ledger books writes by their reported bucket: 5 minutes at $5, the hou
 		assert.equal(first.stop, "missed", "a refresh that wrote the context is a miss");
 	} finally {
 		w.done();
+	}
+});
+
+// ------------------------------------------------------------------------------- the review of 2026-12-01, the fourth
+
+// Fix 6, the review's owner-unknown case: the owner's route (the login at priority 5 adding the hour, a key at 1), the
+// login entry's hour write rate removed, and an answer whose split was left out (Pi reads it as a 1-hour count of 0).
+// Pi's 0 is never five minutes: the request reaches the provider on the hour the gateway adds, whose write price is not
+// published, so nothing is sent, when full or kept warm (before: a summary priced at the 5 minutes wrote 200,000 at the hour).
+test("the owner's route with the hour's write rate removed and the split left out: nothing is sent", async () => {
+	const LOGIN = "claude-subscription/claude-opus-5-5";
+	const noHour = dataset.summaries.map((one: Any) => (one.ref === LOGIN ? { ...one, price_at_publication: { ...one.price_at_publication, rates: one.price_at_publication.rates.filter((rate: Any) => rate.lifetime_s !== 3600) } } : one));
+	for (const warm of [true, false]) {
+		const w = await replay({ ...owner, hour: false, summaries: noHour, settings: warm ? {} : { compactAtTokens: 145_000 } }, warm);
+		try {
+			await w.until(3610);
+			assert.deepEqual(w.wires.filter((one: Wire) => one.kind !== "answer"), [], `${warm ? "keep-warm" : "when full"}: nothing sent`);
+		} finally {
+			w.done();
+		}
+	}
+	// With the hour's rate published, the same answer is kept warm on the hour: refreshed at 3,420 s.
+	const priced = await replay({ ...owner, hour: false }, true);
+	try {
+		await priced.until(3600);
+		assert.deepEqual(priced.wires.filter((one: Wire) => one.kind === "refresh").map((one: Wire) => one.at), [3420]);
+	} finally {
+		priced.done();
+	}
+});
+
+// Fix 3b: a summary is quoted at the reported prompt and the estimate beyond it (what Pi counts since, the summary
+// instruction), and the same complete price must hold at the reported prompt and half again the estimate. Opus 5.5 with
+// a price by size above 272,000 tokens (the review's cached-size case went from 268,000 to 275,004 on the wire): 260,000
+// reported, 8,000 more counted by Pi takes the estimate, half again, past the boundary: no summary request; 2,000 more
+// does not: sent.
+test("a cached summary whose estimated part, half again, would pass a price boundary is not sent; within it, it is", async () => {
+	const OPUS = "anthropic/claude-opus-5-5";
+	const tiered = dataset.summaries.map((one: Any) =>
+		one.ref === OPUS ? { ...one, price_at_publication: { ...one.price_at_publication, tiers: [{ input_tokens_above: 272_000, input: 8, output: 30, cache_read: 0.4, cache_write: 10, cache_write_lifetimes: [] }] } } : one,
+	);
+	for (const [more, sent] of [
+		[8_000, false],
+		[2_000, true],
+	] as const) {
+		const w = await replay({ prompt: 260_000, tokensBefore: 260_000 + more, summaries: tiered, settings: { compactAtTokens: 200_000 } }, false);
+		try {
+			await w.until(5);
+			const summaries = w.wires.filter((one: Wire) => one.kind === "summary");
+			assert.equal(summaries.length, sent ? 1 : 0, `${more} more: ${JSON.stringify(w.traces().filter((r: Any) => r.event === "compact"))}`);
+			if (!sent) assert.equal(w.traces().findLast((r: Any) => r.event === "compact")?.reason, REFUSED.upTo, `${more} more`);
+		} finally {
+			w.done();
+		}
+	}
+});
+
+// Fix 7, the review's limits cases: a published zero write price (a miss that costs nothing more: never the input price
+// in its place) is not kept warm (before: 18 refreshes on a $0.76 miss); a published zero read price keeps a finite
+// count, what fits in the period, and the time limit ends it.
+test("a published zero write price is not kept warm; a published zero read price is warmed to the time limit", async () => {
+	const OPUS = "anthropic/claude-opus-5-5";
+	const at = (meter: string) => dataset.summaries.map((one: Any) => (one.ref === OPUS ? { ...one, price_at_publication: { ...one.price_at_publication, rates: one.price_at_publication.rates.map((rate: Any) => (rate.meter === meter ? { ...rate, amount: 0 } : rate)) } } : one));
+	const zeroWrite = await replay({ summaries: at("text.cache_write") }, true);
+	try {
+		await zeroWrite.until(600);
+		assert.deepEqual(zeroWrite.wires.filter((one: Wire) => one.kind === "refresh"), [], "nothing kept warm");
+		assert.match(await zeroWrite.command(), /left to Pi's own warming: providers\.dev publishes a cache-write price for this request that makes a miss cost nothing more than a read/);
+	} finally {
+		zeroWrite.done();
+	}
+	const zeroRead = await replay({ summaries: at("text.cache_read") }, true);
+	try {
+		await zeroRead.until(2 * 3600 + 300);
+		const sent = zeroRead.wires.filter((one: Wire) => one.kind === "refresh");
+		// Every 275 s for two hours: 26 refreshes, the count (28, what fits) never reached; the time limit ends it.
+		assert.equal(sent.length, 26);
+		const stop = zeroRead.traces().find((r: Any) => r.stop);
+		assert.deepEqual([stop?.stop, stop?.budget.limit], ["limit", 28]);
+	} finally {
+		zeroRead.done();
 	}
 });

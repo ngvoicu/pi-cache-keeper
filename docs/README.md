@@ -11,7 +11,6 @@ The [README](../README.md) is the short version. These pages have the details, o
 **How it works**
 
 - [Compaction](compaction.md): compacting from the cache, the card and the log, compacting when full and before the cache expires, and the checks behind it.
-- [Compacting with another model](fallback-model.md): the fallback compaction model, when it applies, and where your conversation goes.
 - [Keeping the cache warm](keep-warm.md): the budget, who warms what, `/cache-keeper-stop`, and every message it shows.
 - [Model data from providers.dev](model-data.md): what is fetched, what is written into `models.json`, and how to turn it off.
 - [Through a proxy](proxies.md): the `model-upstreams` events, and Provimux's price and cache lifetime of what answered.

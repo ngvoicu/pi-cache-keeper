@@ -50,7 +50,7 @@ function started(api: string, route: { short?: number; long?: number }, cache: R
 }
 const seconds = (v: CacheView) => ({ sendBy: v.sendBy === undefined ? undefined : v.sendBy / S, goneBy: v.goneBy === undefined ? undefined : v.goneBy / S, lifetime: v.lifetime && v.lifetime.ms / S, unknown: v.unknown });
 
-test("the reviewer's budget sequence: ten hits on the confirmed hour, the eleventh reads 95% and writes the rest into the five-minute cache: 37,920 s", () => {
+test("the reviewer's budget sequence: ten hits on the confirmed hour, the eleventh reads 95% and writes the rest split between both caches: 37,920 s", () => {
 	const c = started("anthropic-messages", { short: 3600, long: 3600 }, PLAIN, HOUR_ANSWER);
 	for (let n = 1; n <= 10; n++) {
 		c.clock.hit(n * 3420 * S);
@@ -58,18 +58,29 @@ test("the reviewer's budget sequence: ten hits on the confirmed hour, the eleven
 		assert.equal(c.read().sendBy, (n * 3420 + 3600) * S, `after refresh ${n}`);
 	}
 	c.clock.hit(37_620 * S);
-	c.clock.wrote("five minutes");
+	c.clock.wrote("both");
 	const v = c.read();
 	assert.deepEqual(seconds(v), { sendBy: 37_920, goneBy: 37_920, lifetime: 300, unknown: undefined });
 	assert.equal(v.lifetime?.source, "the shortest lifetime read since");
-	assert.equal(v.against?.reason, "the extension's refresh reports a 5 min cache write; the request's cache lasts 60 min by the route's data");
+	assert.equal(v.against?.reason, "the extension's refresh reports a cache write partly in the 5-minute and partly in the 1-hour cache; the request's cache lasts 60 min by the route's data");
 });
 
 test("the same write on the first refresh: 3,720 s", () => {
 	const c = started("anthropic-messages", { short: 3600, long: 3600 }, PLAIN, HOUR_ANSWER);
 	c.clock.hit(3420 * S);
-	c.clock.wrote("five minutes");
+	c.clock.wrote("both");
 	assert.deepEqual(seconds(c.read()), { sendBy: 3720, goneBy: 3720, lifetime: 300, unknown: undefined });
+});
+
+// Pi's split is never five-minute evidence: a refresh whose 1-hour count is 0 (a split the provider left out reads 0) is
+// not told, and the period's hour holds.
+test("a refresh whose split was not told (1-hour count 0) is no evidence: the hour holds, 7,020 s", () => {
+	const c = started("anthropic-messages", { short: 3600, long: 3600 }, PLAIN, HOUR_ANSWER);
+	c.clock.hit(3420 * S);
+	c.clock.wrote("no breakdown");
+	const v = c.read();
+	assert.deepEqual(seconds(v), { sendBy: 7020, goneBy: 7020, lifetime: 3600, unknown: undefined });
+	assert.equal(v.against, undefined);
 });
 
 test("a Chat Completions gateway: the refresh at 3,420 s misses and the gateway announces its 150-second route: unknown, gone by 150 s", () => {
@@ -81,11 +92,11 @@ test("a Chat Completions gateway: the refresh at 3,420 s misses and the gateway 
 	assert.equal(v.against?.label, "the route's lifetime changed");
 });
 
-for (const variant of ["route B's refresh read everything", "route B's refresh wrote the rest into the five-minute cache"]) {
+for (const variant of ["route B's refresh read everything", "route B's refresh wrote the rest into both caches"]) {
 	test(`a route that returns: ${variant} at 3,420 s, then route A is reported again at 3,450 s: unknown for good, gone by 3,720 s`, () => {
 		const c = started("anthropic-messages", { short: 3600, long: 3600 }, PLAIN, HOUR_ANSWER);
 		c.clock.hit(3420 * S);
-		c.clock.wrote(variant.includes("five") ? "five minutes" : "nothing");
+		c.clock.wrote(variant.includes("both") ? "both" : "nothing");
 		// The settlement reads while B is the route.
 		assert.equal(c.read({ routeKey: "B", route: { short: 300, long: 3600 } }).unknown, "the route changed");
 		const back = c.read({ routeKey: "A" });
@@ -160,21 +171,20 @@ test("outside a taken period the reading is the plain one; keep-warm switched of
 const answerUsage: Record<Report["written"], Usage> = {
 	nothing: { input: 2, output: 5, cacheRead: 600_000, cacheWrite: 0 },
 	hour: { input: 2, output: 5, cacheRead: 0, cacheWrite: 120_000, cacheWrite1h: 120_000 },
-	"five minutes": { input: 2, output: 5, cacheRead: 0, cacheWrite: 120_000, cacheWrite1h: 0 },
 	both: { input: 2, output: 5, cacheRead: 0, cacheWrite: 180_000, cacheWrite1h: 4_096 },
 	"no breakdown": { input: 2, output: 5, cacheRead: 0, cacheWrite: 120_000 },
 };
 const START_CASES: { label: string; cache: RequestCache; dataMs: number | undefined; answer: Report["written"]; earlier?: Report["written"]; pi?: Report["written"] }[] = [
 	{ label: "a confirmed hour, the answer writing the hour", cache: PLAIN, dataMs: HOUR, answer: "hour" },
-	...(["nothing", "five minutes", "no breakdown", "both"] as const).map((answer) => ({ label: `a confirmed hour, the answer: ${answer}`, cache: PLAIN, dataMs: HOUR, answer })),
+	...(["nothing", "no breakdown", "both"] as const).map((answer) => ({ label: `a confirmed hour, the answer: ${answer}`, cache: PLAIN, dataMs: HOUR, answer })),
 	{ label: "a confirmed hour, only an earlier answer wrote the hour", cache: PLAIN, dataMs: HOUR, answer: "nothing", earlier: "hour" },
 	{ label: "a 30-minute route for a marker without ttl", cache: PLAIN, dataMs: 1_800_000, answer: "hour" },
-	...(["both", "five minutes"] as const).map((earlier) => ({ label: `a confirmed hour, an earlier answer wrote ${earlier}`, cache: PLAIN, dataMs: HOUR, answer: "nothing" as const, earlier })),
-	...(["five minutes", "both"] as const).map((pi) => ({ label: `a confirmed hour, Pi's refresh wrote ${pi}`, cache: PLAIN, dataMs: HOUR, answer: "hour" as const, pi })),
+	...(["both", "no breakdown"] as const).map((earlier) => ({ label: `a confirmed hour, an earlier answer wrote ${earlier}`, cache: PLAIN, dataMs: HOUR, answer: "nothing" as const, earlier })),
+	...(["no breakdown", "both"] as const).map((pi) => ({ label: `a confirmed hour, Pi's refresh wrote ${pi}`, cache: PLAIN, dataMs: HOUR, answer: "hour" as const, pi })),
 	{ label: "five minutes by the marker's default, the answer into both", cache: PLAIN, dataMs: FIVE, answer: "both" },
 	{ label: "a stated hour, the route's data two hours", cache: STATED_HOUR, dataMs: 7_200_000, answer: "nothing" },
 	{ label: "a stated hour, no data", cache: STATED_HOUR, dataMs: undefined, answer: "nothing" },
-	{ label: "a stated hour, the answer wrote five minutes", cache: STATED_HOUR, dataMs: HOUR, answer: "five minutes" },
+	{ label: "a stated hour, the answer's split not told (Pi's 0)", cache: STATED_HOUR, dataMs: HOUR, answer: "no breakdown" },
 	{ label: "a stated hour, an earlier answer wrote into both", cache: STATED_HOUR, dataMs: HOUR, answer: "nothing", earlier: "both" },
 	{ label: "a stated five minutes, the answer wrote the hour", cache: { tier: "short", markers: [{ at: "system[0].cache_control", tier: "short", ms: FIVE }], mixed: false }, dataMs: FIVE, answer: "hour" },
 ];
@@ -224,7 +234,7 @@ const random = (seed: number) => () => ((seed = (seed * 1_103_515_245 + 12_345) 
 
 test("over random sequences of facts: the sending edge moves later only in the read after a hit, never once the route changed; the lifetime never rises", () => {
 	const writes = [{ input: 4, output: 1, cacheRead: 600_000, cacheWrite: 0, cacheWrite1h: 0 }, FIVE_WRITE, { input: 4, output: 1, cacheRead: 0, cacheWrite: 600_000, cacheWrite1h: 600_000 }, { input: 4, output: 1, cacheRead: 0, cacheWrite: 180_000, cacheWrite1h: 4_096 }];
-	const owns = ["nothing", "hour", "five minutes", "both", "no breakdown"] as const;
+	const owns = ["nothing", "hour", "both", "no breakdown"] as const;
 	const routes = [{ short: 3600, long: 3600 }, { short: 300, long: 3600 }, { short: 150 }, {}, { short: 7200, long: 7200 }];
 	for (let seed = 1; seed <= 300; seed++) {
 		const next = random(seed);

@@ -33,21 +33,25 @@ export const FIVE_MINUTES_MS = 300_000;
 export const ONE_HOUR_MS = 3_600_000;
 
 /**
- * What a report wrote: nothing; all of it in the 1-hour cache; none of it there (the 5-minute cache); some in each; or a
- * write in a format that reports no breakdown (`cacheWrite1h` undefined).
+ * What a report wrote: nothing; all of it in the 1-hour cache; some in each; or not told which (`no breakdown`). Only a
+ * positive 1-hour count is evidence: Pi's adapter reports a split the provider left out as 0 (`cacheWrite1h || 0`), so a
+ * zero, like a format that reports no split (`cacheWrite1h` undefined), never says five minutes. Where a report is not
+ * told, the lifetime is R5's next source: what the gateway adds, then the request's own value, then the default.
  */
-export type Written = "nothing" | "hour" | "five minutes" | "both" | "no breakdown";
+export type Written = "nothing" | "hour" | "both" | "no breakdown";
 
 export function written(usage: { cacheWrite: number; cacheWrite1h?: number }): Written {
 	if (!(usage.cacheWrite > 0)) return "nothing";
-	if (usage.cacheWrite1h === undefined) return "no breakdown";
-	if (usage.cacheWrite1h <= 0) return "five minutes";
+	if (usage.cacheWrite1h === undefined || !(usage.cacheWrite1h > 0)) return "no breakdown";
 	return usage.cacheWrite1h >= usage.cacheWrite ? "hour" : "both";
 }
 
-/** The lifetime a write is evidence of, the shorter for a write in both caches; none for the rest. */
+/**
+ * The lifetime a write is evidence of: the hour for a write all in the 1-hour cache; the shorter, five minutes, for one
+ * split with a positive 1-hour part (the split was told, so its rest went to the 5-minute cache); none for the rest.
+ */
 export function writtenMs(w: Written): number | undefined {
-	return w === "hour" ? ONE_HOUR_MS : w === "five minutes" || w === "both" ? FIVE_MINUTES_MS : undefined;
+	return w === "hour" ? ONE_HOUR_MS : w === "both" ? FIVE_MINUTES_MS : undefined;
 }
 
 /** Where a report comes from. */

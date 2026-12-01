@@ -369,8 +369,8 @@ async function session(s: Setup) {
 		assert.ok(menu, "Pi's settings menu");
 		// The menu opens on this session: the first row switches it to the defaults for all sessions.
 		menu.handleInput(" ");
-		// Past compacting when full, its cap, the fallback compaction model (0.10.0) and compacting before expiry.
-		for (let i = 0; i < 5; i++) menu.handleInput("\x1b[B");
+		// Past compacting when full, its cap and compacting before expiry.
+		for (let i = 0; i < 4; i++) menu.handleInput("\x1b[B");
 		for (let i = 0; i < 24 && JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")).cacheKeeper.keepWarmMinutes !== 0; i++) menu.handleInput(" ");
 		assert.equal(JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")).cacheKeeper.keepWarmMinutes, 0);
 	};
@@ -385,10 +385,17 @@ async function session(s: Setup) {
 const claudeGateway = (promptCache = { short: 3600, long: 3600 }) => ({ ...MODELS.anthropic["claude-sonnet-4-6"], provider: "gateway-fixture", baseUrl: "https://fixture.invalid", promptCache });
 // The values models.json holds for a proxy configured with an API key: the key's.
 const keyValues = { short: 300, long: 3600 };
-const deepseek = (provider: string, promptCache: { short: number; long: number }, cost?: Record<string, number>) => ({ ...MODELS.openrouter["deepseek/deepseek-v4-pro"], provider, baseUrl: "https://gateway.invalid/v1", promptCache, ...(cost ? { cost } : {}) });
+// Its write price as providers.dev publishes one (the input price), where Pi's catalog has none: a published 0 would be a
+// miss that costs nothing more, and nothing kept warm.
+const deepseek = (provider: string, promptCache: { short: number; long: number }, cost?: Record<string, number>) => {
+	const real = MODELS.openrouter["deepseek/deepseek-v4-pro"];
+	return { ...real, provider, baseUrl: "https://gateway.invalid/v1", promptCache, cost: cost ?? { ...real.cost, cacheWrite: real.cost.cacheWrite || real.cost.input } };
+};
 // The prices (dollars per million tokens) Pi 1.5.2's catalog gave this model, which the sequences with Pi's own warmer
 // were written for: Pi's warmer weighs a refresh by them, so they are stated here and no later catalog change moves them.
-const DEEPSEEK_PRICES = { input: 0.95526, output: 1.91052, cacheRead: 0.079605, cacheWrite: 0 };
+// A miss is written at the input price: providers.dev publishes that as the write price (a published 0 would be a miss
+// that costs nothing more, never the input price in its place).
+const DEEPSEEK_PRICES = { input: 0.95526, output: 1.91052, cacheRead: 0.079605, cacheWrite: 0.95526 };
 const CLAUDE_ID = "claude-sonnet-4-6";
 const DEEPSEEK_ID = "deepseek/deepseek-v4-pro";
 
@@ -414,7 +421,8 @@ for (const on of [11, 1]) {
 				if (switched) life = 300;
 				const read = switched ? 570_000 : at < expires ? N : 0;
 				expires = at + life;
-				return { read, write: N - read, oneHour: life === 3600 ? N - read : 0 };
+				// Anthropic tells the split (a positive 1-hour part): on the five-minute route, 1 token there, the rest in five minutes.
+				return { read, write: N - read, oneHour: life === 3600 ? N - read : N - read > 0 ? 1 : 0 };
 			},
 		});
 		t.after(() => s.done());
@@ -428,7 +436,7 @@ for (const on of [11, 1]) {
 			assert.deepEqual(stops.map((r: Any) => r.stop), ["budget"], "warming ended on its budget");
 			assert.deepEqual(s.decide(), { action: "stop" }, "Pi's warming stays stopped");
 		} else {
-			assert.deepEqual(stops.map((r: Any) => [r.stop, r.reason]), [["unable", "the extension's refresh reports a 5 min cache write; the request's cache lasts 60 min by the route's data"]], "handed over");
+			assert.deepEqual(stops.map((r: Any) => [r.stop, r.reason]), [["unable", "the extension's refresh reports a cache write partly in the 5-minute and partly in the 1-hour cache; the request's cache lasts 60 min by the route's data"]], "handed over");
 			assert.equal(s.decide(), undefined, "Pi's warming decides");
 		}
 		// The countdown runs to five minutes after that refresh left.
@@ -547,7 +555,8 @@ for (const variant of ["reads everything", "reads 570,000 and writes 30,000 into
 				if (active === "b" && variant.startsWith("reads 570") && read) read -= 30_000;
 				expires[active] = at + life;
 				if (active === "b") s.announce([B]);
-				return { read, write: N - read, oneHour: life === 3600 ? N - read : 0 };
+				// Anthropic tells the split (a positive 1-hour part): on the five-minute route, 1 token there, the rest in five minutes.
+				return { read, write: N - read, oneHour: life === 3600 ? N - read : N - read > 0 ? 1 : 0 };
 			},
 		});
 		t.after(() => s.done());
@@ -946,7 +955,7 @@ test("a receipt of Pi's recorded during the summary's preparation is read at its
 		beforeHook: (kind) => {
 			if (kind !== "summary") return;
 			mock.timers.tick(2000);
-			s.ctx.sessionManager.appendUsage("cache_warm", s.ctx.model.provider, s.ctx.model.id, { input: 5, output: 1, cacheRead: 570_000, cacheWrite: 30_000, cacheWrite1h: 0, totalTokens: N + 6, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
+			s.ctx.sessionManager.appendUsage("cache_warm", s.ctx.model.provider, s.ctx.model.id, { input: 5, output: 1, cacheRead: 570_000, cacheWrite: 30_000, cacheWrite1h: 1_000, totalTokens: N + 6, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
 			mock.timers.tick(1000);
 		},
 	});

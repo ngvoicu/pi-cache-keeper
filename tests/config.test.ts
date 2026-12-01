@@ -42,7 +42,7 @@ test("settings: compacting when full is on at 90% by default, takes a whole perc
 		}
 		writeFileSync(settings, JSON.stringify({ theme: "dark", compaction: { enabled: true }, cacheKeeper: { minContextTokens: 200_000 } }));
 		const saved = saveConfig({ compactAtPercent: 80, cacheRetention: "short" });
-		assert.deepEqual(saved, { cacheRetention: "short", compactBeforeExpiry: true, minContextTokens: 200_000, compactAtPercent: 80, compactAtTokens: 0, keepWarmMinutes: 0, modelData: true, fallbackCompactionModel: "" });
+		assert.deepEqual(saved, { cacheRetention: "short", compactBeforeExpiry: true, minContextTokens: 200_000, compactAtPercent: 80, compactAtTokens: 0, keepWarmMinutes: 0, modelData: true });
 		assert.deepEqual(JSON.parse(readFileSync(settings, "utf8")), {
 			theme: "dark",
 			compaction: { enabled: true },
@@ -128,7 +128,7 @@ test("settings: only cacheKeeper is read; pi-cached-compaction's cachedCompactio
 	try {
 		const old = { cacheRetention: "short", compactAtPercent: 70 };
 		writeFileSync(settings, JSON.stringify({ theme: "dark", cachedCompaction: old }));
-		assert.deepEqual(loadConfig(), { cacheRetention: "long", compactBeforeExpiry: true, minContextTokens: 140_000, compactAtPercent: 90, compactAtTokens: 0, keepWarmMinutes: 0, modelData: true, fallbackCompactionModel: "" });
+		assert.deepEqual(loadConfig(), { cacheRetention: "long", compactBeforeExpiry: true, minContextTokens: 140_000, compactAtPercent: 90, compactAtTokens: 0, keepWarmMinutes: 0, modelData: true });
 		saveConfig({ keepWarmMinutes: 60 });
 		assert.deepEqual(JSON.parse(readFileSync(settings, "utf8")), { theme: "dark", cachedCompaction: old, cacheKeeper: { keepWarmMinutes: 60 } });
 	} finally {
@@ -156,24 +156,18 @@ test("settings: model data from providers.dev is on by default, takes true or fa
 	}
 });
 
-// Design 0.10.0, test 6 (settings): the fallback compaction model.
-test("settings: fallbackCompactionModel is off (\"\") by default, takes \"provider/modelId\" split at the first slash, and refuses anything else", () => {
+// 0.12 removed the fallback compaction model: a saved fallbackCompactionModel (any value) is read as none, never refused.
+test("settings: a saved fallbackCompactionModel, the fallback compaction model removed in 0.12, is read as none", () => {
 	const dir = mkdtempSync(join(tmpdir(), "pcc-config-"));
 	const settings = join(dir, "settings.json");
 	process.env.PI_CODING_AGENT_DIR = dir;
 	try {
-		assert.equal(loadConfig().fallbackCompactionModel, "");
-		for (const good of ["", "google/gemini-2.5-flash", "openrouter/google/gemini-2.5-flash", "a/b"]) {
-			writeFileSync(settings, JSON.stringify({ cacheKeeper: { fallbackCompactionModel: good } }));
-			assert.equal(loadConfig().fallbackCompactionModel, good);
+		for (const saved of ["google/gemini-2.5-flash", "", "nope", 1]) {
+			writeFileSync(settings, JSON.stringify({ cacheKeeper: { fallbackCompactionModel: saved, keepWarmMinutes: 60 } }));
+			const config = loadConfig() as unknown as Record<string, unknown>;
+			assert.equal(config.fallbackCompactionModel, undefined, String(saved));
+			assert.equal(config.keepWarmMinutes, 60);
 		}
-		for (const bad of ["gemini", "/gemini", "google/", "/", 1, true, null, ["google/gemini"]]) {
-			writeFileSync(settings, JSON.stringify({ cacheKeeper: { fallbackCompactionModel: bad } }));
-			assert.throws(loadConfig, /fallbackCompactionModel in .* must be "provider\/modelId", or "" for off/, String(bad));
-		}
-		writeFileSync(settings, JSON.stringify({ theme: "dark", cacheKeeper: { keepWarmMinutes: 60 } }));
-		assert.equal(saveConfig({ fallbackCompactionModel: "google/gemini-2.5-flash" }).fallbackCompactionModel, "google/gemini-2.5-flash");
-		assert.deepEqual(JSON.parse(readFileSync(settings, "utf8")).cacheKeeper, { keepWarmMinutes: 60, fallbackCompactionModel: "google/gemini-2.5-flash" });
 	} finally {
 		delete process.env.PI_CODING_AGENT_DIR;
 		rmSync(dir, { recursive: true });
