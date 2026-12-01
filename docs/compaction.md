@@ -70,6 +70,8 @@ So after a turn, once the context fills `compactAtPercent` of the model's window
 
 The summary request may use the model's output limit, reduced so the conversation and the summary fit the window, as Pi's own compaction does. When less than 16k tokens would be left, the extension doesn't try the cached path and Pi's compaction runs.
 
+**The window is providers.dev's.** Where [providers.dev](model-data.md#model-data-from-providersdev) publishes no context window for the model, this extension starts no compaction of its own (not by the percentage, not by the token cap, not before expiry) and sends no summary request, through the cache or the fallback compaction model, whatever starts a compaction: Pi's own compaction runs, or the model's extension cancels it. (A model registered with an unknown window, 0, makes Pi run its threshold compaction after every answer; pi-provimux cancels it for its models.)
+
 ## Compacting before the cache expires
 
 If you step away, the cache expires and your next message pays to write the whole session again. So 20 seconds before expiry, the extension compacts from the still-warm cache, and your next message rewrites a summary-sized context instead. It only does this when:

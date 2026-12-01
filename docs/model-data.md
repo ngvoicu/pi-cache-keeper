@@ -75,6 +75,4 @@ no keep-warm, no compaction by window. Nothing is fetched on its own in print or
 **What is sent.** The names of the providers.dev providers asked for, as parts of a public read-only API's addresses.
 No key, no account, nothing about your sessions or prompts.
 
-**Turning it off.** Set "Model data from providers.dev" to off in `/cache-keeper-settings` (`"modelData": false`).
-Nothing is read, so every value is unknown: no countdown, no keep-warm, no compaction by window. The values the
-extension wrote are taken out of `models.json`, which brings Pi's own back for Pi.
+**Turning it off.** Set "Model data from providers.dev" to off in `/cache-keeper-settings` (`"modelData": false`). Model data is off, so pi-cache-keeper knows no lifetimes or prices; compaction and warming are left to Pi: no countdown, no keep-warm, no compaction of its own. Nothing is sent to the network and nothing is written into `models.json`; values the extension wrote there before stay until model data is on again, which brings them in line with providers.dev.

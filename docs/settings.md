@@ -20,7 +20,7 @@ Run `/cache-keeper-settings` to change them in a menu. It opens on **this sessio
 | `minContextTokens` | Before expiry, only from | `140000` | yes | the smallest context compacted before the cache expires; keeping the cache warm doesn't use it |
 | `keepWarmMinutes` | Keep the cache warm when idle | `0` | yes | keep the cache warm up to this many minutes after Pi goes idle (up to 1440; the menu offers 30 min, 1, 2, 3, 4, 6, 8, 12 and 24 h); it stops once refreshing has cost as much as one cache miss, and while it is on the extension is the only warmer of an idle cache it can refresh; `0` turns it off |
 | `cacheRetention` | Cache retention | `"long"` | no | ask for the longer cache in interactive sessions (2× writes on Anthropic and Kimi); `"short"` keeps Pi's default |
-| `modelData` | Model data from providers.dev | `true` | no | read each model's input window, cache lifetimes and prices from providers.dev and put them into Pi's `models.json`; `false` takes them out again |
+| `modelData` | Model data from providers.dev | `true` | no | read every value (cache lifetimes, window, output limit, price) from providers.dev and put what it publishes into Pi's `models.json`. `false`: model data is off, so pi-cache-keeper knows no lifetimes or prices; compaction and warming are left to Pi. Nothing is fetched and nothing is written into `models.json` (values written before stay there until it is on again) |
 
 ```json
 {

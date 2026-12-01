@@ -109,7 +109,8 @@ interface Setup {
 const named = (upstream: Any, modelId: string) => (upstream && typeof upstream === "object" && upstream.entry === undefined && typeof upstream.provider === "string" ? { ...upstream, entry: `${upstream.provider}/${upstream.model ?? modelId}` } : upstream);
 /**
  * The saved data a case describes, as the extension saves it: each upstream naming its entry; each provider's values
- * (`providers`, in Pi's words) as that entry publishes them (a subscription where an upstream of it is a login); the
+ * (`providers`, in Pi's words, with the model's window and output limit where they give none) as that entry publishes
+ * them (a subscription where an upstream of it is a login); the
  * entries a configured route names that the case gives no values for publish the model's own (what models.json held for
  * the configured route); and the model, on its own provider, its own.
  */
@@ -135,7 +136,7 @@ function storeFor(old: Any, model: Any): Record<string, unknown> {
 		summaries.set(ref, summary(ref, { ...values, piRef: null, ...(login ? { access: "subscription", billing: priced ? "reference" : "not_applicable" } : {}) }));
 	};
 	for (const [provider, models] of Object.entries((old.providers ?? {}) as Record<string, Record<string, Any>>)) {
-		for (const [id, facts] of Object.entries(models)) add(`${provider}/${id}`, { window: facts.window, maxOutput: facts.maxOutput, short: facts.short, long: facts.long, cost: facts.cost ?? model.cost });
+		for (const [id, facts] of Object.entries(models)) add(`${provider}/${id}`, { window: facts.window ?? model.contextWindow, maxOutput: facts.maxOutput ?? model.maxTokens, short: facts.short, long: facts.long, cost: facts.cost ?? model.cost });
 	}
 	const own = valuesOfModel(model);
 	for (const ref of configured) if (!summaries.has(ref)) add(ref, own);

@@ -372,6 +372,12 @@ const REFRESH_LINE_TYPE = "cache-keeper-refresh";
 const PREFIX_MISMATCH = "pi-cache-keeper: request prefix differs from the cached request";
 const BRIDGE_API = "claude-bridge";
 const COMPACTION_ABORTED = "the compaction was aborted";
+/**
+ * Why this extension starts no compaction and sends no summary request for a model: providers.dev publishes no context
+ * window for it. Pi may then compact after every answer (it reads an unknown window as 0); its own compaction runs, or
+ * the model's extension cancels it.
+ */
+const WINDOW_UNKNOWN = "the model's context window is unknown (providers.dev publishes none for it)";
 /** The cached path's reason where a taken period's expiry is unknown: Pi's own compaction runs, never the fallback model. */
 const EXPIRY_UNKNOWN = "the prompt cache's expiry is unknown";
 /** The model data was downloaded and is in use in this window, but could not be saved, or put into models.json. */
@@ -1156,6 +1162,9 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	// The model with providers.dev's values for what served it: `served` where given (a taken period's own report), else
 	// the last answer reported for it, else what may serve it. `asked`: the request, where its values depend on it.
 	const servedModel = (model: Model<Api>, served?: Upstream[], asked: Asked = { request: requestOf(model) }): Model<Api> => readFor(model, served ?? answeredFor(model), asked).model;
+	// Whether providers.dev publishes a context window for the model as it is served now: without one this extension
+	// starts no compaction and sends no summary request (WINDOW_UNKNOWN).
+	const windowKnown = (model: Model<Api> | undefined): boolean => model !== undefined && servedModel(model).contextWindow > 0;
 	// The model with the values of what may serve it, before any answer (the period's route where none was reported).
 	const configuredModel = (model: Model<Api>, asked: Asked = { request: requestOf(model) }): Model<Api> => readFor(model, undefined, asked).model;
 	// The long option of a model's route for its request's endpoint (row 15), where providers.dev publishes one.
@@ -1390,10 +1399,13 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		renderFooter(ctx);
 	};
 
-	// Brings models.json in line with the saved data (or, with the setting off, takes this extension's values out).
+	// Brings models.json in line with the saved data: what providers.dev publishes for Pi's own providers' models. With
+	// the setting off, nothing is written.
 	const applyData = async (ctx: ExtensionContext): Promise<number> => {
+		// Model data off: models.json is not written at all.
+		if (!config.modelData) return 0;
 		const registry = ctx.modelRegistry;
-		const models = config.modelData ? registry.getAvailable() : [];
+		const models = registry.getAvailable();
 		const byKey = new Map(models.map((model) => [`${model.provider}\n${model.id}`, model]));
 		let file: Record<string, unknown>;
 		try {
@@ -1557,9 +1569,6 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	// earlier version (DATA_READING), or when pi can now use a provider it has no data for. Never waited for, and never
 	// in PI_OFFLINE mode.
 	const refreshDataIfDue = (ctx: ExtensionContext) => {
-		// Turned off by hand in settings.json: take this extension's values out of models.json, as the menu does.
-		// The footer then shows Pi's own values again.
-		if (!config.modelData && Object.keys(data.written).length > 0) void applyData(ctx).then(() => ifSessionAlive(() => showData(ctx)), () => {});
 		if (!config.modelData || !ctx.hasUI || process.env.PI_OFFLINE) return;
 		const due = data.checkedAt === undefined || Date.now() - data.checkedAt > DATA_MAX_AGE_MS || data.reading !== DATA_READING || neededProviders(ctx, data.piProviders).some((provider) => data.providers[provider] === undefined);
 		if (due) void refreshAndReport(ctx, false, false);
@@ -1592,6 +1601,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			return skip(`Pi's settings could not be read: ${error instanceof Error ? error.message : String(error)}`);
 		}
 		if (!compactionOn) return skip("automatic compaction is off in Pi's settings");
+		if (!windowKnown(ctx.model)) return skip(WINDOW_UNKNOWN);
 		// Only where the model's latest answer reported its whole write in the lifetime declared for the tier asked.
 		const against = ctx.model ? expiryAgainst(ctx.model, ctx.sessionManager.getBranch()) : "no model";
 		if (against) return skip(`${against}: compacting is left to Pi`);
@@ -1634,8 +1644,10 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		const { compactAtPercent, compactAtTokens } = inEffect();
 		// The mark in effect: a compaction that left the context past it is not tried again until it changes.
 		const mark = `${compactAtPercent}:${compactAtTokens}`;
-		// The window is providers.dev's for the model (row 12): unknown, no compaction by window.
-		const threshold = ctx.model ? fullThreshold(servedModel(ctx.model), compactAtPercent, compactAtTokens) : undefined;
+		// The window is providers.dev's for the model (row 12): unknown, no compaction of this extension's at all, not even
+		// by the token cap (WINDOW_UNKNOWN).
+		const valued = ctx.model ? servedModel(ctx.model) : undefined;
+		const threshold = valued && valued.contextWindow > 0 ? fullThreshold(valued, compactAtPercent, compactAtTokens) : undefined;
 		const contextTokens = ctx.getContextUsage()?.tokens ?? undefined;
 		if (threshold === undefined || contextTokens === undefined || contextTokens < threshold) {
 			lastFullSkip = undefined;
@@ -2762,6 +2774,12 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			}
 			return fallbackSummary(ctx, event, { ...record, reason, mismatch: diff });
 		};
+		// No window known: no summary request of this extension's, by the cache or the fallback model; Pi's own compaction
+		// runs (or the model's extension cancels it), and one this extension started is cancelled.
+		if (!windowKnown(ctx.model)) {
+			decision = trace(ctx, { ...record, outcome: fromExpiry ? "cancelled" : "fallback", reason: WINDOW_UNKNOWN });
+			return fromExpiry ? { cancel: true } : undefined;
+		}
 		if (event.reason === "overflow") return fallBack("the last request overflowed the context window");
 		const check = checkCachedPath(ctx, event.branchEntries, ctx.model);
 		if ("reason" in check) return fallBack(check.reason);
@@ -2920,12 +2938,15 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		const piOff = blocked ? `; but ${blocked}, so this extension doesn't compact as the context fills either` : "";
 		// The window is providers.dev's for the model (row 12).
 		const valued = model ? servedModel(model) : undefined;
-		const at = valued ? fullThreshold(valued, percent, cap) : undefined;
+		const at = valued && valued.contextWindow > 0 ? fullThreshold(valued, percent, cap) : undefined;
 		if (!model) {
 			const marks = [percent > 0 ? `at ${percent}%${m("compactAtPercent")} of the window` : "", cap > 0 ? `at the ${formatTokens(cap)}-token cap from your settings${m("compactAtTokens")}` : ""];
 			return `${marks.filter(Boolean).join(" or ")}; no model is selected${piOff}`;
 		}
-		if (at === undefined || !valued) return `at ${percent}%${m("compactAtPercent")} of the window, but providers.dev publishes no window for the current model, so not on this model${piOff}`;
+		if (at === undefined || !valued) {
+			const marks = [percent > 0 ? `at ${percent}%${m("compactAtPercent")} of the window` : "", cap > 0 ? `at the ${formatTokens(cap)}-token cap from your settings${m("compactAtTokens")}` : ""];
+			return `${marks.filter(Boolean).join(" or ")}, but providers.dev publishes no window for the current model, so this extension compacts nothing on it${piOff}`;
+		}
 		const byCap = cap > 0 && at === cap;
 		const budget = summaryBudget(valued, at);
 		const room = budget === undefined ? "" : `, leaving ${formatTokens(budget)} for the summary`;
@@ -2999,7 +3020,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	};
 
 	const dataNote = (ctx: ExtensionContext): string => {
-		if (!config.modelData) return "off: no value of providers.dev's is read, so the cache lifetimes, the window and the price are unknown here";
+		if (!config.modelData) return "off. Model data is off, so pi-cache-keeper knows no lifetimes or prices; compaction and warming are left to Pi.";
 		const failed = dataError ? `; the last refresh failed: ${dataError}` : "";
 		const checked = data.checkedAt === undefined ? `not fetched yet${failed}; /cache-keeper-refresh fetches it` : `dataset ${data.datasetVersion?.slice(0, 8) ?? "unknown"}, checked ${formatDuration(Date.now() - data.checkedAt)} ago${failed}; /cache-keeper-refresh fetches it again`;
 		const model = ctx.model;
@@ -3231,7 +3252,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			return [...rows.slice(0, at), fallbackRow(), ...rows.slice(at)];
 		};
 		const retentionText = "long asks for the longer cache in interactive sessions (writing it can cost more: providers.dev publishes the price of each lifetime); short keeps Pi's default. Applies from the next request.";
-		const dataText = `Once a day, read each model's input window, output limit, cache lifetimes and prices from ${DATA_SOURCE} (a public API: no key, and nothing about your sessions is sent). The footer, keep-warm and compaction use these values and no other, and what is published is put into ~/.pi/agent/models.json in place of Pi's own; a value providers.dev does not publish is unknown. Values you set in models.json yourself are never touched. off: nothing is read, so every value is unknown (no countdown, no keep-warm, no compaction by window), and the values written are taken out again.`;
+		const dataText = `Once a day, read each model's input window, output limit, cache lifetimes and prices from ${DATA_SOURCE} (a public API: no key, and nothing about your sessions is sent). The footer, keep-warm and compaction use these values and no other, and what is published is put into ~/.pi/agent/models.json in place of Pi's own; a value providers.dev does not publish is unknown. Values you set in models.json yourself are never touched. off: model data is off, so pi-cache-keeper knows no lifetimes or prices; compaction and warming are left to Pi. Nothing is fetched or written into models.json; values written before stay there until it is on again.`;
 		const ALL_SESSIONS = "The same for every session (a session can't set its own): a change here changes the default.";
 		const globalItems = (marked: boolean): SettingItem[] => [
 			{
@@ -3376,13 +3397,9 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 					showData(ctx);
 				}
 				if (id === "modelData") {
-					// On: fetch and apply. Off: take this extension's values out of models.json again.
+					// On: fetch and apply. Off: nothing is fetched or written; every value is unknown from now on.
 					if (config.modelData) void refreshAndReport(ctx, false, true);
-					else {
-						void applyData(ctx)
-							.then(() => ifSessionAlive(() => showData(ctx)))
-							.catch((error: unknown) => ifSessionAlive(() => ctx.ui.notify(`pi-cache-keeper could not update models.json: ${error instanceof Error ? error.message : String(error)}`, "error")));
-					}
+					else showData(ctx);
 				}
 				// A default this session has its own value for changes nothing in effect here.
 				if (name && own[name] === undefined) afterChange(ctx, [name]);

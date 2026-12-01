@@ -55,7 +55,7 @@ test("a session's own compactAtPercent is taken of the window providers.dev publ
 			const store = JSON.parse(readFileSync(join(dir, "cache-keeper-models.json"), "utf8"));
 			assert.equal(store.reading, 6);
 			assert.equal(store.providers.anthropic[0].safe.input_window.value, null, "the answer, held as received");
-			assert.match(lineOf(await w.status(), "compact when full") ?? "", /^compact when full: at 80% \(this session\) of the window, but providers\.dev publishes no window for the current model, so not on this model/);
+			assert.match(lineOf(await w.status(), "compact when full") ?? "", /^compact when full: at 80% \(this session\) of the window, but providers\.dev publishes no window for the current model, so this extension compacts nothing on it/);
 		},
 		{ persisted: true, noData: true },
 	);

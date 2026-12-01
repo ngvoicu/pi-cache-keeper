@@ -89,6 +89,8 @@ interface Options {
 	answerUsage?: Record<string, number>;
 	/** The model has no cache lifetime. */
 	noLifetime?: boolean;
+	/** providers.dev publishes no context window for the session's model. */
+	noWindow?: boolean;
 	hasUI?: boolean;
 }
 
@@ -113,10 +115,11 @@ function harness(o: Options = {}) {
 	};
 	const session = opus();
 	if (o.noLifetime) session.promptCache = undefined;
+	if (o.noWindow) session.contextWindow = 0;
 	const models = o.models ?? [session, gemini()];
-	// providers.dev's values for every model the registry lists, and for the model a test switches to: each model's own
+	// providers.dev's values for every model the registry lists, and for the models a test switches to: each model's own
 	// (the fetch has no network here).
-	writeStore(dir, storeForModels([...models, { ...opus(), id: "claude-sonnet-4-6" }]));
+	writeStore(dir, storeForModels([...models, { ...opus(), id: "claude-sonnet-4-6" }, { ...opus(), id: "claude-haiku-4-5", contextWindow: 200_000 }]));
 	cacheKeeper(pi as never);
 	const user = { role: "user", content: [{ type: "text", text: "hi" }], timestamp: 0 };
 	const reply = { role: "assistant", content: [{ type: "text", text: "hello" }], timestamp: 1_000, stopReason: "stop", provider: "anthropic", model: "claude-opus-4-5", api: "anthropic-messages", usage: { input: 2, output: 5, cacheRead: 600_000, cacheWrite: 0, totalTokens: 600_007, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }, ...o.answerUsage } };
@@ -661,4 +664,54 @@ test("round 2, the request count: a request-time credential failure counts no re
 	assert.equal(await split.compaction("manual", { preparation: splitPrep() }), undefined);
 	assert.equal(split.fallbackCalls().length, 1);
 	assert.equal(lastRecord().cold.requests, 0);
+});
+
+// The pi-provimux review: a model registered with an unknown context window (0, Pi's unknown) makes Pi 1.7.0 run its
+// threshold compaction after every answer, and Pi calls extensions' compaction handlers before the model's extension can
+// cancel it. Where providers.dev publishes no window for the session's model, this extension starts no compaction of its
+// own (when full, by its percentage or its token cap; before expiry) and sends no summary request: not through the
+// cache, not through the fallback compaction model. Pi's own compaction is left to run, or to be cancelled.
+test("a model providers.dev publishes no context window for: no compaction of this extension's, and no summary request, whatever triggers it", async (t) => {
+	for (const reason of ["threshold", "manual", "overflow"] as const) {
+		mock.timers.reset();
+		clock(t);
+		const h = harness({ noWindow: true });
+		assert.equal(await h.compaction(reason), undefined, reason);
+		assert.deepEqual(h.calls, [], `${reason}: no request to the session's model or the fallback model`);
+		assert.deepEqual([lastRecord().outcome, lastRecord().reason], ["fallback", "the model's context window is unknown (providers.dev publishes none for it)"], reason);
+	}
+	// Compacting when full, by the percentage and by the token cap: never started.
+	for (const settings of [{ compactAtPercent: 50 }, { compactAtTokens: 100_000 }, { compactAtPercent: 50, compactAtTokens: 100_000 }]) {
+		mock.timers.reset();
+		clock(t);
+		const h = harness({ noWindow: true, settings });
+		let started = 0;
+		h.ctx.compact = () => started++;
+		h.ctx.hasUI = true;
+		h.emit("agent_settled");
+		assert.equal(started, 0, JSON.stringify(settings));
+		assert.deepEqual(h.calls, []);
+	}
+	// Compacting before expiry: the countdown reaches the expiry, and nothing starts.
+	mock.timers.reset();
+	clock(t);
+	// The answer wrote its last 1,000 tokens to the 1-hour cache the route declares: with a window it would start.
+	const h = harness({ noWindow: true, settings: { compactBeforeExpiry: true, minContextTokens: 100_000 }, hasUI: true, answerUsage: { cacheRead: 599_000, cacheWrite: 1_000, cacheWrite1h: 1_000 } });
+	let started = 0;
+	h.ctx.compact = () => started++;
+	h.emit("agent_settled");
+	while (Date.now() < HOUR + 60_000) mock.timers.tick(1_000);
+	assert.equal(started, 0, "no compaction before expiry");
+	const logged = readFileSync(join(dir, "cache-keeper.jsonl"), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+	assert.ok(logged.some((r: Any) => r.event === "expiry" && r.action === "skip" && r.reason === "the model's context window is unknown (providers.dev publishes none for it)"), "the try before expiry was made and skipped for the window");
+	assert.deepEqual(h.calls, []);
+	// The same model with providers.dev's window: compacting when full starts, as before.
+	mock.timers.reset();
+	clock(t);
+	const known = harness({ settings: { compactAtTokens: 100_000 } });
+	let ran = 0;
+	known.ctx.compact = () => ran++;
+	known.ctx.hasUI = true;
+	known.emit("agent_settled");
+	assert.equal(ran, 1, "with a window, compacting when full starts");
 });
