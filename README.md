@@ -1,48 +1,53 @@
 # pi-cache-keeper
 
-**Summarize long Pi chats for less.**
+**A [Pi](https://pi.dev) extension that writes the compaction summary from your provider's prompt cache, and compacts just before that cache expires, so a long chat costs less to summarize and less to pick up after a break.**
 
-When a [Pi](https://pi.dev) chat gets long, Pi replaces older messages with a summary. On supported providers, pi-cache-keeper can lower the cost of that summary by reusing the conversation your provider has temporarily saved. It gives the summarizer the tool text the model saw during the chat, including long test logs. This fork of Nico Bailon's pi-cached-compaction also lets you choose how early to summarize and which model can take over.
+| One real session: 642k tokens on Opus 5.5, at Anthropic's list prices | Without pi-cache-keeper | With pi-cache-keeper |
+|---|---|---|
+| Compacting it | $0.796, Pi's own compaction | **$0.224**, 72% less: 99.7% read from the cache |
+| The next message after an idle hour | $3.21 with plain Pi (its default 5-minute cache), or $5.14 if you ask for the 1-hour cache | **$0.53**: compacted 19 s before the cache expired, then the same message. 84% less than plain Pi, 90% less than the 1-hour cache |
 
-![A sample session, drawn for this README. The compaction card reads "cached compaction (ctrl+o for details). 15:05:52 compact when full: cached, 99% of 904k from cache, 5k out, 41.6s, summary 9840 chars. vs Pi's compaction: 75% less, $0.59 instead of ~$2.4 (it sends ~451k tokens, none from cache). 15:06:34 saved, 903k tokens summarized." Below the editor, Pi's footer ends with "cache warm · 59m left · long 1h (in use) · short 5m · sent 1h · sub, counted at $4/$20 per M".](https://raw.githubusercontent.com/ngvoicu/pi-cache-keeper/main/media/overview.png)
-
-*A sample session, drawn for this README ([`media/figures.html`](https://github.com/ngvoicu/pi-cache-keeper/blob/main/media/figures.html)); its figures are not a measurement. The measured numbers are in [What it costs](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/costs.md).*
-
-## Install
+Measured with pi-cache-keeper 0.11.1 on 2026-11-30. Both compactions, the $0.53 and the $5.14 were run; the $3.21 is the same rewrite's tokens at the 5-minute write price ($5 per million instead of $8), not counting any refreshes Pi's own idle warming sends in its first 30 minutes. Setup, raw usage and arithmetic: [Measured by us](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/live-tests.md#measured-by-us).
 
 ```bash
 pi install npm:pi-cache-keeper
 ```
 
-Then run `/reload` in Pi (Pi loads extensions only at startup or on `/reload`). It needs Pi 1.6.0 or newer. It works as soon as it loads. The two extras marked *off* below wait until you turn them on.
+**On by default, and what costs money.** In interactive sessions it asks for the longer cache: 1 hour instead of 5 minutes on Anthropic, where a cache write then costs more (on Opus 5.5, $8 instead of $5 per million tokens; reads cost the same). With Pi's automatic compaction on, it compacts after a turn once the chat fills 90% of the model's window, and, for an idle chat of 140k tokens or more, 20 s before the cache expires. It writes providers.dev's cache lifetimes, input limits and prices for your models into Pi's `models.json`. Keeping the cache warm during breaks is off, and so is a fallback model for summaries. Each is a [setting](#settings).
+
+Based on Nico Bailon's [pi-cached-compaction](https://github.com/nicobailon/pi-cached-compaction): compaction from the cache and compacting before the cache expires are his work.
+
+After installing, run `/reload` in Pi (Pi loads extensions only at startup or on `/reload`). It needs Pi 1.6.0 or newer.
 
 ## What you get
 
-- **Keeps the cache warm during breaks** *(optional, off by default)*. Shortly before the cache expires, it sends a small refresh, timed by the cache lifetime that providers.dev supplies where Pi has none. It works on the Anthropic Messages, OpenAI Chat Completions and OpenAI Responses connections where it can safely re-send your last request. Claude through pi-claude-bridge, `openai-codex`, Gemini and other APIs are left to Pi's own warmer. A refresh goes out only when its estimated cost fits the remaining budget, about the cost of one cache miss. A refresh that misses can take the total over budget: the docs' example spends $2.43 against $2.07. Without prices, it allows up to 10 refreshes per idle period. *See it:* the footer, e.g. `keep-warm 2h until 16:40, $0.36 spent of $2.07`. [Keeping the cache warm](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/keep-warm.md).
-- **Less to resend after a break.** If Pi stays open and idle with a known cache lifetime, automatic compaction can summarize a large chat from the warm cache shortly before it expires. The default minimum is 140,000 tokens. Your next message then carries the summary and recent messages. A smaller chat, one whose cache lifetime is unknown, or a chat whose Pi was closed while you were away can pay to send everything again.
-- **A cheaper model you choose when the cache is cold** *(off)*. For a manual or size-triggered summary that can't use the cache, a model you selected (a cheaper one, or one on a login with spare quota) can try first. It also steps in when your session's model refuses the summary, or the chat no longer fits that model. Otherwise Pi uses its usual summarizer. A summary attempted only to beat cache expiry is skipped if the cache can't be used. If you choose a model with another provider, that provider receives the conversation text being summarized.
+On by default, and measured above:
+
+- **Compaction from the cache.** When a chat gets long, Pi replaces older messages with a summary. pi-cache-keeper sends the conversation exactly as it was, plus one instruction, so the provider reads it at its cache-read price instead of the full input price. *See it:* after each summary, a card compares its cost with an estimate for Pi's compaction (token counts where price data is missing).
+- **Less to resend after a break.** If Pi stays open and idle with a known cache lifetime, automatic compaction summarizes a chat of 140,000 tokens or more from the warm cache 20 s before it expires (`compactBeforeExpiry`, `minContextTokens`). Your next message then carries the summary and recent messages. A smaller chat, one whose cache lifetime is unknown, or a chat whose Pi was closed while you were away can pay to send everything again.
+- **More of your tool output reaches the summarizer.** Cached compaction uses the text already in the conversation, including the part past Pi's usual 2,000-character cut: in the session above, Pi's compaction showed its summarizer 21% of the tool output. That can include failures at the bottom of a log. Through pi-claude-bridge, Claude Code keeps a tool result over about 50 KB as a 2 KB preview, so the summary sees that preview. *See it:* [Nico Bailon's tool-output comparison](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/live-tests.md#how-much-tool-output-pis-compaction-shows).
+
+Also on by default:
+
 - **Compacts at a threshold you set.** With Pi's automatic compaction on, it checks after a turn and can summarize when the chat reaches 90% of the model's input capacity (the default), or a token cap you set. One turn can carry the chat past the threshold; the check after that turn can still produce a cached summary. *See it:* `/cache-keeper`.
-- **More of your tool output reaches the summarizer.** Cached compaction uses the text already in the conversation, including the part past Pi's usual 2,000-character cut. That can include failures at the bottom of a log. Through pi-claude-bridge, Claude Code keeps a tool result over about 50 KB as a 2 KB preview, so the summary sees that preview. *See it:* [Nico Bailon's tool-output comparison](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/live-tests.md#how-much-tool-output-pis-compaction-shows).
-- **A card with the cost of each summary.** A cached summary sends the conversation exactly as it was, plus one instruction, so the provider can read it at its cache-read price instead of the full input price. After a cached summary, the card compares its cost with an estimate for Pi's compaction. If price data is missing, it compares token counts. A summary written by a fallback model shows its own cost, with no comparison.
-- **Model data from providers.dev.** For matching models, the extension looks up available cache lifetimes, input limits and prices on [providers.dev](https://providers.dev). Some input limits are the largest size tested. Missing figures stay unknown or use Pi's own values. The lookup sends only the names of the providers you have credentials for, nothing about your sessions. *See it:* the footer, e.g. `long 1h (in use) · api $3/$15 per M`.
+- **Model data from providers.dev.** For matching models, the extension looks up available cache lifetimes, input limits and prices on [providers.dev](https://providers.dev) and writes them into Pi's `models.json` (`modelData`). Some input limits are the largest size tested. Missing figures stay unknown or use Pi's own values. The lookup sends only the names of the providers you have credentials for, nothing about your sessions. *See it:* the footer, e.g. `long 1h (in use) · api $3/$15 per M`.
 - **A countdown in the footer.** Where the cache lifetime is known, the footer shows how long the cache stays warm: `cache warm · 59m left`, then `cache cold · next message full price`.
 - **Settings per session.** One session can compact earlier, or stay warm longer, than the others.
+
+Off until you turn them on:
+
+- **Keeps the cache warm during breaks** (`keepWarmMinutes`). Shortly before the cache expires, it sends a small refresh, timed by the cache lifetime that providers.dev supplies where Pi has none. It works on the Anthropic Messages, OpenAI Chat Completions and OpenAI Responses connections where it can safely re-send your last request. Claude through pi-claude-bridge, `openai-codex`, Gemini and other APIs are left to Pi's own warmer. A refresh goes out only when its estimated cost fits the remaining budget, about the cost of one cache miss. A refresh that misses can take the total over budget: the docs' example spends $2.43 against $2.07. Without prices, or without a published cache-read price, it allows up to 10 refreshes per idle period. *See it:* the footer, e.g. `keep-warm 2h until 16:40, $0.36 spent of $2.07`. [Keeping the cache warm](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/keep-warm.md).
+- **A cheaper model you choose when the cache is cold** (`fallbackCompactionModel`). For a manual or size-triggered summary that can't use the cache, a model you selected (a cheaper one, or one on a login with spare quota) can try first. It also steps in when your session's model refuses the summary, or the chat no longer fits that model. Otherwise Pi uses its usual summarizer. A summary attempted only to beat cache expiry is skipped if the cache can't be used. If you choose a model with another provider, that provider receives the conversation text being summarized.
 
 On small chats, and on chats that mostly read big files, Pi's own compaction is often cheaper: it has little to send. When it takes over from this extension, Pi starts its lists of read and modified files over.
 
 ## What it costs
 
-We measured one real session with pi-cache-keeper 0.11.1: 642k tokens on Opus 5.5, priced at Anthropic's list prices.
-
-| The 642k-token session (`claude-opus-5-5`) | Cost |
-|---|---|
-| Pi's own compaction | $0.796 |
-| pi-cache-keeper's compaction, 19 s before the cache expired, 99.7% read from the cache | **$0.224**, 72% less |
-| The next message, once the cache had expired | $5.14 |
-| pi-cache-keeper compacts, then the next message | **$0.53**, 90% less |
+The table at the top is one real session, measured by us with pi-cache-keeper 0.11.1, at Anthropic's list prices for Opus 5.5.
 
 - **What Pi's summarizer saw.** Pi's compaction showed its summarizer 21% of the tool output. Of one test run, our summary recorded "438 of 488 pass and 50 fail"; Pi's wrote "about 50 failures".
-- **A break.** After an idle hour the cache expired, and the next message wrote the whole session to the cache again: $5.14. Compacting 19 s before that, and then the same message, cost $0.53.
+- **A break.** After an idle hour the cache had expired, and the next message wrote the whole session to the cache again. With the 1-hour cache pi-cache-keeper asks for, that was measured at $5.14; with plain Pi's default 5-minute cache, the same tokens cost $3.21. Compacting 19 s before the hour ran out, and then the same message, cost $0.53: 84% less than plain Pi, 90% less than the 1-hour cache.
+- **The longer cache costs too.** On Anthropic and Kimi K3 every cache write in the session is billed at the 1-hour price while it is asked for ($8 instead of $5 per million on Opus 5.5); `"cacheRetention": "short"` keeps Pi's 5-minute cache.
 - **One session.** These are one session's numbers, at list prices. On small chats, and on chats that mostly read big files, Pi's own compaction is often cheaper: Nico's runs below include two.
 
 The setup, the raw usage and the arithmetic: [Measured by us](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/live-tests.md#measured-by-us).
@@ -219,7 +224,7 @@ Where providers.dev's match can't be read and none was saved, and for a provider
 - [Model data from providers.dev](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/model-data.md): what is fetched and written, and privacy.
 - [Through a proxy](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/proxies.md): the `model-upstreams` events, and Provimux.
 - [Providers](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/providers.md) · [What it costs](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/costs.md) · [Limitations](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/limitations.md)
-- [Live tests](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/live-tests.md): Nico Bailon's runs behind the numbers.
+- [Live tests](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/live-tests.md): our measured session behind the table at the top, then Nico Bailon's runs.
 - [Keep-warm coverage](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/keep-warm-coverage.md), [stopping warming](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/stop-warming.md) (design), [publishing](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/publishing.md).
 
 ## Origins and credit

@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+**Compacting before expiry no longer sends a summary on a cache that is already gone; a missing cache-read price is no longer read as free; two windows saving settings no longer undo each other.** The README leads with the measured numbers, against plain Pi.
+
+### Fixed
+- **Compacting before expiry counts the lifetime the answer reported** — It counted the lifetime the model data declares for the tier the answer's write is named after. A whole 1-hour write on a model declaring 2 hours for its long tier sent its summary at +7,180 s, and a whole 5-minute write on one declaring an hour for its short tier at +3,580 s, both on a cache already gone. Now the expiry is the lifetime the last answer reported, where it reported its whole write in one cache (Anthropic's 5-minute or 1-hour split); else the lifetime declared for the tier the request asked for. Where the reports disagree (a write split between both caches) or nothing is known, no summary is sent before expiry, and the compaction is left to Pi. The footer's countdown and its `(in use)` lifetime count the same reported lifetime.
+- **A cache-read price nobody publishes is unknown, not $0** — A model priced for input and output with no cache-read rate (Groq's `qwen/qwen3.8-27b`) got a dollar keep-warm budget built on a free read: 26 refreshes in two hours. Such a model now counts as unpriced for keep-warm: at most 10 refreshes per idle period, and `/cache-keeper` says why. The saved model data is read again once to mark it.
+- **Two windows' settings saves keep each other's changes** — A save read `settings.json`, then wrote its whole copy back, so a save in another window in between was undone (keep-warm switched off in one window came back on). A save now reads, merges and writes under Pi's settings lock (`settings.json.lock`, as Pi's own saves take it), writing only the keys that window changed.
+
+### Docs
+- **Stop new idle refreshes** — The common task is renamed: `/cache-keeper-stop` stops refreshes, not summaries before expiry; to stop those, `compactBeforeExpiry: false`, also in each session that set its own value.
+- **The numbers, against plain Pi** — The next message after an idle hour cost $0.53 instead of $3.21 with plain Pi's default 5-minute cache (84% less), or $5.14 with the 1-hour cache (90% less); the compaction $0.224 instead of $0.796 (72% less), 99.7% read from the cache. The README's first screen is that table, the install line and what is on by default and what it costs; the drawn sample image is gone from it.
+
+### Removed
+- Dead code: the unread `answerBuckets`, the unused `FIELDS`, and two list-label helpers only tests called.
+
 ## [0.11.4] - 2026-12-01
 
 **Through a gateway, the footer no longer shows a countdown beside "cache lifetime unknown".** Through Provimux on a Claude login, after the first answer, it shows the hour Provimux really gives, without a false warning, and keep-warm, if it's on, follows that hour.

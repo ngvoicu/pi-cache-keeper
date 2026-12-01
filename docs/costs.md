@@ -4,15 +4,14 @@
 
 We measured one real session with pi-cache-keeper 0.11.1 on 2026-11-30: 642k tokens on Opus 5.5, priced at Anthropic's list prices. [Measured by us](live-tests.md#measured-by-us) has the setup, the raw usage and the arithmetic.
 
-| The 642k-token session (`claude-opus-5-5`) | Cost |
-|---|---|
-| Pi's own compaction | $0.796 |
-| pi-cache-keeper's compaction, 19 s before the cache expired, 99.7% read from the cache | **$0.224**, 72% less |
-| The next message, once the cache had expired | $5.14 |
-| pi-cache-keeper compacts, then the next message | **$0.53**, 90% less |
+| The 642k-token session (`claude-opus-5-5`) | Without pi-cache-keeper | With pi-cache-keeper |
+|---|---|---|
+| Compacting it | $0.796, Pi's own compaction | **$0.224**, 72% less: 99.7% read from the cache, 19 s before the cache expired |
+| The next message after an idle hour | $3.21 with plain Pi (its default 5-minute cache), or $5.14 if you ask for the 1-hour cache | **$0.53**, the compaction and then the same message: 84% less than plain Pi, 90% less than the 1-hour cache |
 
 - **What Pi's summarizer saw.** Pi's compaction showed its summarizer 21% of the tool output. Of one test run, our summary recorded "438 of 488 pass and 50 fail"; Pi's wrote "about 50 failures".
-- **A break.** After an idle hour the cache expired, and the next message wrote the whole session to the cache again: $5.14. Compacting 19 s before that, and then the same message, cost $0.53.
+- **A break.** After an idle hour the cache had expired, and the next message wrote the whole session to the cache again. pi-cache-keeper asks for the 1-hour cache, and that rewrite was measured at $5.14 (641,802 tokens at $8 per million). Plain Pi asks for the 5-minute cache, where the same tokens cost $3.21 at $5 per million; that figure is computed from the measured tokens, and leaves out any refreshes Pi's own idle warming sends in its first 30 minutes. Compacting 19 s before the hour ran out, and then the same message, cost $0.53.
+- **The longer cache costs too.** While it is asked for, every cache write in a session costs the 1-hour price on Anthropic ($8 instead of $5 per million on Opus 5.5). `"cacheRetention": "short"` keeps Pi's 5-minute cache.
 - **The card.** After that compaction the card compared it with its estimate of Pi's side, 165,903 tokens and $0.745: "70% less". Pi's real compaction of the same session, run on a copy, cost $0.796.
 - **One session.** These are one session's numbers, at list prices. On small sessions, and on sessions that mostly read big files, Pi's own compaction is often cheaper: Nico Bailon's runs below include two.
 

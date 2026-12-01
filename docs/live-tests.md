@@ -55,9 +55,17 @@ The compaction card estimated Pi's side at 165,903 tokens and $0.745. The input 
 | compact 20 s before expiry (pi-cache-keeper) | the summary request above, $0.22422; the next message on the summary-sized context: 2,332 read at $0.20/M, 36,471 written at $8/M, 4 uncached, 460 out = $0.30145 | **$0.52567** |
 | let the cache expire | the next message rewrites the whole session: 641,802 written at $8/M, 0 read, 4 uncached, 172 out | **$5.13787** |
 
-Both were run for real. For the cold case, a second copy of the same session file was opened with pi-cache-keeper and sent the same next message at 14:14. That was more than an hour after the last request that read the old prefix: the compaction at 13:05. Compacting before expiry cost 90% less (1 − 0.52567 / 5.13787 = 0.898).
+Both were run for real. For the cold case, a second copy of the same session file was opened with pi-cache-keeper and sent the same next message at 14:14. That was more than an hour after the last request that read the old prefix: the compaction at 13:05.
 
-The 1-hour write price is the extension's choice. Pi alone would have used the 5-minute cache, and the same rewrite at $5/M would cost $3.21. Against that, the saving is still 84%.
+The cold rewrite was written to the 1-hour cache, because pi-cache-keeper asks for it. Plain Pi asks for the 5-minute cache by default, so its rewrite of the same tokens is priced at the 5-minute write price. That one was not run; it is computed from the measured usage:
+
+| The next message after an idle hour | Arithmetic | Cost |
+|---|---|---|
+| plain Pi, its default 5-minute cache | 641,802 written at $5/M + 4 uncached at $4/M + 172 out at $20/M | **$3.21247** |
+| the 1-hour cache (measured above) | 641,802 written at $8/M + 4 uncached at $4/M + 172 out at $20/M | **$5.13787** |
+| pi-cache-keeper: compact before expiry, then the message (measured above) | $0.22422 + $0.30145 | **$0.52567** |
+
+**Result: $0.53 instead of $3.21 with plain Pi, 84% less** (1 − 0.52567 / 3.21247 = 0.836), **or instead of $5.14 if you ask for the 1-hour cache, 90% less** (1 − 0.52567 / 5.13787 = 0.898). Plain Pi's figure leaves out any refreshes its own idle warming (`cacheWarming: "idle"`, Pi's default) sends in the first 30 minutes, so with them it would be no lower. The 1-hour cache also costs more for every write during the session ($8 instead of $5 per million), which this comparison of one message doesn't count.
 
 **What each summary read:**
 - The summarized part held 174 tool results, 1.13M characters in all. 89 of them ran past 2,000 characters, so Pi's compaction showed its summarizer 235k characters of that output (21%).
