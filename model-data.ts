@@ -17,9 +17,8 @@ const MIN_LIFETIME_SECONDS = 60;
  * How the saved facts were read from providers.dev's answers. Saved facts of another reading (or of none)
  * are fetched again once, even when the dataset has not changed. 2: the safe values of API 1.4.0, without pi's own.
  * 3: the providers looked up are those of providers.dev's match of Pi's providers (its API 1.11.0).
- * 4: each entry's access and canonical model are kept too (`kinds`), to find a subscription's API twin.
  */
-export const DATA_READING = 4;
+export const DATA_READING = 3;
 /** The source providers.dev names for a value that is pi's own catalog's, as of its last import. */
 const PI_SOURCE = "pi.dev";
 
@@ -95,32 +94,6 @@ export interface DataStore {
 	upstreams: Record<string, Record<string, Route>>;
 	/** pi provider id → model id → what this extension wrote into models.json. */
 	written: Record<string, Record<string, Written>>;
-	/** Entry (`provider/model`) → how it is reached and the canonical model it is, for the providers in `providers`. */
-	kinds?: Record<string, EntryKind>;
-}
-
-/** Of a providers.dev entry: how it is reached (`api`, `subscription`) and the canonical model it is (`provider/model`). */
-export interface EntryKind {
-	access?: string;
-	canonical?: string;
-}
-
-/** An entry's kind as providers.dev gives it; undefined where it states neither. */
-function kindOf(entry: Record<string, unknown>): EntryKind | undefined {
-	const access = typeof entry.access === "string" && entry.access.length <= 64 ? entry.access : undefined;
-	const canonical = typeof entry.canonical_id === "string" && entry.canonical_id.includes("/") && entry.canonical_id.length <= 512 ? entry.canonical_id : undefined;
-	return access || canonical ? { ...(access ? { access } : {}), ...(canonical ? { canonical } : {}) } : undefined;
-}
-
-/** The kinds as saved: each one whose fields read. */
-function readKinds(value: unknown): Record<string, EntryKind> {
-	const kinds: Record<string, EntryKind> = {};
-	if (!isPlainObject(value)) return kinds;
-	for (const [ref, one] of Object.entries(value)) {
-		const kind = isPlainObject(one) ? kindOf({ access: one.access, canonical_id: one.canonical }) : undefined;
-		if (kind) kinds[ref] = kind;
-	}
-	return kinds;
 }
 
 export const emptyStore = (): DataStore => ({ version: 1, providers: {}, upstreams: {}, written: {} });
@@ -325,8 +298,6 @@ export interface GatewayEntry {
 	basis: { short?: { basis: string; date?: string }; long?: { basis: string; date?: string } };
 	/** Whose price, and of what date. */
 	price?: { source?: string; date?: string; billing: string };
-	/** How the entry is reached, as the figures say (`api`, `subscription`). */
-	access?: string;
 }
 
 /** A gateway's figures (Provimux's `figures`, contract 1): its state and dataset, and its entries. */
@@ -476,67 +447,6 @@ export interface Found {
 	 * figures they were read from. Absent: providers.dev's data was looked up.
 	 */
 	named?: { entries: Array<string | null>; figures?: GatewayFigures };
-	/** A subscription entry with no price of its own, counted at this API entry's list price (its twin): `facts.cost`. */
-	twin?: string;
-}
-
-// ---- A subscription's API twin: the same model's API entry on providers.dev, as pi-provimux finds it (its prices.ts).
-
-const MODEL_NAMESPACE_PREFIX = /^(openai|anthropic|google(?:-vertex)?|xai|deepseek|mistral|cohere|zhipuai|moonshotai|minimax|meta)[/:.]/i;
-/** The providers that make a model, by its id. */
-const MAKERS: Array<{ pattern: RegExp; providers: string[] }> = [
-	{ pattern: /^(?:gpt-|o[134](?:-|$)|chatgpt-|codex-)/, providers: ["openai", "openai-codex", "opencode"] },
-	{ pattern: /^claude-/, providers: ["anthropic"] },
-	{ pattern: /^(?:gemini-|gemma-)/, providers: ["google", "google-vertex"] },
-	{ pattern: /^grok-/, providers: ["xai"] },
-	{ pattern: /^deepseek-/, providers: ["deepseek"] },
-	{ pattern: /^mistral-/, providers: ["mistral"] },
-	{ pattern: /^command-/, providers: ["cohere"] },
-	{ pattern: /^glm-/, providers: ["zhipuai"] },
-	{ pattern: /^(?:kimi-|moonshot-)/, providers: ["moonshotai"] },
-	{ pattern: /^minimax-/, providers: ["minimax"] },
-	{ pattern: /^llama-/, providers: ["meta"] },
-	{ pattern: /^qwen/, providers: ["alibaba"] },
-];
-const stripNamespace = (model: string) => model.trim().toLowerCase().replace(MODEL_NAMESPACE_PREFIX, "");
-
-/** The providers that make a model, by its id (`claude-…`: anthropic); none for an id of no known maker. */
-export function makersOf(model: string): string[] {
-	const namespace = model.trim().toLowerCase().match(MODEL_NAMESPACE_PREFIX)?.[1];
-	const family = MAKERS.find(({ pattern }) => pattern.test(stripNamespace(model)))?.providers ?? [];
-	return [...new Set([...(namespace ? [namespace] : []), ...family])];
-}
-
-/** Where a subscription entry's model may have its API entry: its canonical model, else the model id at its maker. */
-export function twinCandidates(model: string, canonical?: string): string[] {
-	const refs = [...(canonical ? [canonical] : []), ...makersOf(model).flatMap((maker) => [`${maker}/${model}`, `${maker}/${stripNamespace(model)}`])];
-	return [...new Set(refs)];
-}
-
-/** A key of `record` equal to `ref`, else equal to it with case ignored (model ids keep their case in the data). */
-const keyOf = (record: Record<string, unknown> | undefined, ref: string): string | undefined =>
-	!record ? undefined : Object.hasOwn(record, ref) ? ref : Object.keys(record).find((key) => key.toLowerCase() === ref.toLowerCase());
-
-/**
- * The API twin of a subscription entry (`provider/model`) with no price of its own: the first of its candidates that is
- * an API entry with a price, in the gateway's figures, else in providers.dev's data as this extension read it. Its
- * price is the twin's whole price, tiers included. Undefined where there is none: never another model's price.
- */
-export function apiTwin(entry: string, sources: { figures?: GatewayFigures; providers: DataStore["providers"]; kinds?: Record<string, EntryKind> }): { ref: string; cost: Cost } | undefined {
-	const slash = entry.indexOf("/");
-	if (slash <= 0) return undefined;
-	const canonical = sources.kinds?.[entry]?.canonical;
-	for (const ref of twinCandidates(entry.slice(slash + 1), canonical)) {
-		const figured = keyOf(sources.figures?.entries, ref);
-		const one = figured ? sources.figures?.entries[figured] : undefined;
-		if (figured && one?.access === "api" && one.facts.cost) return { ref: figured, cost: one.facts.cost };
-		const known = keyOf(sources.kinds, ref);
-		if (!known || sources.kinds?.[known]?.access !== "api") continue;
-		const cut = known.indexOf("/");
-		const cost = sources.providers[known.slice(0, cut)]?.[known.slice(cut + 1)]?.cost;
-		if (cost) return { ref: known, cost };
-	}
-	return undefined;
 }
 
 export function findFacts(lookups: Lookup[], providers: DataStore["providers"], figures?: GatewayFigures): Found {
@@ -739,7 +649,6 @@ export function loadStore(): DataStore {
 			providers: part("providers") as DataStore["providers"],
 			upstreams: loadRoutes(parsed.upstreams),
 			written: part("written") as DataStore["written"],
-			...(isPlainObject(parsed.kinds) ? { kinds: readKinds(parsed.kinds) } : {}),
 		};
 	} catch {
 		// Missing, cut short or from another version: start again; the next refresh fills it.
@@ -849,8 +758,6 @@ export interface Dataset {
 	/** Why the match could not be read, when it could not. */
 	piProvidersError?: string;
 	providers: DataStore["providers"];
-	/** The kinds of the entries of `providers`. */
-	kinds: Record<string, EntryKind>;
 	/** False when the saved data was already this dataset, so nothing was downloaded. */
 	downloaded: boolean;
 }
@@ -883,22 +790,15 @@ export async function fetchDataset(
 	const ids = typeof providerIds === "function" ? providerIds(piProviders ?? saved.piProviders) : providerIds;
 	const complete = saved.reading === DATA_READING && ids.every((id) => saved.providers[id] !== undefined);
 	if (!options.force && complete && datasetVersion !== undefined && datasetVersion === saved.datasetVersion) {
-		const kinds = Object.fromEntries(Object.entries(saved.kinds ?? {}).filter(([ref]) => ids.includes(ref.slice(0, ref.indexOf("/")))));
-		return { datasetVersion, ...matched, providers: Object.fromEntries(ids.map((id) => [id, saved.providers[id]])), kinds, downloaded: false };
+		return { datasetVersion, ...matched, providers: Object.fromEntries(ids.map((id) => [id, saved.providers[id]])), downloaded: false };
 	}
 	const providers: DataStore["providers"] = {};
-	const kinds: Record<string, EntryKind> = {};
 	const one = async (id: string) => {
 		const models: Record<string, Facts> = {};
 		for (let offset: number | undefined = 0; offset !== undefined; ) {
 			const body = await getJson(fetchImpl, `${DATA_API}/entries?provider=${encodeURIComponent(id)}&limit=${PAGE_SIZE}&offset=${offset}`, {}, options.signal);
 			if (!isPlainObject(body) || !Array.isArray(body.data)) throw new Error(`providers.dev answered without a list for ${id}`);
-			for (const entry of body.data) {
-				if (!isPlainObject(entry) || typeof entry.model !== "string") continue;
-				models[entry.model] = factsOf(entry);
-				const kind = kindOf(entry);
-				if (kind) kinds[`${id}/${entry.model}`] = kind;
-			}
+			for (const entry of body.data) if (isPlainObject(entry) && typeof entry.model === "string") models[entry.model] = factsOf(entry);
 			offset = positive(body.next_offset);
 		}
 		providers[id] = models;
@@ -908,7 +808,7 @@ export async function fetchDataset(
 	await Promise.all(Array.from({ length: Math.min(4, queue.length) }, async () => {
 		for (let id = queue.shift(); id !== undefined; id = queue.shift()) await one(id);
 	}));
-	return { datasetVersion, ...matched, providers, kinds, downloaded: true };
+	return { datasetVersion, ...matched, providers, downloaded: true };
 }
 
 
@@ -1099,8 +999,7 @@ export function gatewayEntryOf(value: unknown): GatewayEntry | undefined {
 			priced = { billing: price.billing, ...(typeof price.source === "string" ? { source: price.source } : {}), ...(date ? { date } : {}) };
 		}
 	}
-	const access = typeof value.access === "string" && value.access.length <= 64 ? value.access : undefined;
-	return { facts, basis, ...(priced ? { price: priced } : {}), ...(access ? { access } : {}) };
+	return { facts, basis, ...(priced ? { price: priced } : {}) };
 }
 
 /**
@@ -1171,8 +1070,7 @@ export const tokenCount = (count: number) => (count >= 1_000_000 ? `${Number((co
 /** `rates`: for entries the gateway named, the price at the current context, as the footer states it (its tier included). */
 export function describeFound(found: Found, rates?: { input: number; output: number; above?: number }): string {
 	// Entries the gateway named and has no values for: said, with nothing guessed.
-	const twin = found.twin && found.facts.cost ? `the API list price of ${shownEntry(found.twin)}; this account is not billed per token` : undefined;
-	if (found.named && found.refs.length === 0) return `${namedText(found.named.entries)}${found.named.entries.some((entry) => entry !== null) ? " (Provimux holds no providers.dev figures for it)" : ""}${twin && found.facts.cost ? `; counted at $${rates?.input ?? found.facts.cost.input}/$${rates?.output ?? found.facts.cost.output} per million, ${twin}` : ""}`;
+	if (found.named && found.refs.length === 0) return `${namedText(found.named.entries)}${found.named.entries.some((entry) => entry !== null) ? " (Provimux holds no providers.dev figures for it)" : ""}`;
 	// The line's label names providers.dev: "none" is its.
 	if (found.refs.length === 0) return "none for this model";
 	const { facts } = found;
@@ -1185,7 +1083,7 @@ export function describeFound(found: Found, rates?: { input: number; output: num
 	const parts = [
 		facts.window === undefined ? undefined : `window ${facts.windowAtLeast ? "at least " : ""}${facts.window.toLocaleString("en-US")}`,
 		...(["short", "long"] as const).map((tier) => (facts[tier] === undefined ? undefined : facts[tier] === 0 ? `no safe ${tier} cache lifetime${rests(tier)}` : `${tier} cache ${lifetimeLabel(facts[tier])}${rests(tier)}`)),
-		facts.cost ? `price ${found.named && rates ? `$${rates.input}/$${rates.output} per million${rates.above === undefined ? "" : ` above ${tokenCount(rates.above)}`}` : `$${facts.cost.input}/$${facts.cost.output} per million`}${one?.price?.billing === "reference" ? " (the API list price; this account is not billed per token)" : twin ? ` (${twin})` : ""}` : undefined,
+		facts.cost ? `price ${found.named && rates ? `$${rates.input}/$${rates.output} per million${rates.above === undefined ? "" : ` above ${tokenCount(rates.above)}`}` : `$${facts.cost.input}/$${facts.cost.output} per million`}${one?.price?.billing === "reference" ? " (the API list price; this account is not billed per token)" : ""}` : undefined,
 	].filter((part) => part !== undefined);
 	if (found.named) {
 		const dataset = found.named.figures?.datasetVersion;

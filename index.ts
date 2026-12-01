@@ -133,8 +133,6 @@ import {
 	desiredOverride,
 	fetchDataset,
 	findFacts,
-	apiTwin,
-	makersOf,
 	fieldStates,
 	accessVia,
 	parseAnsweredEvent,
@@ -1141,20 +1139,10 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		const last = lastAnswerOf(branch, model);
 		return last ? recordOf(ctx, key, last.at) : undefined;
 	};
-	// The model as its named answer shows it: that entry's lifetimes and price (none where the gateway has none). A
-	// subscription entry with no price of its own is counted at its API twin's list price (the same model's API entry on
-	// providers.dev, found as pi-provimux finds it); with no twin, it has none.
+	// The model as its named answer shows it: that entry's lifetimes and price (none where the gateway has none).
 	const shownModel = (model: Model<Api>, named: NamedAnswer): { model: Model<Api>; found: Found } => {
 		const lookups = lookupsFor(model, { upstreams: [{ ...(named.upstreams[0] ?? { provider: model.provider }), entry: named.entry }] }, data.piProviders);
-		const figures = gatewayOf(model.provider);
-		let found = findFacts(lookups, data.providers, figures);
-		if (!found.facts.cost && named.entry) {
-			// How the entry is reached: as the figures say, else providers.dev's data, else the answer's report.
-			const access = (figures && Object.hasOwn(figures.entries, named.entry) ? figures.entries[named.entry].access : undefined) ?? data.kinds?.[named.entry]?.access;
-			const subscription = access !== undefined ? access === "subscription" : accessVia({ upstreams: named.upstreams }) === "sub";
-			const twin = subscription ? apiTwin(named.entry, { figures, providers: data.providers, kinds: data.kinds }) : undefined;
-			if (twin) found = { ...found, facts: { ...found.facts, cost: twin.cost }, twin: twin.ref };
-		}
+		const found = findFacts(lookups, data.providers, gatewayOf(model.provider));
 		const short = usableLifetime(found.facts.short);
 		const long = usableLifetime(found.facts.long);
 		const promptCache = short === undefined && long === undefined ? undefined : { ...(short === undefined ? {} : { short }), ...(long === undefined ? {} : { long }) };
@@ -1411,14 +1399,6 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			for (const upstream of data.upstreams[model.provider]?.[model.id]?.fallbacks ?? []) {
 				for (const lookup of lookupsFor(model, { upstreams: [upstream] }, match)) needed.add(lookup.provider);
 			}
-			// A subscription's model at its maker, where its API twin is (a subscription entry with no price of its own is
-			// counted at the twin's list price): the maker's own provider only, so the fetch stays light.
-			const route = data.upstreams[model.provider]?.[model.id];
-			const ways = access.upstreams ? [...(route?.upstreams ?? access.upstreams), ...(route?.fallbacks ?? [])] : [{ provider: model.provider, subscription: access.subscription }];
-			for (const way of ways) {
-				const maker = way.subscription !== false ? makersOf(("model" in way ? way.model : undefined) ?? model.id)[0] : undefined;
-				if (maker) needed.add(maker);
-			}
 		}
 		return [...needed].sort();
 	};
@@ -1428,7 +1408,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			const dataset = await fetchDataset((match) => neededProviders(ctx, match), data, httpFetch, { force });
 			// providers.dev's match of Pi's providers: the one just read, else the one saved before.
 			const piProviders = dataset.piProviders ?? data.piProviders;
-			data = { ...data, ...(piProviders ? { piProviders } : {}), providers: dataset.providers, kinds: dataset.kinds, datasetVersion: dataset.datasetVersion, reading: DATA_READING, checkedAt: Date.now() };
+			data = { ...data, ...(piProviders ? { piProviders } : {}), providers: dataset.providers, datasetVersion: dataset.datasetVersion, reading: DATA_READING, checkedAt: Date.now() };
 			matchError = dataset.piProvidersError;
 			// From here the new data is in use in this window: a failure says what became of it.
 			try {

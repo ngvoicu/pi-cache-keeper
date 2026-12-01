@@ -70,7 +70,7 @@ test("a session's own compactAtPercent is taken of the window providers.dev's sa
 			await until(windowIs(w, 1_000_000), "the session's model to carry Pi's own 1000k window again");
 			assert.equal(modelsFile().providers?.anthropic?.modelOverrides?.[MODEL], undefined, "pi's own window is not pinned in models.json");
 			const store = JSON.parse(readFileSync(join(dir, "cache-keeper-models.json"), "utf8"));
-			assert.equal(store.reading, 4);
+			assert.equal(store.reading, 3);
 			assert.deepEqual(store.providers.anthropic[MODEL], {}, "nothing taken from a pi.dev value");
 			assert.match(lineOf(await w.status(), "compact when full") ?? "", /^compact when full: at 80% \(this session\) of the window: 800k of 1000k tokens on anthropic\/claude-sonnet-4-6/);
 		},
