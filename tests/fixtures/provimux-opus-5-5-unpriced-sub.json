@@ -1,0 +1,259 @@
+{
+	"note": "Claude Opus 5.5 through Provimux on the Claude login after providers.dev stopped pricing the subscription entry (billing not_applicable, canonical_id null; providers.dev's /api.json of 2026-11-30 as pi-provimux 105.0.11's test fixture holds it). `registered`: the model as pi-provimux 105.0.11 registers it in the owner's Pi (~/.pi/agent/provimux-models.json, 2026-12-01), counted at the API twin's price. `answered`: what pi-provimux tells of the answer (model-upstreams:answered-entry, then model-upstreams:answered). `figures`: Provimux's figures (contract 1) for the two entries, from pi-provimux's recorded list answer (2026-11-26), the subscription entry's price as Provimux states an entry providers.dev bills not_applicable (internal/provimux/modellists/figures.go readPrice: billing unknown, every price null); the API entry anthropic/claude-opus-5-5 as recorded. `subscriptionEntry`: providers.dev's claude-subscription/claude-opus-5-5 in /api/v1/entries' shape, unpriced.",
+	"registered": {
+		"id": "claude-opus-5-5",
+		"name": "Claude Opus 5.5 · Anthropic sub, fallback api",
+		"api": "anthropic-messages",
+		"cost": {
+			"input": 4,
+			"output": 20,
+			"cacheRead": 0.2,
+			"cacheWrite": 5
+		},
+		"contextWindow": 1000000,
+		"maxTokens": 128000
+	},
+	"route": {
+		"upstreams": [
+			{
+				"provider": "anthropic",
+				"subscription": true
+			}
+		],
+		"fallbacks": [
+			{
+				"provider": "anthropic",
+				"subscription": false
+			}
+		]
+	},
+	"answered": {
+		"entry": {
+			"provider": "provimux",
+			"model": "claude-opus-5-5",
+			"entry": "claude-subscription/claude-opus-5-5",
+			"account": "a.jvwtubr4vdp5dfnhj7jm"
+		},
+		"upstreams": [
+			{
+				"provider": "anthropic",
+				"subscription": true
+			}
+		]
+	},
+	"figures": {
+		"contract": 1,
+		"source": "https://providers.dev",
+		"state": "held",
+		"dataset_version": "c37885999c67cfaa",
+		"generated_at": "2026-11-26T11:31:15Z",
+		"fetched_at": "2026-11-26T12:00:03Z",
+		"entries": {
+			"claude-subscription/claude-opus-5-5": {
+				"provider": "claude-subscription",
+				"model": "claude-opus-5-5",
+				"url": "https://providers.dev/entries/claude-subscription/claude-opus-5-5/",
+				"access": "subscription",
+				"price": {
+					"billing": "unknown",
+					"reference": null,
+					"input": null,
+					"output": null,
+					"cache_read": null,
+					"cache_write": [],
+					"tiers": [],
+					"other_rates": false,
+					"source": null,
+					"date": null,
+					"sources_differ": false
+				},
+				"cache": {
+					"documented": "unknown",
+					"retention": "unknown",
+					"short": {
+						"rely_on_s": 3600,
+						"basis": "measured",
+						"date": "2026-11-16",
+						"safe": {
+							"seconds": 3600,
+							"basis": "measured",
+							"source": "providers.dev",
+							"date": "2026-11-16",
+							"measured_with": [
+								{
+									"client": "cliproxyapi",
+									"label": "Requests sent through Provimux",
+									"kind": "proxy"
+								}
+							]
+						},
+						"documented_s": null,
+						"documented_status": null,
+						"through_provimux": [
+							{
+								"client": "cliproxyapi",
+								"label": "Requests sent through Provimux",
+								"counts": false,
+								"lifetime_s": 3600,
+								"date": "2026-11-16",
+								"checks": 40,
+								"hits": 34,
+								"first_miss_s": 3900,
+								"asked": null
+							}
+						]
+					},
+					"long": {
+						"rely_on_s": 3600,
+						"basis": "measured",
+						"date": "2026-11-16",
+						"safe": {
+							"seconds": 3600,
+							"basis": "measured",
+							"source": "providers.dev",
+							"date": "2026-11-16",
+							"measured_with": [
+								{
+									"client": "cliproxyapi",
+									"label": "Requests sent through Provimux",
+									"kind": "proxy"
+								}
+							]
+						},
+						"documented_s": null,
+						"documented_status": null,
+						"through_provimux": [
+							{
+								"client": "cliproxyapi",
+								"label": "Requests sent through Provimux",
+								"counts": false,
+								"lifetime_s": 3600,
+								"date": "2026-11-16",
+								"checks": 40,
+								"hits": 34,
+								"first_miss_s": 3900,
+								"asked": {
+									"parameter": "cache_control.ttl",
+									"value": "1h"
+								}
+							}
+						]
+					}
+				},
+				"input_window": {
+					"tokens": 1000000,
+					"at_least": false,
+					"source": "measured",
+					"date": "2026-11-08"
+				},
+				"max_output": {
+					"tokens": 128000,
+					"at_least": false,
+					"source": "measured",
+					"date": "2026-11-08"
+				}
+			},
+			"anthropic/claude-opus-5-5": {
+				"provider": "anthropic",
+				"model": "claude-opus-5-5",
+				"url": "https://providers.dev/entries/anthropic/claude-opus-5-5/",
+				"access": "api",
+				"price": {
+					"billing": "per_use",
+					"reference": null,
+					"input": 4,
+					"output": 20,
+					"cache_read": 0.2,
+					"cache_write": [
+						{
+							"lifetime_s": 300,
+							"price": 5
+						},
+						{
+							"lifetime_s": 3600,
+							"price": 8
+						}
+					],
+					"tiers": [],
+					"other_rates": true,
+					"source": "models.dev",
+					"date": "2026-11-26",
+					"sources_differ": false
+				},
+				"cache": {
+					"documented": "yes",
+					"retention": "supported",
+					"short": {
+						"rely_on_s": 300,
+						"basis": "measured",
+						"date": "2026-11-17",
+						"safe": {
+							"seconds": 300,
+							"basis": "measured",
+							"source": "providers.dev",
+							"date": "2026-11-17",
+							"measured_with": [
+								{
+									"client": "direct",
+									"label": "Requests sent straight to the provider",
+									"kind": "direct"
+								}
+							]
+						},
+						"documented_s": 300,
+						"documented_status": "not_contradicted",
+						"through_provimux": []
+					},
+					"long": {
+						"rely_on_s": 3600,
+						"basis": "measured",
+						"date": "2026-11-17",
+						"safe": {
+							"seconds": 3600,
+							"basis": "measured",
+							"source": "providers.dev",
+							"date": "2026-11-17",
+							"measured_with": [
+								{
+									"client": "direct",
+									"label": "Requests sent straight to the provider",
+									"kind": "direct"
+								}
+							]
+						},
+						"documented_s": 3600,
+						"documented_status": "not_contradicted",
+						"through_provimux": [
+							{
+								"client": "cliproxyapi",
+								"label": "Requests sent through Provimux",
+								"counts": false,
+								"lifetime_s": 600,
+								"date": "2026-11-04",
+								"checks": 20,
+								"hits": 13,
+								"first_miss_s": 1800,
+								"asked": {
+									"parameter": "cache_control.ttl",
+									"value": "1h"
+								}
+							}
+						]
+					}
+				},
+				"input_window": {
+					"tokens": 1000000,
+					"at_least": false,
+					"source": "models.dev",
+					"date": "2026-11-26"
+				},
+				"max_output": {
+					"tokens": 128000,
+					"at_least": false,
+					"source": "models.dev",
+					"date": "2026-11-26"
+				}
+			}
+		}
+	}
+}

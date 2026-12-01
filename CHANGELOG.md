@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Fixed
+- **A subscription is counted at its API twin's list price again** — Through Provimux on the Claude login, after an answer named `claude-subscription/claude-opus-5-5`, the footer read `sub, no per-token price`: providers.dev no longer prices that subscription entry (billing not applicable), so Provimux's figures give it no price, and the footer took the price only from the answering entry's figures. A subscription entry with no price of its own is now counted at the same model's API entry on providers.dev (its canonical model, else the model at its maker: claude → anthropic, gpt → openai, gemini → google, qwen → alibaba …), as pi-provimux 105.0.11 registers it: `sub, counted at $4/$20 per M` for Opus 5.5. The twin's price tiers apply too (`above 272k`), and `/cache-keeper` names the twin. It comes from Provimux's figures, else from providers.dev's data, for which the maker's API provider is now fetched too, and each entry's access and canonical model are kept (the saved data is fetched again once). With no twin, it still reads `sub, no per-token price`; no other model's price is taken.
+
 ## [0.11.4] - 2026-12-01
 
 **Through a gateway, the footer no longer shows a countdown beside "cache lifetime unknown".** Through Provimux on a Claude login, after the first answer, it shows the hour Provimux really gives, without a false warning, and keep-warm, if it's on, follows that hour.
