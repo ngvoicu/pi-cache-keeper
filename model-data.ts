@@ -18,8 +18,10 @@ const MIN_LIFETIME_SECONDS = 60;
  * are fetched again once, even when the dataset has not changed. 2: the safe values of API 1.4.0, without pi's own.
  * 3: the providers looked up are those of providers.dev's match of Pi's providers (its API 1.11.0).
  * 4: a price without a cache-read rate is marked as such (`readPriceUnknown`), not read as a free read.
+ * 5: an entry counted at a reference price (`billing: "reference"`) is read from its own summary's price fields, with
+ *    `price_from` kept for the label.
  */
-export const DATA_READING = 4;
+export const DATA_READING = 5;
 /** The source providers.dev names for a value that is pi's own catalog's, as of its last import. */
 const PI_SOURCE = "pi.dev";
 
@@ -61,6 +63,11 @@ export interface Facts {
 	 * needs a number; the rate is unknown, so keep-warm counts this model as unpriced.
 	 */
 	readPriceUnknown?: true;
+	/**
+	 * The price is the reference price a subscription entry is counted at (`billing: "reference"`): the API entry whose
+	 * published list price it is (`price_from`), for the label only. The price itself is the entry's own.
+	 */
+	priceFrom?: string;
 }
 
 export type Field = "window" | "short" | "long" | "price";
@@ -247,12 +254,74 @@ export function factsOf(entry: unknown): Facts {
 
 	// `pricing` is the safe price, whole; `safe.price.source` says whose it is.
 	const price = isPlainObject(entry.safe) && isPlainObject(entry.safe.price) ? entry.safe.price : undefined;
-	const cost = price?.source === PI_SOURCE ? undefined : costOf(entry.pricing);
+	if (price?.source === PI_SOURCE) return facts;
+	// A summary with its price fields (every answer of the API since `price_in` and `price_out`): a reference price is read
+	// from them; an older answer without them is read from its rules, as before.
+	if (isPlainObject(entry.pricing) && entry.pricing.billing === "reference" && Object.hasOwn(entry, "price_in")) {
+		const reference = referenceCostOf(entry);
+		if (reference) {
+			facts.cost = reference.cost;
+			if (reference.readPriceUnknown) facts.readPriceUnknown = true;
+			if (typeof entry.price_from === "string" && entry.price_from) facts.priceFrom = entry.price_from;
+		}
+		return facts;
+	}
+	const cost = costOf(entry.pricing);
 	if (cost) {
 		facts.cost = cost;
 		if (!hasReadPrice(entry.pricing)) facts.readPriceUnknown = true;
 	}
 	return facts;
+}
+
+const isUsdPerMillion = (rate: Record<string, unknown>) => rate.currency === "USD" && isPlainObject(rate.unit) && rate.unit.name === "token" && rate.unit.quantity === 1_000_000;
+
+/** A cache write as Pi's `cost` takes it: the price not keyed by a lifetime, else the shortest lifetime's (pi's convention). */
+function defaultWrite(unkeyed: unknown, keyed: Array<{ lifetime: unknown; price: unknown }>): number | undefined {
+	const plain = atLeastZero(unkeyed);
+	if (plain !== undefined) return plain;
+	const timed = keyed.filter((one) => positive(one.lifetime) !== undefined && atLeastZero(one.price) !== undefined).sort((a, b) => (a.lifetime as number) - (b.lifetime as number));
+	return timed.length > 0 ? (timed[0].price as number) : undefined;
+}
+
+/**
+ * The price a subscription entry is counted at, as its own summary publishes it (`billing: "reference"`): `price_in` and
+ * `price_out`, the cache read and the cache writes by lifetime of `price_at_publication.rates`, and the size tiers
+ * (`price_at_publication.tiers`, else the safe price's statement). Nothing is looked up elsewhere: `price_from` and
+ * `reference_ref` name the API entry it is the list price of, and are not followed. Undefined where `price_in` or
+ * `price_out` is null; a cache read not stated is unknown (`readPriceUnknown`), never a free read.
+ */
+export function referenceCostOf(entry: Record<string, unknown>): { cost: Cost; readPriceUnknown: boolean } | undefined {
+	const input = atLeastZero(entry.price_in);
+	const output = atLeastZero(entry.price_out);
+	if (input === undefined || output === undefined) return undefined;
+	const publication = isPlainObject(entry.price_at_publication) ? entry.price_at_publication : {};
+	const rates = (Array.isArray(publication.rates) ? publication.rates : []).filter(isPlainObject).filter(isUsdPerMillion);
+	const keyed = (rate: Record<string, unknown>) => (rate.lifetime_s !== null && rate.lifetime_s !== undefined) || (rate.lifetime_value !== null && rate.lifetime_value !== undefined);
+	const base = (meter: string) => atLeastZero(rates.find((rate) => rate.meter === meter && !keyed(rate))?.amount);
+	const writes = rates.filter((rate) => rate.meter === "text.cache_write" && keyed(rate)).map((rate) => ({ lifetime: rate.lifetime_s, price: rate.amount }));
+	const cacheRead = base("text.cache_read");
+	const cost: Cost = { input, output, cacheRead: cacheRead ?? 0, cacheWrite: defaultWrite(base("text.cache_write"), writes) ?? 0 };
+	// The tiers by size: price_at_publication's where it carries them, else those of the safe price's statement.
+	const safe = isPlainObject(entry.safe) && isPlainObject(entry.safe.price) ? entry.safe.price : undefined;
+	const statement = safe && Array.isArray(safe.sources) ? safe.sources.filter(isPlainObject).find((one) => one.source === safe.source) : undefined;
+	const listed = Array.isArray(publication.tiers) ? publication.tiers : Array.isArray(statement?.tiers) ? statement.tiers : [];
+	const items = listed.filter(isPlainObject).filter((tier) => Number.isSafeInteger(tier.input_tokens_above) && (tier.input_tokens_above as number) > 0).sort((a, b) => (a.input_tokens_above as number) - (b.input_tokens_above as number));
+	const tiers: CostTier[] = [];
+	let previous: Omit<CostTier, "inputTokensAbove"> = cost;
+	for (const tier of items) {
+		const lifetimes = (Array.isArray(tier.cache_write_lifetimes) ? tier.cache_write_lifetimes : []).filter(isPlainObject).map((one) => ({ lifetime: one.lifetime_s, price: one.price }));
+		const next = {
+			input: atLeastZero(tier.input) ?? previous.input,
+			output: atLeastZero(tier.output) ?? previous.output,
+			cacheRead: atLeastZero(tier.cache_read) ?? previous.cacheRead,
+			cacheWrite: defaultWrite(tier.cache_write, lifetimes) ?? previous.cacheWrite,
+		};
+		tiers.push({ inputTokensAbove: tier.input_tokens_above as number, ...next });
+		previous = next;
+	}
+	if (tiers.length > 0) cost.tiers = tiers;
+	return { cost, readPriceUnknown: cacheRead === undefined };
 }
 
 /** A lifetime pi can use, or undefined when there is none or evaluations found no safe one. */
@@ -473,12 +542,8 @@ export function findFacts(lookups: Lookup[], providers: DataStore["providers"], 
 	const named: Array<string | null> = [];
 	for (const lookup of lookups) {
 		if (lookup.entry !== undefined) named.push(lookup.entry);
-		const facts =
-			lookup.entry !== undefined
-				? lookup.entry && figures && Object.hasOwn(figures.entries, lookup.entry)
-					? figures.entries[lookup.entry].facts
-					: undefined
-				: providers[lookup.provider]?.[lookup.model];
+		const held = lookup.entry && figures && Object.hasOwn(figures.entries, lookup.entry) ? figures.entries[lookup.entry] : undefined;
+		const facts = lookup.entry !== undefined ? (held ? withReferencePrice(held, providers[lookup.provider]?.[lookup.model]) : undefined) : providers[lookup.provider]?.[lookup.model];
 		if (!facts) continue;
 		found.push(facts);
 		refs.push(lookup.entry ?? `${lookup.provider}/${lookup.model}`);
@@ -486,6 +551,15 @@ export function findFacts(lookups: Lookup[], providers: DataStore["providers"], 
 	// One of the possible entries is not in the data: what the others say may not hold for it, so nothing is sure.
 	if (found.length > 0 && found.length < lookups.length) found.push({});
 	return { ...mergeFacts(found), refs, ...(named.length > 0 ? { named: { entries: named, ...(figures ? { figures } : {}) } } : {}) };
+}
+
+/**
+ * A named entry's facts as the gateway holds them; where they carry no price, the reference price providers.dev's data
+ * publishes for that same entry (`billing: "reference"`, see referenceCostOf), if any. Never another entry's.
+ */
+function withReferencePrice(held: GatewayEntry, own: Facts | undefined): Facts {
+	if (held.facts.cost || held.price || !own?.cost || own.priceFrom === undefined) return held.facts;
+	return { ...held.facts, cost: own.cost, priceFrom: own.priceFrom, ...(own.readPriceUnknown ? { readPriceUnknown: true as const } : {}) };
 }
 
 export type FieldState = "found" | "assumed" | "unsure" | "missing";
@@ -1101,7 +1175,7 @@ export function describeFound(found: Found, rates?: { input: number; output: num
 	const parts = [
 		facts.window === undefined ? undefined : `window ${facts.windowAtLeast ? "at least " : ""}${facts.window.toLocaleString("en-US")}`,
 		...(["short", "long"] as const).map((tier) => (facts[tier] === undefined ? undefined : facts[tier] === 0 ? `no safe ${tier} cache lifetime${rests(tier)}` : `${tier} cache ${lifetimeLabel(facts[tier])}${rests(tier)}`)),
-		facts.cost ? `price ${found.named && rates ? `$${rates.input}/$${rates.output} per million${rates.above === undefined ? "" : ` above ${tokenCount(rates.above)}`}` : `$${facts.cost.input}/$${facts.cost.output} per million`}${one?.price?.billing === "reference" ? " (the API list price; this account is not billed per token)" : ""}` : undefined,
+		facts.cost ? `price ${found.named && rates ? `$${rates.input}/$${rates.output} per million${rates.above === undefined ? "" : ` above ${tokenCount(rates.above)}`}` : `$${facts.cost.input}/$${facts.cost.output} per million`}${facts.priceFrom !== undefined && !one?.price ? ` (the API list price of ${shownEntry(facts.priceFrom)}, from providers.dev's data; this account is not billed per token)` : one?.price?.billing === "reference" ? " (the API list price; this account is not billed per token)" : ""}` : undefined,
 	].filter((part) => part !== undefined);
 	if (found.named) {
 		const dataset = found.named.figures?.datasetVersion;

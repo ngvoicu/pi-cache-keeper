@@ -246,7 +246,7 @@ test("the next session start asks nothing while the data is fresh; changing the 
 
 test("data saved by 0.8.0 (no `reading`) is fetched again once at the next start, though fresh and of the same dataset; models.json keeps this extension's values as its own", async () => {
 	const saved = JSON.parse(readFileSync(storePath, "utf8"));
-	assert.equal(saved.reading, 4);
+	assert.equal(saved.reading, 5);
 	delete saved.reading;
 	writeFileSync(storePath, JSON.stringify(saved));
 	const before = readFileSync(modelsPath, "utf8");
@@ -257,7 +257,7 @@ test("data saved by 0.8.0 (no `reading`) is fetched again once at the next start
 	assert.equal(h.requests[0]?.url, "https://providers.dev/api/v1/meta");
 	assert.ok(h.requests.some((request) => request.url.includes("/entries?provider=openai-codex")), "the same dataset is downloaded again");
 	const after = JSON.parse(readFileSync(storePath, "utf8"));
-	assert.equal(after.reading, 4);
+	assert.equal(after.reading, 5);
 	assert.deepEqual(after.written, saved.written, "which overrides are this extension's own is kept");
 	assert.equal(readFileSync(modelsPath, "utf8"), before, "the same data: models.json unchanged, no value left behind as the user's");
 

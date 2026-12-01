@@ -16,7 +16,7 @@ writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry:
 const { default: cacheKeeper } = await import("../index.ts");
 // With PCK_RELEASED set to another copy's index.ts (pi-cache-keeper 0.10.8), the twin runs below are that copy's.
 const { default: releasedKeeper } = process.env.PCK_RELEASED ? await import(process.env.PCK_RELEASED) : { default: cacheKeeper };
-const { describeFound, findFacts, gatewayEntryOf, loadStore, lookupsFor, parseAnsweredEvent, parseEntryEvent, parseGatewayFigures, parseUpstreamsEvent } = await import("../model-data.ts");
+const { describeFound, factsOf, findFacts, gatewayEntryOf, loadStore, lookupsFor, parseAnsweredEvent, parseEntryEvent, parseGatewayFigures, parseUpstreamsEvent } = await import("../model-data.ts");
 const fireworks = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "fixtures", "fireworks-entries.json"), "utf8")) as { entries: Array<{ ref: string; pricing: { billing: string; rules: Array<{ meter: string; amount: number }> } }> };
 
 const fixture = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "fixtures", "providers-dev-entries.json"), "utf8")) as { data: Array<{ provider: string; model: string }> };
@@ -606,5 +606,97 @@ test("gpt-6.2-sol through Provimux with no lifetime known for the route: no coun
 		const footer = await solTurn(h, 50_000);
 		assert.doesNotMatch(footer, /cache warm|left|cold|\(in use\)/);
 		assert.match(footer, /^cache lifetime unknown · sub, counted at \$2\/\$10 per M$/);
+	});
+});
+
+// ------------------------------------------------------------------------- a subscription counted at its reference price
+
+// The owner's footer (2026-12-01): Opus 5.5 through Provimux on the Claude login read "sub, counted at $4/$20 per M",
+// then "sub, no per-token price". The answer names claude-subscription/claude-opus-5-5, and the line's price was only
+// that entry's figure in Provimux's copy, which carried none: from 2026-11-30 11:43 to 2026-12-01 13:46 providers.dev
+// published the entry with no canonical model, so billing not_applicable and no price. providers.dev now publishes the
+// price it is counted at in the entry's own summary (billing reference, price_in/price_out, price_at_publication); that
+// is read for it, from the entry itself. No other entry is looked up, and Pi's registered price is not used.
+const opusLogin = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "fixtures", "claude-subscription-opus-5-5.json"), "utf8")) as { data: Array<Record<string, any>>; figure: Record<string, any> };
+const OPUS_ID = "claude-opus-5-5";
+const OPUS_LOGIN_ENTRY = "claude-subscription/claude-opus-5-5";
+const withoutPrice = (figure: Record<string, any>) => ({ ...structuredClone(figure), price: { ...opusLogin.figure.price } });
+/** The entry with no reference, as providers.dev published it before 2026-12-01 13:46: billing not_applicable, every price null. */
+const unreferenced = (row: Record<string, any>) => {
+	const copy = structuredClone(row);
+	copy.pricing = { ...copy.pricing, billing: "not_applicable", reference_ref: null, rules: null };
+	Object.assign(copy, { price_in: null, price_out: null, price_from: null, price_at_publication: { rates: [], date_rules: [], next_change: null } });
+	return copy;
+};
+/** A model of Provimux's on one login, the providers.dev rows served (in place of the fixture's for that provider), its figure. */
+const withLogin = async (options: { id: string; api?: string; upstream: { provider: string; subscription: boolean }; entry: string; rows: Array<Record<string, any>>; figure: Record<string, unknown>; tokens?: number }, body: (h: Harness, turn: () => Promise<string>) => Promise<void>) => {
+	writeFileSync(settingsPath, JSON.stringify(SHORT));
+	rmSync(storePath, { force: true });
+	rmSync(modelsPath, { force: true });
+	const provider = options.rows[0].provider;
+	const kept = served.splice(0);
+	served.push(...kept.filter((row) => row.provider !== provider), ...(options.rows as never[]));
+	// Pi's registered model has no price: whatever the line says comes from providers.dev.
+	catalog.push({ ...proxy(options.id, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }), ...(options.api ? { api: options.api } : {}), contextWindow: 1_000_000 });
+	try {
+		const h = harness();
+		h.ctx.getContextUsage = () => ({ tokens: options.tokens ?? 1000 });
+		await started(h, { provider: "provimux", models: { [options.id]: { upstreams: [options.upstream] } }, figures: figures({ [options.entry]: options.figure }) });
+		h.select(options.id);
+		await body(h, () => run(h, options.id, options.upstream, options.entry, LOGIN_ACCOUNT, message(options.id, 1000, { cacheRead: 4000 })));
+		h.handlers.get("session_shutdown")!({}, h.ctx);
+	} finally {
+		served.splice(0, served.length, ...kept);
+		catalog.pop();
+		rmSync(storePath, { force: true });
+		rmSync(modelsPath, { force: true });
+		writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
+	}
+};
+
+test("a reference price is read from the entry's own summary: price_in/price_out, price_at_publication's cache read and writes, the size tiers; price_from names it", () => {
+	const opus = factsOf(opusLogin.data[0]);
+	assert.deepEqual(opus.cost, { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 });
+	assert.equal(opus.priceFrom, "anthropic/claude-opus-5-5");
+	assert.equal(opus.readPriceUnknown, undefined);
+	// openai-codex/gpt-6.2-sol as published on 2026-12-01: 2/10, the tier above 272k, writes of 2.5 (30 min) and 5 (12 h).
+	const sol = factsOf(codex.data[0]);
+	assert.deepEqual(sol.cost, { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5, tiers: [{ inputTokensAbove: 272_000, input: 4, output: 15, cacheRead: 0.2, cacheWrite: 5 }] });
+	assert.equal(sol.priceFrom, "openai/gpt-6.2-sol");
+	// The reference entry is never followed: the price is the summary's even where reference_ref names another.
+	const elsewhere = structuredClone(opusLogin.data[0]);
+	elsewhere.pricing.reference_ref = "anthropic/claude-fable-5-2";
+	assert.deepEqual(factsOf(elsewhere).cost, opus.cost);
+	// Null: no price, never a guessed one.
+	const nulled = structuredClone(opusLogin.data[0]);
+	nulled.price_in = null;
+	assert.equal(factsOf(nulled).cost, undefined);
+	assert.equal(factsOf(unreferenced(opusLogin.data[0])).cost, undefined);
+	// No cache read published: unknown, not free.
+	const noRead = structuredClone(opusLogin.data[0]);
+	noRead.price_at_publication.rates = noRead.price_at_publication.rates.filter((rate: { meter: string }) => rate.meter !== "text.cache_read");
+	assert.equal(factsOf(noRead).readPriceUnknown, true);
+});
+
+test("Opus 5.5 through Provimux on the Claude login, its figure without a price: sub, counted at $4/$20 per M, the price providers.dev publishes for the entry", async () => {
+	await withLogin({ id: OPUS_ID, upstream: LOGIN, entry: OPUS_LOGIN_ENTRY, rows: opusLogin.data, figure: opusLogin.figure }, async (h, turn) => {
+		assert.match(await turn(), /· sub, counted at \$4\/\$20 per M$/);
+		assert.match(await h.note(), /last answer, from anthropic \(login\): claude-subscription\/claude-opus-5-5 \(Provimux's copy [^)]*\): .*price \$4\/\$20 per million \(the API list price of anthropic\/claude-opus-5-5, from providers\.dev's data; this account is not billed per token\)/);
+	});
+});
+
+test("a Codex-login GPT entry through Provimux, its figure without a price: its reference entry's price, the tier above 272k included", async () => {
+	const figure = withoutPrice(codex.figure);
+	await withLogin({ id: SOL, api: "provimux-codex-responses", upstream: CODEX_LOGIN, entry: SOL_ENTRY, rows: codex.data, figure }, async (_h, turn) => {
+		assert.match(await turn(), /· sub, counted at \$2\/\$10 per M$/);
+	});
+	await withLogin({ id: SOL, api: "provimux-codex-responses", upstream: CODEX_LOGIN, entry: SOL_ENTRY, rows: codex.data, figure, tokens: 400_000 }, async (_h, turn) => {
+		assert.match(await turn(), /· sub, counted at \$4\/\$15 per M above 272k$/);
+	});
+});
+
+test("an entry providers.dev publishes no reference price for (null): the line keeps \"no per-token price\"", async () => {
+	await withLogin({ id: OPUS_ID, upstream: LOGIN, entry: OPUS_LOGIN_ENTRY, rows: [unreferenced(opusLogin.data[0])], figure: opusLogin.figure }, async (_h, turn) => {
+		assert.match(await turn(), /· sub, no per-token price$/);
 	});
 });
