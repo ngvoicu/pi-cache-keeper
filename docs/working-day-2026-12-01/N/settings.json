@@ -1,0 +1,7 @@
+{
+  "quietStartup": true,
+  "defaultThinkingLevel": "medium",
+  "packages": [
+    "npm:pi-cached-compaction@0.2.0"
+  ]
+}

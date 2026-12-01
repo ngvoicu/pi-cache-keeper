@@ -1,0 +1,14 @@
+{
+  "quietStartup": true,
+  "defaultThinkingLevel": "medium",
+  "packages": [
+    "npm:pi-cache-keeper@0.11.3",
+    "npm:pi-provimux@105.0.10"
+  ],
+  "cacheKeeper": {
+    "compactAtPercent": 50,
+    "keepWarmMinutes": 240,
+    "fallbackCompactionModel": "provimux/gpt-6-luna",
+    "compactAtTokens": 136000
+  }
+}

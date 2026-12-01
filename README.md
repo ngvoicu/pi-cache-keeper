@@ -225,6 +225,7 @@ Where providers.dev's match can't be read and none was saved, and for a provider
 - [Through a proxy](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/proxies.md): the `model-upstreams` events, and Provimux.
 - [Providers](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/providers.md) · [What it costs](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/costs.md) · [Limitations](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/limitations.md)
 - [Live tests](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/live-tests.md): our measured session behind the table at the top, then Nico Bailon's runs.
+- [A measured working day](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/live-tests.md#a-measured-working-day): 9 hours of real work on GPT-6.2 Astra, plain Pi against pi-cache-keeper and two other setups, with the raw records.
 - [Keep-warm coverage](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/keep-warm-coverage.md), [stopping warming](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/stop-warming.md) (design), [publishing](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/publishing.md).
 
 ## Origins and credit

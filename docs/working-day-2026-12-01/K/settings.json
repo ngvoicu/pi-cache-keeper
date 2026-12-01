@@ -1,0 +1,13 @@
+{
+  "quietStartup": true,
+  "defaultThinkingLevel": "medium",
+  "packages": [
+    "npm:pi-cache-keeper@0.11.3"
+  ],
+  "cacheKeeper": {
+    "compactAtPercent": 50,
+    "keepWarmMinutes": 240,
+    "fallbackCompactionModel": "openai/gpt-6-luna",
+    "compactAtTokens": 136000
+  }
+}

@@ -1,6 +1,6 @@
 # Live tests and measurements
 
-The first section, [Measured by us](#measured-by-us), is our own run of pi-cache-keeper. Everything after it is Nico Bailon's.
+The first two sections, [Measured by us](#measured-by-us) and [A measured working day](#a-measured-working-day), are our own runs of pi-cache-keeper. Everything after them is Nico Bailon's.
 
 ## Measured by us
 
@@ -98,6 +98,94 @@ the same message on the copy, after the cache expired (Anthropic message usage):
 ```
 
 The `summaryChars` in the log (9,569) is the model's text. The 10,783 above is the summary as saved, with the read and modified file lists added.
+
+## A measured working day
+
+**On a 9-hour working day on GPT-6.2 Astra, Pi with pi-cache-keeper (keep-warm set to 4 hours, compaction at 136k tokens) cost $7.39 against $12.74 for plain Pi, 42% less.** The two long breaks make $2.98 of the $5.34 gap: plain Pi paid $3.21 to write its cold context into the cache again after lunch and after a client call, and pi-cache-keeper $0.23, its refreshes included. The rest built up after pi-cache-keeper compacted at 136k (13:36): from then on its main session held 31k–60k tokens, while plain Pi, which never reached its own compaction point, held 139k–164k.
+
+Run on 2026-12-01, 11:00–20:10 EET. The costs are the recorded tokens at OpenAI's list prices, not a bill.
+
+**The day.** The same scripted day in four arms, each in its own clone of the providers.dev site (commit `675db1b`): 51 messages to a main session on GPT-6.2 Astra (real work: a new API filter, tests, docs, a commit message) and 5 to a side session on GPT-6.2 Sol, sent at the same times in every arm, with the breaks between them left idle. The arms that compacted got 4 more questions after their compaction. Pi 1.7.0, thinking medium, the OpenAI API with an API key. A recorder extension inside Pi logged every request's usage; compactions come from Pi's `compaction_end`, refreshes from each extension's log.
+
+**Prices**, per million tokens, up to 272k input:
+
+| Model | Input | Cache read | Cache write (30 min) | Output |
+|---|---|---|---|---|
+| GPT-6.2 Astra (main) | $8 | $0.40 | $10 | $40 |
+| GPT-6.2 Sol (side) | $2 | $0.10 | $2.50 | $10 |
+
+**The arms.**
+
+| Arm | What ran | Settings changed from the defaults |
+|---|---|---|
+| A | Pi 1.7.0 alone | none |
+| N | Pi with pi-cached-compaction 0.2.0 | none |
+| K | Pi with pi-cache-keeper 0.11.3 | `keepWarmMinutes: 240` (default `0`, off); `compactAtPercent: 50` (default `90`); `compactAtTokens: 136000` from 13:35 (default `0`, off); `fallbackCompactionModel: "openai/gpt-6-luna"` (default none; never used) |
+| KP | Pi with pi-cache-keeper 0.11.3 and pi-provimux 105.0.10, through Provimux 8.1.8-pmx.2 | as K, with `provimux/gpt-6-luna` as the fallback (never used) |
+
+**Why `compactAtTokens: 136000` was set at 13:35.** pi-cache-keeper writes providers.dev's model data into Pi's `models.json` ([K's copy](working-day-2026-12-01/K/models.json)). It gives GPT-6.2 Astra a 922,000-token window, where Pi's own catalog says 272,000. So K's and KP's 50% meant 461k, not the planned 136k (50% of 272k), and both passed 137k without compacting. The cap restored the planned point, and both compacted at their next turn, 13:36. A and N kept Pi's 272k window.
+
+**Totals per arm.**
+
+| | A (Pi alone) | N (pi-cached-compaction) | K (pi-cache-keeper) | KP (pi-cache-keeper through Provimux) |
+|---|---|---|---|---|
+| the day's total | **$12.74** | **$8.59** (33% less than A) | **$7.39** (42% less) | **$8.91** (30% less) |
+| model requests | 152 | 156 | 160 | 161 |
+| compactions | none: it never reached Pi's own compaction point (about 256k of 272k) | 1, at 15:14, before the cache expired during lunch: 158,154 read from the cache, 1,397 out, $0.125 | 1, at 13:36, at the 136k cap: 147,117 read from the cache, 1,152 out, $0.112 | 1, at 13:36, at the 136k cap: 147,193 read from the cache, 1,242 out, $0.115 |
+| keep-warm refreshes | none | none | 11, $0.148 (main session 6, side session 5), every one a cache hit | none: left to Pi (below) |
+| recall, 9 fixed questions | **9/9** | 8/9 | 8/9 | 8/9 |
+| recall right after its compaction, 4 questions | – | 3/4 | 3/4 | 3/4 |
+
+**Lunch and the client call.** The first message after each break, and what the arm spent during it:
+
+| | A | N | K | KP |
+|---|---|---|---|---|
+| lunch (14:44 to 17:00) | cold: wrote 148,576 tokens again, **$1.49** | compacted before expiry ($0.125), then wrote the 30k summary-sized context, $0.31 | 4 refreshes ($0.069), then warm: **$0.026** | cold: wrote 43,732 again, $0.44 |
+| client call (18:06 to 19:00) | cold: **$1.72** | cold: $0.46 (its 38k context was under its 140k minimum for compacting before expiry) | 1 refresh of the main session ($0.020) and 2 of the side session ($0.001 each), then warm: **$0.11** | cold: $0.62 |
+
+**Running total** at each point of the day, with the main session's context (the side-session rows show the side session's):
+
+| point (time) | A | N | K | KP |
+|---|---|---|---|---|
+| end of work 1 (12:09) | $2.78 (120k) | $2.76 (127k) | $2.94 (127k) | $2.79 (125k) |
+| coffee 15 min, then a message (12:30) | $2.88 (120k) | $2.87 (127k) | $3.10 (127k) | $2.90 (125k) |
+| stand-up ~30 min, then work 2 starts (13:00) | $3.23 (122k) | $3.19 (129k) | $3.47 (129k) | $3.21 (127k) |
+| end of work 2 (14:10) | $5.29 (144k) | $5.47 (155k) | $5.39 (35k) | $5.34 (38k) |
+| bathroom 7 min, then work 3 (14:22) | $5.64 (146k) | $5.76 (156k) | $5.52 (38k) | $5.48 (40k) |
+| end of work 3 (14:44) | $6.16 (148k) | $6.43 (158k) | $5.80 (41k) | $5.70 (43k) |
+| lunch 2 h, back (17:00) | $7.66 (148k) | $6.74 (30k) | $5.82 (41k) | $6.15 (43k) |
+| lunch recall, 4 questions (17:01) | $7.90 (148k) | $6.87 (31k) | $5.90 (42k) | $6.23 (44k) |
+| teammate ~27 min, then work 5 (17:35) | $8.36 (150k) | $7.01 (33k) | $6.08 (44k) | $6.45 (47k) |
+| side session (Sol), 3 turns (17:45) | $8.40 (11k) | $7.05 (11k) | $6.12 (11k) | $6.49 (11k) |
+| end of work 5 (18:06) | $9.28 (154k) | $7.36 (38k) | $6.47 (48k) | $6.87 (52k) |
+| client call ~54 min, back (19:00) | $11.00 (157k) | $7.82 (41k) | $6.58 (52k) | $7.49 (56k) |
+| side session: `/compact` (refused), one question (19:11) | $11.03 (12k) | $7.86 (12k) | $6.59 (12k) | $7.53 (12k) |
+| end of work 6 (19:28) | $11.96 (162k) | $8.30 (50k) | $7.07 (58k) | $8.04 (64k) |
+| end recall, 5 questions, after ~18 min idle (19:50) | $12.30 (162k) | $8.41 (51k) | $7.20 (59k) | $8.71 (64k) |
+| wrap-up, end (20:10) | $12.74 (164k) | $8.59 (52k) | $7.39 (60k) | $8.91 (66k) |
+
+The stand-up (about 30 minutes) stayed warm in every arm: OpenAI kept the cache past its 30 minutes. K paid one refresh for it ($0.052, at 12:58) that the others didn't need. Up to its compaction K had spent more than A: $4.75 against $4.44 by 13:36.
+
+**Recall.** The one question an arm got wrong was "what do the OpenAPI texts say this API is not?" (answer: "a quote calculator"). A, which never compacted, quoted it. N, K and KP answered it wrongly after compacting, both times they were asked: N and K said "not an inference API", KP "a record, not a guarantee". Every other answer was right in every arm. The answers are in each arm's `steps.jsonl` (rows with `"recall": true`).
+
+**The KP arm.** Through Provimux, pi-cache-keeper counted down the real 30 minutes, but keep-warm was left to Pi: the extension can't re-send `provimux-codex-responses` requests, and Pi's own warming sent nothing. Its context stayed under 140k, so it didn't compact before expiry either. So KP's cache went cold at lunch ($0.44) and during the client call ($0.62). At 19:50, after about 18 minutes idle, it missed once more: 8,431 of 64,203 tokens read, 55,769 written, $0.56. A, N and K stayed warm over the same 18 minutes. Pi sends no cache option through Provimux.
+
+**What didn't run, and why.**
+- **Arm C, the Codex CLI on the same OpenAI key.** OpenAI refused Codex on both keys tried: "This organization cannot be used for Codex usage because it is enrolled in the monthly API Credits benefit with ChatGPT subscriptions." (`codex_byok_restricted_by_api_credit_promo`).
+- **The side session's `/compact`** at 19:10, in every arm: "Nothing to compact (session too small)". The 11k-token session lies entirely within the 20k of recent messages Pi keeps. So the fallback model never ran.
+- **The 12-hour cache.** Every cache write of the day was on the 30-minute tier (`ttl_12h_tokens` 0 in every answer). pi-cache-keeper sends no 12-hour prefix on the Astra and Sol models (see [Providers](providers.md#providers)); N and K asked for `{"ttl": "30m"}`, A and KP sent no cache option.
+
+**The cards.** K's compaction at 13:36, expanded:
+
+![K's compaction card at 13:36: "compact when full: cached, 99% of 148k from cache, 1k out, 20.6s, summary 4759 chars. vs Pi's compaction: 46% less, $0.11 instead of ~$0.21 (it sends ~20k tokens, none from cache). cache: lifetime 30 min (declared by the model), 30 min left. last request: 5 s ago, 151 messages, 147k prompt tokens, 1 new since. request: thinking medium, tool_choice none. saved, 147k tokens summarized"](working-day-2026-12-01/k-compaction-1336-card.png)
+
+K back from lunch: four refreshes, then the first message on a warm cache:
+
+![Four lines "Cache warmed (pi-cache-keeper, refresh 1 to 4): 99% of 42k from the cache, $0.017", reaching "$0.069 spent, a miss costs $0.40", then the message "Back from lunch. Where were we?" and its five-line answer](working-day-2026-12-01/k-back-from-lunch-card.png)
+
+Both are crops of the transcript, shot later in a Pi that replayed K's saved session and sent nothing.
+
+**Raw records:** [`working-day-2026-12-01/`](working-day-2026-12-01/). Each arm's `steps.jsonl` (every message, its usage, cost and answer), `main-recorder.jsonl` and `side-recorder.jsonl` (each request's cache fields and OpenAI's usage), `settings.json` (K's and KP's as they stood after 13:35), and the extension's log (`cache-keeper.jsonl`, `cached-compaction.jsonl`). Beside them: `timeline.md` (running totals, first-message costs and times, every idle-time event), `report.md`, `report.json` and `versions.json`.
 
 ## Nico Bailon's measurements
 

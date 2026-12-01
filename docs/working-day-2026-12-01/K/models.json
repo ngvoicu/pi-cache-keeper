@@ -1,0 +1,92 @@
+{
+  "providers": {
+    "openai": {
+      "apiKey": "$GT_KEY",
+      "modelOverrides": {
+        "chat-latest": {
+          "contextWindow": 272000,
+          "promptCache": {
+            "short": 7200
+          }
+        },
+        "gpt-6-astra": {
+          "contextWindow": 922000,
+          "promptCache": {
+            "short": 1800,
+            "long": 43200
+          }
+        },
+        "gpt-6-astra-healthcare": {
+          "contextWindow": 922000,
+          "promptCache": {
+            "short": 1800,
+            "long": 43200
+          }
+        },
+        "gpt-6-luna": {
+          "contextWindow": 922000,
+          "promptCache": {
+            "short": 1800,
+            "long": 43200
+          }
+        },
+        "gpt-6-sol": {
+          "contextWindow": 922000,
+          "promptCache": {
+            "short": 1800,
+            "long": 43200
+          }
+        },
+        "gpt-6.1-sol": {
+          "contextWindow": 922000,
+          "promptCache": {
+            "short": 1800,
+            "long": 43200
+          }
+        },
+        "gpt-6.1-sol-healthcare": {
+          "contextWindow": 922000,
+          "promptCache": {
+            "short": 1800,
+            "long": 43200
+          }
+        },
+        "gpt-6.1-terra": {
+          "contextWindow": 922000,
+          "promptCache": {
+            "short": 1800,
+            "long": 43200
+          }
+        },
+        "gpt-6.2-astra": {
+          "contextWindow": 922000,
+          "promptCache": {
+            "short": 1800,
+            "long": 43200
+          }
+        },
+        "gpt-6.2-astra-healthcare": {
+          "contextWindow": 922000,
+          "promptCache": {
+            "short": 1800,
+            "long": 43200
+          }
+        },
+        "gpt-6.2-sol": {
+          "contextWindow": 922000,
+          "promptCache": {
+            "short": 1800,
+            "long": 43200
+          }
+        },
+        "gpt-6.2-sol-healthcare": {
+          "contextWindow": 922000,
+          "promptCache": {
+            "short": 1800,
+            "long": 43200
+          }
+        }
+      }
+    }
+  }
+}
