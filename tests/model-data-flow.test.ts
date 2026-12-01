@@ -246,7 +246,7 @@ test("the next session start asks nothing while the data is fresh; changing the 
 
 test("data saved by 0.8.0 (no `reading`) is fetched again once at the next start, though fresh and of the same dataset; models.json keeps this extension's values as its own", async () => {
 	const saved = JSON.parse(readFileSync(storePath, "utf8"));
-	assert.equal(saved.reading, 3);
+	assert.equal(saved.reading, 4);
 	delete saved.reading;
 	writeFileSync(storePath, JSON.stringify(saved));
 	const before = readFileSync(modelsPath, "utf8");
@@ -257,7 +257,7 @@ test("data saved by 0.8.0 (no `reading`) is fetched again once at the next start
 	assert.equal(h.requests[0]?.url, "https://providers.dev/api/v1/meta");
 	assert.ok(h.requests.some((request) => request.url.includes("/entries?provider=openai-codex")), "the same dataset is downloaded again");
 	const after = JSON.parse(readFileSync(storePath, "utf8"));
-	assert.equal(after.reading, 3);
+	assert.equal(after.reading, 4);
 	assert.deepEqual(after.written, saved.written, "which overrides are this extension's own is kept");
 	assert.equal(readFileSync(modelsPath, "utf8"), before, "the same data: models.json unchanged, no value left behind as the user's");
 
@@ -395,9 +395,10 @@ test("a proxy extension that knows what serves its models: their values, fetched
 		},
 	});
 	h.handlers.get("agent_settled")!({}, h.ctx);
-	// No request was seen, and on this route both tiers last an hour, so the write bucket cannot tell which tier was asked
-	// for: the retention in force (long) is marked. The answer is long expired in this test, so the countdown says cold.
-	assert.equal(h.statuses.get("cache-keeper"), "cache cold · next message full price · long 1h (in use) · short 1h · sub, counted at $2/$10 per M");
+	// The answer reports its whole write in the 5-minute cache: that is the lifetime counted, whatever this route declares
+	// for its tiers (an hour each), and it is shown on the tier the write bucket names. The answer is long expired in this
+	// test, so the countdown says cold.
+	assert.equal(h.statuses.get("cache-keeper"), "cache cold · next message full price · short 5m (in use) · long 1h · sub, counted at $2/$10 per M");
 	h.branch.length = 0;
 	h.handlers.get("agent_settled")!({}, h.ctx);
 	// What answered for another model does not touch this one; a new model starts without one.

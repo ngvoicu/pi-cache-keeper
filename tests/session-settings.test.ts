@@ -211,7 +211,7 @@ test("the defaults are one step away in the menu: changed there, they are saved 
 		assert.match(text, /\n {2}Cache retention +short\n/);
 		menu.set(EXPIRY, "off");
 		menu.set(KEEP_WARM, "1 h");
-		assert.match(menu.text(), /This session has its own value \(4 h\), which wins in it\./, "the row says the session's own value wins");
+		assert.match(menu.text(), /This session has its own value \(4 h\),\s+which wins in it\./, "the row says the session's own value wins");
 		await menu.close();
 		const saved = JSON.parse(settingsText()).cacheKeeper;
 		assert.equal(saved.keepWarmMinutes, 60);

@@ -36,7 +36,7 @@ test("the cache expires a lifetime after the latest cached request or cache-warm
 	assert.deepEqual(cacheState(declared, [cached, compaction]), { lifetime: { ms: 300_000, source: "declared by the model" }, cached: false, expiresAt: undefined, replied: false });
 });
 
-test("the lifetime is the tier the latest write reported, the model's figure for that tier, or OpenAI's minimum", () => {
+test("the lifetime is the one the latest write reported whole, whatever the model declares; else the model's figure for the tier asked, or OpenAI's minimum; a split write is marked", () => {
 	const lifetime = (model: Model<Api>, entries: SessionEntry[]) => cacheState(model, entries).lifetime;
 	const long = reply("a", 1, { cacheWrite: 500, cacheWrite1h: 500 });
 
@@ -47,7 +47,17 @@ test("the lifetime is the tier the latest write reported, the model's figure for
 	assert.deepEqual(lifetime(claude, [reply("a", 1, { cacheWrite: 500, cacheWrite1h: 500 }, "error")]), { ms: 3_600_000, source: "reported by the provider" }, "a failed turn still reports the tier it wrote");
 	assert.equal(lifetime(claude, [long, compaction]), undefined);
 	const declared = { ...claude, promptCache: { short: 60, long: 7200 } } as Model<Api>;
-	assert.deepEqual(lifetime(declared, [long]), { ms: 7_200_000, source: "declared by the model" });
+	// The launch review: a whole 1-hour write lasts an hour, also where the model declares two hours for its long tier,
+	// and a whole 5-minute write five minutes where it declares an hour for its short one.
+	assert.deepEqual(lifetime(declared, [long]), { ms: 3_600_000, source: "reported by the provider" });
+	const hourShort = { ...claude, promptCache: { short: 3600, long: 3600 } } as Model<Api>;
+	assert.deepEqual(lifetime(hourShort, [reply("a", 1, { cacheWrite: 500, cacheWrite1h: 0 })]), { ms: 300_000, source: "reported by the provider" });
+	const anthropic = { ...claude, promptCache: { short: 300, long: 3600 } } as Model<Api>;
+	assert.deepEqual(lifetime(anthropic, [long]), { ms: 3_600_000, source: "declared by the model" }, "where the data agrees, its source");
+	assert.deepEqual(lifetime(declared, [reply("a", 1, {})]), { ms: 60_000, source: "declared by the model" }, "no write reported: the tier asked");
+	const split = cacheState(declared, [reply("a", 1, { cacheWrite: 500, cacheWrite1h: 200 })]);
+	assert.equal(split.split, true, "a write split between the caches is marked");
+	assert.equal(cacheState(declared, [long]).split, undefined);
 	const gpt = { provider: "openai", id: "gpt-6-luna", api: "openai-responses", compat: { supportsExplicitPromptCacheMode: true } } as Model<Api>;
 	assert.deepEqual(lifetime(gpt, [reply("a", 1, { cacheRead: 500 })]), { ms: 1_800_000, source: "OpenAI's minimum" });
 });

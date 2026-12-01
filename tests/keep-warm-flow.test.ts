@@ -2482,8 +2482,8 @@ test("mixed writes: a write partly in each cache confirms no lifetime: the perio
 	t.after(() => mock.timers.reset());
 	withRetention(t, undefined);
 	const mixed = { cacheRead: 0, cacheWrite: 180_000, cacheWrite1h: 4_096 };
-	// On a route whose tiers both last five minutes: Pi's, and compacting before expiry leaves 20 s before the five
-	// minutes end, while the cache is warm (it left at 3,580 s, after the five-minute part had expired).
+	// On a route whose tiers both last five minutes: Pi's; and with two lifetimes reported, compacting before expiry sends
+	// no summary (0.10 sent it at 3,580 s, after the five-minute part had expired): Pi's own compaction is left to do it.
 	clock();
 	fresh({ minContextTokens: 0 });
 	const h = harness({ lifetime: 300, cost: WITH_WRITE, answer: mixed });
@@ -2491,7 +2491,11 @@ test("mixed writes: a write partly in each cache confirms no lifetime: the perio
 	assert.equal(h.decide(), undefined);
 	assert.match(await h.command("cache-keeper"), /left to Pi's own warming: the answer reports cache writes in both tiers \(5 min and 1 h\)/);
 	await h.idle(HOUR);
-	assert.deepEqual([h.state.compacts, h.state.compactedAt], [1, 281_000]);
+	assert.equal(h.state.compacts, 0);
+	assert.deepEqual(
+		traces().filter((r) => r.event === "expiry").map((r) => [r.action, r.reason]),
+		[["skip", "the last cache write was split between the 5-minute and the 1-hour cache, so its lifetime is not known"]],
+	);
 	// An earlier answer of the model wrote partly in each cache; the period's answer only read. A request that states
 	// the hour, on a route whose long tier lasts an hour: Pi's, nothing sent.
 	const before = (usage: Record<string, number>) => [
@@ -2945,6 +2949,44 @@ test("compaction before expiry, keep-warm off: a credential lookup that outlasts
 		await checkGate(`lookup ${lookupMs / 1000} s`, lookupMs, run, { startedAt: 281_000 });
 		mock.timers.reset();
 	}
+});
+
+// The launch review: 0.11.4 counted the expiry of compacting before expiry from the lifetime the model declares for the
+// tier the write bucket is named after. A whole 1-hour write on a model declaring a 2-hour long tier sent its summary at
+// +7,180 s, and a whole 5-minute write on one declaring an hour for its short tier at +3,580 s: both on a cache already
+// gone. The expiry is the lifetime the answer reported whole; the clock is run to the paid action, the summary request.
+test("compaction before expiry, the launch review's cases: the summary leaves 20 s before the lifetime the answer reported whole, not the one declared for that tier, and reads the cache", async (t) => {
+	t.after(() => mock.timers.reset());
+	const cases = [
+		["a whole 1-hour write, a 2-hour long tier declared", { short: 300, long: 7200 }, { cacheRead: 0, cacheWrite: 600_000, cacheWrite1h: 600_000 }, 3600],
+		["a whole 5-minute write, a 1-hour short tier declared", { short: 3600, long: 3600 }, { cacheRead: 0, cacheWrite: 600_000, cacheWrite1h: 0 }, 300],
+	] as const;
+	for (const [label, tiers, wrote, lifetime] of cases) {
+		clock();
+		fresh({ keepWarmMinutes: 0, compactBeforeExpiry: true, minContextTokens: 140_000 });
+		const run = withCompaction(0, { ui: true, cost: WITH_WRITE, model: { promptCache: tiers }, sent: plainMarker, answer: wrote });
+		run.h.emit("agent_settled");
+		await run.h.idle(7_250_000);
+		await checkGate(label, 0, run, { startedAt: 1000 + (lifetime - 20) * 1000 });
+		const left = (run.summaries[0].at - 1000) / 1000;
+		assert.ok(left < lifetime, `${label}: left at +${left} s, before the cache's ${lifetime} s ran out`);
+		mock.timers.reset();
+	}
+});
+
+test("compaction before expiry: a write split between the 5-minute and 1-hour caches gives two lifetimes, so no summary is sent before expiry; Pi's own compaction is left to do it", async (t) => {
+	t.after(() => mock.timers.reset());
+	clock();
+	fresh({ keepWarmMinutes: 0, compactBeforeExpiry: true, minContextTokens: 140_000 });
+	const run = withCompaction(0, { ui: true, cost: WITH_WRITE, model: { promptCache: { short: 300, long: 3600 } }, sent: plainMarker, answer: { cacheRead: 0, cacheWrite: 600_000, cacheWrite1h: 4_096 } });
+	run.h.emit("agent_settled");
+	await run.h.idle(2 * HOUR);
+	assert.equal(run.h.state.compacts, 0);
+	assert.deepEqual(run.summaries, []);
+	assert.deepEqual(
+		allTraces().filter((r) => r.event === "expiry").map((r) => [r.action, r.reason]),
+		[["skip", "the last cache write was split between the 5-minute and the 1-hour cache, so its lifetime is not known"]],
+	);
 });
 
 // The reviewer's sequence: an owned period on the login's hour; at 294 s the gateway shows the API key's 5-minute route.
@@ -4904,4 +4946,26 @@ test("with Pi's automatic compaction off, /cache-keeper says this extension's co
 	await h.idle(285_000);
 	assert.equal(h.state.compacts, 0);
 	assert.equal(traces().find((r) => r.event === "expiry")?.reason, "automatic compaction is off in Pi's settings");
+});
+
+// The launch review's partially priced model: Groq's qwen/qwen3.8-27b, priced $0.80/$4 per M with no cache-read rate
+// published (Pi's cost has 0 for it). 0.11.4 counted the read as free: a $0.11 budget, 26 refreshes in two hours at
+// $0.0000056 each. Now the model counts as unpriced: at most 10 refreshes, and no dollar budget at all.
+test("keep-warm, a model whose cache-read price is not published: no dollar budget is built on the missing rate; it gets the unpriced limit of 10 refreshes", async (t) => {
+	t.after(() => mock.timers.reset());
+	clock();
+	fresh({ keepWarmMinutes: 120, compactBeforeExpiry: false });
+	const { factsOf, DATA_READING } = await import("../model-data.ts");
+	const entry = JSON.parse(readFileSync(new URL("./fixtures/groq-qwen3.8-27b-no-read-price.json", import.meta.url), "utf8"));
+	const store = join(dir, "cache-keeper-models.json");
+	writeFileSync(store, JSON.stringify({ version: 1, checkedAt: Date.now(), reading: DATA_READING, providers: { groq: { [entry.model]: factsOf(entry) } }, upstreams: {}, written: {} }));
+	t.after(() => rmSync(store, { force: true }));
+	const h = harness({ ui: true, cached: 140_000, lifetime: 300, model: { ...NO_BREAKDOWN, provider: "groq", id: entry.model }, cost: { input: 0.8, output: 4, cacheRead: 0, cacheWrite: 0 } });
+	h.emit("agent_settled");
+	await h.idle(2 * HOUR);
+	const records = traces().filter((r) => r.event === "warm" && r.action === "warm");
+	assert.equal(records.length, 10);
+	assert.ok(records.every((r) => r.budget.unit === "refreshes"), "counted in refreshes, never dollars");
+	assert.deepEqual(traces().filter((r) => r.stop).map((r) => [r.stop, r.budget]), [["budget", { unit: "refreshes", spent: 10, limit: 10 }]]);
+	assert.match((await h.command("cache-keeper")).split("\n").find((l) => l.startsWith("keep warm while"))!, /this model's cache-read price is not published, so what a refresh costs is unknown/);
 });

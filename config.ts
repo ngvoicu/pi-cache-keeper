@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { isPlainObject } from "./cached-request.ts";
@@ -193,18 +193,72 @@ export function sameSessionSettings(a: SessionSettings, b: SessionSettings): boo
 	return SESSION_KEYS.every((name) => a[name] === b[name]);
 }
 
+/** How long a save waits for the settings lock, and when a lock left behind counts as stale (as Pi's proper-lockfile). */
+const LOCK_WAIT_MS = 3_000;
+const LOCK_STALE_MS = 10_000;
+
+/**
+ * Runs `fn` holding Pi's settings lock on `path`: the directory `<path>.lock`, made and removed the way Pi's own settings
+ * saves make it (proper-lockfile, `realpath: false`), so a save here and one of Pi's, or of this extension in another
+ * window, never interleave. A lock older than 10 s is stale and taken over. Waits up to 3 s, synchronously as Pi does.
+ */
+export function withSettingsLock<T>(path: string, fn: () => T): T {
+	const lock = `${path}.lock`;
+	mkdirSync(dirname(path), { recursive: true });
+	const deadline = Date.now() + LOCK_WAIT_MS;
+	for (;;) {
+		try {
+			mkdirSync(lock);
+			break;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+			let stale = false;
+			try {
+				stale = statSync(lock).mtimeMs < Date.now() - LOCK_STALE_MS;
+			} catch {
+				continue; // released meanwhile
+			}
+			if (stale) {
+				try {
+					rmdirSync(lock);
+				} catch {
+					// another one took it over first
+				}
+				continue;
+			}
+			if (Date.now() >= deadline) throw new Error(`${path} is being saved by another Pi window (its lock ${lock} is held); try again`);
+			const until = Date.now() + 20;
+			while (Date.now() < until) {
+				// Wait synchronously, as Pi's own settings lock does.
+			}
+		}
+	}
+	try {
+		return fn();
+	} finally {
+		try {
+			rmdirSync(lock);
+		} catch {
+			// already gone
+		}
+	}
+}
+
 /**
  * Writes the given keys into `cacheKeeper` in the global settings file, keeping every other setting, and returns the
- * new config.
+ * new config. The file is read, merged and written under Pi's settings lock (`withSettingsLock`), and only the keys of
+ * `patch` (the ones this window changed) are written over what is on disk then: a save in another window in between
+ * keeps its keys.
  */
 export function saveConfig(patch: Partial<CacheKeeperConfig>): CacheKeeperConfig {
 	const path = settingsPath();
-	const settings = readSettings(path);
-	const source = settings[SETTINGS_KEY];
-	const current = isPlainObject(source) ? source : {};
-	settings[SETTINGS_KEY] = { ...current, ...patch };
-	mkdirSync(dirname(path), { recursive: true });
-	writeFileSync(path, `${JSON.stringify(settings, null, 2)}\n`);
+	withSettingsLock(path, () => {
+		const settings = readSettings(path);
+		const source = settings[SETTINGS_KEY];
+		const current = isPlainObject(source) ? source : {};
+		settings[SETTINGS_KEY] = { ...current, ...patch };
+		writeFileSync(path, `${JSON.stringify(settings, null, 2)}\n`);
+	});
 	return loadConfig();
 }
 

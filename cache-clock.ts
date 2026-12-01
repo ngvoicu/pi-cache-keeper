@@ -64,6 +64,11 @@ export interface CacheView {
 	goneBy?: number;
 	/** Period regime: the first evidence against the period, kept. */
 	against?: { reason: string; label: string };
+	/**
+	 * Plain regime: the latest cache write was split between the 5-minute and the 1-hour cache, so the lifetimes disagree
+	 * and the countdown is for display only: nothing that pays is sent on `sendBy` (a summary before expiry is left to Pi).
+	 */
+	split?: true;
 }
 
 /** What the period's start reads: `cacheState` with keep-warm on, without its expiry. */
@@ -261,6 +266,7 @@ function plainView(state: CacheState): CacheView {
 		...(state.answeredAt === undefined ? {} : { answeredAt: state.answeredAt }),
 		...(state.lifetime ? { lifetime: state.lifetime } : {}),
 		...(state.expiresAt === undefined ? {} : { sendBy: state.expiresAt as SendBy }),
+		...(state.split ? { split: true as const } : {}),
 	};
 }
 

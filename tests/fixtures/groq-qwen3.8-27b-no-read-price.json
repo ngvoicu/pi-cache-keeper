@@ -1,0 +1,340 @@
+{
+	"ref": "groq/qwen/qwen3.8-27b",
+	"provider": "groq",
+	"model": "qwen/qwen3.8-27b",
+	"name": "Qwen3.8 27B",
+	"type": "chat",
+	"family": "qwen",
+	"canonical_id": "alibaba/qwen3.8-27b",
+	"status": "beta",
+	"release_date": "2026-08-14",
+	"access": "api",
+	"origin": "upstream",
+	"context": 131072,
+	"input": null,
+	"max_output": 16384,
+	"input_window": {
+		"tokens": 131072,
+		"basis": "documented",
+		"bound": "limit",
+		"scope": "window",
+		"source": "models.dev",
+		"date": "2026-12-01",
+		"documented_tokens": 131072,
+		"documented_field": "limit.context",
+		"documented_source": "models.dev",
+		"documented_date": "2026-12-01",
+		"documented_status": null,
+		"measured_tokens": null,
+		"measured_bound": null,
+		"measured_kind": null,
+		"measured_refused": null,
+		"measured_date": null,
+		"clients": 0,
+		"evaluations": 0,
+		"measurements": []
+	},
+	"safe": {
+		"input_window": {
+			"value": 131072,
+			"unit": "tokens",
+			"at_least": false,
+			"scope": "window",
+			"window_tokens": null,
+			"source": "models.dev",
+			"date": "2026-12-01",
+			"agreement": "agree",
+			"sources": [
+				{
+					"source": "models.dev",
+					"value": 131072,
+					"withheld": false,
+					"at_least": false,
+					"below": null,
+					"scope": "window",
+					"date": "2026-12-01",
+					"evidence_url": null,
+					"client": null,
+					"client_label": null,
+					"client_kind": null,
+					"evaluation_id": null
+				},
+				{
+					"source": "pi.dev",
+					"value": 131072,
+					"withheld": false,
+					"at_least": false,
+					"below": null,
+					"scope": "window",
+					"date": "2026-11-30",
+					"evidence_url": null,
+					"client": null,
+					"client_label": null,
+					"client_kind": null,
+					"evaluation_id": null
+				}
+			],
+			"unknown_reason": null
+		},
+		"max_output": {
+			"value": 16384,
+			"unit": "tokens",
+			"at_least": false,
+			"scope": null,
+			"window_tokens": null,
+			"source": "models.dev",
+			"date": "2026-12-01",
+			"agreement": "agree",
+			"sources": [
+				{
+					"source": "models.dev",
+					"value": 16384,
+					"withheld": false,
+					"at_least": false,
+					"below": null,
+					"scope": null,
+					"date": "2026-12-01",
+					"evidence_url": null,
+					"client": null,
+					"client_label": null,
+					"client_kind": null,
+					"evaluation_id": null
+				},
+				{
+					"source": "pi.dev",
+					"value": 16384,
+					"withheld": false,
+					"at_least": false,
+					"below": null,
+					"scope": null,
+					"date": "2026-11-30",
+					"evidence_url": null,
+					"client": null,
+					"client_label": null,
+					"client_kind": null,
+					"evaluation_id": null
+				}
+			],
+			"unknown_reason": null
+		},
+		"cache_short": {
+			"value": null,
+			"unit": "seconds",
+			"at_least": false,
+			"scope": null,
+			"window_tokens": null,
+			"source": null,
+			"date": null,
+			"agreement": "none",
+			"sources": [],
+			"unknown_reason": null
+		},
+		"cache_long": {
+			"value": null,
+			"unit": "seconds",
+			"at_least": false,
+			"scope": null,
+			"window_tokens": null,
+			"source": null,
+			"date": null,
+			"agreement": "none",
+			"sources": [],
+			"unknown_reason": null
+		},
+		"price": {
+			"source": "models.dev",
+			"date": "2026-12-01",
+			"agreement": "agree",
+			"differs": [],
+			"sources": [
+				{
+					"source": "models.dev",
+					"withheld": false,
+					"input": 0.8,
+					"output": 4,
+					"cache_read": null,
+					"cache_write": null,
+					"cache_write_lifetimes": [],
+					"tiers": [],
+					"date": "2026-12-01",
+					"evidence_url": null
+				},
+				{
+					"source": "pi.dev",
+					"withheld": false,
+					"input": 0.8,
+					"output": 4,
+					"cache_read": null,
+					"cache_write": null,
+					"cache_write_lifetimes": [],
+					"tiers": [],
+					"date": "2026-11-30",
+					"evidence_url": null
+				}
+			]
+		},
+		"differing": []
+	},
+	"cache": "unknown",
+	"cache_modes": [],
+	"cache_mode_support": {
+		"implicit": "unknown",
+		"explicit": "unknown"
+	},
+	"cache_retention": "unknown",
+	"cache_lifetime": {
+		"short": {
+			"safe_s": null,
+			"basis": "none",
+			"source": null,
+			"date": null,
+			"documented_s": null,
+			"measured_s": null,
+			"documented_status": null,
+			"clients": 0,
+			"evaluations": 0,
+			"checks": 0,
+			"hits": 0,
+			"checks_inside": null,
+			"hits_inside": null,
+			"tested_from_s": null,
+			"first_miss_s": null
+		},
+		"long": {
+			"safe_s": null,
+			"basis": "none",
+			"source": null,
+			"date": null,
+			"documented_s": null,
+			"measured_s": null,
+			"documented_status": null,
+			"clients": 0,
+			"evaluations": 0,
+			"checks": 0,
+			"hits": 0,
+			"checks_inside": null,
+			"hits_inside": null,
+			"tested_from_s": null,
+			"first_miss_s": null
+		},
+		"lifetimes": []
+	},
+	"evaluation_count": 0,
+	"price_in": 0.8,
+	"price_out": 4,
+	"price_from": null,
+	"price_at_publication": {
+		"rates": [
+			{
+				"meter": "text.input",
+				"lifetime_s": null,
+				"lifetime_value": null,
+				"amount": 0.8,
+				"currency": "USD",
+				"unit": {
+					"name": "token",
+					"quantity": 1000000
+				}
+			},
+			{
+				"meter": "text.output",
+				"lifetime_s": null,
+				"lifetime_value": null,
+				"amount": 4,
+				"currency": "USD",
+				"unit": {
+					"name": "token",
+					"quantity": 1000000
+				}
+			}
+		],
+		"date_rules": [],
+		"next_change": null
+	},
+	"pricing": {
+		"coverage": "partial",
+		"billing": "per_use",
+		"reference_ref": null,
+		"rules": [
+			{
+				"id": "cost.text.input.price",
+				"when": null,
+				"meter": "text.input",
+				"operation": "set",
+				"amount": 0.8,
+				"currency": "USD",
+				"unit": {
+					"name": "token",
+					"quantity": 1000000
+				},
+				"applies_to": "all_usage",
+				"source_path": "cost.text.input.price",
+				"period": null,
+				"resulting_rates": null
+			},
+			{
+				"id": "cost.text.output.price",
+				"when": null,
+				"meter": "text.output",
+				"operation": "set",
+				"amount": 4,
+				"currency": "USD",
+				"unit": {
+					"name": "token",
+					"quantity": 1000000
+				},
+				"applies_to": "all_usage",
+				"source_path": "cost.text.output.price",
+				"period": null,
+				"resulting_rates": null
+			}
+		],
+		"rule_order": "listed",
+		"unparsed": [],
+		"evidence": [
+			{
+				"kind": "documented",
+				"url": "https://models.dev",
+				"date": "2026-12-01",
+				"note": "The cost models.dev records for this entry. Rules are in the order models.dev applies them: base prices, overrides in their order, then multipliers."
+			}
+		]
+	},
+	"request_controls": {
+		"coverage": "unknown",
+		"items": [
+			{
+				"id": "cache.retention",
+				"support": "unknown",
+				"when": null,
+				"bindings": null,
+				"options": null,
+				"default": null,
+				"conditions": [],
+				"evidence": []
+			},
+			{
+				"id": "service_tier",
+				"support": "unknown",
+				"when": null,
+				"bindings": null,
+				"options": null,
+				"default": null,
+				"conditions": [],
+				"evidence": []
+			}
+		]
+	},
+	"measured_input_accepted": null,
+	"measured_input_refused": null,
+	"measured_limit_count": 0,
+	"overridden_fields": [],
+	"verified": null,
+	"shard": 0,
+	"pi": {
+		"ref": "groq/qwen/qwen3.8-27b",
+		"api": "openai-completions",
+		"match": "id",
+		"difference_count": 0
+	}
+}

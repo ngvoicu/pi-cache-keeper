@@ -4,7 +4,6 @@ import test from "node:test";
 import { convertToLlm, serializeConversation } from "@earendil-works/pi-coding-agent";
 import {
 	FALLBACK_PROMPT_TOKENS,
-	fallbackChoiceLabel,
 	fallbackChoiceParts,
 	fallbackFit,
 	fallbackModelFit,
@@ -28,6 +27,9 @@ import {
 	type FallbackChoice,
 	type FallbackRow,
 } from "../fallback-compaction.ts";
+
+// A menu line of a model, as wide as it is: the layout the menu draws, on one line.
+const fallbackChoiceLabel = (choice: FallbackChoice): string => fallbackRowLayout({ ref: choice.ref, name: choice.name, rest: fallbackChoiceParts(choice) }, 100_000).map(partsText).join("");
 
 const user = (text: string) => ({ role: "user" as const, content: [{ type: "text" as const, text }], timestamp: 1 });
 const assistant = (text: string) => ({

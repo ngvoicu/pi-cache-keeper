@@ -1,6 +1,6 @@
 import type { Api, Model, OpenAICompletionsCompat, OpenAIResponsesCompat } from "@earendil-works/pi-ai";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { FIVE_MINUTES_MS, ONE_HOUR_MS, written, writtenMs, type Written } from "./lifetime-evidence.ts";
+import { written, writtenMs, type Written } from "./lifetime-evidence.ts";
 
 const REPORTED_TIER_SECONDS = { short: 300, long: 3600 } as const;
 
@@ -31,8 +31,6 @@ export interface CacheState {
 	answeredAt?: number;
 	/** That answer's prompt: input + cache read + cache write tokens. */
 	answerPrompt?: number;
-	/** With keep-warm on: the write buckets that answer reports, as lifetimes (5 minutes, 1 hour), where it reports them. */
-	answerBuckets?: number[];
 	/** With keep-warm on: what that answer wrote (see lifetime-evidence.ts). */
 	answerWritten?: Written;
 	/**
@@ -45,6 +43,11 @@ export interface CacheState {
 	 * provider), with when each was recorded. A later answer that wrote is a new answer itself.
 	 */
 	piRefreshes?: { at: number; written: Written }[];
+	/**
+	 * The latest cache write (the model's own, with keep-warm on) reported part of it in the 5-minute cache and part in
+	 * the 1-hour cache: two lifetimes, so nothing that pays (a summary before expiry) is sent on the expiry counted.
+	 */
+	split?: true;
 }
 
 /**
@@ -76,11 +79,23 @@ export function evidencedLifetime(model: Model<Api>, asked: "short" | "long", la
 	return data?.ms === bucketMs ? data : { ms: bucketMs, source: "reported by the provider" };
 }
 
-/** The lifetime counted with keep-warm off, as before: the data for the tier the answer's bucket is named after. */
-function namedLifetime(model: Model<Api>, tier: "short" | "long", reported: boolean, asked: "short" | "long"): CacheState["lifetime"] {
-	const declared = model.promptCache?.[tier];
-	if (declared !== undefined) return { ms: declared * 1000, source: "declared by the model" };
-	if (reported) return { ms: REPORTED_TIER_SECONDS[tier] * 1000, source: "reported by the provider" };
+/**
+ * The lifetime counted with keep-warm off, and the one compacting before expiry relies on: the lifetime the latest cache
+ * write reported where it reported one whole (all of it in the 5-minute cache, or all in the 1-hour cache), whatever the
+ * data declares for the tier it is named after; else, where it reported no breakdown or nothing, the data for the tier
+ * asked (`lifetimeFor`). A write split between both caches gives the data for the long tier, as before, for display
+ * only: `cacheState` marks it `split`, and nothing is sent on it.
+ */
+function plainLifetime(model: Model<Api>, latest: Written | undefined, asked: "short" | "long"): CacheState["lifetime"] {
+	if (latest === "hour" || latest === "five minutes") {
+		const tier = latest === "hour" ? "long" : "short";
+		const seconds = REPORTED_TIER_SECONDS[tier];
+		return model.promptCache?.[tier] === seconds ? { ms: seconds * 1000, source: "declared by the model" } : { ms: seconds * 1000, source: "reported by the provider" };
+	}
+	if (latest === "both") {
+		const declared = model.promptCache?.long;
+		return declared !== undefined ? { ms: declared * 1000, source: "declared by the model" } : { ms: REPORTED_TIER_SECONDS.long * 1000, source: "reported by the provider" };
+	}
 	return lifetimeFor(model, asked);
 }
 
@@ -142,29 +157,23 @@ const after = (refreshes: { at: number; written: Written }[], answeredAt: number
 export function cacheState(model: Model<Api>, entries: SessionEntry[], warmedAt?: number, keepWarmOn = false, requested?: "short" | "long"): CacheState {
 	let refreshedAt: number | undefined;
 	let latestWarm: number | undefined;
-	let answer: { at: number; prompt: number; buckets?: number[]; written: Written } | undefined;
-	let reported: "short" | "long" | undefined;
+	let answer: { at: number; prompt: number; written: Written } | undefined;
 	let latest: Written | undefined;
 	// What Pi's refreshes wrote, and when they were recorded.
 	let later: { at: number; written: Written }[] = [];
 	let replied = false;
 	for (const entry of entries) {
 		if (entry.type === "compaction") {
-			refreshedAt = reported = answer = latestWarm = latest = undefined;
+			refreshedAt = answer = latestWarm = latest = undefined;
 			later = [];
 			replied = false;
 		} else if (entry.type === "message" && entry.message.role === "assistant") {
-			const { input, cacheRead, cacheWrite, cacheWrite1h } = entry.message.usage;
+			const { input, cacheRead, cacheWrite } = entry.message.usage;
 			const own = !keepWarmOn || (entry.message.provider === model.provider && entry.message.model === model.id);
-			if (own && cacheWrite > 0 && cacheWrite1h !== undefined) reported = cacheWrite1h > 0 ? "long" : "short";
 			const wrote = written(entry.message.usage);
 			if (own && wrote !== "nothing" && wrote !== "no breakdown") latest = wrote;
 			const failed = entry.message.stopReason === "error" || entry.message.stopReason === "aborted";
-			if (cacheRead + cacheWrite > 0 || !failed) {
-				const buckets: number[] | undefined =
-					cacheWrite > 0 && cacheWrite1h !== undefined ? [...(cacheWrite > cacheWrite1h ? [FIVE_MINUTES_MS] : []), ...(cacheWrite1h > 0 ? [ONE_HOUR_MS] : [])] : undefined;
-				answer = { at: entry.message.timestamp, prompt: input + cacheRead + cacheWrite, ...(buckets ? { buckets } : {}), written: wrote };
-			}
+			if (cacheRead + cacheWrite > 0 || !failed) answer = { at: entry.message.timestamp, prompt: input + cacheRead + cacheWrite, written: wrote };
 			// A failed request may not have reached the cache.
 			if (entry.message.stopReason === "error" || entry.message.stopReason === "aborted") {
 				if (keepWarmOn && cacheRead + cacheWrite > 0) refreshedAt = entry.message.timestamp;
@@ -184,7 +193,7 @@ export function cacheState(model: Model<Api>, entries: SessionEntry[], warmedAt?
 	// A refresh before the latest real request (or before a compaction, which leaves refreshedAt unset) is stale.
 	if (refreshedAt !== undefined && warmedAt !== undefined) refreshedAt = Math.max(refreshedAt, warmedAt);
 	const asked = requested ?? (process.env.PI_CACHE_RETENTION === "long" ? "long" : "short");
-	const lifetime = keepWarmOn ? evidencedLifetime(model, asked, latest) : namedLifetime(model, reported ?? asked, reported !== undefined, asked);
+	const lifetime = keepWarmOn ? evidencedLifetime(model, asked, latest) : plainLifetime(model, latest, asked);
 	const expiresAt = lifetime && refreshedAt !== undefined ? refreshedAt + lifetime.ms : undefined;
 	return {
 		lifetime,
@@ -193,11 +202,11 @@ export function cacheState(model: Model<Api>, entries: SessionEntry[], warmedAt?
 		...(refreshedAt === undefined ? {} : { refreshedAt }),
 		replied,
 		...(keepWarmOn && latest !== undefined ? { latestWritten: latest } : {}),
+		...(latest === "both" ? { split: true as const } : {}),
 		...(answer
 			? {
 					answeredAt: answer.at,
 					answerPrompt: answer.prompt,
-					...(keepWarmOn && answer.buckets ? { answerBuckets: answer.buckets } : {}),
 					...(keepWarmOn ? { answerWritten: answer.written } : {}),
 					...(keepWarmOn ? { piRefreshes: after(later, answer.at) } : {}),
 				}

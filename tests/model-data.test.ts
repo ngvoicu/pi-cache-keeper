@@ -522,3 +522,20 @@ test("the facts of the fixture cover every field the extension reads", () => {
 	assert.equal(all.length, fixture.data.length);
 	assert.ok(all.some((facts) => facts.long !== undefined) && all.some((facts) => facts.cost?.tiers) && all.some((facts) => facts.windowAtLeast));
 });
+
+// The launch review: Groq's qwen/qwen3.8-27b, priced for input and output, with no cache-read rate published. 0.11.4 read
+// the missing rate as a free read and built keep-warm's dollar budget on it.
+test("a price without a cache-read rate is marked unknown, not taken for a free read; one that states it is not marked", () => {
+	const groq = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "fixtures", "groq-qwen3.8-27b-no-read-price.json"), "utf8"));
+	const facts = factsOf(groq);
+	assert.deepEqual(facts.cost, { input: 0.8, output: 4, cacheRead: 0, cacheWrite: 0 }, "Pi's shape needs a number");
+	assert.equal(facts.readPriceUnknown, true);
+	const withRead = { ...groq, pricing: { ...groq.pricing, rules: [...groq.pricing.rules, { id: "r", when: null, meter: "text.cache_read", operation: "set", amount: 0.08, currency: "USD", unit: { name: "token", quantity: 1_000_000 } }] } };
+	assert.equal(factsOf(withRead).readPriceUnknown, undefined);
+	assert.equal(factsOf(withRead).cost?.cacheRead, 0.08);
+	// A free read published as 0 is a rate, not an unknown one.
+	const free = { ...groq, pricing: { ...groq.pricing, rules: [...groq.pricing.rules, { id: "r", when: null, meter: "text.cache_read", operation: "set", amount: 0, currency: "USD", unit: { name: "token", quantity: 1_000_000 } }] } };
+	assert.equal(factsOf(free).readPriceUnknown, undefined);
+	// Several possible entries with the same price: unknown where any of them has no read rate.
+	assert.equal(mergeFacts([facts, { ...facts }]).facts.readPriceUnknown, true);
+});

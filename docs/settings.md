@@ -52,7 +52,7 @@ The defaults are read as they are saved now: `settings.json` is read at every de
 | Stop compacting before the cache expires | `"compactBeforeExpiry": false` in [Settings](#settings) |
 | Compact before expiry only on bigger sessions | raise `minContextTokens` |
 | Keep the cache warm through a long break | "Keep the cache warm when idle" (`keepWarmMinutes`), see [Keeping the cache warm](keep-warm.md#keeping-the-cache-warm) |
-| Stop the idle spending in every window before a long break | `/cache-keeper-stop` |
+| Stop new idle refreshes in every window before a long break | `/cache-keeper-stop`. It stops refreshes only: a summary before the cache expires still runs where `compactBeforeExpiry` is on. To stop those too, set `"compactBeforeExpiry": false` in the defaults, and to `off · this session` in every session that set its own value (a session's own value wins over the default) |
 | Keep Pi's 5-minute cache and its 1.25× writes on Anthropic | `"cacheRetention": "short"` |
 | See the cache lifetimes, what was sent and the price for the current model | the footer (see [The footer](footer.md#the-footer)), or the `model data` line of `/cache-keeper` |
 | See what a `⚠` in the footer is about | `/cache-keeper` |

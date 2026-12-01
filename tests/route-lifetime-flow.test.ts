@@ -234,7 +234,9 @@ test("footer, sent: a request without ttl keeps 0.11.3's wording unless the last
 	assert.equal(await after(provimux, MIXED), `cache warm · 60m left · long 1h (in use) · short 5m · ⚠ sent short · ${SUB}`, "a mixed write: as 0.11.3");
 	assert.equal(await after(provimux, NO_SPLIT), `cache warm · 5m left · short 5m (in use) · long 1h · sent short · ${SUB}`, "no split: as 0.11.3");
 	const twoHours = { ...provimux, promptCache: { short: 300, long: 7200 } };
-	assert.equal(await after(twoHours, PROVIMUX_HOUR), `cache warm · 2h left · long 2h (in use) · short 5m · ⚠ sent short · ${SUB}`, "the 2 hours counted are not the hour written: as 0.11.3");
+	// The whole write in the 1-hour cache lasts the hour, whatever the model declares for its long tier (0.11.4 counted
+	// the 2 hours declared, and a summary before expiry was sent at +7,180 s on a cache gone at +3,600 s).
+	assert.equal(await after(twoHours, PROVIMUX_HOUR), `cache warm · 60m left · long 1h (in use) · short 5m · sent short · ${SUB}`, "the hour written, not the 2 hours declared");
 	// A stated 5 minutes answered with the hour keeps its ⚠.
 	clock();
 	fresh();

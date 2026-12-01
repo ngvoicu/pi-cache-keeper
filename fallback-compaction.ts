@@ -256,17 +256,6 @@ function headOf(row: FallbackRow): LinePart[] {
 	return [{ text: parsed.id, kind: "id" }, ...(name ? [{ text: `(${name})`, kind: "name" as const }] : []), { text: `[${parsed.provider}]`, kind: "badge" }];
 }
 
-/** A row on one line, as wide as it is: "devin/claude-opus-5-5 (Claude Opus 5.5 (Devin) · Devin sub) [provimux] · 1M window · holds this session". */
-export function fallbackRowText(row: FallbackRow): string {
-	const head = headOf(row).map((part) => part.text).join(" ");
-	return "label" in row || row.rest.length === 0 ? head : `${head} · ${row.rest.join(" · ")}`;
-}
-
-/** A menu line of a model, as wide as it is (fallbackRowText). */
-export function fallbackChoiceLabel(choice: FallbackChoice): string {
-	return fallbackRowText({ ref: choice.ref, name: choice.name, rest: fallbackChoiceParts(choice) });
-}
-
 /** How far the lines after a row's first are indented, under its id. */
 export const CONTINUATION_INDENT = 2;
 /** The fewest columns the window, access and fit are cut to; with less room left, they are left out. */

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -185,6 +185,72 @@ test("settings: coldCompactionModel, the setting's name in 0.10.0, is an unknown
 	try {
 		writeFileSync(settings, JSON.stringify({ cacheKeeper: { coldCompactionModel: "google/gemini-2.5-flash" } }));
 		assert.throws(loadConfig, /cacheKeeper in .* has unknown keys: coldCompactionModel/);
+	} finally {
+		delete process.env.PI_CODING_AGENT_DIR;
+		rmSync(dir, { recursive: true });
+	}
+});
+
+// The launch review's interleaving: window A reads settings.json to save compactAtPercent 75; before A writes, window B
+// saves keepWarmMinutes 0 (keep-warm off). 0.11.4 wrote A's stale copy over it: keep-warm was on again (120). Now a save
+// reads, merges and writes under Pi's settings lock and writes only its own keys, so B's save waits for A's and keeps both.
+test("settings saves in two windows: one made while another is between its read and its write waits for it, and neither undoes the other's keys", async () => {
+	const { spawn } = await import("node:child_process");
+	const fs = (await import("node:fs")).default;
+	const { syncBuiltinESMExports } = await import("node:module");
+	const dir = mkdtempSync(join(tmpdir(), "pcc-race-"));
+	const settings = join(dir, "settings.json");
+	const other = join(dir, "window-b.mjs");
+	writeFileSync(other, `import { saveConfig } from ${JSON.stringify(new URL("../config.ts", import.meta.url).href)};\nsaveConfig({ keepWarmMinutes: 0 });\n`);
+	writeFileSync(settings, JSON.stringify({ theme: "dark", cacheKeeper: { keepWarmMinutes: 120, compactAtPercent: 90 } }));
+	process.env.PI_CODING_AGENT_DIR = dir;
+	const read = fs.readFileSync;
+	let b: Promise<number | null> | undefined;
+	fs.readFileSync = function (this: unknown, file: unknown, ...args: unknown[]) {
+		const value = (read as (...a: unknown[]) => unknown).call(this, file, ...args);
+		if (file === settings && !b) {
+			// Window B saves now, while A holds what it read; A waits up to 2 s for B's write to land before it writes.
+			const child = spawn(process.execPath, ["--experimental-strip-types", "--no-warnings", other], { env: { ...process.env, PI_CODING_AGENT_DIR: dir }, stdio: "ignore" });
+			b = new Promise((resolve) => child.on("exit", resolve));
+			const until = Date.now() + 2_000;
+			while (Date.now() < until && !String((read as (...a: unknown[]) => unknown).call(fs, settings, "utf8")).includes('"keepWarmMinutes": 0')) {
+				// A between its read and its write
+			}
+		}
+		return value;
+	} as typeof fs.readFileSync;
+	syncBuiltinESMExports();
+	try {
+		saveConfig({ compactAtPercent: 75 });
+		fs.readFileSync = read;
+		syncBuiltinESMExports();
+		assert.equal(await b, 0, "window B saved");
+		const saved = JSON.parse(readFileSync(settings, "utf8"));
+		assert.deepEqual(saved.cacheKeeper, { keepWarmMinutes: 0, compactAtPercent: 75 }, "keep-warm stays off, and A's change is kept");
+		assert.equal(saved.theme, "dark", "Pi's own settings are kept");
+		assert.equal(fs.existsSync(`${settings}.lock`), false, "the lock is released");
+	} finally {
+		fs.readFileSync = read;
+		syncBuiltinESMExports();
+		delete process.env.PI_CODING_AGENT_DIR;
+		rmSync(dir, { recursive: true });
+	}
+});
+
+test("settings saves wait for Pi's own settings lock, and take over one left behind (older than 10 s)", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pcc-lock-"));
+	const settings = join(dir, "settings.json");
+	process.env.PI_CODING_AGENT_DIR = dir;
+	try {
+		writeFileSync(settings, "{}");
+		mkdirSync(`${settings}.lock`);
+		const started = Date.now();
+		assert.throws(() => saveConfig({ keepWarmMinutes: 0 }), /is being saved by another Pi window/);
+		assert.ok(Date.now() - started >= 2_900, "it waited");
+		assert.equal(readFileSync(settings, "utf8"), "{}", "nothing written without the lock");
+		const old = new Date(Date.now() - 11_000);
+		utimesSync(`${settings}.lock`, old, old);
+		assert.equal(saveConfig({ keepWarmMinutes: 0 }).keepWarmMinutes, 0);
 	} finally {
 		delete process.env.PI_CODING_AGENT_DIR;
 		rmSync(dir, { recursive: true });

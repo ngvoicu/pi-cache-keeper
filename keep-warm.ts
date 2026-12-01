@@ -265,10 +265,13 @@ export const MAX_UNPRICED_REFRESHES = 10;
  * (`evaluateCacheWarming` in pi-ai; computed here at the rates of the request's price tier): a refresh is the
  * prompt at the cache-read price plus one output token; a miss is the prompt at the cache-write price (the input price
  * when the model has none) minus the prompt at the cache-read price, not below 0. `priced` is false when the model has
- * no prices (a subscription login) or the prompt size is unknown.
+ * no prices (a subscription login), its cache-read rate is unknown (`readPriceUnknown`: providers.dev publishes none, so a
+ * refresh's cost can't be counted), or the prompt size is unknown.
  */
 export interface WarmBudget {
 	priced: boolean;
+	/** Counted in refreshes because the model's cache-read rate is unknown, though it has other prices. */
+	readPriceUnknown?: true;
 	refreshCost: number;
 	missCost: number;
 }
@@ -286,8 +289,10 @@ function price(model: Model<Api>, tokens: Partial<Pick<Usage, "input" | "output"
 	return calculateCost(model, usage).total;
 }
 
-export function warmBudget(model: Model<Api>, promptTokens: number): WarmBudget {
+export function warmBudget(model: Model<Api>, promptTokens: number, readPriceUnknown = false): WarmBudget {
 	if (!model.cost) return { priced: false, refreshCost: 0, missCost: 0 };
+	// A cache-read rate nobody publishes is not a free read: no dollar budget is built on it.
+	if (readPriceUnknown && hasPrices(model)) return { priced: false, readPriceUnknown: true, refreshCost: 0, missCost: 0 };
 	const hit = price(model, { cacheRead: promptTokens });
 	// At the rates for the request's size, as Pi prices it: a price tier above a number of input tokens replaces the base.
 	const rates = ratesFor(model, promptTokens);
@@ -380,9 +385,10 @@ export function spendingText(budget: WarmBudget, spending: WarmSpending): string
 }
 
 /** The rule as the settings and /cache-keeper say it. */
-export function keepWarmRule(minutes: number, priced: boolean): string {
+export function keepWarmRule(minutes: number, priced: boolean, readPriceUnknown = false): string {
 	if (minutes <= 0) return "off";
-	const cap = priced ? "sends a refresh only while the total so far plus its expected cost stays within one cache miss (writing the context again, less the cached read), so the last one can take the total past it" : `at most ${MAX_UNPRICED_REFRESHES} refreshes (this model has no prices, so the cost of a miss is unknown)`;
+	const why = readPriceUnknown ? "this model's cache-read price is not published, so what a refresh costs is unknown" : "this model has no prices, so the cost of a miss is unknown";
+	const cap = priced ? "sends a refresh only while the total so far plus its expected cost stays within one cache miss (writing the context again, less the cached read), so the last one can take the total past it" : `at most ${MAX_UNPRICED_REFRESHES} refreshes (${why})`;
 	return `re-sends your last request with a one-token answer shortly before the cache expires, for up to ${keepWarmLabel(minutes)} after Pi goes idle; ${cap}`;
 }
 

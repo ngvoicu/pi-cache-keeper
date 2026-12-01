@@ -17,8 +17,9 @@ const MIN_LIFETIME_SECONDS = 60;
  * How the saved facts were read from providers.dev's answers. Saved facts of another reading (or of none)
  * are fetched again once, even when the dataset has not changed. 2: the safe values of API 1.4.0, without pi's own.
  * 3: the providers looked up are those of providers.dev's match of Pi's providers (its API 1.11.0).
+ * 4: a price without a cache-read rate is marked as such (`readPriceUnknown`), not read as a free read.
  */
-export const DATA_READING = 3;
+export const DATA_READING = 4;
 /** The source providers.dev names for a value that is pi's own catalog's, as of its last import. */
 const PI_SOURCE = "pi.dev";
 
@@ -55,10 +56,14 @@ export interface Facts {
 	short?: number;
 	long?: number;
 	cost?: Cost;
+	/**
+	 * The price has no cache-read rate: providers.dev publishes none. `cost.cacheRead` is 0 only because Pi's `cost`
+	 * needs a number; the rate is unknown, so keep-warm counts this model as unpriced.
+	 */
+	readPriceUnknown?: true;
 }
 
 export type Field = "window" | "short" | "long" | "price";
-export const FIELDS: readonly Field[] = ["window", "short", "long", "price"];
 
 /** What this extension put into models.json for one model. */
 export interface Written {
@@ -127,10 +132,17 @@ function conjunction(when: unknown): Predicate[] | undefined {
 const METERS = { "text.input": "input", "text.output": "output", "text.cache_read": "cacheRead", "text.cache_write": "cacheWrite" } as const;
 type Rate = (typeof METERS)[keyof typeof METERS];
 
+/** Whether providers.dev's price states a base cache-read rate (one Pi's `cost` can take). */
+function hasReadPrice(pricing: unknown): boolean {
+	if (!isPlainObject(pricing) || !Array.isArray(pricing.rules)) return false;
+	return pricing.rules.some((rule) => isPlainObject(rule) && rule.operation === "set" && rule.meter === "text.cache_read" && atLeastZero(rule.amount) !== undefined && (conjunction(rule.when)?.length ?? 1) === 0);
+}
+
 /**
  * providers.dev prices as pi's `cost`: the base prices, the write price of the shortest cache lifetime (pi's own
  * convention), and one tier per context size a price changes at. Prices that depend on anything pi cannot express
- * (region, service tier, time of day) are left out. Undefined when there is no base input or output price.
+ * (region, service tier, time of day) are left out. Undefined when there is no base input or output price. A cache-read
+ * rate it does not state is 0 here, for Pi's shape only: `factsOf` marks the facts `readPriceUnknown`.
  */
 export function costOf(pricing: unknown): Cost | undefined {
 	if (!isPlainObject(pricing) || !Array.isArray(pricing.rules)) return undefined;
@@ -236,7 +248,10 @@ export function factsOf(entry: unknown): Facts {
 	// `pricing` is the safe price, whole; `safe.price.source` says whose it is.
 	const price = isPlainObject(entry.safe) && isPlainObject(entry.safe.price) ? entry.safe.price : undefined;
 	const cost = price?.source === PI_SOURCE ? undefined : costOf(entry.pricing);
-	if (cost) facts.cost = cost;
+	if (cost) {
+		facts.cost = cost;
+		if (!hasReadPrice(entry.pricing)) facts.readPriceUnknown = true;
+	}
 	return facts;
 }
 
@@ -279,7 +294,10 @@ export function mergeFacts(found: Facts[]): { facts: Facts; unsure: Field[]; ass
 		if (seconds !== undefined) facts[tier] = seconds;
 	}
 	const costs = found.map((one) => one.cost);
-	if (costs.every((cost) => cost !== undefined && same(cost, costs[0]))) facts.cost = costs[0];
+	if (costs.every((cost) => cost !== undefined && same(cost, costs[0]))) {
+		facts.cost = costs[0];
+		if (found.some((one) => one.readPriceUnknown)) facts.readPriceUnknown = true;
+	}
 	else if (costs.some((cost) => cost !== undefined)) unsure.push("price");
 	return { facts, unsure, assumed };
 }
