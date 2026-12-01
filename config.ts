@@ -46,7 +46,7 @@ export const MIN_SUMMARY_TOKENS = 16_000;
 /** Room kept free for the summary instruction and token-count drift between Pi's estimate and the provider's count. */
 const PROMPT_MARGIN_TOKENS = 4_000;
 
-const settingsPath = () => join(getAgentDir(), "settings.json");
+export const settingsPath = () => join(getAgentDir(), "settings.json");
 
 function readSettings(path: string): Record<string, unknown> {
 	if (!existsSync(path)) return {};
@@ -275,12 +275,12 @@ interface WindowedModel {
 
 /**
  * Output tokens a summary request may use: the model's output limit, reduced so the prompt and the summary fit the
- * context window (as Pi's own compaction does). Undefined when the model declares neither limit.
+ * context window (as Pi's own compaction does). Undefined when either limit is unknown (0): an unknown limit is never
+ * taken for infinity.
  */
 export function summaryBudget(model: WindowedModel, promptTokens: number): number | undefined {
-	const cap = model.maxTokens > 0 ? model.maxTokens : Infinity;
-	const room = model.contextWindow > 0 ? model.contextWindow - promptTokens - PROMPT_MARGIN_TOKENS : Infinity;
-	const budget = Math.min(cap, room);
+	if (!(model.maxTokens > 0) || !(model.contextWindow > 0)) return undefined;
+	const budget = Math.min(model.maxTokens, model.contextWindow - promptTokens - PROMPT_MARGIN_TOKENS);
 	return Number.isFinite(budget) ? Math.max(0, Math.floor(budget)) : undefined;
 }
 

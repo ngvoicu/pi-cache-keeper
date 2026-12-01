@@ -526,7 +526,7 @@ test("R1: /cache-keeper says why a period is left to Pi's own warming", async (t
 	assert.match(await h.command("cache-keeper"), /left to Pi's own warming: claude-bridge requests cannot be re-sent/);
 	h = harness({ lifetime: 300, thinking: { type: "enabled", budget_tokens: 8000 } });
 	h.emit("agent_settled");
-	assert.match(await h.command("cache-keeper"), /at most 10 refreshes \(providers.dev publishes no price for this model, so the cost of a miss is unknown\); this session is left to Pi's own warming: the request turns thinking on \(thinking: \{ type: "enabled" \} with a budget of 8000 tokens\)/);
+	assert.match(await h.command("cache-keeper"), /sends none for this model and leaves keeping it warm to Pi \(providers.dev publishes no price for this model, so the cost of a miss is unknown\); this session is left to Pi's own warming: the request turns thinking on \(thinking: \{ type: "enabled" \} with a budget of 8000 tokens\)/);
 	h = harness({ lifetime: 300, model: { api: "bedrock-converse-stream" }, sent: { modelId: "m", messages: [], inferenceConfig: { maxTokens: 8192 } } });
 	h.emit("agent_settled");
 	assert.match(await h.command("cache-keeper"), /left to Pi's own warming: this API's requests are not re-sent by the extension \(bedrock-converse-stream\)/);
@@ -604,7 +604,7 @@ test("R2: a 1-hour cache is refreshed twice inside a 2-hour idle window; the tim
 	clock();
 	t.after(() => mock.timers.reset());
 	fresh();
-	const { emit, warms, state, sent } = harness({ model: NO_BREAKDOWN });
+	const { emit, warms, state, sent } = harness({ model: NO_BREAKDOWN, cost: WITH_WRITE });
 	emit("agent_settled");
 
 	// Pi's own warming would refresh at 54 min; the extension waits until 3 min before expiry (57 min).
@@ -634,7 +634,7 @@ test("R2: a 1-hour cache is refreshed twice inside a 2-hour idle window; the tim
 	assert.deepEqual(records.map((r) => `${r.event}:${r.action}${r.stop ? `:${r.stop}` : ""}`), ["warm:warm", "warm:warm:limit", "expiry:skip"]);
 	assert.equal(records[2].reason, "the last answer wrote nothing to the cache, so it reported no lifetime: compacting is left to Pi");
 	assert.equal(records[1].reason, "the cache lasts to the end of the 2 h limit after Pi went idle");
-	assert.deepEqual(records[1].budget, { unit: "refreshes", spent: 2, limit: 10 }, "a subscription model counts refreshes");
+	assert.equal(records[1].budget.unit, "usd", "counted in money, at providers.dev's prices");
 	for (const record of records) {
 		assert.equal(record.model, "provimux/sub/claude");
 		assert.equal(record.lifetimeSeconds, 3600);
@@ -700,7 +700,6 @@ test("R2: a message queued at the refresh moment that clears before the last saf
 for (const [label, cost, allowed] of [
 	["a cache-write price", WITH_WRITE, 11],
 	["no cache-write price", WITHOUT_WRITE, 8],
-	["no prices", NO_PRICES, 10],
 ] as const) {
 	for (const lifetime of [150, 300, 1800, 3600]) {
 		// Compacting before expiry takes over only on the 5-minute route, whose answer reported its whole write in the
@@ -719,22 +718,33 @@ for (const [label, cost, allowed] of [
 			assert.equal(stops.length, 1, "said once");
 			const [stop] = stops;
 			assert.equal(stop.stop, "budget");
-			if (cost === NO_PRICES) {
-				// Ends when the 10th refresh settles.
-				assert.equal(stop.action, "warm");
-				assert.deepEqual(stop.budget, { unit: "refreshes", spent: 10, limit: 10 });
-				assert.match(stop.reason, /^10 refreshes since the last answer, the most without prices/);
-			} else {
-				// Ends when the next one would pass the gate.
-				assert.equal(stop.action, "skip");
-				assert.equal(stop.budget.unit, "usd");
-				assert.ok(near(stop.budget.spent, allowed * REPORTED), "what the refreshes reported they cost");
-				assert.ok(stop.budget.spent <= stop.budget.limit && stop.budget.spent + stop.budget.next > stop.budget.limit);
-				assert.match(stop.reason, /^refreshing has cost \$1\.\d\d since the last answer; another refresh \(\$0\.18\) would pass the \$\d\.\d\d one cache miss costs$/);
-			}
+			// Ends when the next one would pass the gate.
+			assert.equal(stop.action, "skip");
+			assert.equal(stop.budget.unit, "usd");
+			assert.ok(near(stop.budget.spent, allowed * REPORTED), "what the refreshes cost at providers.dev's prices");
+			assert.ok(stop.budget.spent <= stop.budget.limit && stop.budget.spent + stop.budget.next > stop.budget.limit);
+			assert.match(stop.reason, /^refreshing has cost \$1\.\d\d since the last answer; another refresh \(\$0\.18\) would pass the \$\d\.\d\d one cache miss costs$/);
 			assert.deepEqual(records.at(-1).event, "expiry");
 		});
 	}
+}
+
+// A refresh is paid: where providers.dev publishes no price for the model, the extension sends none and keeping the
+// cache warm is Pi's from the period's start (no allowance of refreshes counted in number), whatever the lifetime.
+for (const lifetime of [150, 300, 1800, 3600]) {
+	test(`R3: with no prices, a ${lifetime} s cache is not refreshed by the extension: the period is Pi's, and the footer and /cache-keeper say why`, async (t) => {
+		clock();
+		t.after(() => mock.timers.reset());
+		fresh({ keepWarmMinutes: 1440 });
+		const h = harness({ ui: true, lifetime, cost: NO_PRICES, ...(lifetime === 300 ? { answer: FIVE_MINUTE_SLICE } : { model: NO_BREAKDOWN }) });
+		h.emit("agent_settled");
+		await h.idle(24 * HOUR);
+		assert.equal(h.warms.length, 0);
+		assert.equal(h.state.compacts, 0, "no summary on an unknown price either");
+		assert.equal(traces().filter((r) => r.stop).length, 0);
+		assert.match(lastFooter(h) ?? "", /keep-warm: Pi's \(price unknown\)/);
+		assert.match(await h.command("cache-keeper"), /sends none for this model and leaves keeping it warm to Pi \(providers\.dev publishes no price for this model, so the cost of a miss is unknown\); this session is left to Pi's own warming: providers\.dev publishes no complete price for this request/);
+	});
 }
 
 test("R3: a refresh that cost more than expected raises the gate for the next one, and that amount is reserved", async (t) => {
@@ -897,8 +907,16 @@ test("R4: each end reason is recorded once, with the amounts, in the log, the fo
 	assert.equal(r.stop.stop, "budget");
 	assert.equal(r.footer, `cache warm · 0:24 left · keep-warm ended (budget reached): $1.98 spent, a miss costs $2.07${values("5m")}`);
 	assert.match(r.shown, /keep warm while you are away: re-sends your last request with a one-token answer shortly before the cache expires, for up to 24 h after Pi goes idle; sends a refresh only while the total so far plus its expected cost stays within one cache miss \(writing the context again, less the cached read\), so the last one can take the total past it; keep-warm ended \(budget reached\): \$1\.98 spent, a miss costs \$2\.07, until your next message \(refreshing has cost/);
-	r = await ended({ lifetime: 300 }, undefined, 1440);
-	assert.equal(r.footer, `cache warm · 5m left · keep-warm ended (budget reached): 10 of 10 refreshes${values("5m", "api, price unknown")}`, "ended when the 10th refresh settled");
+	// Without a published price no refresh is sent at all (a refresh is paid): the period is Pi's from its start, and has
+	// no budget to end.
+	clock();
+	fresh({ keepWarmMinutes: 1440, compactBeforeExpiry: false });
+	const unpriced = harness({ ui: true, lifetime: 300 });
+	unpriced.emit("agent_settled");
+	await unpriced.idle(3 * HOUR);
+	assert.equal(unpriced.warms.length, 0);
+	assert.equal(traces().filter((one) => one.stop).length, 0);
+	assert.match(lastFooter(unpriced) ?? "", /keep-warm: Pi's \(price unknown\)/);
 
 	// limit: the last refresh carries the cache past the window; or the answer's own lifetime already covers it.
 	r = await ended({ lifetime: 3600, cost: WITH_WRITE, model: NO_BREAKDOWN });
@@ -1133,11 +1151,11 @@ test("R7/3: an answer that streamed past its cache's last safe refresh moment: t
 	assert.ok(pi.decisions.filter((d) => d.at > 420_000).every((d) => d.answer === undefined), "Pi is not told to stop");
 });
 
-test("R7/5: a refresh cancelled while it was being prepared reserves nothing and is tried again; ten really go out", async (t) => {
+test("R7/5: a refresh cancelled while it was being prepared reserves nothing and is tried again; every one the budget allows really goes out", async (t) => {
 	clock();
 	t.after(() => mock.timers.reset());
 	fresh({ keepWarmMinutes: 1440, compactBeforeExpiry: false });
-	const h = harness({ lifetime: 300 });
+	const h = harness({ lifetime: 300, cost: WITH_WRITE });
 	// An empty run starts while the tenth refresh is being prepared: the adapter calls the payload hook with the
 	// refresh's signal already aborted.
 	h.state.beforePayload = () => {
@@ -1152,10 +1170,10 @@ test("R7/5: a refresh cancelled while it was being prepared reserves nothing and
 	h.state.idle = true;
 	h.emit("agent_settled");
 	await h.idle(HOUR);
-	assert.equal(h.warms.length, 10, "the tenth went out after the run");
+	assert.equal(h.warms.length, 11, "the tenth went out after the run, and the budget's eleventh after it");
 	assert.equal(traces().filter((r) => r.action === "cancelled").length, 0, "nothing went out, nothing was counted");
 	const stop = traces().find((r) => r.stop);
-	assert.deepEqual([stop.stop, stop.budget], ["budget", { unit: "refreshes", spent: 10, limit: 10 }]);
+	assert.deepEqual([stop.stop, stop.budget.unit], ["budget", "usd"]);
 });
 
 test("R7/5: a message queued while the refresh was being prepared: withheld, then sent once the queue clears", async (t) => {
@@ -2405,12 +2423,12 @@ test("route lifetimes: a plain marker on a route whose data gives the short tier
 	withRetention(t, undefined);
 	clock();
 	fresh({ compactBeforeExpiry: false });
-	const h = harness({ lifetime: 3600, sent: plainMarker, answer: HOUR_WRITE });
+	const h = harness({ lifetime: 3600, cost: WITH_WRITE, sent: plainMarker, answer: HOUR_WRITE });
 	assert.equal(await ownedRefresh(h, HOUR), 3_421_000, "57 min after the answer at 1 s");
 	assert.equal(h.warms.length, 1);
 	const refresh = traces().find((r) => r.event === "warm" && r.action === "warm");
 	assert.equal(refresh.lifetimeSeconds, 3600);
-	assert.deepEqual(refresh.budget, { unit: "refreshes", spent: 1, limit: 10 }, "a subscription: the first of at most 10 refreshes");
+	assert.equal(refresh.budget.unit, "usd", "counted in money at providers.dev's prices");
 	assert.equal(refresh.stop, undefined, "warming goes on");
 });
 
@@ -2427,7 +2445,7 @@ test("route lifetimes: the same request whose answer reports the 5-minute write 
 	// Nobody said so: the data gives the short tier an hour, the answer says five minutes. They disagree: Pi's.
 	clock();
 	fresh({ compactBeforeExpiry: false });
-	const unsaid = harness({ lifetime: 3600, sent: plainMarker, answer: FIVE_MINUTE_WRITE });
+	const unsaid = harness({ lifetime: 3600, cost: WITH_WRITE, sent: plainMarker, answer: FIVE_MINUTE_WRITE });
 	unsaid.emit("agent_settled");
 	assert.equal(unsaid.decide(), undefined, "not owned");
 	assert.match(await unsaid.command("cache-keeper"), /left to Pi's own warming: an answer of this model reports a 5 min cache write; the request's cache lasts 60 min by the route's data/);
@@ -2440,7 +2458,7 @@ test("route lifetimes: only the period's own answer confirms a route's lifetime:
 	withRetention(t, undefined);
 	clock();
 	fresh({ compactBeforeExpiry: false });
-	const h = harness({ lifetime: 3600, sent: plainMarker });
+	const h = harness({ lifetime: 3600, cost: WITH_WRITE, sent: plainMarker });
 	h.emit("agent_settled");
 	assert.equal(h.decide(), undefined, "an answer that only read the cache, nothing reported before it");
 	assert.match(
@@ -2454,7 +2472,7 @@ test("route lifetimes: only the period's own answer confirms a route's lifetime:
 	clock();
 	fresh({ compactBeforeExpiry: false });
 	const earlier = { role: "assistant", content: [], timestamp: 500, stopReason: "stop", provider: "provimux", model: "sub/claude", usage: { input: 2, output: 5, cacheRead: 0, cacheWrite: 600_000, cacheWrite1h: 600_000 } };
-	const readOnly = harness({ lifetime: 3600, sent: plainMarker, before: [{ type: "message", id: "e", parentId: null, timestamp: new Date(500).toISOString(), message: earlier }] });
+	const readOnly = harness({ lifetime: 3600, cost: WITH_WRITE, sent: plainMarker, before: [{ type: "message", id: "e", parentId: null, timestamp: new Date(500).toISOString(), message: earlier }] });
 	readOnly.emit("agent_settled");
 	assert.equal(readOnly.decide(), undefined);
 	assert.match(await readOnly.command("cache-keeper"), UNCONFIRMED);
@@ -2463,13 +2481,13 @@ test("route lifetimes: only the period's own answer confirms a route's lifetime:
 	// The period's own answer wrote the 1-hour bucket, all of it: proof.
 	clock();
 	fresh({ compactBeforeExpiry: false });
-	const proven = harness({ lifetime: 3600, sent: plainMarker, answer: HOUR_WRITE });
+	const proven = harness({ lifetime: 3600, cost: WITH_WRITE, sent: plainMarker, answer: HOUR_WRITE });
 	assert.equal(await ownedRefresh(proven, HOUR), 3_421_000);
 	// Another model's 1-hour write is no proof for this one.
 	clock();
 	fresh({ compactBeforeExpiry: false });
 	const other = { ...earlier, provider: "claude-bridge", model: "opus" };
-	const unproven = harness({ lifetime: 3600, sent: plainMarker, before: [{ type: "message", id: "e", parentId: null, timestamp: new Date(500).toISOString(), message: other }] });
+	const unproven = harness({ lifetime: 3600, cost: WITH_WRITE, sent: plainMarker, before: [{ type: "message", id: "e", parentId: null, timestamp: new Date(500).toISOString(), message: other }] });
 	unproven.emit("agent_settled");
 	assert.equal(unproven.decide(), undefined);
 });
@@ -2739,7 +2757,7 @@ test("a period whose warming ended on its time limit is still asked: evidence ag
 	// Ended for good (the budget): Pi stays stopped, as before, also after the request is let go.
 	clock();
 	fresh({ compactBeforeExpiry: false, keepWarmMinutes: 1440 });
-	const spent = harness({ lifetime: 300 });
+	const spent = harness({ lifetime: 300, cost: WITH_WRITE });
 	spent.emit("agent_settled");
 	await spent.idle(2 * HOUR);
 	assert.equal(traces().find((r) => r.stop)?.stop, "budget");
@@ -3646,7 +3664,7 @@ test("prices in tiers count as prices: four zero base rates and a paid tier are 
 	assert.match(line ?? "", /so far \$0 spent, a miss costs \$0\.54/);
 });
 
-test("unpriced means no price at all: a model that charges only for output is counted in money, and left to Pi where a refresh costs as much as a miss", async (t) => {
+test("a published price of 0 is a price: a model that charges only for output is counted in money, and left to Pi where a refresh costs as much as a miss; no price published at all is Pi's", async (t) => {
 	t.after(() => mock.timers.reset());
 	clock();
 	fresh({ compactBeforeExpiry: false });
@@ -3658,8 +3676,8 @@ test("unpriced means no price at all: a model that charges only for output is co
 	fresh({ compactBeforeExpiry: false });
 	const free = harness({ lifetime: 300 });
 	free.emit("agent_settled");
-	assert.deepEqual(free.decide(), { action: "stop" }, "no price at all: the ten-refresh allowance");
-	assert.match(await free.command("cache-keeper"), /at most 10 refreshes/);
+	assert.equal(free.decide(), undefined, "no price published: no refresh of the extension's, Pi's warming decides");
+	assert.match(await free.command("cache-keeper"), /sends none for this model and leaves keeping it warm to Pi .*left to Pi's own warming: providers\.dev publishes no complete price for this request/);
 });
 
 test("R8: the ordinary cases with Pi's real adapters and tools: Claude and Kimi K3, long and short; GPT-6.1 Sol owned at 30 min with either retention; GPT with the shared prefix left to Pi", async (t) => {
@@ -4095,7 +4113,7 @@ test("footer: keep-warm's goal, with the time it runs to and the budget, while t
 	assert.equal(lastFooter(h), `cache in use · keep-warm 2h${values}`);
 });
 
-test("footer: keep-warm's goal on a model without prices counts refreshes; a period left to Pi still says so, without the goal", async (t) => {
+test("footer: on a model without published prices keep-warm is Pi's, and the footer says why; a period left to Pi still says so, without the goal", async (t) => {
 	clock();
 	t.after(() => mock.timers.reset());
 	online(t);
@@ -4103,12 +4121,12 @@ test("footer: keep-warm's goal on a model without prices counts refreshes; a per
 	fresh({});
 	const h = harness({ ui: true, lifetime: 300, cost: NO_PRICES });
 	h.emit("agent_settled");
-	const until = clockText(Date.now() + 2 * HOUR);
 	const values = " · short 5m (in use) · long 5m · sent default cache · api, price unknown";
-	assert.equal(lastFooter(h), `cache warm · 5m left · keep-warm 2h until ${until}, 0 of 10 refreshes${values}`);
+	assert.equal(lastFooter(h), `cache warm · 5m left · keep-warm: Pi's (price unknown)${values}`);
 	await h.idle(280_000);
 	await flush();
-	assert.equal(lastFooter(h), `cache warm · 4m left · keep-warm 2h until ${until}, 1 of 10 refreshes${values}`);
+	assert.equal(h.warms.length, 0, "a refresh is paid: none on an unknown price");
+	assert.equal(lastFooter(h), `cache warm · 0:20 left · keep-warm: Pi's (price unknown)${values}`);
 	// Left to Pi (a request with thinking on): the existing text, no goal.
 	clock();
 	fresh({});
@@ -5052,7 +5070,7 @@ test("with Pi's automatic compaction off, /cache-keeper says this extension's co
 // qwen/qwen3.8-27b is priced $0.80/$4 per M with no cache-read rate published; 0.11.4 counted the read as free (a dollar
 // budget, 26 refreshes in two hours). Read from the entry as published, it stops at the unpriced limit, counted in
 // refreshes, with no dollar figure. Data saved by an earlier version is not read at all: no lifetime, nothing kept warm.
-test("keep-warm without a published cache-read price: the entry as published stops at 10 refreshes, counted in refreshes; data saved by an earlier version is not read", async (t) => {
+test("keep-warm without a published cache-read price: the entry as published gets no refresh of the extension's (what a refresh costs is unknown), Pi's warming decides; data saved by an earlier version is not read", async (t) => {
 	t.after(() => mock.timers.reset());
 	const entry = JSON.parse(readFileSync(new URL("./fixtures/groq-qwen3.8-27b-no-read-price.json", import.meta.url), "utf8"));
 	const path = join(dir, "cache-keeper-models.json");
@@ -5080,10 +5098,10 @@ test("keep-warm without a published cache-read price: the entry as published sto
 			mock.timers.reset();
 			continue;
 		}
-		assert.equal(records.length, 10, label);
-		assert.ok(records.every((r) => r.budget.unit === "refreshes"), `${label}: counted in refreshes, never dollars`);
-		assert.deepEqual(traces().filter((r) => r.stop).map((r) => [r.stop, r.budget]), [["budget", { unit: "refreshes", spent: 10, limit: 10 }]], label);
-		assert.match(line, /providers.dev publishes no cache-read or cache-write price for this model/, label);
+		assert.equal(records.length, 0, `${label}: a refresh is paid, and its price is not published`);
+		assert.deepEqual(traces().filter((r) => r.stop), [], label);
+		assert.match(line, /sends none for this model and leaves keeping it warm to Pi \(providers.dev publishes no cache-read or cache-write price for this model/, label);
+		assert.match(line, /left to Pi's own warming: providers\.dev publishes no complete price for this request/, label);
 		assert.doesNotMatch(line, /\$/, `${label}: no dollar figure`);
 		mock.timers.reset();
 	}

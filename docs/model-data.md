@@ -8,6 +8,12 @@ an API key, and which long cache option a request may carry. Where providers.dev
 the value is unknown. It does not fall back to Pi's own catalog, to a value you set in `models.json`, to a lifetime
 assumed for a model family, or to a value worked out from another entry or from a model's name.
 
+**A paid action only on published values.** The extension sends a refresh (keep-warm) or a summary request (compaction)
+only where every value that action needs is providers.dev's: model data on, and for a refresh the cache lifetime and the
+whole price of the request (input, output, cache read, cache write); for a summary the window, the output limit and the
+price (or providers.dev's word that the account has no per-token price). Otherwise the action is Pi's: Pi's own warming,
+Pi's own compaction. An unknown value is never taken for 0 or for infinity.
+
 ## Where each value comes from
 
 The extension reads providers.dev's answers by providers.dev's own reading rules, R1 to R8 of
@@ -22,10 +28,10 @@ reference reader, and providers.dev's [worked examples](https://providers.dev/re
 | Which entry, for a model behind a proxy | the entry the proxy's gateway named (R2; see [Through a proxy](proxies.md#through-a-proxy)) | no entry named: every value is unknown |
 | Several entries, not known which answers | the smallest window, output limit and lifetime, the whole price of the dearest entry (R8) | a value one of them lacks |
 | Subscription or API key | the entry's `access` | "sub or api" |
-| Price (input, output, cache read, cache write) | `price_at_publication`: the rates in effect, the price by size of request (R3), at a dated change (R4), the cache write for the lifetime the request carries (R5), and a service tier's own price | "price unknown"; keep-warm counts refreshes, not dollars |
+| Price (input, output, cache read, cache write) | `price_at_publication`: the rates in effect, the price by size of request (R3: the request's input tokens, cached ones included, as its answer reported them; never Pi's context total, which counts the answer's output too), at a dated change (R4), before an introductory price's `list_from` that price (`pricing.introductory`, R4), the cache write for the lifetime the request reached the provider with (R5: what the gateway adds, else the request's own; an answer that wrote its whole prompt to the 1-hour cache was on the hour), and a service tier's own price | "price unknown"; no refresh and no summary of the extension's |
 | What the price is | `pricing.billing`: billed per use; a reference price a subscription is counted at, the API list price of `price_from`; no per-token price | "billing not established" beside the rates |
-| Context window | `safe.input_window`, else the provider's listing (R7) | no compaction by window; a fallback compaction model without one can't be used |
-| Output limit | `safe.max_output`, else the provider's listing (R7) | none assumed |
+| Context window | `safe.input_window`, else the provider's listing (R7); `/cache-keeper` says "at least" where providers.dev publishes it as a lower bound (`at_least`) | no compaction of the extension's; a fallback compaction model without one can't be used |
+| Output limit | `safe.max_output`, else the provider's listing (R7) | none assumed: no summary request of the extension's |
 | Cache lifetime | `safe.cache_short` or `safe.cache_long`, by the profile of the lifetime the request carries (R5); through Provimux the one measured for Pi with pi-provimux through it, where providers.dev publishes one (R6) | no countdown, no keep-warm, no compacting before expiry |
 | A request's default lifetime | the default of the entry's `cache.retention` control | none |
 | The long cache option | the option of the `cache.retention` control whose profile is long, for the request's endpoint, with the fields it sets | nothing added to a request |
@@ -44,12 +50,18 @@ For each model on one of Pi's own providers, the extension writes into the `mode
 output limit (`maxTokens`), the price of a request that carries no lifetime with a price tier per size providers.dev
 publishes one at (`cost`; a part not published is 0, since Pi's cost needs a number), and the lifetime of each tier
 (`promptCache`). Pi's own warming and compaction then use the same numbers. A value providers.dev no longer publishes is
-taken out again, which brings Pi's own back for Pi; the extension itself never reads Pi's.
+taken out again, which brings Pi's own back for Pi; the extension itself never reads Pi's. A value Pi's `models.json`
+schema rejects is never written, since Pi would then refuse the whole file: a lifetime of 0 (providers.dev measured no
+cache to rely on), a window or output limit that is not above 0. The extension keeps such a value for itself (the footer
+shows `short 0s`, and nothing is kept warm).
 
 Nothing is written for a proxy's models: the proxy's extension registers them with providers.dev's values itself
 ([pi-provimux](https://github.com/ngvoicu/pi-provimux) does). Values you set in `models.json` yourself are never
-touched, and the extension does not read them either. It keeps a note of what it wrote (in
-`~/.pi/agent/cache-keeper-models.json`) and only updates or removes those values. If `models.json` has comments, it is
+touched, and the extension does not read them either: in `modelOverrides`, and in a model you define yourself under
+`providers.<provider>.models`, where an override of the extension's would hide your value, so none is written for a
+field you set there. It keeps a note of what it wrote (in `~/.pi/agent/cache-keeper-models.json`) and only updates or
+removes those values. That note is shared by every Pi window: it is read, merged and written under Pi's settings lock,
+so a window that refreshes later never takes another window's values for yours. If `models.json` has comments, it is
 left alone.
 
 **What you should know before it changes how Pi behaves:**
@@ -70,9 +82,10 @@ providers; then the summaries of the providers' entries and the providers' listi
 received, cut to the fields the rules read. A failed fetch keeps the saved data, and [the footer](footer.md#the-footer)
 says so; another window's newer saved data is read here too. Until a first fetch works, nothing is known: no countdown,
 no keep-warm, no compaction by window. Nothing is fetched on its own in print or JSON mode or with `PI_OFFLINE` set.
-`/cache-keeper-refresh` fetches now.
+`/cache-keeper-refresh` fetches now. A provider's listing that could not be read (a 503, a timeout) is not taken for
+"none published": it is read again at the next refresh.
 
 **What is sent.** The names of the providers.dev providers asked for, as parts of a public read-only API's addresses.
 No key, no account, nothing about your sessions or prompts.
 
-**Turning it off.** Set "Model data from providers.dev" to off in `/cache-keeper-settings` (`"modelData": false`). Model data is off, so pi-cache-keeper knows no lifetimes or prices; compaction and warming are left to Pi: no countdown, no keep-warm, no compaction of its own. Nothing is sent to the network. The values this extension wrote into `models.json` are taken out (a cleanup, with no new data); the ones you set stay, and nothing more is written while it is off.
+**Turning it off.** Set "Model data from providers.dev" to off in `/cache-keeper-settings` (`"modelData": false`). Model data is off, so pi-cache-keeper knows no lifetimes or prices; compaction and warming are left to Pi: no countdown, no keep-warm, no compaction of its own. Nothing is sent to the network: a fetch already on its way is aborted, and none starts after it. The values this extension wrote into `models.json` are taken out (a cleanup, with no new data); the ones you set stay, and nothing more is written while it is off. Turning it on again fetches the data and asks the proxy extensions for their routes, so a proxy's model has its values in the same session.

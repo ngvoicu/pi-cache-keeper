@@ -1,0 +1,1018 @@
+{
+	"dataset_version": "e6ea64dfe09130b9",
+	"entry": {
+		"ref": "google/gemini-3.8-flash",
+		"provider": "google",
+		"model": "gemini-3.8-flash",
+		"name": "Gemini 3.8 Flash",
+		"type": "chat",
+		"family": "gemini-flash",
+		"canonical_id": "google/gemini-3.8-flash",
+		"status": null,
+		"release_date": "2026-09-02",
+		"access": "api",
+		"origin": "modified",
+		"context": 1048576,
+		"input": null,
+		"max_output": 65536,
+		"input_window": {
+			"tokens": 1048576,
+			"basis": "documented",
+			"bound": "limit",
+			"scope": "window",
+			"source": "models.dev",
+			"date": "2026-12-01",
+			"documented_tokens": 1048576,
+			"documented_field": "limit.context",
+			"documented_source": "models.dev",
+			"documented_date": "2026-12-01",
+			"documented_status": null,
+			"measured_tokens": null,
+			"measured_bound": null,
+			"measured_kind": null,
+			"measured_refused": null,
+			"measured_date": null,
+			"clients": 0,
+			"evaluations": 0,
+			"measurements": []
+		},
+		"safe": {
+			"input_window": {
+				"value": 1048576,
+				"unit": "tokens",
+				"at_least": false,
+				"scope": "window",
+				"window_tokens": null,
+				"source": "models.dev",
+				"date": "2026-12-01",
+				"agreement": "agree",
+				"sources": [
+					{
+						"source": "models.dev",
+						"value": 1048576,
+						"withheld": false,
+						"at_least": false,
+						"below": null,
+						"scope": "window",
+						"date": "2026-12-01",
+						"evidence_url": null,
+						"client": null,
+						"client_label": null,
+						"client_kind": null,
+						"evaluation_id": null
+					},
+					{
+						"source": "pi.dev",
+						"value": 1048576,
+						"withheld": false,
+						"at_least": false,
+						"below": null,
+						"scope": "window",
+						"date": "2026-12-01",
+						"evidence_url": null,
+						"client": null,
+						"client_label": null,
+						"client_kind": null,
+						"evaluation_id": null
+					}
+				],
+				"unknown_reason": null
+			},
+			"max_output": {
+				"value": 65536,
+				"unit": "tokens",
+				"at_least": false,
+				"scope": null,
+				"window_tokens": null,
+				"source": "models.dev",
+				"date": "2026-12-01",
+				"agreement": "agree",
+				"sources": [
+					{
+						"source": "models.dev",
+						"value": 65536,
+						"withheld": false,
+						"at_least": false,
+						"below": null,
+						"scope": null,
+						"date": "2026-12-01",
+						"evidence_url": null,
+						"client": null,
+						"client_label": null,
+						"client_kind": null,
+						"evaluation_id": null
+					},
+					{
+						"source": "pi.dev",
+						"value": 65536,
+						"withheld": false,
+						"at_least": false,
+						"below": null,
+						"scope": null,
+						"date": "2026-12-01",
+						"evidence_url": null,
+						"client": null,
+						"client_label": null,
+						"client_kind": null,
+						"evaluation_id": null
+					}
+				],
+				"unknown_reason": null
+			},
+			"cache_short": {
+				"value": null,
+				"unit": "seconds",
+				"at_least": false,
+				"scope": null,
+				"window_tokens": null,
+				"source": null,
+				"date": null,
+				"agreement": "none",
+				"sources": [],
+				"unknown_reason": null
+			},
+			"cache_long": {
+				"value": null,
+				"unit": "seconds",
+				"at_least": false,
+				"scope": null,
+				"window_tokens": null,
+				"source": null,
+				"date": null,
+				"agreement": "none",
+				"sources": [],
+				"unknown_reason": null
+			},
+			"price": {
+				"source": "providers.dev",
+				"date": "2026-12-01",
+				"agreement": "differ",
+				"differs": [
+					"input",
+					"output",
+					"cache_read"
+				],
+				"sources": [
+					{
+						"source": "providers.dev",
+						"withheld": false,
+						"input": 1.5,
+						"output": 7.5,
+						"cache_read": 0.15,
+						"cache_write": null,
+						"cache_write_lifetimes": [],
+						"tiers": [],
+						"date": "2026-12-01",
+						"evidence_url": "https://models.dev"
+					},
+					{
+						"source": "pi.dev",
+						"withheld": false,
+						"input": 0.75,
+						"output": 3.75,
+						"cache_read": 0.075,
+						"cache_write": null,
+						"cache_write_lifetimes": [],
+						"tiers": [],
+						"date": "2026-12-01",
+						"evidence_url": null
+					}
+				]
+			},
+			"differing": [
+				"price"
+			]
+		},
+		"cache": "yes",
+		"cache_modes": [
+			"implicit",
+			"explicit"
+		],
+		"cache_mode_support": {
+			"implicit": "supported",
+			"explicit": "supported"
+		},
+		"cache_retention": "unknown",
+		"cache_lifetime": {
+			"short": {
+				"safe_s": null,
+				"basis": "none",
+				"source": null,
+				"date": null,
+				"documented_s": null,
+				"measured_s": null,
+				"documented_status": null,
+				"clients": 0,
+				"evaluations": 0,
+				"checks": 0,
+				"hits": 0,
+				"checks_inside": null,
+				"hits_inside": null,
+				"tested_from_s": null,
+				"first_miss_s": null
+			},
+			"long": {
+				"safe_s": null,
+				"basis": "none",
+				"source": null,
+				"date": null,
+				"documented_s": null,
+				"measured_s": null,
+				"documented_status": null,
+				"clients": 0,
+				"evaluations": 0,
+				"checks": 0,
+				"hits": 0,
+				"checks_inside": null,
+				"hits_inside": null,
+				"tested_from_s": null,
+				"first_miss_s": null
+			},
+			"lifetimes": []
+		},
+		"evaluation_count": 0,
+		"price_in": 1.5,
+		"price_out": 7.5,
+		"price_from": null,
+		"price_at_publication": {
+			"rates": [
+				{
+					"meter": "text.input",
+					"lifetime_s": null,
+					"lifetime_value": null,
+					"amount": 1.5,
+					"currency": "USD",
+					"unit": {
+						"name": "token",
+						"quantity": 1000000
+					}
+				},
+				{
+					"meter": "text.cache_read",
+					"lifetime_s": null,
+					"lifetime_value": null,
+					"amount": 0.15,
+					"currency": "USD",
+					"unit": {
+						"name": "token",
+						"quantity": 1000000
+					}
+				},
+				{
+					"meter": "text.cache_storage",
+					"lifetime_s": null,
+					"lifetime_value": null,
+					"amount": 1,
+					"currency": "USD",
+					"unit": null
+				},
+				{
+					"meter": "text.output",
+					"lifetime_s": null,
+					"lifetime_value": null,
+					"amount": 7.5,
+					"currency": "USD",
+					"unit": {
+						"name": "token",
+						"quantity": 1000000
+					}
+				},
+				{
+					"meter": "audio.input",
+					"lifetime_s": null,
+					"lifetime_value": null,
+					"amount": 1.5,
+					"currency": "USD",
+					"unit": {
+						"name": "token",
+						"quantity": 1000000
+					}
+				},
+				{
+					"meter": "audio.cache_read",
+					"lifetime_s": null,
+					"lifetime_value": null,
+					"amount": 0.15,
+					"currency": "USD",
+					"unit": {
+						"name": "token",
+						"quantity": 1000000
+					}
+				},
+				{
+					"meter": "audio.cache_storage",
+					"lifetime_s": null,
+					"lifetime_value": null,
+					"amount": 1,
+					"currency": "USD",
+					"unit": null
+				},
+				{
+					"meter": "web_search",
+					"lifetime_s": null,
+					"lifetime_value": null,
+					"amount": 14,
+					"currency": "USD",
+					"unit": {
+						"name": "search",
+						"quantity": 1000
+					}
+				}
+			],
+			"date_rules": [],
+			"next_change": null,
+			"tiers": [],
+			"service_tiers": [
+				{
+					"value": "priority",
+					"rates": [
+						{
+							"meter": "text.input",
+							"lifetime_s": null,
+							"lifetime_value": null,
+							"amount": 2.7,
+							"currency": "USD",
+							"unit": {
+								"name": "token",
+								"quantity": 1000000
+							}
+						},
+						{
+							"meter": "text.cache_read",
+							"lifetime_s": null,
+							"lifetime_value": null,
+							"amount": 0.27,
+							"currency": "USD",
+							"unit": {
+								"name": "token",
+								"quantity": 1000000
+							}
+						},
+						{
+							"meter": "text.cache_storage",
+							"lifetime_s": null,
+							"lifetime_value": null,
+							"amount": 1,
+							"currency": "USD",
+							"unit": null
+						},
+						{
+							"meter": "text.output",
+							"lifetime_s": null,
+							"lifetime_value": null,
+							"amount": 13.5,
+							"currency": "USD",
+							"unit": {
+								"name": "token",
+								"quantity": 1000000
+							}
+						},
+						{
+							"meter": "audio.input",
+							"lifetime_s": null,
+							"lifetime_value": null,
+							"amount": 2.7,
+							"currency": "USD",
+							"unit": {
+								"name": "token",
+								"quantity": 1000000
+							}
+						},
+						{
+							"meter": "audio.cache_read",
+							"lifetime_s": null,
+							"lifetime_value": null,
+							"amount": 0.27,
+							"currency": "USD",
+							"unit": {
+								"name": "token",
+								"quantity": 1000000
+							}
+						},
+						{
+							"meter": "audio.cache_storage",
+							"lifetime_s": null,
+							"lifetime_value": null,
+							"amount": 1,
+							"currency": "USD",
+							"unit": null
+						},
+						{
+							"meter": "web_search",
+							"lifetime_s": null,
+							"lifetime_value": null,
+							"amount": 14,
+							"currency": "USD",
+							"unit": {
+								"name": "search",
+								"quantity": 1000
+							}
+						}
+					],
+					"tiers": [],
+					"next_change": null
+				},
+				{
+					"value": "flex",
+					"rates": [
+						{
+							"meter": "text.input",
+							"lifetime_s": null,
+							"lifetime_value": null,
+							"amount": 0.75,
+							"currency": "USD",
+							"unit": {
+								"name": "token",
+								"quantity": 1000000
+							}
+						},
+						{
+							"meter": "text.cache_read",
+							"lifetime_s": null,
+							"lifetime_value": null,
+							"amount": 0.075,
+							"currency": "USD",
+							"unit": {
+								"name": "token",
+								"quantity": 1000000
+							}
+						},
+						{
+							"meter": "text.cache_storage",
+							"lifetime_s": null,
+							"lifetime_value": null,
+							"amount": 1,
+							"currency": "USD",
+							"unit": null
+						},
+						{
+							"meter": "text.output",
+							"lifetime_s": null,
+							"lifetime_value": null,
+							"amount": 3.75,
+							"currency": "USD",
+							"unit": {
+								"name": "token",
+								"quantity": 1000000
+							}
+						},
+						{
+							"meter": "audio.input",
+							"lifetime_s": null,
+							"lifetime_value": null,
+							"amount": 0.75,
+							"currency": "USD",
+							"unit": {
+								"name": "token",
+								"quantity": 1000000
+							}
+						},
+						{
+							"meter": "audio.cache_read",
+							"lifetime_s": null,
+							"lifetime_value": null,
+							"amount": 0.075,
+							"currency": "USD",
+							"unit": {
+								"name": "token",
+								"quantity": 1000000
+							}
+						},
+						{
+							"meter": "audio.cache_storage",
+							"lifetime_s": null,
+							"lifetime_value": null,
+							"amount": 1,
+							"currency": "USD",
+							"unit": null
+						},
+						{
+							"meter": "web_search",
+							"lifetime_s": null,
+							"lifetime_value": null,
+							"amount": 14,
+							"currency": "USD",
+							"unit": {
+								"name": "search",
+								"quantity": 1000
+							}
+						}
+					],
+					"tiers": [],
+					"next_change": null
+				}
+			]
+		},
+		"api_twin": null,
+		"api_twin_unknown_reason": null,
+		"counted_price": null,
+		"pricing": {
+			"coverage": "partial",
+			"billing": "per_use",
+			"reference_ref": null,
+			"rules": [
+				{
+					"id": "cost.text.input.price",
+					"when": null,
+					"meter": "text.input",
+					"operation": "set",
+					"amount": 1.5,
+					"currency": "USD",
+					"unit": {
+						"name": "token",
+						"quantity": 1000000
+					},
+					"applies_to": "all_usage",
+					"source_path": "cost.text.input.price",
+					"period": null,
+					"resulting_rates": null
+				},
+				{
+					"id": "cost.text.input.cache.read",
+					"when": null,
+					"meter": "text.cache_read",
+					"operation": "set",
+					"amount": 0.15,
+					"currency": "USD",
+					"unit": {
+						"name": "token",
+						"quantity": 1000000
+					},
+					"applies_to": "all_usage",
+					"source_path": "cost.text.input.cache.read",
+					"period": null,
+					"resulting_rates": null
+				},
+				{
+					"id": "cost.text.input.cache.storage",
+					"when": null,
+					"meter": "text.cache_storage",
+					"operation": "set",
+					"amount": 1,
+					"currency": "USD",
+					"unit": null,
+					"applies_to": "all_usage",
+					"source_path": "cost.text.input.cache.storage",
+					"period": null,
+					"resulting_rates": null
+				},
+				{
+					"id": "cost.text.output.price",
+					"when": null,
+					"meter": "text.output",
+					"operation": "set",
+					"amount": 7.5,
+					"currency": "USD",
+					"unit": {
+						"name": "token",
+						"quantity": 1000000
+					},
+					"applies_to": "all_usage",
+					"source_path": "cost.text.output.price",
+					"period": null,
+					"resulting_rates": null
+				},
+				{
+					"id": "cost.audio.input.price",
+					"when": null,
+					"meter": "audio.input",
+					"operation": "set",
+					"amount": 1.5,
+					"currency": "USD",
+					"unit": {
+						"name": "token",
+						"quantity": 1000000
+					},
+					"applies_to": "all_usage",
+					"source_path": "cost.audio.input.price",
+					"period": null,
+					"resulting_rates": null
+				},
+				{
+					"id": "cost.audio.input.cache.read",
+					"when": null,
+					"meter": "audio.cache_read",
+					"operation": "set",
+					"amount": 0.15,
+					"currency": "USD",
+					"unit": {
+						"name": "token",
+						"quantity": 1000000
+					},
+					"applies_to": "all_usage",
+					"source_path": "cost.audio.input.cache.read",
+					"period": null,
+					"resulting_rates": null
+				},
+				{
+					"id": "cost.audio.input.cache.storage",
+					"when": null,
+					"meter": "audio.cache_storage",
+					"operation": "set",
+					"amount": 1,
+					"currency": "USD",
+					"unit": null,
+					"applies_to": "all_usage",
+					"source_path": "cost.audio.input.cache.storage",
+					"period": null,
+					"resulting_rates": null
+				},
+				{
+					"id": "cost.web_search.price",
+					"when": null,
+					"meter": "web_search",
+					"operation": "set",
+					"amount": 14,
+					"currency": "USD",
+					"unit": {
+						"name": "search",
+						"quantity": 1000
+					},
+					"applies_to": "all_usage",
+					"source_path": "cost.web_search.price",
+					"period": null,
+					"resulting_rates": null
+				},
+				{
+					"id": "cost.multipliers[0].factor.text.input.price",
+					"when": {
+						"kind": "predicate",
+						"field": "request.service_tier",
+						"op": "eq",
+						"value": "priority"
+					},
+					"meter": "text.input",
+					"operation": "multiply",
+					"amount": 1.8,
+					"currency": null,
+					"unit": null,
+					"applies_to": "all_usage",
+					"source_path": "cost.multipliers[0].factor.text.input.price",
+					"period": null,
+					"resulting_rates": [
+						{
+							"meter": "text.input",
+							"amount": 2.7,
+							"currency": "USD",
+							"unit": {
+								"name": "token",
+								"quantity": 1000000
+							}
+						}
+					]
+				},
+				{
+					"id": "cost.multipliers[0].factor.text.input.cache.read",
+					"when": {
+						"kind": "predicate",
+						"field": "request.service_tier",
+						"op": "eq",
+						"value": "priority"
+					},
+					"meter": "text.cache_read",
+					"operation": "multiply",
+					"amount": 1.8,
+					"currency": null,
+					"unit": null,
+					"applies_to": "all_usage",
+					"source_path": "cost.multipliers[0].factor.text.input.cache.read",
+					"period": null,
+					"resulting_rates": [
+						{
+							"meter": "text.cache_read",
+							"amount": 0.27,
+							"currency": "USD",
+							"unit": {
+								"name": "token",
+								"quantity": 1000000
+							}
+						}
+					]
+				},
+				{
+					"id": "cost.multipliers[0].factor.text.output",
+					"when": {
+						"kind": "predicate",
+						"field": "request.service_tier",
+						"op": "eq",
+						"value": "priority"
+					},
+					"meter": "text.output",
+					"operation": "multiply",
+					"amount": 1.8,
+					"currency": null,
+					"unit": null,
+					"applies_to": "all_usage",
+					"source_path": "cost.multipliers[0].factor.text.output",
+					"period": null,
+					"resulting_rates": [
+						{
+							"meter": "text.output",
+							"amount": 13.5,
+							"currency": "USD",
+							"unit": {
+								"name": "token",
+								"quantity": 1000000
+							}
+						}
+					]
+				},
+				{
+					"id": "cost.multipliers[0].factor.audio.input.price",
+					"when": {
+						"kind": "predicate",
+						"field": "request.service_tier",
+						"op": "eq",
+						"value": "priority"
+					},
+					"meter": "audio.input",
+					"operation": "multiply",
+					"amount": 1.8,
+					"currency": null,
+					"unit": null,
+					"applies_to": "all_usage",
+					"source_path": "cost.multipliers[0].factor.audio.input.price",
+					"period": null,
+					"resulting_rates": [
+						{
+							"meter": "audio.input",
+							"amount": 2.7,
+							"currency": "USD",
+							"unit": {
+								"name": "token",
+								"quantity": 1000000
+							}
+						}
+					]
+				},
+				{
+					"id": "cost.multipliers[0].factor.audio.input.cache.read",
+					"when": {
+						"kind": "predicate",
+						"field": "request.service_tier",
+						"op": "eq",
+						"value": "priority"
+					},
+					"meter": "audio.cache_read",
+					"operation": "multiply",
+					"amount": 1.8,
+					"currency": null,
+					"unit": null,
+					"applies_to": "all_usage",
+					"source_path": "cost.multipliers[0].factor.audio.input.cache.read",
+					"period": null,
+					"resulting_rates": [
+						{
+							"meter": "audio.cache_read",
+							"amount": 0.27,
+							"currency": "USD",
+							"unit": {
+								"name": "token",
+								"quantity": 1000000
+							}
+						}
+					]
+				},
+				{
+					"id": "cost.multipliers[1].factor.text.input.price",
+					"when": {
+						"kind": "predicate",
+						"field": "request.service_tier",
+						"op": "eq",
+						"value": "flex"
+					},
+					"meter": "text.input",
+					"operation": "multiply",
+					"amount": 0.5,
+					"currency": null,
+					"unit": null,
+					"applies_to": "all_usage",
+					"source_path": "cost.multipliers[1].factor.text.input.price",
+					"period": null,
+					"resulting_rates": [
+						{
+							"meter": "text.input",
+							"amount": 0.75,
+							"currency": "USD",
+							"unit": {
+								"name": "token",
+								"quantity": 1000000
+							}
+						}
+					]
+				},
+				{
+					"id": "cost.multipliers[1].factor.text.input.cache.read",
+					"when": {
+						"kind": "predicate",
+						"field": "request.service_tier",
+						"op": "eq",
+						"value": "flex"
+					},
+					"meter": "text.cache_read",
+					"operation": "multiply",
+					"amount": 0.5,
+					"currency": null,
+					"unit": null,
+					"applies_to": "all_usage",
+					"source_path": "cost.multipliers[1].factor.text.input.cache.read",
+					"period": null,
+					"resulting_rates": [
+						{
+							"meter": "text.cache_read",
+							"amount": 0.075,
+							"currency": "USD",
+							"unit": {
+								"name": "token",
+								"quantity": 1000000
+							}
+						}
+					]
+				},
+				{
+					"id": "cost.multipliers[1].factor.text.output",
+					"when": {
+						"kind": "predicate",
+						"field": "request.service_tier",
+						"op": "eq",
+						"value": "flex"
+					},
+					"meter": "text.output",
+					"operation": "multiply",
+					"amount": 0.5,
+					"currency": null,
+					"unit": null,
+					"applies_to": "all_usage",
+					"source_path": "cost.multipliers[1].factor.text.output",
+					"period": null,
+					"resulting_rates": [
+						{
+							"meter": "text.output",
+							"amount": 3.75,
+							"currency": "USD",
+							"unit": {
+								"name": "token",
+								"quantity": 1000000
+							}
+						}
+					]
+				},
+				{
+					"id": "cost.multipliers[1].factor.audio.input.price",
+					"when": {
+						"kind": "predicate",
+						"field": "request.service_tier",
+						"op": "eq",
+						"value": "flex"
+					},
+					"meter": "audio.input",
+					"operation": "multiply",
+					"amount": 0.5,
+					"currency": null,
+					"unit": null,
+					"applies_to": "all_usage",
+					"source_path": "cost.multipliers[1].factor.audio.input.price",
+					"period": null,
+					"resulting_rates": [
+						{
+							"meter": "audio.input",
+							"amount": 0.75,
+							"currency": "USD",
+							"unit": {
+								"name": "token",
+								"quantity": 1000000
+							}
+						}
+					]
+				},
+				{
+					"id": "cost.multipliers[1].factor.audio.input.cache.read",
+					"when": {
+						"kind": "predicate",
+						"field": "request.service_tier",
+						"op": "eq",
+						"value": "flex"
+					},
+					"meter": "audio.cache_read",
+					"operation": "multiply",
+					"amount": 0.5,
+					"currency": null,
+					"unit": null,
+					"applies_to": "all_usage",
+					"source_path": "cost.multipliers[1].factor.audio.input.cache.read",
+					"period": null,
+					"resulting_rates": [
+						{
+							"meter": "audio.cache_read",
+							"amount": 0.075,
+							"currency": "USD",
+							"unit": {
+								"name": "token",
+								"quantity": 1000000
+							}
+						}
+					]
+				}
+			],
+			"rule_order": "listed",
+			"unparsed": [],
+			"conditions": [],
+			"introductory": {
+				"list_from": "2027-01-01",
+				"until": "2026-12-31",
+				"price_in": 0.75,
+				"price_out": 3.75
+			},
+			"evidence": [
+				{
+					"kind": "documented",
+					"url": "https://models.dev",
+					"date": "2026-12-01",
+					"note": "The cost models.dev records for this entry. Rules are in the order models.dev applies them: base prices, overrides in their order, then multipliers."
+				},
+				{
+					"kind": "documented",
+					"url": "https://models.dev",
+					"date": "2026-12-01",
+					"note": "models.dev gives this entry an introductory price, ending December 31, 2026; it is not shown: the entry shows the price that follows it, from January 1, 2027."
+				}
+			]
+		},
+		"request_controls": {
+			"coverage": "partial",
+			"items": [
+				{
+					"id": "cache.retention",
+					"support": "unknown",
+					"when": null,
+					"bindings": null,
+					"options": null,
+					"default": null,
+					"conditions": [],
+					"evidence": []
+				},
+				{
+					"id": "service_tier",
+					"support": "supported",
+					"when": null,
+					"bindings": null,
+					"options": [
+						{
+							"value": "flex",
+							"attributes": null,
+							"settings": null,
+							"when": null
+						},
+						{
+							"value": "priority",
+							"attributes": null,
+							"settings": null,
+							"when": null
+						}
+					],
+					"default": null,
+					"conditions": [],
+					"evidence": [
+						{
+							"kind": "documented",
+							"url": "https://models.dev",
+							"date": "2026-12-01",
+							"note": "Imported capabilities; corrections are recorded in providers_dev.provenance."
+						}
+					]
+				}
+			]
+		},
+		"measured_input_accepted": null,
+		"measured_input_refused": null,
+		"measured_limit_count": 0,
+		"overridden_fields": [
+			"cost"
+		],
+		"verified": "2026-12-01",
+		"shard": 0,
+		"pi": {
+			"ref": "google/gemini-3.8-flash",
+			"api": "google-generative-ai",
+			"match": "id",
+			"difference_count": 3
+		}
+	},
+	"pi_provider": {
+		"pi_provider": "google",
+		"base_urls": [
+			"https://generativelanguage.googleapis.com/v1beta"
+		],
+		"models": 24,
+		"reviewed": true,
+		"api_key": {
+			"providers": [
+				"google"
+			],
+			"match": "same_id",
+			"reason": "providers.dev has a provider with Pi's id.",
+			"evidence": []
+		},
+		"login": null
+	}
+}

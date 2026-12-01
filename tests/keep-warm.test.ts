@@ -94,7 +94,7 @@ test("the gate: what was spent plus the next refresh's reserve stays within one 
 
 test("the rule as the settings say it", () => {
 	assert.equal(keepWarmRule(120, true), "re-sends your last request with a one-token answer shortly before the cache expires, for up to 2 h after Pi goes idle; sends a refresh only while the total so far plus its expected cost stays within one cache miss (writing the context again, less the cached read), so the last one can take the total past it");
-	assert.equal(keepWarmRule(120, false), "re-sends your last request with a one-token answer shortly before the cache expires, for up to 2 h after Pi goes idle; at most 10 refreshes (providers.dev publishes no price for this model, so the cost of a miss is unknown)");
+	assert.equal(keepWarmRule(120, false), "re-sends your last request with a one-token answer shortly before the cache expires, for up to 2 h after Pi goes idle; sends none for this model and leaves keeping it warm to Pi (providers.dev publishes no price for this model, so the cost of a miss is unknown)");
 	assert.equal(keepWarmRule(0, true), "off");
 	assert.deepEqual([0, 0.0031, 0.14, 2.0700069].map(formatUsd), ["$0", "$0.0031", "$0.14", "$2.07"]);
 });
@@ -253,7 +253,7 @@ test("cached share and labels", () => {
 	assert.equal(new Set(withOwn).size, withOwn.length, "every label names one value");
 });
 
-test("an unknown cache-read rate gives no dollar budget: the model is counted as unpriced, at most 10 refreshes, and the rule says why", () => {
+test("an unknown cache-read rate gives no dollar budget: the model is unpriced, the extension sends no refresh for it, and the rule says why", () => {
 	const groq = { provider: "groq", id: "qwen/qwen3.8-27b", api: "openai-completions", cost: { input: 0.8, output: 4, cacheRead: 0, cacheWrite: 0 } } as unknown as Parameters<typeof warmBudget>[0];
 	// 0.11.4: priced, a refresh at a free read (one output token), 26 refreshes in two hours.
 	assert.equal(warmBudget(groq, 140_000).priced, true, "a rate Pi has stays Pi's");
@@ -261,5 +261,5 @@ test("an unknown cache-read rate gives no dollar budget: the model is counted as
 	assert.deepEqual(budget, { priced: false, readPriceUnknown: true, refreshCost: 0, missCost: 0 });
 	assert.equal(gateAllows(budget, { spent: 9, refreshes: 9 }), true);
 	assert.equal(gateAllows(budget, { spent: 10, refreshes: 10 }), false, "the eleventh is refused");
-	assert.match(keepWarmRule(120, false, true), /at most 10 refreshes \(providers.dev publishes no cache-read or cache-write price for this model, so what a refresh or a miss costs is unknown\)$/);
+	assert.match(keepWarmRule(120, false, true), /sends none for this model and leaves keeping it warm to Pi \(providers.dev publishes no cache-read or cache-write price for this model, so what a refresh or a miss costs is unknown\)$/);
 });

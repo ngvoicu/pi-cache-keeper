@@ -29,7 +29,8 @@ function harness(promptCache = { short: 3600, long: 3600 }) {
 		appendEntry: () => {},
 		getThinkingLevel: () => "high",
 	};
-	const model = { provider: "provimux", id: "sub/claude", api: "anthropic-messages", promptCache, contextWindow: 1_000_000, maxTokens: 64_000 };
+	// A summary is paid: providers.dev publishes the model's whole price, as it does for Claude.
+	const model = { provider: "provimux", id: "sub/claude", api: "anthropic-messages", promptCache, contextWindow: 1_000_000, maxTokens: 64_000, cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 } };
 	// providers.dev's values for the model: its own.
 	writeStore(dir, storeForModels([model]));
 	cacheKeeper(pi as never);

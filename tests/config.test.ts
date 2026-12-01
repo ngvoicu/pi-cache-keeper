@@ -62,7 +62,9 @@ test("a summary may use the model's output limit, reduced so prompt and summary 
 	assert.equal(summaryBudget(opus, 900_000), 96_000);
 	assert.equal(summaryBudget(opus, 200_000), 128_000);
 	assert.equal(summaryBudget(opus, 1_200_000), 0);
-	assert.equal(summaryBudget({ contextWindow: 0, maxTokens: 32_000 }, 500_000), 32_000);
+	// An unknown limit (0) is never taken for infinity: no budget at all.
+	assert.equal(summaryBudget({ contextWindow: 0, maxTokens: 32_000 }, 500_000), undefined);
+	assert.equal(summaryBudget({ contextWindow: 1_000_000, maxTokens: 0 }, 500_000), undefined);
 	assert.equal(summaryBudget({ contextWindow: 0, maxTokens: 0 }, 500_000), undefined);
 	assert.equal(fullThreshold(opus, 90), 900_000);
 	assert.equal(fullThreshold({ contextWindow: 272_000, maxTokens: 128_000 }, 85), 231_200);

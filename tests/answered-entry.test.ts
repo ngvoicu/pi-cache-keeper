@@ -146,7 +146,7 @@ function harness(branch: unknown[] = [], sessions?: { getBranch(): unknown[]; ge
 		await commands.get("cache-keeper")!("", ctx);
 		return /model data from providers\.dev: (.*)/.exec(notices.at(-1)!)![1];
 	};
-	return { handlers, statuses, requests, ctx, settle, select, note, branch, emit: pi.events.emit, overrides: () => (existsSync(modelsPath) ? JSON.parse(readFileSync(modelsPath, "utf8")).providers : undefined) };
+	return { handlers, commands, notices, statuses, requests, ctx, settle, select, note, branch, emit: pi.events.emit, overrides: () => (existsSync(modelsPath) ? JSON.parse(readFileSync(modelsPath, "utf8")).providers : undefined) };
 }
 
 test.after(() => rmSync(dir, { recursive: true }));
@@ -290,7 +290,8 @@ test("the entry belongs to its answer: after a resume (a new instance on the sam
 	const resumed = harness(branch);
 	await started(resumed, ROUTES, "resume");
 	resumed.select(FABLE);
-	assert.equal(resumed.statuses.get("cache-keeper"), "short 5m (in use) · long 1h · api $10/$50 per M");
+	// The same last answer as the live session reads: its values, and that it came from the fallback.
+	assert.equal(resumed.statuses.get("cache-keeper"), "⚠ answered by openrouter (API key) · short 5m (in use) · long 1h · api $10/$50 per M");
 	resumed.handlers.get("session_shutdown")!({}, resumed.ctx);
 });
 
@@ -312,7 +313,8 @@ const withLogin = async (options: { id: string; api?: string; upstream: Record<s
 		h.ctx.getContextUsage = () => ({ tokens: options.tokens ?? 1000 });
 		await started(h, { provider: "provimux", models: { [options.id]: { upstreams: [options.upstream] } } });
 		h.select(options.id);
-		await body(h, () => run(h, options.id, options.upstream, options.entry, LOGIN_ACCOUNT, message(options.id, 1000, { cacheRead: 4000 })));
+		// The request's size is its input tokens as its answer reported them (R3).
+		await body(h, () => run(h, options.id, options.upstream, options.entry, LOGIN_ACCOUNT, message(options.id, 1000, { cacheRead: options.tokens ?? 4000 })));
 		h.handlers.get("session_shutdown")!({}, h.ctx);
 	} finally {
 		served.splice(0, served.length, ...kept);
@@ -381,3 +383,141 @@ test("Opus 5.5 through Provimux on the Claude login: before any answer, the expe
 		writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
 	}
 });
+
+// The review's account replays: two accounts name the one Opus entry; A (the Claude login) adds the hour, B adds nothing.
+// Before any answer either may answer (R8): the 5 minutes, the hour's dearer write, nothing marked in use. Once one
+// answers, what the gateway adds is that account's, by its marker: B's answer is on the 5 minutes at $5, A's on the hour
+// at $8, whichever account the gateway lists first.
+test("R8 and the answering account: two accounts naming one entry, A adding the hour and B nothing: before any answer the 5 minutes; B's answer on B's 5 minutes, A's on A's hour", async () => {
+	const retention = JSON.parse(readFileSync(join(fixtures, "claude-subscription-opus-5-5-retention.json"), "utf8")).control;
+	const entryRow = structuredClone(opusLogin.data[0]);
+	entryRow.request_controls = { ...entryRow.request_controls, items: [retention, ...entryRow.request_controls.items.filter((one: { id: string }) => one.id !== "cache.retention")] };
+	const id = "claude-opus-5-5";
+	const row = (account: string, adds: Record<string, string>) => ({ account, subscription: true, answered: [], expected: OPUS, adds });
+	const up = { provider: "claude-subscription", entry: OPUS, subscription: true };
+	for (const order of ["A first", "B first"] as const) {
+		fresh();
+		const kept = served.splice(0);
+		served.push(entryRow as never);
+		catalog.push({ ...proxy(id, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }), contextWindow: 1_000_000 });
+		try {
+			const rows = [row(LOGIN_ACCOUNT, { "cache.retention": "1h" }), row(OPENROUTER_ACCOUNT, {})];
+			const h = harness();
+			await started(h, { provider: "provimux", models: { [id]: { upstreams: [up], accounts: order === "A first" ? rows : rows.reverse() } } });
+			h.select(id);
+			// Either may answer: no tier is marked in use (A's would be the hour, B's the 5 minutes).
+			assert.equal(h.statuses.get("cache-keeper"), "short 5m · long 1h · sub, counted at $4/$20 per M", `${order}: either may answer`);
+			// providers.dev's reader (R8, one candidate per account): the shorter lifetime, and the dearer write (A's hour).
+			assert.match(await h.note(), /^claude-subscription\/claude-opus-5-5: subscription, [^;]*cache 5 min, long option 1h, counted at \$4\/\$20 per million in\/out, cache read \$0\.2, cache write \$8, /, order);
+			// B answers: its own 5 minutes, at $5 a write.
+			const second = await run(h, id, up, OPUS, OPENROUTER_ACCOUNT, message(id, 1000, { cacheRead: 4000 }));
+			assert.match(second, /· short 5m \(in use\) · long 1h · sub, counted at \$4\/\$20 per M$/, `${order}: B answered`);
+			assert.doesNotMatch(second, /long 1h \(in use\)/, order);
+			assert.match(await h.note(), /the last answer came from [^:]*: claude-subscription\/claude-opus-5-5: subscription, [^;]*cache 5 min, [^;]*cache write \$5[,.]/, `${order}: B's write price`);
+			// A answers: the hour A adds, at $8 a write.
+			const first = await run(h, id, up, OPUS, LOGIN_ACCOUNT, message(id, 1000, { cacheRead: 4000 }));
+			assert.match(first, /· long 1h \(in use\) · short 5m · sub, counted at \$4\/\$20 per M$/, `${order}: A answered`);
+			assert.match(await h.note(), /the last answer came from [^:]*: claude-subscription\/claude-opus-5-5: subscription, [^;]*cache 1 h, [^;]*cache write \$8[,.]/, `${order}: A's write price`);
+			h.handlers.get("session_shutdown")!({}, h.ctx);
+		} finally {
+			served.splice(0, served.length, ...kept);
+			catalog.pop();
+			rmSync(storePath, { force: true });
+			rmSync(modelsPath, { force: true });
+			writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
+		}
+	}
+});
+
+// The review's gateway replays. gpt-6.2-sol through Provimux with two accounts: one expects openai/gpt-6.2-sol, the other
+// names no entry. Either may answer, and of the second nothing is known (R8): every value is unknown, its default
+// lifetime and long option too. Then, with that account gone, an answer whose input is 272,000 tokens (200,000 new,
+// 72,000 read from the cache) and whose output brings the context to 272,005: the price tier is chosen by the input,
+// which is not above 272,000 (R3). And a session that resumes reads the same last answer as the live one: the same
+// window, so the same compaction threshold.
+const sol = JSON.parse(readFileSync(join(fixtures, "openai-gpt-6.2-sol.json"), "utf8")).data[0];
+const SOL_ID = "gpt-6.2-sol";
+const solRoutes = (rows: unknown[]) => ({ provider: "provimux", models: { [SOL_ID]: { upstreams: [], accounts: rows } } });
+const solRow = { account: LOGIN_ACCOUNT, subscription: false, answered: [], expected: "openai/gpt-6.2-sol", adds: {} };
+const noneRow = { account: OPENROUTER_ACCOUNT, subscription: false, answered: [], expected: null, adds: {} };
+const withSol = async (body: () => Promise<void>) => {
+	const kept = served.splice(0);
+	served.push(...kept, sol as never);
+	catalog.push({ ...proxy(SOL_ID), baseUrl: "https://fixture.invalid/v1", api: "provimux-codex-responses" });
+	try {
+		await body();
+	} finally {
+		served.splice(0, served.length, ...kept);
+		catalog.pop();
+		rmSync(storePath, { force: true });
+		rmSync(modelsPath, { force: true });
+		writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
+	}
+};
+
+test("R8, the review's mixed accounts: an account that names no entry beside one that does makes every value unknown, the default lifetime and the long option too", async () => {
+	await withSol(async () => {
+		fresh();
+		const h = harness();
+		await started(h, solRoutes([solRow, noneRow]));
+		h.select(SOL_ID);
+		h.notices.length = 0;
+		await h.commands.get("cache-keeper")!("", h.ctx);
+		const lines = h.notices.at(-1)!.split("\n");
+		assert.equal(h.statuses.get("cache-keeper"), "cache lifetime unknown · sub or api, price unknown");
+		assert.match(lines.find((line) => line.startsWith("cache retention:"))!, /providers\.dev publishes no default lifetime/, "no 30-minute default of the one account's entry");
+		assert.doesNotMatch(h.notices.at(-1)!, /30 min|12h|long option/);
+		h.handlers.get("session_shutdown")!({}, h.ctx);
+	});
+});
+
+test("R3: the price tier is chosen by the request's input tokens: 272,000 in (not above 272,000) is the base price, though the context with the answer's output is 272,005", async () => {
+	await withSol(async () => {
+		fresh();
+		const h = harness();
+		await started(h, solRoutes([solRow]));
+		h.select(SOL_ID);
+		h.ctx.getContextUsage = () => ({ tokens: 272_005 });
+		const answer = message(SOL_ID, 1000, { input: 200_000, cacheRead: 72_000, output: 5, totalTokens: 272_005 });
+		const footer = await run(h, SOL_ID, { provider: "openai", entry: sol.ref, subscription: false }, sol.ref, LOGIN_ACCOUNT, answer);
+		assert.match(footer, /· api \$2\/\$10 per M$/);
+		assert.match(await h.note(), /the last answer came from [^:]*: openai\/gpt-6\.2-sol: API, [^;]*\$2\/\$10 per million in\/out/);
+		// One token more of input is above the tier: its price.
+		const above = message(SOL_ID, 1000, { input: 200_001, cacheRead: 72_000, output: 5, totalTokens: 272_006 });
+		assert.match(await run(h, SOL_ID, { provider: "openai", entry: sol.ref, subscription: false }, sol.ref, LOGIN_ACCOUNT, above), /· api \$4\/\$15 per M$/);
+		h.handlers.get("session_shutdown")!({}, h.ctx);
+	});
+});
+
+test("one served model: the footer, /cache-keeper and compaction read the same last answer, live and after a resume: 900k of the 1,000k window of the entry that answered", async () => {
+	fresh();
+	const branch: unknown[] = [];
+	const login = served.find((one) => (one as { ref?: string }).ref === LOGIN_ENTRY) as unknown as { safe: { input_window: { value: number } } };
+	const window = login.safe.input_window.value;
+	// The login's entry has a 400,000 window, OpenRouter's (which answers) 1,000,000: R8 before an answer is the 400,000.
+	login.safe.input_window.value = 400_000;
+	try {
+		const live = harness(branch);
+		await started(live);
+		live.select(FABLE);
+		await run(live, FABLE, OPENROUTER_KEY, OPENROUTER, OPENROUTER_ACCOUNT, message(FABLE, 1000, { cacheRead: 4000 }));
+		const full = async (h: Harness) => {
+			h.notices.length = 0;
+			await h.commands.get("cache-keeper")!("", h.ctx);
+			return h.notices.at(-1)!.split("\n").find((line) => line.startsWith("compact when full:"));
+		};
+		const before = await full(live);
+		assert.match(before ?? "", /900k of 1000k tokens on provimux\/claude-fable-5-2/);
+		live.handlers.get("session_shutdown")!({}, live.ctx);
+		// The same session resumed: a new instance, the same branch with the answer and its record.
+		const resumed = harness(branch);
+		await started(resumed, ROUTES, "resume");
+		resumed.select(FABLE);
+		assert.equal(await full(resumed), before, "the same threshold after the resume");
+		assert.match(resumed.statuses.get("cache-keeper")!, FALLBACK_VALUES);
+		resumed.handlers.get("session_shutdown")!({}, resumed.ctx);
+	} finally {
+		login.safe.input_window.value = window;
+	}
+});
+const FALLBACK_VALUES = /⚠ answered by openrouter \(API key\) · short 5m( \(in use\))? · long 1h · api \$10\/\$50 per M$/;

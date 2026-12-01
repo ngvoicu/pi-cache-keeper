@@ -110,6 +110,8 @@ export const OUTPUT_TOO_SMALL = "output limit too small";
 export function fallbackFit(model: { contextWindow: number; maxTokens: number }, need: number, reserve = 0): FallbackFit {
 	if (!(model.contextWindow > 0)) return { fits: false, why: "providers.dev publishes no context window for it", need };
 	const window = model.contextWindow;
+	// An unknown output limit is no room for a summary: never taken for infinity.
+	if (!(model.maxTokens > 0)) return { fits: false, why: "providers.dev publishes no output limit for it", need, window, never: true };
 	const room = (summaryBudget(model, need) ?? 0) - reserve;
 	const least = model.maxTokens > 0 ? Math.min(MIN_SUMMARY_TOKENS, model.maxTokens) : MIN_SUMMARY_TOKENS;
 	// Whatever the session's size: the output limit less the thinking can't reach the minimum.

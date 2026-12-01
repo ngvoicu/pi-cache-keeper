@@ -385,7 +385,8 @@ export function spendingText(budget: WarmBudget, spending: WarmSpending): string
 export function keepWarmRule(minutes: number, priced: boolean, readPriceUnknown = false): string {
 	if (minutes <= 0) return "off";
 	const why = readPriceUnknown ? "providers.dev publishes no cache-read or cache-write price for this model, so what a refresh or a miss costs is unknown" : "providers.dev publishes no price for this model, so the cost of a miss is unknown";
-	const cap = priced ? "sends a refresh only while the total so far plus its expected cost stays within one cache miss (writing the context again, less the cached read), so the last one can take the total past it" : `at most ${MAX_UNPRICED_REFRESHES} refreshes (${why})`;
+	// A refresh is paid: without every price published, the extension sends none (keeping warm is left to Pi).
+	const cap = priced ? "sends a refresh only while the total so far plus its expected cost stays within one cache miss (writing the context again, less the cached read), so the last one can take the total past it" : `sends none for this model and leaves keeping it warm to Pi (${why})`;
 	return `re-sends your last request with a one-token answer shortly before the cache expires, for up to ${keepWarmLabel(minutes)} after Pi goes idle; ${cap}`;
 }
 

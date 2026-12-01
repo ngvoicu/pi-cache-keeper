@@ -454,6 +454,8 @@ const reasonOf = (reason: string) =>
 /** The short label a reason has in the per-provider table. */
 const SHORT: [RegExp, string][] = [
 	[/^the cache lifetime is unknown$/, "no lifetime"],
+	[/^providers\.dev publishes no complete price for this request/, "no price"],
+	[/^model data from providers\.dev is off/, "model data off"],
 	[/^this API's requests are not re-sent/, "API not re-sent"],
 	[/^the request turns thinking on/, "thinking enabled"],
 	[/^at this model's prices a refresh costs as much as a miss$/, "refresh costs a miss"],
@@ -606,11 +608,11 @@ test("the table of who keeps a session warm (docs/keep-warm.md) holds for the mo
 	const tierLifetime = (o: Outcome) => (o.retention === "long" ? 3600 : 300);
 	const withData = (o: Outcome) => o.data === "providers.dev";
 	// Claude on the Anthropic API, with providers.dev's lifetimes: the tier's (1 hour, 5 minutes with short); Pi with
-	// budget-based thinking. Without them: only where the request states the hour and the answer reports that write.
+	// budget-based thinking. Without them: Pi (a refresh is paid, and no price is published).
 	for (const o of where((x) => x.provider === "anthropic")) {
-		if (o.owned) assert.equal(o.lifetime, withData(o) ? tierLifetime(o) : 3600, o.key);
-		else assert.match(o.reason ?? "", withData(o) ? /^the request turns thinking on \(thinking: \{ type: "enabled" \} with a budget of \d+ tokens\)/ : /^(the cache lifetime is unknown|the request turns thinking on)/, o.key);
-		if (o.owned && !withData(o)) assert.equal(o.source, "reported by the provider", o.key);
+		if (o.owned) assert.equal(o.lifetime, tierLifetime(o), o.key);
+		else assert.match(o.reason ?? "", withData(o) ? /^the request turns thinking on \(thinking: \{ type: "enabled" \} with a budget of \d+ tokens\)/ : /^(the cache lifetime is unknown|providers\.dev publishes no complete price|the request turns thinking on)/, o.key);
+		assert.ok(!o.owned || withData(o), o.key);
 	}
 	// Kimi K3 on Moonshot's API: providers.dev's lifetime for the tier; without data, Pi (its answers report no write).
 	for (const o of where((x) => (x.provider === "moonshotai" || x.provider === "moonshotai-cn") && x.id.startsWith("kimi-k3"))) {
@@ -629,10 +631,8 @@ test("the table of who keeps a session warm (docs/keep-warm.md) holds for the mo
 	}
 	// Codex, Google, Amazon Bedrock, Mistral and every other API: Pi.
 	for (const o of where((x) => !["anthropic-messages", "openai-completions", "openai-responses"].includes(x.api))) assert.ok(!o.owned, o.key);
-	// Without providers.dev data nothing is kept warm by a lifetime of a model family or Pi's catalog: only an hour the
-	// request states and the answer reports writing, on the Anthropic Messages API.
-	for (const o of where((x) => !withData(x) && x.owned)) {
-		assert.ok(o.api === "anthropic-messages" && o.source === "reported by the provider" && o.lifetime === 3600, `${o.key}: ${o.source}`);
-	}
+	// Without providers.dev data nothing is kept warm: a refresh is paid, and neither its price nor the miss it avoids is
+	// published (not even where the request states the hour and the answer reports writing it).
+	assert.deepEqual(main.filter((x) => !withData(x) && x.owned).map((x) => x.key), []);
 	for (const o of where((x) => !withData(x) && !x.owned)) assert.ok(o.reason, o.key);
 });

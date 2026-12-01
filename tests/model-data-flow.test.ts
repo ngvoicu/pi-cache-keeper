@@ -18,6 +18,7 @@ const storePath = join(dir, "cache-keeper-models.json");
 writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
 const { default: cacheKeeper } = await import("../index.ts");
 const { summary, OPENAI_RETENTION } = await import("./data-fixture.ts");
+const { DATA_READING } = await import("../model-data.ts");
 
 interface FakeModel {
 	provider: string;
@@ -233,7 +234,7 @@ test("a session start fetches providers.dev's answers for the entries pi's model
 	assert.match(h.notices.join("\n"), /Model data from https:\/\/providers\.dev: 2 models updated/);
 	const saved = JSON.parse(readFileSync(storePath, "utf8"));
 	assert.equal(saved.datasetVersion, "d1");
-	assert.equal(saved.reading, 6);
+	assert.equal(saved.reading, DATA_READING);
 	assert.deepEqual(saved.providers.devin.map((one: { ref: string }) => one.ref), ["devin/claude-opus-5-5", "devin/swe-2"], "the answers, held as received");
 	assert.deepEqual(saved.upstreams.provimux["claude-opus-5-5"], ROUTES.models["claude-opus-5-5"]);
 	assert.deepEqual(Object.keys(saved.written).sort(), ["anthropic", "openai-codex"]);
@@ -268,7 +269,7 @@ test("data saved by an earlier version (values worked out, reading 5) is not rea
 	assert.equal(h.requests[0]?.url, "https://providers.dev/api/v1/meta");
 	assert.ok(h.requests.some((request) => request.url.includes("/entries?provider=openai-codex")), "the same dataset is downloaded again");
 	const after = JSON.parse(readFileSync(storePath, "utf8"));
-	assert.equal(after.reading, 6);
+	assert.equal(after.reading, DATA_READING);
 	assert.deepEqual(after.written, saved.written, "which overrides are this extension's own is kept");
 	assert.equal(readFileSync(modelsPath, "utf8"), before, "the same data: models.json unchanged, no value left behind as the user's");
 
@@ -413,11 +414,15 @@ test("a proxy model: the values of the entries its gateway named, fetched as soo
 	h.emit("model-upstreams:answered-entry", { provider: "provimux", model: "claude-opus-5-5", entry: "anthropic/claude-opus-5-5" });
 	answered([{ provider: "anthropic", subscription: false }]);
 	assert.equal(h.statuses.get("cache-keeper"), "⚠ answered by anthropic (API key) · short 5m · long 1h · api $2/$10 per M");
-	// An answer naming no entry: the route is unknown: the values of what may serve the model again.
+	// An answer naming no entry: that answer's values are unknown, never those of what the gateway expects for the model.
 	answered([]);
-	assert.equal(h.statuses.get("cache-keeper"), LOGIN);
+	const UNNAMED_ANSWER = "cache lifetime unknown · sub or api, price unknown · no data: no providers.dev entry named";
+	assert.equal(h.statuses.get("cache-keeper"), UNNAMED_ANSWER);
 	// What answered for another model does not touch this one.
 	answered([key("anthropic/claude-opus-5-5")], "claude-opus-5-5", "anthropic");
+	assert.equal(h.statuses.get("cache-keeper"), UNNAMED_ANSWER);
+	// The next answer that names its entry has that entry's values again.
+	answered([login("claude-subscription/claude-opus-5-5")]);
 	assert.equal(h.statuses.get("cache-keeper"), LOGIN);
 	// Devin's login: its reference price; SWE-2: no per-token price, its window only.
 	h.select("provimux", "devin/claude-opus-5-5");

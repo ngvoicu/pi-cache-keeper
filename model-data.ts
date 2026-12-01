@@ -21,8 +21,10 @@ const REQUEST_TIMEOUT_MS = 20_000;
  * How the saved answers are held. Saved data of another reading (or of none) is not read, and fetched again once, even
  * when the dataset has not changed. 6: providers.dev's answers held as received (the summaries of the providers read,
  * their listings, the match of Pi's providers), read by its rules R1 to R8; nothing worked out from them is saved.
+ * 7: the summaries keep pricing.introductory (R4: the introductory price before its list_from), and a listing that could
+ * not be read is not saved as published.
  */
-export const DATA_READING = 6;
+export const DATA_READING = 7;
 
 const storePath = () => join(getAgentDir(), "cache-keeper-models.json");
 const modelsPath = () => join(getAgentDir(), "models.json");
@@ -106,7 +108,8 @@ export function heldSummary(entry: Record<string, unknown>): Record<string, unkn
 	const safeValue = (key: string) => pick(safe[key], ["value", "at_least", "source", "date", "unknown_reason"]);
 	return {
 		...(pick(entry, ["ref", "provider", "model", "name", "access", "price_from", "price_at_publication", "pi"]) as Record<string, unknown>),
-		pricing: pick(entry.pricing, ["billing"]),
+		// introductory (API 1.21.0): the introductory price, in effect before its list_from (R4).
+		pricing: pick(entry.pricing, ["billing", "introductory"]),
 		safe: { input_window: safeValue("input_window"), max_output: safeValue("max_output"), cache_short: safeValue("cache_short"), cache_long: safeValue("cache_long"), price: { source: price.source ?? null, date: price.date ?? null, sources: statement } },
 		cache_lifetime: { lifetimes },
 		request_controls: { items: controls },
@@ -139,6 +142,11 @@ export interface Upstream {
 	 * from providers.dev for it (R2). Absent or null: the gateway named none, so the model has no entry and no value.
 	 */
 	entry?: string | null;
+	/**
+	 * Provimux's marker of the account that answered (the answer's `X-Provimux-Account`, as pi-provimux tells it): what
+	 * the gateway adds there is that account's row's, never another account's naming the same entry.
+	 */
+	account?: string;
 }
 
 /** What may serve a proxy model: one of `upstreams` (several: not known which), else, when they fail, one of `fallbacks`. */
@@ -190,15 +198,31 @@ const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.str
 
 type Json = Record<string, unknown>;
 
-/** The override fields of models.json this extension manages, with the parts of `promptCache` handled one by one. */
-const SLOTS: Array<{ get: (o: Written) => unknown; set: (o: Json, value: unknown) => void; remove: (o: Json) => void; read: (o: Json) => unknown }> = [
+/** A number Pi's models.json schema takes for a window, an output limit or a cache lifetime: finite and above 0. */
+const positiveNumber = (value: unknown): boolean => typeof value === "number" && Number.isFinite(value) && value > 0;
+const finite = (value: unknown): boolean => typeof value === "number" && Number.isFinite(value);
+const RATES = ["input", "output", "cacheRead", "cacheWrite"] as const;
+/** A cost Pi's schema takes: the four rates as numbers, and each tier with its threshold and the four rates. */
+const validCost = (value: unknown): boolean =>
+	isPlainObject(value) &&
+	RATES.every((rate) => finite(value[rate])) &&
+	(value.tiers === undefined || (Array.isArray(value.tiers) && value.tiers.every((tier) => isPlainObject(tier) && finite(tier.inputTokensAbove) && RATES.every((rate) => finite(tier[rate])))));
+
+/**
+ * The override fields of models.json this extension manages, with the parts of `promptCache` handled one by one, and
+ * what Pi's schema (ModelConfig) takes for each: a value it rejects would make Pi refuse the whole file, so it is never
+ * written (a lifetime of 0, a window or output limit that is not above 0); the extension keeps it for itself.
+ */
+const SLOTS: Array<{ get: (o: Written) => unknown; set: (o: Json, value: unknown) => void; remove: (o: Json) => void; read: (o: Json) => unknown; valid: (value: unknown) => boolean }> = [
 	...(["contextWindow", "maxTokens", "cost"] as const).map((key) => ({
+		valid: key === "cost" ? validCost : positiveNumber,
 		get: (o: Written) => o[key],
 		read: (o: Json) => o[key],
 		set: (o: Json, value: unknown) => void (o[key] = value),
 		remove: (o: Json) => void delete o[key],
 	})),
 	...(["short", "long"] as const).map((tier) => ({
+		valid: positiveNumber,
 		get: (o: Written) => o.promptCache?.[tier],
 		read: (o: Json) => (isPlainObject(o.promptCache) ? o.promptCache[tier] : undefined),
 		set: (o: Json, value: unknown) => {
@@ -257,9 +281,15 @@ export function planOverrides(
 		const desired = wanted ? wanted(owned) : {};
 		const target: Json = existing ?? {};
 		const kept: Json = {};
+		// The user's own definition of the model (`providers.<p>.models[]`): a field set there is the user's, and an
+		// override would hide it, so this extension writes none for it (and takes back one it wrote).
+		const definitions = providerNode && Array.isArray(providerNode.models) ? providerNode.models : [];
+		const defined = definitions.find((one): one is Json => isPlainObject(one) && one.id === id);
 		let touched = false;
 		for (const slot of SLOTS) {
-			const value = slot.get(desired);
+			const wantedValue = slot.get(desired);
+			// A value Pi's schema rejects is not written.
+			const value = wantedValue !== undefined && slot.valid(wantedValue) && !(defined && slot.read(defined) !== undefined) ? wantedValue : undefined;
 			const current = slot.read(target);
 			const mine = slot.get(owned) !== undefined;
 			// Set by the user: theirs to keep.
@@ -378,8 +408,17 @@ export type Fetch = (url: string, init: { headers: Record<string, string>; signa
 async function getJson(fetchImpl: Fetch, url: string, headers: Record<string, string>, signal?: AbortSignal): Promise<unknown> {
 	const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
 	const response = await fetchImpl(url, { headers: { accept: "application/json", "user-agent": "pi-cache-keeper", ...headers }, signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
-	if (!response.ok) throw new Error(`${url} answered ${response.status}`);
+	if (!response.ok) throw new HttpStatusError(`${url} answered ${response.status}`, response.status);
 	return response.json();
+}
+
+/** An answer with an HTTP error status: 404 is an answer (none published), anything else a failure to read. */
+class HttpStatusError extends Error {
+	readonly status: number;
+	constructor(message: string, status: number) {
+		super(message);
+		this.status = status;
+	}
 }
 
 /** A provider id as providers.dev writes them; anything else in its match is not read. */
@@ -436,6 +475,7 @@ export interface Dataset {
 	/** Why the match could not be read, when it could not. */
 	piProvidersError?: string;
 	providers: DataStore["providers"];
+	/** A provider whose listing could not be read is not among them (not held, read again at the next refresh). */
 	listings: DataStore["listings"];
 	/** False when the saved data was already this dataset, so nothing was downloaded. */
 	downloaded: boolean;
@@ -500,13 +540,15 @@ export async function fetchDataset(
 			offset = positive(body.next_offset);
 		}
 		providers[id] = summaries.filter(readableSummary);
-		// The provider's listing (R7, rows 19 and 20). A provider without one has none: nothing is taken from elsewhere.
+		// The provider's listing (R7, rows 19 and 20). A provider without one (404) has none: nothing is taken from
+		// elsewhere. One that could not be read (a 503, a timeout, the network) is not held, and so not taken for none:
+		// the data is not complete, and the next refresh reads it again.
 		try {
 			const body = await getJson(fetchImpl, `${DATA_API}/listings/${encodeURIComponent(id)}`, {}, options.signal);
 			listings[id] = isPlainObject(body) && isPlainObject(body.data) ? heldListing(body.data) : null;
 		} catch (error) {
 			if (options.signal?.aborted) throw error;
-			listings[id] = null;
+			if (error instanceof HttpStatusError && error.status === 404) listings[id] = null;
 		}
 	};
 	// A few at a time: the list is short, and a public API deserves a light touch.
@@ -576,6 +618,7 @@ const parseUpstream = (value: unknown): Upstream | undefined => {
 		...(model ? { model } : {}),
 		...(typeof value.subscription === "boolean" ? { subscription: value.subscription } : {}),
 		...(entry !== undefined ? { entry } : {}),
+		...(typeof value.account === "string" && cleanReportedId(value.account) === value.account ? { account: value.account } : {}),
 	};
 };
 

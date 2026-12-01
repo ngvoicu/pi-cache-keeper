@@ -60,7 +60,7 @@ The lifetime is [providers.dev's](model-data.md#model-data-from-providersdev) fo
 
 | The footer | When |
 |---|---|
-| `keep-warm ended (budget reached): $1.98 spent, a miss costs $2.07` | refreshing has cost as much as one cache miss (without prices, `10 of 10 refreshes`); `(2 h limit)` at the time limit. Until your next message |
+| `keep-warm ended (budget reached): $1.98 spent, a miss costs $2.07` | refreshing has cost as much as one cache miss; `(2 h limit)` at the time limit. Until your next message |
 | `keep-warm: Pi's (several cache lifetimes)` | this idle period is left to Pi's own warming, the reason in a few words: `no cache lifetime`, `thinking on`, `openai-codex-responses not re-sent`, `a refresh costs a miss`, `no time to refresh` …; `/cache-keeper` gives it in full |
 | `keep-warm: from your next message` | keep-warm was switched on during this idle period |
 

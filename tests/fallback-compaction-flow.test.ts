@@ -91,6 +91,8 @@ interface Options {
 	noLifetime?: boolean;
 	/** providers.dev publishes no context window for the session's model. */
 	noWindow?: boolean;
+	/** providers.dev publishes no output limit for any model the registry lists (the review's case). */
+	noOutput?: boolean;
 	hasUI?: boolean;
 }
 
@@ -119,7 +121,7 @@ function harness(o: Options = {}) {
 	const models = o.models ?? [session, gemini()];
 	// providers.dev's values for every model the registry lists, and for the models a test switches to: each model's own
 	// (the fetch has no network here).
-	writeStore(dir, storeForModels([...models, { ...opus(), id: "claude-sonnet-4-6" }, { ...opus(), id: "claude-haiku-4-5", contextWindow: 200_000 }]));
+	writeStore(dir, storeForModels([...models.map((model) => (o.noOutput ? { ...model, maxTokens: undefined } : model)), { ...opus(), id: "claude-sonnet-4-6" }, { ...opus(), id: "claude-haiku-4-5", contextWindow: 200_000 }]));
 	cacheKeeper(pi as never);
 	const user = { role: "user", content: [{ type: "text", text: "hi" }], timestamp: 0 };
 	const reply = { role: "assistant", content: [{ type: "text", text: "hello" }], timestamp: 1_000, stopReason: "stop", provider: "anthropic", model: "claude-opus-4-5", api: "anthropic-messages", usage: { input: 2, output: 5, cacheRead: 600_000, cacheWrite: 0, totalTokens: 600_007, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }, ...o.answerUsage } };
@@ -714,4 +716,29 @@ test("a model providers.dev publishes no context window for: no compaction of th
 	known.ctx.hasUI = true;
 	known.emit("agent_settled");
 	assert.equal(ran, 1, "with a window, compacting when full starts");
+});
+
+// The review's case: providers.dev publishes no output limit for the session's model nor for the fallback model. An
+// unknown limit is never infinity: no summary request on the cache (before: a cap of 396,000) nor on the fallback model
+// (before: 1,041,815); Pi's own compaction runs.
+test("no published output limit: no summary request on the cache nor on the fallback model; Pi's compaction runs", async (t) => {
+	clock(t);
+	const h = harness({ noOutput: true });
+	assert.equal(await h.compaction("manual"), undefined, "warm cache: Pi's compaction");
+	assert.equal(h.sessionCalls().length, 0);
+	assert.deepEqual([lastRecord().outcome, lastRecord().reason], ["fallback", "the model's output limit is unknown (providers.dev publishes none for it)"]);
+	expire();
+	assert.equal(await h.compaction("manual"), undefined, "cold cache: Pi's compaction");
+	assert.equal(h.fallbackCalls().length, 0);
+	assert.equal(lastRecord().cold?.skipped, undefined);
+	assert.equal(lastRecord().reason, "the model's output limit is unknown (providers.dev publishes none for it)");
+	assert.equal(h.sessionCalls().length, 0);
+	// The session's model with its limit, the fallback model without: the fallback model is not asked, and says why.
+	mock.timers.reset();
+	clock(t);
+	const fallbackOnly = harness({ models: [opus(), { ...gemini(), maxTokens: undefined } as never] });
+	expire();
+	assert.equal(await fallbackOnly.compaction("manual"), undefined);
+	assert.equal(fallbackOnly.fallbackCalls().length, 0);
+	assert.equal(lastRecord().cold?.skipped, "providers.dev publishes no output limit for it");
 });

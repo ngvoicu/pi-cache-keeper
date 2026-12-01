@@ -17,6 +17,18 @@
 - **The long cache options are sent only where providers.dev publishes them.** The 12-hour shared GPT prefix where the entry's long option holds for the Responses API; Kimi's 1-hour option with the fields providers.dev states for Chat Completions.
 - **With "Model data from providers.dev" off, every value is unknown**: model data is off, so pi-cache-keeper knows no lifetimes or prices; compaction and warming are left to Pi (`/cache-keeper` says so). Nothing is fetched; the values this extension wrote into `models.json` are taken out, the ones you set stay, and nothing more is written. Before, Pi's own values were used.
 - **No compaction of this extension's, and no summary request, for a model with no window.** Where providers.dev publishes no context window for the model, nothing is compacted by the percentage, the token cap or before expiry, and no summary request is sent, through the cache or the fallback model, whatever starts a compaction. Pi's own compaction runs, or the model's extension cancels it (Pi runs its threshold compaction after every answer on a model registered with window 0).
+- **A paid action only on published values.** A refresh needs the lifetime and the whole price of the request; a summary request (compacting before expiry, when full, or by the fallback compaction model) the window, the output limit and the price. Without one of them the action is Pi's (`keep-warm: Pi's (price unknown)`). The ten unpriced refreshes are gone, and an unknown output limit is never taken for infinity.
+- **Model data off: no refresh and no summary of the extension's**, whatever an answer reports. Turning it off aborts a fetch in flight; turning it on asks the proxy extensions for their routes, so a proxy's model has its values in the same session.
+- **An answer that names no entry has unknown values**, never those of what the gateway expects for the model: no summary, no keep-warm, no price in the footer for it.
+- **What the gateway adds is the answering account's**, by its marker, never the first account's naming the same entry; an account that names no entry makes the defaults and long options unknown too (R8).
+- **Refreshes are booked at providers.dev's prices** for the request, not at the cost Pi worked out from its own price; a miss is priced at the lifetime the request reached the provider with (an answer's whole 1-hour write: the hour's write).
+- **The price by size is chosen by the request's input tokens**, as its answer reported them, not by the context with the answer's output.
+- **The introductory price before `list_from`** (`pricing.introductory`): Gemini 3.8 Flash reads $0.75/$3.75 until 31 December 2026.
+- **One last answer for everything**: the footer, compaction and keep-warm read the same one, also after a resume.
+- **`models.json` always loads in Pi**: a value Pi's schema rejects (a lifetime of 0) is never written; the extension keeps it for itself. A field you set in your own model definition (`providers.<p>.models`) is yours: no override hides it.
+- **The record of what the extension wrote is merged** under Pi's settings lock, so a window refreshing later never erases another window's entries.
+- **A listing that could not be read** (a 503) is read again at the next refresh, not saved as none.
+- `/cache-keeper` says "at least" for a value providers.dev publishes as a lower bound.
 - **Your own `models.json` values are Pi's.** A `modelOverrides.promptCache` you set is still used by Pi's own warming, not by this extension.
 - **The saved model data is fetched again once**: it is now providers.dev's answers as received (the summaries and the providers' listings), not values worked out from them.
 
@@ -24,7 +36,7 @@
 - The pricing-rule reader (conditional rules dropped, the shortest write taken, tiers rebuilt); the reader of Provimux's figures as a source of values; the subscription-provider table used before providers.dev's match of Pi's providers was read; OpenAI's 30 minutes and Kimi's 5 minutes and hour, with the hosts they were assumed on; OpenAI's 30-minute and Anthropic's 5-minute request defaults (now the default of the entry's retention control); the family tests that decided when to send the 12-hour prefix and Kimi's option; access read from the words "sub" and "api" in a model's name; the smallest-of-several merge with its `⚠` and `?` marks; values left out because providers.dev's source for them was Pi's catalog.
 
 ### Added
-- `reading.ts`: providers.dev's reference reader (R1 to R8), copied with its shapes. Its 25 [worked examples](https://providers.dev/reading-examples.json) are tests here.
+- `reading.ts`: providers.dev's reference reader (R1 to R8), copied with its shapes. Its 31 [worked examples](https://providers.dev/reading-examples.json) are tests here.
 - `shownValues(data, route, situation)` (`shown.ts`): what the footer shows, keep-warm acts on and compaction counts with, with no side effect. The extension reads every value through it, and providers.dev's consistency check (`npm run check:clients`) calls it.
 - The routes and answers of `model-upstreams` are read with the entry each upstream names (pi-provimux's rewrite); an entry said just before a report that names none (pi-provimux 105.0.12) is that report's. An answer naming an entry of a provider not fetched yet fetches it.
 - Another window's newer saved model data is read here too.

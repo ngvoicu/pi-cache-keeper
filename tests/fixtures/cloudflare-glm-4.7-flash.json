@@ -1,0 +1,550 @@
+{
+	"dataset_version": "e6ea64dfe09130b9",
+	"entries": [
+		{
+			"ref": "cloudflare-workers-ai/@cf/zai-org/glm-4.7-flash",
+			"provider": "cloudflare-workers-ai",
+			"model": "@cf/zai-org/glm-4.7-flash",
+			"name": "GLM-4.7-Flash",
+			"type": "chat",
+			"family": "glm-flash",
+			"canonical_id": "zhipuai/glm-4.7-flash",
+			"status": null,
+			"release_date": "2026-01-19",
+			"access": "api",
+			"origin": "upstream",
+			"context": 131072,
+			"input": null,
+			"max_output": 131072,
+			"input_window": {
+				"tokens": 131072,
+				"basis": "documented",
+				"bound": "limit",
+				"scope": "window",
+				"source": "models.dev",
+				"date": "2026-12-01",
+				"documented_tokens": 131072,
+				"documented_field": "limit.context",
+				"documented_source": "models.dev",
+				"documented_date": "2026-12-01",
+				"documented_status": null,
+				"measured_tokens": null,
+				"measured_bound": null,
+				"measured_kind": null,
+				"measured_refused": null,
+				"measured_date": null,
+				"clients": 0,
+				"evaluations": 0,
+				"measurements": []
+			},
+			"safe": {
+				"input_window": {
+					"value": 131072,
+					"unit": "tokens",
+					"at_least": false,
+					"scope": "window",
+					"window_tokens": null,
+					"source": "models.dev",
+					"date": "2026-12-01",
+					"agreement": "agree",
+					"sources": [
+						{
+							"source": "models.dev",
+							"value": 131072,
+							"withheld": false,
+							"at_least": false,
+							"below": null,
+							"scope": "window",
+							"date": "2026-12-01",
+							"evidence_url": null,
+							"client": null,
+							"client_label": null,
+							"client_kind": null,
+							"evaluation_id": null
+						},
+						{
+							"source": "pi.dev",
+							"value": 131072,
+							"withheld": false,
+							"at_least": false,
+							"below": null,
+							"scope": "window",
+							"date": "2026-12-01",
+							"evidence_url": null,
+							"client": null,
+							"client_label": null,
+							"client_kind": null,
+							"evaluation_id": null
+						}
+					],
+					"unknown_reason": null
+				},
+				"max_output": {
+					"value": 131072,
+					"unit": "tokens",
+					"at_least": false,
+					"scope": null,
+					"window_tokens": null,
+					"source": "models.dev",
+					"date": "2026-12-01",
+					"agreement": "agree",
+					"sources": [
+						{
+							"source": "models.dev",
+							"value": 131072,
+							"withheld": false,
+							"at_least": false,
+							"below": null,
+							"scope": null,
+							"date": "2026-12-01",
+							"evidence_url": null,
+							"client": null,
+							"client_label": null,
+							"client_kind": null,
+							"evaluation_id": null
+						},
+						{
+							"source": "pi.dev",
+							"value": 131072,
+							"withheld": false,
+							"at_least": false,
+							"below": null,
+							"scope": null,
+							"date": "2026-12-01",
+							"evidence_url": null,
+							"client": null,
+							"client_label": null,
+							"client_kind": null,
+							"evaluation_id": null
+						}
+					],
+					"unknown_reason": null
+				},
+				"cache_short": {
+					"value": 0,
+					"unit": "seconds",
+					"at_least": false,
+					"scope": null,
+					"window_tokens": null,
+					"source": "models.dev",
+					"date": "2026-12-01",
+					"agreement": "single",
+					"sources": [
+						{
+							"source": "models.dev",
+							"value": 0,
+							"withheld": false,
+							"at_least": false,
+							"below": null,
+							"scope": null,
+							"date": "2026-12-01",
+							"evidence_url": null,
+							"client": null,
+							"client_label": null,
+							"client_kind": null,
+							"evaluation_id": null
+						}
+					],
+					"unknown_reason": null
+				},
+				"cache_long": {
+					"value": 0,
+					"unit": "seconds",
+					"at_least": false,
+					"scope": null,
+					"window_tokens": null,
+					"source": "models.dev",
+					"date": "2026-12-01",
+					"agreement": "single",
+					"sources": [
+						{
+							"source": "models.dev",
+							"value": 0,
+							"withheld": false,
+							"at_least": false,
+							"below": null,
+							"scope": null,
+							"date": "2026-12-01",
+							"evidence_url": null,
+							"client": null,
+							"client_label": null,
+							"client_kind": null,
+							"evaluation_id": null
+						}
+					],
+					"unknown_reason": null
+				},
+				"price": {
+					"source": "models.dev",
+					"date": "2026-12-01",
+					"agreement": "agree",
+					"differs": [],
+					"sources": [
+						{
+							"source": "models.dev",
+							"withheld": false,
+							"input": 0.0605,
+							"output": 0.4,
+							"cache_read": null,
+							"cache_write": null,
+							"cache_write_lifetimes": [],
+							"tiers": [],
+							"date": "2026-12-01",
+							"evidence_url": null
+						},
+						{
+							"source": "pi.dev",
+							"withheld": false,
+							"input": 0.0605,
+							"output": 0.4,
+							"cache_read": null,
+							"cache_write": null,
+							"cache_write_lifetimes": [],
+							"tiers": [],
+							"date": "2026-12-01",
+							"evidence_url": null
+						}
+					]
+				},
+				"differing": []
+			},
+			"cache": "no",
+			"cache_modes": [],
+			"cache_mode_support": {
+				"implicit": "unsupported",
+				"explicit": "unsupported"
+			},
+			"cache_retention": "unsupported",
+			"cache_lifetime": {
+				"short": {
+					"safe_s": 0,
+					"basis": "documented",
+					"source": "models.dev",
+					"date": "2026-12-01",
+					"documented_s": 0,
+					"measured_s": null,
+					"documented_status": null,
+					"clients": 0,
+					"evaluations": 0,
+					"checks": 0,
+					"hits": 0,
+					"checks_inside": null,
+					"hits_inside": null,
+					"tested_from_s": null,
+					"first_miss_s": null
+				},
+				"long": {
+					"safe_s": 0,
+					"basis": "documented",
+					"source": "models.dev",
+					"date": "2026-12-01",
+					"documented_s": 0,
+					"measured_s": null,
+					"documented_status": null,
+					"clients": 0,
+					"evaluations": 0,
+					"checks": 0,
+					"hits": 0,
+					"checks_inside": null,
+					"hits_inside": null,
+					"tested_from_s": null,
+					"first_miss_s": null
+				},
+				"lifetimes": [
+					{
+						"retention_profile": "short",
+						"basis": "documented",
+						"source": "models.dev",
+						"date": "2026-12-01",
+						"lifetime_s": 0,
+						"mode": null,
+						"documented_as": null,
+						"client": null,
+						"client_label": null,
+						"parameter": null,
+						"value": null,
+						"asked_by": null,
+						"setting_id": null,
+						"request_settings": null,
+						"added_by_proxy": null,
+						"evaluations": 0,
+						"evaluation_ids": [],
+						"checks": 0,
+						"hits": 0,
+						"tested_from_s": null,
+						"first_miss_s": null,
+						"results": null,
+						"client_kind": null,
+						"chosen": false
+					},
+					{
+						"retention_profile": "long",
+						"basis": "documented",
+						"source": "models.dev",
+						"date": "2026-12-01",
+						"lifetime_s": 0,
+						"mode": null,
+						"documented_as": null,
+						"client": null,
+						"client_label": null,
+						"parameter": null,
+						"value": null,
+						"asked_by": null,
+						"setting_id": null,
+						"request_settings": null,
+						"added_by_proxy": null,
+						"evaluations": 0,
+						"evaluation_ids": [],
+						"checks": 0,
+						"hits": 0,
+						"tested_from_s": null,
+						"first_miss_s": null,
+						"results": null,
+						"client_kind": null,
+						"chosen": false
+					}
+				]
+			},
+			"evaluation_count": 0,
+			"price_in": 0.0605,
+			"price_out": 0.4,
+			"price_from": null,
+			"price_at_publication": {
+				"rates": [
+					{
+						"meter": "text.input",
+						"lifetime_s": null,
+						"lifetime_value": null,
+						"amount": 0.0605,
+						"currency": "USD",
+						"unit": {
+							"name": "token",
+							"quantity": 1000000
+						}
+					},
+					{
+						"meter": "text.output",
+						"lifetime_s": null,
+						"lifetime_value": null,
+						"amount": 0.4,
+						"currency": "USD",
+						"unit": {
+							"name": "token",
+							"quantity": 1000000
+						}
+					}
+				],
+				"date_rules": [],
+				"next_change": null,
+				"tiers": [],
+				"service_tiers": []
+			},
+			"api_twin": null,
+			"api_twin_unknown_reason": null,
+			"counted_price": null,
+			"pricing": {
+				"coverage": "partial",
+				"billing": "per_use",
+				"reference_ref": null,
+				"rules": [
+					{
+						"id": "cost.text.input.price",
+						"when": null,
+						"meter": "text.input",
+						"operation": "set",
+						"amount": 0.0605,
+						"currency": "USD",
+						"unit": {
+							"name": "token",
+							"quantity": 1000000
+						},
+						"applies_to": "all_usage",
+						"source_path": "cost.text.input.price",
+						"period": null,
+						"resulting_rates": null
+					},
+					{
+						"id": "cost.text.output.price",
+						"when": null,
+						"meter": "text.output",
+						"operation": "set",
+						"amount": 0.4,
+						"currency": "USD",
+						"unit": {
+							"name": "token",
+							"quantity": 1000000
+						},
+						"applies_to": "all_usage",
+						"source_path": "cost.text.output.price",
+						"period": null,
+						"resulting_rates": null
+					}
+				],
+				"rule_order": "listed",
+				"unparsed": [],
+				"conditions": [],
+				"introductory": null,
+				"evidence": [
+					{
+						"kind": "documented",
+						"url": "https://models.dev",
+						"date": "2026-12-01",
+						"note": "The cost models.dev records for this entry. Rules are in the order models.dev applies them: base prices, overrides in their order, then multipliers."
+					}
+				]
+			},
+			"request_controls": {
+				"coverage": "partial",
+				"items": [
+					{
+						"id": "cache.retention",
+						"support": "unsupported",
+						"when": null,
+						"bindings": null,
+						"options": null,
+						"default": null,
+						"conditions": [
+							"The source says this entry does not cache prompts."
+						],
+						"evidence": [
+							{
+								"kind": "documented",
+								"url": "https://models.dev",
+								"date": "2026-12-01",
+								"note": "Cache capabilities imported from models.dev; any corrections are recorded in provenance."
+							}
+						]
+					},
+					{
+						"id": "service_tier",
+						"support": "unknown",
+						"when": null,
+						"bindings": null,
+						"options": null,
+						"default": null,
+						"conditions": [],
+						"evidence": []
+					}
+				]
+			},
+			"measured_input_accepted": null,
+			"measured_input_refused": null,
+			"measured_limit_count": 0,
+			"overridden_fields": [],
+			"verified": null,
+			"shard": 0,
+			"pi": {
+				"ref": "cloudflare-workers-ai/@cf/zai-org/glm-4.7-flash",
+				"api": "openai-completions",
+				"match": "id",
+				"difference_count": 0
+			}
+		}
+	],
+	"pi_provider": {
+		"pi_provider": "cloudflare-workers-ai",
+		"base_urls": [
+			"https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1"
+		],
+		"models": 13,
+		"reviewed": true,
+		"api_key": {
+			"providers": [
+				"cloudflare-workers-ai"
+			],
+			"match": "same_id",
+			"reason": "providers.dev has a provider with Pi's id.",
+			"evidence": []
+		},
+		"login": null
+	},
+	"listings": [
+		{
+			"provider": "cloudflare-workers-ai",
+			"basis": "models.dev",
+			"listed_at": "2026-12-01",
+			"lists": {
+				"listed": null,
+				"providers.dev": null,
+				"models.dev": {
+					"listed_at": "2026-12-01",
+					"model_count": 36
+				},
+				"pi.dev": {
+					"listed_at": "2026-12-01",
+					"model_count": 13
+				}
+			},
+			"client": null,
+			"client_label": null,
+			"evidence": [],
+			"model_count": 36,
+			"models": [
+				{
+					"id": "@cf/zai-org/glm-4.7-flash",
+					"name": "GLM-4.7-Flash",
+					"owner": "zhipuai",
+					"entry": {
+						"provider": "cloudflare-workers-ai",
+						"model": "@cf/zai-org/glm-4.7-flash"
+					},
+					"canonical": "zhipuai/glm-4.7-flash",
+					"released": "2026-01-19",
+					"context_window": 131072,
+					"max_input": null,
+					"max_output": 131072,
+					"input_modalities": [
+						"text"
+					],
+					"output_modalities": [
+						"text"
+					],
+					"reasoning": {
+						"supported": true,
+						"levels": null,
+						"budget_min": null,
+						"budget_max": null,
+						"can_disable": true,
+						"dynamic": null,
+						"disable_with": null
+					},
+					"web_search": null,
+					"aliases": [],
+					"variants": [],
+					"plans": [],
+					"hidden": null,
+					"removed_on": null,
+					"listed_by": [
+						"models.dev",
+						"pi.dev"
+					],
+					"sources": {
+						"name": "models.dev",
+						"owner": "models.dev",
+						"released": "models.dev",
+						"context_window": "models.dev",
+						"max_input": null,
+						"max_output": "models.dev",
+						"input_modalities": "models.dev",
+						"output_modalities": "models.dev",
+						"reasoning": {
+							"supported": "models.dev",
+							"levels": null,
+							"budget_min": null,
+							"budget_max": null,
+							"can_disable": "models.dev",
+							"dynamic": null,
+							"disable_with": null
+						},
+						"web_search": null,
+						"aliases": null,
+						"variants": null,
+						"plans": null,
+						"hidden": null,
+						"removed_on": null
+					}
+				}
+			]
+		}
+	]
+}

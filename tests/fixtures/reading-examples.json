@@ -1,5 +1,5 @@
 {
-  "about": "Worked examples of the rules R1 to R8 of providers.dev's \"Reading the data as a client\" (https://providers.dev/docs/api/#reading). Each example is a route, a request's facts (situation) and the values a reader must give for them, over the fictional dataset below. Copy this file into a client's tests and check that the client gives exactly these values. The summaries are cut to the fields the rules read; a real answer has every key, which a reader ignores where it does not read it. The reference reader is src/core/reading.ts of https://github.com/ngvoicu/providers.dev.",
+  "about": "Worked examples of the rules R1 to R8 of providers.dev's \"Reading the data as a client\" (https://providers.dev/docs/api/#reading). Each example is a route, a request's facts (situation) and the values a reader must give for them, over the dataset below, which is fictional except for google/gemini-3.8-flash, cut from providers.dev's answers of 1 December 2026. Copy this file into a client's tests and check that the client gives exactly these values. The summaries are cut to the fields the rules read; a real answer has every key, which a reader ignores where it does not read it. The reference reader is src/core/reading.ts of https://github.com/ngvoicu/providers.dev.",
   "version": 1,
   "shapes": {
     "situation": "input_tokens: the request's input, cached tokens included. lifetime: the value of the cache.retention control the client's request carries, null for none. service_tier: the tier the request names, null for none. at: the instant of the request.",
@@ -20,7 +20,8 @@
         "access": "api",
         "price_from": null,
         "pricing": {
-          "billing": "per_use"
+          "billing": "per_use",
+          "introductory": null
         },
         "price_at_publication": {
           "rates": [
@@ -258,7 +259,8 @@
         "access": "api",
         "price_from": null,
         "pricing": {
-          "billing": "per_use"
+          "billing": "per_use",
+          "introductory": null
         },
         "price_at_publication": {
           "rates": [
@@ -364,7 +366,8 @@
         "access": "api",
         "price_from": null,
         "pricing": {
-          "billing": "unknown"
+          "billing": "unknown",
+          "introductory": null
         },
         "price_at_publication": {
           "rates": [
@@ -450,7 +453,8 @@
         "access": "api",
         "price_from": null,
         "pricing": {
-          "billing": "per_use"
+          "billing": "per_use",
+          "introductory": null
         },
         "price_at_publication": {
           "rates": [
@@ -637,7 +641,8 @@
         "access": "subscription",
         "price_from": "acme/acme-large",
         "pricing": {
-          "billing": "reference"
+          "billing": "reference",
+          "introductory": null
         },
         "price_at_publication": {
           "rates": [
@@ -834,7 +839,8 @@
         "access": "subscription",
         "price_from": "acme/acme-pro",
         "pricing": {
-          "billing": "reference"
+          "billing": "reference",
+          "introductory": null
         },
         "price_at_publication": {
           "rates": [
@@ -995,7 +1001,8 @@
         "access": "subscription",
         "price_from": null,
         "pricing": {
-          "billing": "not_applicable"
+          "billing": "not_applicable",
+          "introductory": null
         },
         "price_at_publication": {
           "rates": [],
@@ -1041,6 +1048,207 @@
           ]
         },
         "pi": null,
+        "api_twin": null,
+        "counted_price": null
+      },
+      {
+        "ref": "google/gemini-3.8-flash",
+        "provider": "google",
+        "model": "gemini-3.8-flash",
+        "access": "api",
+        "price_from": null,
+        "price_in": 1.5,
+        "price_out": 7.5,
+        "pricing": {
+          "billing": "per_use",
+          "introductory": {
+            "list_from": "2027-01-01",
+            "until": "2026-12-31",
+            "price_in": 0.75,
+            "price_out": 3.75
+          }
+        },
+        "price_at_publication": {
+          "rates": [
+            {
+              "meter": "text.input",
+              "lifetime_s": null,
+              "lifetime_value": null,
+              "amount": 1.5,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            },
+            {
+              "meter": "text.cache_read",
+              "lifetime_s": null,
+              "lifetime_value": null,
+              "amount": 0.15,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            },
+            {
+              "meter": "text.output",
+              "lifetime_s": null,
+              "lifetime_value": null,
+              "amount": 7.5,
+              "currency": "USD",
+              "unit": {
+                "name": "token",
+                "quantity": 1000000
+              }
+            }
+          ],
+          "next_change": null,
+          "tiers": [],
+          "service_tiers": [
+            {
+              "value": "priority",
+              "rates": [
+                {
+                  "meter": "text.input",
+                  "lifetime_s": null,
+                  "lifetime_value": null,
+                  "amount": 2.7,
+                  "currency": "USD",
+                  "unit": {
+                    "name": "token",
+                    "quantity": 1000000
+                  }
+                },
+                {
+                  "meter": "text.cache_read",
+                  "lifetime_s": null,
+                  "lifetime_value": null,
+                  "amount": 0.27,
+                  "currency": "USD",
+                  "unit": {
+                    "name": "token",
+                    "quantity": 1000000
+                  }
+                },
+                {
+                  "meter": "text.output",
+                  "lifetime_s": null,
+                  "lifetime_value": null,
+                  "amount": 13.5,
+                  "currency": "USD",
+                  "unit": {
+                    "name": "token",
+                    "quantity": 1000000
+                  }
+                }
+              ],
+              "tiers": [],
+              "next_change": null
+            },
+            {
+              "value": "flex",
+              "rates": [
+                {
+                  "meter": "text.input",
+                  "lifetime_s": null,
+                  "lifetime_value": null,
+                  "amount": 0.75,
+                  "currency": "USD",
+                  "unit": {
+                    "name": "token",
+                    "quantity": 1000000
+                  }
+                },
+                {
+                  "meter": "text.cache_read",
+                  "lifetime_s": null,
+                  "lifetime_value": null,
+                  "amount": 0.075,
+                  "currency": "USD",
+                  "unit": {
+                    "name": "token",
+                    "quantity": 1000000
+                  }
+                },
+                {
+                  "meter": "text.output",
+                  "lifetime_s": null,
+                  "lifetime_value": null,
+                  "amount": 3.75,
+                  "currency": "USD",
+                  "unit": {
+                    "name": "token",
+                    "quantity": 1000000
+                  }
+                }
+              ],
+              "tiers": [],
+              "next_change": null
+            }
+          ]
+        },
+        "safe": {
+          "input_window": {
+            "value": 1048576
+          },
+          "max_output": {
+            "value": 65536
+          },
+          "cache_short": {
+            "value": null
+          },
+          "cache_long": {
+            "value": null
+          },
+          "price": {
+            "source": "providers.dev",
+            "sources": [
+              {
+                "source": "providers.dev",
+                "tiers": []
+              }
+            ]
+          }
+        },
+        "cache_lifetime": {
+          "lifetimes": []
+        },
+        "request_controls": {
+          "items": [
+            {
+              "id": "cache.retention",
+              "support": "unknown",
+              "options": null,
+              "default": null,
+              "conditions": []
+            },
+            {
+              "id": "service_tier",
+              "support": "supported",
+              "options": [
+                {
+                  "value": "flex",
+                  "attributes": null,
+                  "settings": null,
+                  "when": null
+                },
+                {
+                  "value": "priority",
+                  "attributes": null,
+                  "settings": null,
+                  "when": null
+                }
+              ],
+              "default": null,
+              "conditions": []
+            }
+          ]
+        },
+        "pi": {
+          "ref": "google/gemini-3.8-flash"
+        },
         "api_twin": null,
         "counted_price": null
       }
@@ -1151,6 +1359,15 @@
         "pi_provider": "other",
         "api_key": {
           "providers": []
+        },
+        "login": null
+      },
+      {
+        "pi_provider": "google",
+        "api_key": {
+          "providers": [
+            "google"
+          ]
         },
         "login": null
       }
@@ -2118,6 +2335,140 @@
       }
     },
     {
+      "id": "r8-one-entry-on-two-accounts",
+      "rules": [
+        "R2",
+        "R5",
+        "R6",
+        "R8"
+      ],
+      "says": "Before any answer, a login and an API key are both expected to serve acme/acme-large. The gateway adds 1h on the login and nothing on the key, so either account may answer and the entry is a candidate on each, with that account's adds. On the login the long profile gives the safe 3600 s, because the reader's client has no measured long item. On the key the short profile gives the reader's measured 240 s (R6). The smallest is 240 s. The whole price is the dearest of the two. Input, output and ref are the same, so the higher cache write decides: the login's 1h write, 4.",
+      "route": {
+        "kind": "provimux",
+        "model": "acme-large",
+        "accounts": [
+          {
+            "access": "login",
+            "answered": [],
+            "expected": "acme/acme-large",
+            "adds": {
+              "cache.retention": "1h"
+            }
+          },
+          {
+            "access": "key",
+            "answered": [],
+            "expected": "acme/acme-large",
+            "adds": {}
+          }
+        ]
+      },
+      "situation": {
+        "input_tokens": 0,
+        "lifetime": null,
+        "service_tier": null,
+        "at": "2027-01-10T06:00:00.000Z"
+      },
+      "values": {
+        "entries": [
+          "acme/acme-large"
+        ],
+        "access": "api",
+        "billing": "per_use",
+        "price_from": null,
+        "price": {
+          "input": 2,
+          "output": 10,
+          "cache_read": 0.2,
+          "cache_write": 4
+        },
+        "window": 400000,
+        "max_output": 64000,
+        "lifetime_s": 240,
+        "long_retention": {
+          "value": "1h"
+        },
+        "reasoning_levels": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "input_kinds": [
+          "text",
+          "image"
+        ],
+        "from_listing": []
+      }
+    },
+    {
+      "id": "r8-one-entry-on-two-accounts-after-an-answer",
+      "rules": [
+        "R2",
+        "R5",
+        "R6",
+        "R8"
+      ],
+      "says": "The same name after the key answered and the gateway's marker named acme/acme-large on the key. The login has not answered and is still expected to serve the entry. The next request may go to either account, so both still count, with the same values as before the answer. Which account a single answer came from is not a fact this reader takes: for that answer, R5 reads the answer's own report of its cache writes.",
+      "route": {
+        "kind": "provimux",
+        "model": "acme-large",
+        "accounts": [
+          {
+            "access": "login",
+            "answered": [],
+            "expected": "acme/acme-large",
+            "adds": {
+              "cache.retention": "1h"
+            }
+          },
+          {
+            "access": "key",
+            "answered": [
+              "acme/acme-large"
+            ],
+            "expected": null,
+            "adds": {}
+          }
+        ]
+      },
+      "situation": {
+        "input_tokens": 0,
+        "lifetime": null,
+        "service_tier": null,
+        "at": "2027-01-10T06:00:00.000Z"
+      },
+      "values": {
+        "entries": [
+          "acme/acme-large"
+        ],
+        "access": "api",
+        "billing": "per_use",
+        "price_from": null,
+        "price": {
+          "input": 2,
+          "output": 10,
+          "cache_read": 0.2,
+          "cache_write": 4
+        },
+        "window": 400000,
+        "max_output": 64000,
+        "lifetime_s": 240,
+        "long_retention": {
+          "value": "1h"
+        },
+        "reasoning_levels": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "input_kinds": [
+          "text",
+          "image"
+        ],
+        "from_listing": []
+      }
+    },
+    {
       "id": "row9-service-tier-not-published",
       "rules": [
         "R3"
@@ -2363,6 +2714,126 @@
         "from_listing": [
           "max_output"
         ]
+      }
+    },
+    {
+      "id": "r4-introductory-before-list-from",
+      "rules": [
+        "R1",
+        "R4"
+      ],
+      "says": "An introductory price, before list_from: price_at_publication is the list price from 1 January 2027, and on 1 December 2026 the introductory price applies, pricing.introductory's price_in and price_out. It states no cache price, so cache read and cache write are unknown.",
+      "route": {
+        "kind": "pi_key",
+        "pi_provider": "google",
+        "pi_model": "gemini-3.8-flash"
+      },
+      "situation": {
+        "input_tokens": 0,
+        "lifetime": null,
+        "service_tier": null,
+        "at": "2026-12-01T12:00:00.000Z"
+      },
+      "values": {
+        "entries": [
+          "google/gemini-3.8-flash"
+        ],
+        "access": "api",
+        "billing": "per_use",
+        "price_from": null,
+        "price": {
+          "input": 0.75,
+          "output": 3.75,
+          "cache_read": null,
+          "cache_write": null
+        },
+        "window": 1048576,
+        "max_output": 65536,
+        "lifetime_s": null,
+        "long_retention": null,
+        "reasoning_levels": null,
+        "input_kinds": null,
+        "from_listing": []
+      }
+    },
+    {
+      "id": "r4-introductory-from-list-from",
+      "rules": [
+        "R1",
+        "R4",
+        "R5"
+      ],
+      "says": "The same entry from list_from, 1 January 2027: the list price of price_at_publication. No write rate is published, so the write price is unknown.",
+      "route": {
+        "kind": "pi_key",
+        "pi_provider": "google",
+        "pi_model": "gemini-3.8-flash"
+      },
+      "situation": {
+        "input_tokens": 0,
+        "lifetime": null,
+        "service_tier": null,
+        "at": "2027-01-01T00:00:00.000Z"
+      },
+      "values": {
+        "entries": [
+          "google/gemini-3.8-flash"
+        ],
+        "access": "api",
+        "billing": "per_use",
+        "price_from": null,
+        "price": {
+          "input": 1.5,
+          "output": 7.5,
+          "cache_read": 0.15,
+          "cache_write": null
+        },
+        "window": 1048576,
+        "max_output": 65536,
+        "lifetime_s": null,
+        "long_retention": null,
+        "reasoning_levels": null,
+        "input_kinds": null,
+        "from_listing": []
+      }
+    },
+    {
+      "id": "r4-introductory-service-tier-before-list-from",
+      "rules": [
+        "R4"
+      ],
+      "says": "Before list_from, a request that names a service tier: the introductory price states none for it, and the published flex price is the list price's, so the price is unknown.",
+      "route": {
+        "kind": "pi_key",
+        "pi_provider": "google",
+        "pi_model": "gemini-3.8-flash"
+      },
+      "situation": {
+        "input_tokens": 0,
+        "lifetime": null,
+        "service_tier": "flex",
+        "at": "2026-12-01T12:00:00.000Z"
+      },
+      "values": {
+        "entries": [
+          "google/gemini-3.8-flash"
+        ],
+        "access": "api",
+        "billing": "per_use",
+        "price_from": null,
+        "price": {
+          "input": null,
+          "output": null,
+          "cache_read": null,
+          "cache_write": null
+        },
+        "window": 1048576,
+        "max_output": 65536,
+        "lifetime_s": null,
+        "long_retention": null,
+        "reasoning_levels": null,
+        "input_kinds": null,
+        "from_listing": []
       }
     }
   ]

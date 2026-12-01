@@ -109,17 +109,36 @@ export function withoutAdds(route: Route): Route {
 	return route.kind === "provimux" ? { ...route, accounts: route.accounts.map((one) => ({ ...one, adds: {} })) } : route;
 }
 
-/** What the gateway adds on the first account of a route that names an entry (its answers', else its expected). */
-function addsFor(route: Route, ref: string): Record<string, string> {
-	if (route.kind !== "provimux") return {};
-	const account = route.accounts.find((one) => (one.answered.length > 0 ? one.answered : one.expected ? [one.expected] : []).includes(ref));
-	return account?.adds ?? {};
+/** The entries an account names (R2): its answers', else the one the gateway expects there. */
+export const namesOf = (account: Pick<GatewayAccount, "answered" | "expected">): string[] => (account.answered.length > 0 ? account.answered : account.expected ? [account.expected] : []);
+
+/**
+ * Every candidate a route may be answered by (R8), each entry with what the gateway adds on its account: none at all
+ * where one account names no entry, or names one providers.dev's answers held do not have (a candidate whose values
+ * are unknown makes every combined value unknown, the defaults and long options included).
+ */
+function members(data: Dataset, route: Route): Array<{ summary: Summary; adds: Record<string, string> }> {
+	const held = data.summaries as Summary[];
+	if (route.kind !== "provimux") {
+		const refs = new Set(read(data, route, BASE).entries);
+		return held.filter((one) => refs.has(one.ref)).map((summary) => ({ summary, adds: {} }));
+	}
+	const out: Array<{ summary: Summary; adds: Record<string, string> }> = [];
+	for (const account of route.accounts) {
+		const refs = namesOf(account);
+		if (refs.length === 0) return [];
+		for (const ref of refs) {
+			const summary = held.find((one) => one.ref === ref);
+			if (!summary) return [];
+			out.push({ summary, adds: account.adds });
+		}
+	}
+	return out;
 }
 
 /** The summaries a route reaches, as the dataset holds them. */
 function reached(data: Dataset, route: Route): Summary[] {
-	const refs = new Set(read(data, route, BASE).entries);
-	return (data.summaries as Summary[]).filter((one) => refs.has(one.ref));
+	return [...new Set(members(data, route).map((one) => one.summary))];
 }
 
 const BASE: Situation = { input_tokens: 0, lifetime: null, service_tier: null, at: new Date(0).toISOString() };
@@ -167,7 +186,7 @@ export function profileValue(data: Dataset, route: Route, profile: "short" | "lo
  */
 export function profileOf(data: Dataset, route: Route, value: string | null): "short" | "long" | undefined {
 	// What the gateway adds comes first: it is the last to touch the request (R5).
-	const profiles = reached(data, route).map((summary) => askedLifetime(summary, { lifetime: value }, addsFor(route, summary.ref)).profile);
+	const profiles = members(data, route).map(({ summary, adds }) => askedLifetime(summary, { lifetime: value }, adds).profile);
 	const [first] = profiles;
 	return first !== undefined && first !== null && profiles.every((one) => one === first) ? first : undefined;
 }
@@ -178,7 +197,7 @@ export function profileOf(data: Dataset, route: Route, value: string | null): "s
  * where one states none (R8).
  */
 export function defaultLifetimeMs(data: Dataset, route: Route): number | undefined {
-	const all = reached(data, route).map((summary) => askedLifetime(summary, { lifetime: null }, addsFor(route, summary.ref)));
+	const all = members(data, route).map(({ summary, adds }) => askedLifetime(summary, { lifetime: null }, adds));
 	if (all.length === 0 || all.some((one) => one.value === null || one.retention_s === null)) return undefined;
 	return Math.min(...all.map((one) => one.retention_s as number)) * 1000;
 }
@@ -394,7 +413,30 @@ const dollars = (amount: number) => `$${Number(amount.toPrecision(4))}`;
  * limit (marked where the provider's listing gave them, R7), the lifetime of a request that carries none, and the price
  * and what it is (row 10). Every value not published is said to be unknown.
  */
-export function describeValues(values: ShownValues): string {
+/** The values shown that providers.dev publishes as lower bounds ("at least"), as lowerBounds gives them. */
+export interface LowerBounds {
+	window?: boolean;
+	max_output?: boolean;
+}
+
+/**
+ * Which of the shown window and output limit providers.dev publishes as a lower bound (`safe.<field>.at_least`): the
+ * value shown is an entry's safe value, and every entry the route reaches with that value states it as "at least" (where
+ * several may answer, the smallest of lower bounds is a lower bound too). A value from the provider's listing is not.
+ */
+export function lowerBounds(data: Dataset, route: Route, values: ShownValues): LowerBounds {
+	const bound = (field: "window" | "max_output", key: "input_window" | "max_output"): boolean => {
+		const value = values[field];
+		if (value === null || values.from_listing.includes(field)) return false;
+		const giving = reached(data, route)
+			.map((summary) => (summary as unknown as { safe?: Record<string, { value?: unknown; at_least?: unknown } | undefined> }).safe?.[key])
+			.filter((safe) => safe?.value === value);
+		return giving.length > 0 && giving.every((safe) => safe?.at_least === true);
+	};
+	return { ...(bound("window", "input_window") ? { window: true } : {}), ...(bound("max_output", "max_output") ? { max_output: true } : {}) };
+}
+
+export function describeValues(values: ShownValues, bounds: LowerBounds = {}): string {
 	if (values.entries.length === 0) {
 		const listed = [values.window === null ? undefined : `window ${values.window.toLocaleString("en-US")} (listed)`, values.max_output === null ? undefined : `output ${values.max_output.toLocaleString("en-US")} (listed)`].filter(Boolean);
 		return `no providers.dev entry for this model: its cache lifetimes and price are unknown${listed.length > 0 ? `; the provider's listing gives ${listed.join(", ")}` : ", and so are its window and output limit"}`;
@@ -414,8 +456,8 @@ export function describeValues(values: ShownValues): string {
 						: rates;
 	const parts = [
 		values.access === null ? "subscription or API unknown" : values.access === "subscription" ? "subscription" : "API",
-		values.window === null ? "window unknown" : `window ${values.window.toLocaleString("en-US")}${listed("window")}`,
-		values.max_output === null ? "output limit unknown" : `output ${values.max_output.toLocaleString("en-US")}${listed("max_output")}`,
+		values.window === null ? "window unknown" : `window ${bounds.window ? "at least " : ""}${values.window.toLocaleString("en-US")}${listed("window")}`,
+		values.max_output === null ? "output limit unknown" : `output ${bounds.max_output ? "at least " : ""}${values.max_output.toLocaleString("en-US")}${listed("max_output")}`,
 		values.lifetime_s === null ? "cache lifetime unknown" : `cache ${lifetimeWords(values.lifetime_s)}`,
 		values.long_retention ? `long option ${values.long_retention.value}` : undefined,
 		priceText,

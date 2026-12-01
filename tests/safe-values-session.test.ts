@@ -53,7 +53,7 @@ test("a session's own compactAtPercent is taken of the window providers.dev publ
 			await until(windowIs(w, 1_000_000), "the session's model to carry Pi's own 1000k window again");
 			assert.equal(modelsFile().providers?.anthropic?.modelOverrides?.[MODEL], undefined, "no window is pinned in models.json");
 			const store = JSON.parse(readFileSync(join(dir, "cache-keeper-models.json"), "utf8"));
-			assert.equal(store.reading, 6);
+			assert.equal(store.reading, 7);
 			assert.equal(store.providers.anthropic[0].safe.input_window.value, null, "the answer, held as received");
 			assert.match(lineOf(await w.status(), "compact when full") ?? "", /^compact when full: at 80% \(this session\) of the window, but providers\.dev publishes no window for the current model, so this extension compacts nothing on it/);
 		},
