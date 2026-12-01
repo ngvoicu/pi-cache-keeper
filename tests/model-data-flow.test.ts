@@ -324,10 +324,15 @@ test("/cache-keeper-refresh fetches again, keeps a value the user set, and a fai
 	assert.match(h.notices.at(-1)!, /\nmodel data from providers\.dev: no providers\.dev entry for this model: [^\n]*; Pi's openai-codex with a subscription login is openai-codex on providers\.dev \(dataset d1, checked \d+ s ago; \/cache-keeper-refresh fetches it again\)\n/);
 });
 
-test("with modelData set to false, nothing is read, fetched or written: every value is unknown, and models.json stays as it is", async () => {
-	const before = readFileSync(modelsPath, "utf8");
+test("with modelData set to false, nothing is read or fetched: the values this extension wrote are taken out of models.json, the user's stay, and nothing more is written", async () => {
+	const before = JSON.parse(readFileSync(modelsPath, "utf8"));
 	const written = JSON.parse(readFileSync(storePath, "utf8")).written;
-	assert.equal(JSON.parse(before).providers["openai-codex"].modelOverrides["gpt-6.1-sol"].contextWindow, 400_000, "set by the user in the test above");
+	assert.equal(before.providers["openai-codex"].modelOverrides["gpt-6.1-sol"].contextWindow, 400_000, "set by the user in the test above");
+	assert.ok(Object.keys(written).length > 0, "values written while it was on");
+	assert.deepEqual(before.providers.anthropic.modelOverrides["claude-opus-5-5"].promptCache, { short: 3600, long: 3600 }, "written while it was on");
+	// The user's own value on a model this extension never wrote, too.
+	before.providers.anthropic.modelOverrides["claude-user-only"] = { contextWindow: 123_000 };
+	writeFileSync(modelsPath, JSON.stringify(before));
 	writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { modelData: false } }));
 	// The settings are read when the extension loads, so this is what a /reload after the edit does.
 	const { default: reloaded } = await import(`../index.ts?off=${Date.now()}`);
@@ -336,14 +341,21 @@ test("with modelData set to false, nothing is read, fetched or written: every va
 	h.select("openai-codex", "gpt-6.1-sol");
 	h.handlers.get("session_start")!({ reason: "reload" }, h.ctx);
 	await h.settle();
-	// An answer naming an entry not fetched: still nothing fetched.
+	// What this extension wrote is gone; what the user set stays.
+	const after = JSON.parse(readFileSync(modelsPath, "utf8"));
+	assert.deepEqual(after.providers["openai-codex"].modelOverrides["gpt-6.1-sol"], { contextWindow: 400_000 }, "only the user's window is left");
+	assert.equal(after.providers.anthropic.modelOverrides["claude-opus-5-5"], undefined, "this extension's values taken out");
+	assert.deepEqual(after.providers.anthropic.modelOverrides["claude-user-only"], { contextWindow: 123_000 }, "the user's model untouched");
+	assert.deepEqual(JSON.parse(readFileSync(storePath, "utf8")).written, {}, "nothing is this extension's any more");
+	// From now on nothing more is written or fetched: an answer naming an entry not fetched, a refresh, another start.
+	const cleaned = readFileSync(modelsPath, "utf8");
 	h.emit("model-upstreams:answered", { provider: "provimux", model: "gpt-6.1-sol", upstreams: [key("anthropic/claude-opus-5-5")] });
 	await h.commands.get("cache-keeper-refresh")!("", h.ctx);
+	h.handlers.get("session_start")!({ reason: "reload" }, h.ctx);
 	await h.settle();
 	assert.deepEqual(h.requests, [], "nothing sent to the network");
-	assert.equal(readFileSync(modelsPath, "utf8"), before, "nothing written into models.json");
-	assert.deepEqual(JSON.parse(readFileSync(storePath, "utf8")).written, written);
-	assert.match(h.notices.at(-1)!, /^Nothing was fetched: model data from providers\.dev is off\./);
+	assert.equal(readFileSync(modelsPath, "utf8"), cleaned, "nothing more written into models.json");
+	assert.match(h.notices.find((one) => one.startsWith("Nothing was fetched"))!, /^Nothing was fetched: model data from providers\.dev is off\./);
 	// Nothing from providers.dev, and Pi's own values are not read either.
 	assert.equal(h.statuses.get("cache-keeper"), "cache lifetime unknown · sub or api, price unknown");
 	h.notices.length = 0;

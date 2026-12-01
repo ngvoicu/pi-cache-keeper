@@ -345,3 +345,39 @@ test("a subscription is counted at the reference price providers.dev publishes i
 		assert.match(await turn(), /· sub, no per-token price$/);
 	});
 });
+
+// pi-provimux with Provimux's contract 2: each account row states the entry the gateway expects for the model there and
+// what it adds to a request (the hour on a Claude login). Before any answer the model has its values (R2: the named
+// entries, else `expected`), and a request with no ttl is on the hour the gateway adds (R5), priced at the hour.
+test("Opus 5.5 through Provimux on the Claude login: before any answer, the expected entry's values and the hour the gateway adds: long 1h (in use), the cache write at the hour", async () => {
+	fresh();
+	// The entry as providers.dev publishes it in dataset e6ea64df: its cache.retention control names 5m (the default) and 1h.
+	const retention = JSON.parse(readFileSync(join(fixtures, "claude-subscription-opus-5-5-retention.json"), "utf8")).control;
+	const entryRow = structuredClone(opusLogin.data[0]);
+	entryRow.request_controls = { ...entryRow.request_controls, items: [retention, ...entryRow.request_controls.items.filter((one: { id: string }) => one.id !== "cache.retention")] };
+	const kept = served.splice(0);
+	served.push(...kept.filter((row) => row.provider !== "claude-subscription"), entryRow as never);
+	catalog.push({ ...proxy("claude-opus-5-5", { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }), contextWindow: 1_000_000 });
+	try {
+		const h = harness();
+		const row = { account: LOGIN_ACCOUNT, subscription: true, answered: [], expected: OPUS, adds: { "cache.retention": "1h" } };
+		// The route names no entry yet (no answer recorded): only the account row's `expected` does.
+		await started(h, { provider: "provimux", models: { "claude-opus-5-5": { upstreams: [], accounts: [row] } } });
+		h.select("claude-opus-5-5");
+		assert.equal(h.statuses.get("cache-keeper"), "long 1h (in use) · short 5m · sub, counted at $4/$20 per M");
+		assert.match(await h.note(), /^claude-subscription\/claude-opus-5-5: subscription, [^;]*counted at \$4\/\$20 per million in\/out, cache read \$0\.2, cache write \$8, /);
+		// Without the gateway's addition a request with no ttl is on the entry's default, the 5 minutes, at $5, and no tier
+		// is marked before a request is seen (Pi's own may carry the hour).
+		h.emit("model-upstreams", { provider: "provimux", models: { "claude-opus-5-5": { upstreams: [], accounts: [{ ...row, adds: {} }] } } });
+		await h.settle();
+		assert.equal(h.statuses.get("cache-keeper"), "short 5m · long 1h · sub, counted at $4/$20 per M");
+		assert.match(await h.note(), /cache write \$5, /);
+		h.handlers.get("session_shutdown")!({}, h.ctx);
+	} finally {
+		served.splice(0, served.length, ...kept);
+		catalog.pop();
+		rmSync(storePath, { force: true });
+		rmSync(modelsPath, { force: true });
+		writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
+	}
+});

@@ -20,7 +20,7 @@
  * (`npm run check:clients`) calls it too. Unknown is null here; where Pi's model object needs a number, 0.
  */
 import type { Api, Model } from "@earendil-works/pi-ai";
-import type { Cost, CostTier, DataStore, Upstream, Written } from "./model-data.ts";
+import type { AccountRow, Cost, CostTier, DataStore, Upstream, Written } from "./model-data.ts";
 import { askedLifetime, read, splitRef, type Dataset, type GatewayAccount, type Route, type Situation, type Values } from "./reading.ts";
 
 export type { Dataset, GatewayAccount, Route, Situation, Values } from "./reading.ts";
@@ -92,6 +92,30 @@ export function gatewayRoute(model: { id: string }, upstreams: readonly Upstream
 	};
 }
 
+/**
+ * A model behind a proxy whose gateway lists its accounts (R2): each account as it states itself: the entries its
+ * answers named, else the entry it expects (D2), and what the gateway adds to a request there.
+ */
+export function accountsRoute(model: { id: string }, rows: readonly AccountRow[]): Route {
+	return {
+		kind: "provimux",
+		model: model.id,
+		accounts: rows.map((row): GatewayAccount => ({ access: row.subscription === false ? "key" : "login", answered: [...row.answered], expected: row.expected, adds: { ...row.adds } })),
+	};
+}
+
+/** The same route with nothing added by the gateway: what each tier lasts, whatever a request carries. */
+export function withoutAdds(route: Route): Route {
+	return route.kind === "provimux" ? { ...route, accounts: route.accounts.map((one) => ({ ...one, adds: {} })) } : route;
+}
+
+/** What the gateway adds on the first account of a route that names an entry (its answers', else its expected). */
+function addsFor(route: Route, ref: string): Record<string, string> {
+	if (route.kind !== "provimux") return {};
+	const account = route.accounts.find((one) => (one.answered.length > 0 ? one.answered : one.expected ? [one.expected] : []).includes(ref));
+	return account?.adds ?? {};
+}
+
 /** The summaries a route reaches, as the dataset holds them. */
 function reached(data: Dataset, route: Route): Summary[] {
 	const refs = new Set(read(data, route, BASE).entries);
@@ -142,17 +166,19 @@ export function profileValue(data: Dataset, route: Route, profile: "short" | "lo
  * undefined where no option names it or they differ. null: the request carries none, the entries' default.
  */
 export function profileOf(data: Dataset, route: Route, value: string | null): "short" | "long" | undefined {
-	const profiles = reached(data, route).map((summary) => askedLifetime(summary, { lifetime: value }).profile);
+	// What the gateway adds comes first: it is the last to touch the request (R5).
+	const profiles = reached(data, route).map((summary) => askedLifetime(summary, { lifetime: value }, addsFor(route, summary.ref)).profile);
 	const [first] = profiles;
 	return first !== undefined && first !== null && profiles.every((one) => one === first) ? first : undefined;
 }
 
 /**
- * The lifetime of a request that carries none (row 16): the default of the entries' control, then that option's
- * retention_s, in milliseconds; the smallest where several entries may answer, unknown where one states none (R8).
+ * The lifetime of a request that carries none (row 16): what the gateway adds to it, else the default of the entries'
+ * control (R5), then that option's retention_s, in milliseconds; the smallest where several entries may answer, unknown
+ * where one states none (R8).
  */
 export function defaultLifetimeMs(data: Dataset, route: Route): number | undefined {
-	const all = reached(data, route).map((summary) => askedLifetime(summary, { lifetime: null }));
+	const all = reached(data, route).map((summary) => askedLifetime(summary, { lifetime: null }, addsFor(route, summary.ref)));
 	if (all.length === 0 || all.some((one) => one.value === null || one.retention_s === null)) return undefined;
 	return Math.min(...all.map((one) => one.retention_s as number)) * 1000;
 }
@@ -265,12 +291,15 @@ export interface TierLifetimes {
 
 /**
  * The lifetime of each tier for a route (R5, R6, R8): `carried` stands for the tier a request seen asked for (the value
- * it carried; undefined: none seen).
+ * it carried; undefined: none seen). What the gateway adds is left out here: each tier is the entry's own; the tier a
+ * request is on, with the gateway's addition, is profileOf's.
  */
-export function tierLifetimes(data: Dataset, route: Route, at: string, carried?: { tier: "short" | "long"; value: string | null }): TierLifetimes {
+export function tierLifetimes(data: Dataset, gatewayRoute: Route, at: string, carried?: { tier: "short" | "long"; value: string | null }): TierLifetimes {
+	const route = withoutAdds(gatewayRoute);
 	const lifetime = (tier: "short" | "long"): number | null => {
-		const value = carried?.tier === tier ? carried.value : profileValue(data, route, tier);
-		if (tier === "long" && value === null && carried?.tier !== tier) return null;
+		// The value the request carried for its tier; where it carried none (the gateway may add one), the tier's option.
+		const value = carried?.tier === tier && carried.value !== null ? carried.value : profileValue(data, route, tier);
+		if (tier === "long" && value === null) return null;
 		return shownValues(data, route, { ...BASE, lifetime: value, at }).lifetime_s;
 	};
 	return { short: lifetime("short"), long: lifetime("long") };

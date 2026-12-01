@@ -155,6 +155,7 @@ import {
 	defaultLifetimeMs,
 	endpointOf,
 	fullyPriced,
+	accountsRoute,
 	gatewayRoute,
 	describeValues,
 	longOption,
@@ -650,7 +651,8 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		if (p?.fixed && key !== p.fixed.model && model === ctx.model) handTo(ctx, p, { reason: `the model is now ${key}, the cached request was written with ${p.fixed.model}`, label: "the model changed" }, taken);
 		const clock = p?.taken && p.fixed?.model === key ? p.clock : undefined;
 		// The tier this model's latest request shows it asked for, as sent (not the retention Pi asks for now).
-		const asked = captured && `${captured.model.provider}/${captured.model.id}` === key ? shownTier(captured) : undefined;
+		// Before any request seen, the tier the gateway puts every request on, where it states one.
+		const asked = (captured && `${captured.model.provider}/${captured.model.id}` === key ? shownTier(captured) : undefined) ?? gatewayTier(routeOf(model, lastServed(ctx, model)));
 		const view = cacheView(
 			served,
 			entries,
@@ -664,7 +666,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	// the route that serves it and for the tier its latest request asked for; undefined where the evidence agrees.
 	const expiryAgainst = (model: Model<Api>, entries: SessionEntry[]): string | undefined => {
 		const key = `${model.provider}/${model.id}`;
-		const asked = (captured && `${captured.model.provider}/${captured.model.id}` === key ? shownTier(captured) : undefined) ?? (process.env.PI_CACHE_RETENTION === "long" ? "long" : "short");
+		const asked = (captured && `${captured.model.provider}/${captured.model.id}` === key ? shownTier(captured) : undefined) ?? gatewayTier(routeOf(model)) ?? (process.env.PI_CACHE_RETENTION === "long" ? "long" : "short");
 		return expiryEvidence(servedModel(model), entries, asked);
 	};
 	// The last moment a refresh for a cache counted from `from` may leave: half the warm lead before its expiry.
@@ -1086,14 +1088,22 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		followDisk();
 		return datasetOf(data);
 	};
-	// The route of a model (shown.ts): behind a proxy, the upstreams its extension named (`served`: those of an answer,
-	// which name the answering entry alone; else every upstream and fallback the proxy may try); on Pi's own provider,
-	// the provider and the way Pi signed in.
+	// The route of a model (shown.ts): behind a proxy, `served` (an answer's upstreams, which name the answering entry
+	// alone) with what the gateway states it adds on an account naming that entry; else the accounts the gateway lists,
+	// each as it states itself (the entries its answers named, else the one it expects, and what it adds); else every
+	// upstream and fallback the proxy may try. On Pi's own provider, the provider and the way Pi signed in.
 	const routeOf = (model: Model<Api>, served?: Upstream[], subscribed: (model: Model<Api>) => boolean = subscriptionNow): Route => {
-		if (served) return gatewayRoute(model, served);
 		const routes = data.upstreams[model.provider];
+		const listed = routes?.[model.id]?.accounts;
+		if (served) {
+			const route = gatewayRoute(model, served);
+			if (!listed || route.kind !== "provimux") return route;
+			const addsOf = (ref: string | undefined) => (ref ? listed.find((row) => (row.answered.length > 0 ? row.answered : row.expected ? [row.expected] : []).includes(ref))?.adds : undefined) ?? {};
+			return { ...route, accounts: route.accounts.map((account) => ({ ...account, adds: { ...addsOf(account.answered[0]) } })) };
+		}
 		if (routes) {
 			const route = routes[model.id];
+			if (route?.accounts) return accountsRoute(model, route.accounts);
 			return gatewayRoute(model, route ? [...route.upstreams, ...(route.fallbacks ?? [])] : []);
 		}
 		return piRoute(model, subscribed(model));
@@ -1130,6 +1140,10 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		const profile = carried === undefined ? undefined : profileOf(held, route, carried);
 		return profile ?? payloadTier(request.model.api, request.payload);
 	};
+	// The tier the gateway puts a request on where it states it adds a cache lifetime on an account of the route (R5: its
+	// value comes after the client's): the profile of a request with none, on every entry the route reaches.
+	const gatewayTier = (route: Route): "short" | "long" | undefined =>
+		route.kind === "provimux" && route.accounts.some((account) => account.adds["cache.retention"] !== undefined) ? profileOf(dataset(), route, null) : undefined;
 	// The request of a model as the extension saw it last, where it is that model's.
 	const requestOf = (model: Model<Api>) => (captured && captured.model.provider === model.provider && captured.model.id === model.id ? captured : undefined);
 	// The model's default lifetime by its route (row 16), for a request that carries none.
@@ -1320,7 +1334,10 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		const fixed = inPeriod ? p?.fixed : undefined;
 		const asked = request !== undefined || entries.some((e) => e.type === "message" && e.message.role === "assistant" && e.message.provider === model.provider && e.message.model === model.id);
 		// The model's own tier as the answer's write bucket names it (the countdown's, where it is this model's).
-		const ownTier = !asked || bridge ? undefined : fixed ? fixed.tier : cacheTier(entries, model, shownTier(request));
+		// Before its first request, the tier the gateway puts every request on, where it states what it adds there (R5: its
+		// value comes after the client's): the profile of that value on every entry the route reaches.
+		const addedTier = bridge || asked ? undefined : gatewayTier(read.route);
+		const ownTier = !asked || bridge ? addedTier : fixed ? fixed.tier : cacheTier(entries, model, shownTier(request));
 		// The tier the countdown runs on: with keep-warm off, the latest tier any model's answer reported, which after a
 		// model switch can be another model's.
 		const countdownTier = fixed ? fixed.tier : cacheTier(entries, undefined, shownTier(request));
@@ -1400,12 +1417,10 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	};
 
 	// Brings models.json in line with the saved data: what providers.dev publishes for Pi's own providers' models. With
-	// the setting off, nothing is written.
+	// the setting off, only a cleanup: this extension's own earlier values are taken out, and nothing else is written.
 	const applyData = async (ctx: ExtensionContext): Promise<number> => {
-		// Model data off: models.json is not written at all.
-		if (!config.modelData) return 0;
 		const registry = ctx.modelRegistry;
-		const models = registry.getAvailable();
+		const models = config.modelData ? registry.getAvailable() : [];
 		const byKey = new Map(models.map((model) => [`${model.provider}\n${model.id}`, model]));
 		let file: Record<string, unknown>;
 		try {
@@ -1470,6 +1485,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			if (route) {
 				const own = route[model.id];
 				for (const upstream of [...(own?.upstreams ?? []), ...(own?.fallbacks ?? [])]) add(upstream.entry);
+				for (const row of own?.accounts ?? []) for (const ref of [...row.answered, row.expected]) add(ref);
 				continue;
 			}
 			const way = match?.[model.provider];
@@ -1569,6 +1585,9 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	// earlier version (DATA_READING), or when pi can now use a provider it has no data for. Never waited for, and never
 	// in PI_OFFLINE mode.
 	const refreshDataIfDue = (ctx: ExtensionContext) => {
+		// Turned off by hand in settings.json: this extension's own earlier values are taken out of models.json, as the
+		// menu does. No network, no new value.
+		if (!config.modelData && Object.keys(data.written).length > 0) void applyData(ctx).then(() => ifSessionAlive(() => showData(ctx)), () => {});
 		if (!config.modelData || !ctx.hasUI || process.env.PI_OFFLINE) return;
 		const due = data.checkedAt === undefined || Date.now() - data.checkedAt > DATA_MAX_AGE_MS || data.reading !== DATA_READING || neededProviders(ctx, data.piProviders).some((provider) => data.providers[provider] === undefined);
 		if (due) void refreshAndReport(ctx, false, false);
@@ -3252,7 +3271,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			return [...rows.slice(0, at), fallbackRow(), ...rows.slice(at)];
 		};
 		const retentionText = "long asks for the longer cache in interactive sessions (writing it can cost more: providers.dev publishes the price of each lifetime); short keeps Pi's default. Applies from the next request.";
-		const dataText = `Once a day, read each model's input window, output limit, cache lifetimes and prices from ${DATA_SOURCE} (a public API: no key, and nothing about your sessions is sent). The footer, keep-warm and compaction use these values and no other, and what is published is put into ~/.pi/agent/models.json in place of Pi's own; a value providers.dev does not publish is unknown. Values you set in models.json yourself are never touched. off: model data is off, so pi-cache-keeper knows no lifetimes or prices; compaction and warming are left to Pi. Nothing is fetched or written into models.json; values written before stay there until it is on again.`;
+		const dataText = `Once a day, read each model's input window, output limit, cache lifetimes and prices from ${DATA_SOURCE} (a public API: no key, and nothing about your sessions is sent). The footer, keep-warm and compaction use these values and no other, and what is published is put into ~/.pi/agent/models.json in place of Pi's own; a value providers.dev does not publish is unknown. Values you set in models.json yourself are never touched. off: model data is off, so pi-cache-keeper knows no lifetimes or prices; compaction and warming are left to Pi. Nothing is fetched; the values this extension wrote into models.json are taken out again, and nothing more is written.`;
 		const ALL_SESSIONS = "The same for every session (a session can't set its own): a change here changes the default.";
 		const globalItems = (marked: boolean): SettingItem[] => [
 			{
@@ -3397,9 +3416,14 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 					showData(ctx);
 				}
 				if (id === "modelData") {
-					// On: fetch and apply. Off: nothing is fetched or written; every value is unknown from now on.
+					// On: fetch and apply. Off: this extension's own earlier values are taken out of models.json (no network, no
+					// new value); every value is unknown from now on.
 					if (config.modelData) void refreshAndReport(ctx, false, true);
-					else showData(ctx);
+					else {
+						void applyData(ctx)
+							.then(() => ifSessionAlive(() => showData(ctx)))
+							.catch((error: unknown) => ifSessionAlive(() => ctx.ui.notify(`pi-cache-keeper could not update models.json: ${error instanceof Error ? error.message : String(error)}`, "error")));
+					}
 				}
 				// A default this session has its own value for changes nothing in effect here.
 				if (name && own[name] === undefined) afterChange(ctx, [name]);

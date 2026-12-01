@@ -44,14 +44,15 @@ The extension is built and checked for Pi with this extension and a provider ext
 
 ## Through Provimux
 
-- Before a name's first answer, its values are those of every entry its accounts name together (the smallest
-  lifetime and window, the dearest price), not those of the account that will answer. A gateway that names no entry
-  (plain CLIProxyAPI) gives no values at all.
+- Before a name's first answer, its values are those of every entry its accounts name together (each account's
+  answered entries, else the one the gateway expects there: the smallest lifetime and window, the dearest price), not
+  those of the account that will answer. A gateway that names no entry (plain CLIProxyAPI) gives no values at all.
 - An account that Provimux reaches over an upstream WebSocket (a Codex or xAI account with `websockets: true`) names no
   entry, so its answers show no values of their own.
 - When a keep-warm refresh is answered by another account than the turn before it, a model switch away and back, a
   resume or `/tree` can show the other of the two accounts as the last answer, until the next answer.
 - When one account answers a tool call and another the final answer of the same turn, only the final answer's entry is
   kept.
-- What Provimux adds to a request (the hour on a Claude login) is known only from the answer's report of its write: the
-  events carry no such statement yet, so before the first answer the request's own lifetime counts.
+- What Provimux adds to a request (the hour on a Claude login) is read from pi-provimux's account rows (`adds`). With
+  pi-provimux 105.0.12 and older, which send no rows, it is known only from the answer's report of its write, and
+  before the first answer the request's own lifetime counts.

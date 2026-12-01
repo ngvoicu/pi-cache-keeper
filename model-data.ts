@@ -145,6 +145,25 @@ export interface Upstream {
 export interface Route {
 	upstreams: Upstream[];
 	fallbacks?: Upstream[];
+	/**
+	 * Every account the gateway lists for the model, in its order (pi-provimux with Provimux's contract 2): what each
+	 * states. Absent: none listed, and the upstreams and fallbacks name the entries.
+	 */
+	accounts?: AccountRow[];
+}
+
+/** One account the gateway lists for a model, as it states it. Told, never worked out. */
+export interface AccountRow {
+	/** Provimux's marker of the account, where the row has one. */
+	account?: string;
+	/** A subscription login (true) or an API key (false); absent when not known. */
+	subscription?: boolean;
+	/** The entries its recorded answers named, newest first. */
+	answered: string[];
+	/** The entry the gateway expects for the model on this account; null where its routing leaves a choice. */
+	expected: string | null;
+	/** What the gateway adds to a request on this account, by providers.dev control id: `{ "cache.retention": "1h" }`. */
+	adds: Record<string, string>;
 }
 
 /** The events: this extension asks proxy extensions where their models come from; they answer with the routes, and say what answered a request. */
@@ -603,7 +622,30 @@ export function parseRoute(value: unknown): Route | undefined {
 	const upstreams = parseUpstreams(value.upstreams);
 	if (!upstreams) return undefined;
 	const fallbacks = parseUpstreams(value.fallbacks);
-	return { upstreams, ...(fallbacks && fallbacks.length > 0 ? { fallbacks } : {}) };
+	const accounts = parseAccountRows(value.accounts);
+	return { upstreams, ...(fallbacks && fallbacks.length > 0 ? { fallbacks } : {}), ...(accounts ? { accounts } : {}) };
+}
+
+/**
+ * The accounts of a route as the gateway states them. A row that can't be read makes the list unread: which accounts
+ * the gateway may try is then not known from it (the upstreams and fallbacks stand). Entries are cleaned as keys; an
+ * `adds` value that is not a string is left out.
+ */
+function parseAccountRows(value: unknown): AccountRow[] | undefined {
+	if (!Array.isArray(value) || value.length === 0) return undefined;
+	const rows: AccountRow[] = [];
+	for (const row of value) {
+		if (!isPlainObject(row) || !Array.isArray(row.answered)) return undefined;
+		const answered = row.answered.map(cleanEntryId);
+		if (answered.some((one) => one === undefined)) return undefined;
+		const expected = row.expected === null || row.expected === undefined ? null : cleanEntryId(row.expected);
+		if (expected === undefined) return undefined;
+		const adds: Record<string, string> = {};
+		if (isPlainObject(row.adds)) for (const [id, one] of Object.entries(row.adds)) if (typeof one === "string" && cleanEntryId(id) === id) adds[id] = one;
+		const account = cleanReportedId(row.account);
+		rows.push({ ...(account ? { account } : {}), ...(typeof row.subscription === "boolean" ? { subscription: row.subscription } : {}), answered: answered as string[], expected, adds });
+	}
+	return rows;
 }
 
 /**

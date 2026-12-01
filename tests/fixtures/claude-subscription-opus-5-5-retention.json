@@ -1,0 +1,80 @@
+{
+	"ref": "claude-subscription/claude-opus-5-5",
+	"dataset_version": "e6ea64dfe09130b9",
+	"control": {
+		"id": "cache.retention",
+		"support": "supported",
+		"when": null,
+		"bindings": [
+			{
+				"location": "body",
+				"path": "/cache_control/ttl",
+				"scope": "content_block"
+			}
+		],
+		"options": [
+			{
+				"value": "5m",
+				"attributes": {
+					"retention_s": 300,
+					"profile": "short"
+				},
+				"settings": [
+					{
+						"location": "body",
+						"path": "/cache_control/type",
+						"scope": "content_block",
+						"value": "ephemeral"
+					}
+				],
+				"when": null
+			},
+			{
+				"value": "1h",
+				"attributes": {
+					"retention_s": 3600,
+					"profile": "long"
+				},
+				"settings": [
+					{
+						"location": "body",
+						"path": "/cache_control/type",
+						"scope": "content_block",
+						"value": "ephemeral"
+					},
+					{
+						"location": "body",
+						"path": "/cache_control/ttl",
+						"scope": "content_block",
+						"value": "1h"
+					}
+				],
+				"when": null
+			}
+		],
+		"default": {
+			"value": "5m"
+		},
+		"conditions": [],
+		"evidence": [
+			{
+				"kind": "documented",
+				"url": "https://code.claude.com/docs/en/prompt-caching#cache-lifetime",
+				"date": "2026-12-01",
+				"note": "'The API offers two: a five-minute TTL, and a one-hour TTL'. 'Unless you choose a TTL yourself, Claude Code requests the one-hour TTL only on a Claude subscription within your plan's included usage.' 'Each control takes 5m or 1h'. 'LLM gateway you set with ANTHROPIC_BASE_URL: part of the one-hour request travels in the anthropic-beta header, so configure the gateway to forward that header unchanged'."
+			},
+			{
+				"kind": "documented",
+				"url": "https://code.claude.com/docs/en/llm-gateway-protocol#requests-and-defaults-by-connection-method",
+				"date": "2026-12-01",
+				"note": "Row \"One-hour prompt cache TTL when a developer opts in\": Anthropic Messages format, 'Requested through the ttl field plus an extended-cache-ttl value in anthropic-beta, which you must forward'; Claude apps gateway sign-in, 'Requested through the ttl field, with no beta value'."
+			},
+			{
+				"kind": "documented",
+				"url": "https://platform.claude.com/docs/en/api/messages/create",
+				"date": "2026-12-01",
+				"note": "cache_control on a content block: 'type: \"ephemeral\"', '`ttl: optional \"5m\" or \"1h\"` [...] Defaults to `5m`.'"
+			}
+		]
+	}
+}
