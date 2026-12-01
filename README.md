@@ -235,4 +235,4 @@ pi-cache-keeper is based on [pi-cached-compaction](https://github.com/nicobailon
 
 Website: https://pi-cache-keeper.providers.dev
 
-Want a smaller LLM bill for your whole team? I do [LLM cost audits](https://ngvoicu.dev/consulting/#llm-cost-audit).
+Setup and workshops for teams: [ngvoicu.dev/consulting](https://ngvoicu.dev/consulting/).
