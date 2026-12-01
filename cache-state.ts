@@ -89,15 +89,6 @@ function namedLifetime(model: Model<Api>, tier: "short" | "long", reported: bool
  * tier a request was sent with), else the one Pi asks for now. A compaction starts over.
  */
 export function cacheTier(entries: SessionEntry[], model?: { provider: string; id: string }, requested?: "short" | "long"): "short" | "long" {
-	return writtenTier(entries, model) ?? requested ?? (process.env.PI_CACHE_RETENTION === "long" ? "long" : "short");
-}
-
-/**
- * The cache the latest write since the last compaction reported (Anthropic says which it wrote): "long" for a write with
- * anything in the 1-hour cache, else "short"; undefined where no answer on the branch has reported one yet (the first
- * request, the first after a compaction, or a format that reports no breakdown).
- */
-export function writtenTier(entries: SessionEntry[], model?: { provider: string; id: string }): "short" | "long" | undefined {
 	let reported: "short" | "long" | undefined;
 	for (const entry of entries) {
 		if (entry.type === "compaction") reported = undefined;
@@ -108,22 +99,23 @@ export function writtenTier(entries: SessionEntry[], model?: { provider: string;
 			if (cacheWrite > 0 && cacheWrite1h !== undefined) reported = cacheWrite1h > 0 ? "long" : "short";
 		}
 	}
-	return reported;
+	return reported ?? requested ?? (process.env.PI_CACHE_RETENTION === "long" ? "long" : "short");
 }
 
 /**
- * Whether an answer of `model` on the branch read or wrote the prompt cache since the last compaction: false before the
- * first request's answer, and before the first answer after a compaction.
+ * What the latest answer of `model` on the branch that wrote to the cache wrote, since the last compaction (see
+ * lifetime-evidence.ts): "hour" only where all of its write went to the 1-hour cache. Undefined where none has written.
  */
-export function answeredSinceCompaction(entries: SessionEntry[], model: { provider: string; id: string }): boolean {
-	let answered = false;
+export function latestWrite(entries: SessionEntry[], model: { provider: string; id: string }): Written | undefined {
+	let latest: Written | undefined;
 	for (const entry of entries) {
-		if (entry.type === "compaction") answered = false;
+		if (entry.type === "compaction") latest = undefined;
 		else if (entry.type === "message" && entry.message.role === "assistant" && entry.message.provider === model.provider && entry.message.model === model.id) {
-			if (entry.message.usage.cacheRead + entry.message.usage.cacheWrite > 0) answered = true;
+			const wrote = written(entry.message.usage);
+			if (wrote !== "nothing") latest = wrote;
 		}
 	}
-	return answered;
+	return latest;
 }
 
 /**

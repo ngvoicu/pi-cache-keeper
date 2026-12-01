@@ -1,11 +1,13 @@
-// The lifetime a route really gives a request that states none, read from the answer from the first request on.
+// The lifetime a route really gives a request that states none, read from its answer: only once an answer has reported it,
+// and only from positive evidence (all of the write reported as 1-hour writes).
 //
 // Claude through Provimux on the Claude login: Pi sends `cache_control` without ttl (retention short), Provimux serves it
 // for an hour, and the answer reports every write as a 1-hour write (tests/fixtures/provimux-claude-opus-5-5.json, the
 // owner's recorded route, lifetimes and first answer). On Anthropic's own API the same request gets five minutes. The
-// answers go through Pi's real Anthropic adapter, which reads Anthropic's `cache_creation` split as `cacheWrite1h`.
+// answers go through Pi's real Anthropic adapter, which reads Anthropic's `cache_creation` split as `cacheWrite1h`, and a
+// usage without that split as no 1-hour writes.
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { mock } from "node:test";
@@ -24,7 +26,6 @@ const anthropicAdapter = (await import("@earendil-works/pi-ai/api/anthropic-mess
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 const recorded = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "fixtures", "provimux-claude-opus-5-5.json"), "utf8"));
-const REMEMBERED = join(dir, "cache-keeper-route-lifetimes.json");
 const STORE = join(dir, "cache-keeper-models.json");
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -73,17 +74,20 @@ async function piAnswer(model: Any, wire: Record<string, unknown>): Promise<Any>
 	return anthropicAdapter.streamSimple(model, piContext("answer"), { apiKey: "sk-fixture", cacheRetention: "short", maxRetries: 0, fetch }).result();
 }
 const PROVIMUX_HOUR = recorded.firstAnswer.anthropicUsage;
+// The same write as a usage with no 5-minute/1-hour split (a gateway that passes on the total only).
+const NO_SPLIT = (({ cache_creation: _split, ...rest }) => rest)(PROVIMUX_HOUR);
+// Part of it in each cache.
+const MIXED = { ...PROVIMUX_HOUR, cache_creation: { ephemeral_5m_input_tokens: 3947, ephemeral_1h_input_tokens: 4000 } };
 const DIRECT_FIVE_MINUTES = { ...PROVIMUX_HOUR, cache_creation: { ephemeral_5m_input_tokens: PROVIMUX_HOUR.cache_creation_input_tokens, ephemeral_1h_input_tokens: 0 } };
 
 const clock = (now = 1_000) => {
 	mock.timers.reset();
 	mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"], now });
 };
-/** A new Pi process with nothing kept: no remembered lifetimes, the route as pi-provimux last named it. */
+/** A new Pi process: the route as pi-provimux last named it, an empty log. */
 const fresh = (keepWarmMinutes = 0) => {
 	delete (globalThis as Record<symbol, unknown>)[Symbol.for("pi-cache-keeper.warm-misses")];
 	delete (globalThis as Record<symbol, unknown>)[Symbol.for("pi-cache-keeper.stop-seen")];
-	rmSync(REMEMBERED, { force: true });
 	writeFileSync(STORE, JSON.stringify({ version: 1, providers: {}, upstreams: { provimux: { "claude-opus-5-5": recorded.route } }, written: {} }));
 	writeFileSync(join(dir, "cache-keeper.jsonl"), "");
 	settings({ keepWarmMinutes, modelData: false, compactBeforeExpiry: false, cacheRetention: "short" });
@@ -194,11 +198,10 @@ function window(model: Any, o: { login: boolean; branch?: Any[] }) {
 		close: () => emit("session_shutdown"),
 	};
 }
-const remembered = () => (existsSync(REMEMBERED) ? JSON.parse(readFileSync(REMEMBERED, "utf8")).routes : {});
 const SUB = "sub, counted at $4/$20 per M";
 const API = "api $4/$20 per M";
 
-test("before the first answer, through Provimux: the lifetime in use is unknown till the answer, then the route's hour, remembered for the next first request (after a compaction, in a new session)", async (t) => {
+test("through Provimux, the footer knows the route's hour only once an answer reported it: the request's tier before, the hour after, without ⚠", async (t) => {
 	clock();
 	t.after(() => mock.timers.reset());
 	fresh();
@@ -208,36 +211,31 @@ test("before the first answer, through Provimux: the lifetime in use is unknown 
 	t.after(() => w.close());
 	const first = await w.request(sent, PROVIMUX_HOUR, REPORT);
 	assert.equal(first.answer.usage.cacheWrite1h, recorded.firstAnswer.usage.cacheWrite1h, "Pi reads Anthropic's split as cacheWrite1h");
-	// 0.11.3 said "cache in use · short 5m (in use) · long 1h · sent short · …": the footer the owner saw.
-	assert.equal(first.out, `cache in use · lifetime in use: unknown till the answer · short 5m · long 1h · sent short · ${SUB}`);
-	assert.equal(first.after, `cache warm · 60m left · long 1h (in use) · short 5m · sent short, 1h by the route · ${SUB}`);
-	// Kept for the route that answered and the route as configured: both are claude-subscription here.
-	assert.deepEqual(remembered(), { "provimux/claude-opus-5-5 @ claude-subscription/claude-opus-5-5": { ms: 3_600_000, at: Date.now() } });
-	// After a compaction: nothing on the branch says it yet; the route's last answer does.
+	// Before the answer, as 0.11.3: the tier the request asks for (what the route gives it is not known yet).
+	assert.equal(first.out, `cache in use · short 5m (in use) · long 1h · sent short · ${SUB}`);
+	// 0.11.3 said "… · ⚠ sent short · …": the whole write in the 1-hour cache, counted as the hour.
+	assert.equal(first.after, `cache warm · 60m left · long 1h (in use) · short 5m · sent short · ${SUB}`);
+	// After a compaction nothing on the branch says it: the request's tier again, as 0.11.3.
 	mock.timers.tick(60_000);
-	// 0.11.3 said "short 5m (in use) · long 1h · …".
-	assert.equal(w.compact(), `long 1h (in use) · short 5m · ${SUB}`);
-	mock.timers.tick(1_000);
-	const next = await w.request(await piPayload(provimux, "turn 2"), PROVIMUX_HOUR, REPORT);
-	assert.equal(next.out, `cache in use · long 1h (in use) · short 5m · sent short, 1h by the route · ${SUB}`);
-	// A new session in a new Pi process (the file is read again): its first request.
-	const later = window(provimux, { login: true });
-	t.after(() => later.close());
-	const again = await later.request(await piPayload(provimux, "turn 1"), PROVIMUX_HOUR, REPORT);
-	assert.equal(again.out, `cache in use · long 1h (in use) · short 5m · sent short, 1h by the route · ${SUB}`);
+	assert.equal(w.compact(), `short 5m (in use) · long 1h · ${SUB}`);
 });
 
-test("after a 1-hour write through Provimux, a request without ttl is no mistake: \"sent short, 1h by the route\", no ⚠; a stated 5 minutes the answer contradicts keeps its ⚠", async (t) => {
-	clock();
-	t.after(() => mock.timers.reset());
-	fresh();
-	const w = window(provimux, { login: true });
-	t.after(() => w.close());
-	const { after } = await w.request(await piPayload(provimux, "turn 1"), PROVIMUX_HOUR, REPORT);
-	// 0.11.3 said "cache warm · 60m left · long 1h (in use) · short 5m · ⚠ sent short · …".
-	assert.equal(after, `cache warm · 60m left · long 1h (in use) · short 5m · sent short, 1h by the route · ${SUB}`);
-	assert.doesNotMatch(after ?? "", /⚠/);
-	// A request that states 5 minutes, answered with the hour: a stated lifetime the answer contradicts.
+test("footer, sent: a request without ttl keeps 0.11.3's wording unless the last answer's whole write was the hour counted: a mixed write, a write without split, a model declaring 2 hours", async (t) => {
+	const after = async (model: Any, wire: Record<string, unknown>) => {
+		clock();
+		fresh();
+		const w = window(model, { login: true });
+		const { after } = await w.request(await piPayload(model, "turn 1"), wire, REPORT);
+		w.close();
+		mock.timers.reset();
+		return after;
+	};
+	assert.equal(await after(provimux, PROVIMUX_HOUR), `cache warm · 60m left · long 1h (in use) · short 5m · sent short · ${SUB}`, "the whole write in the 1-hour cache: no ⚠");
+	assert.equal(await after(provimux, MIXED), `cache warm · 60m left · long 1h (in use) · short 5m · ⚠ sent short · ${SUB}`, "a mixed write: as 0.11.3");
+	assert.equal(await after(provimux, NO_SPLIT), `cache warm · 5m left · short 5m (in use) · long 1h · sent short · ${SUB}`, "no split: as 0.11.3");
+	const twoHours = { ...provimux, promptCache: { short: 300, long: 7200 } };
+	assert.equal(await after(twoHours, PROVIMUX_HOUR), `cache warm · 2h left · long 2h (in use) · short 5m · ⚠ sent short · ${SUB}`, "the 2 hours counted are not the hour written: as 0.11.3");
+	// A stated 5 minutes answered with the hour keeps its ⚠.
 	clock();
 	fresh();
 	const stated = await piPayload(provimux, "turn 1");
@@ -245,10 +243,10 @@ test("after a 1-hour write through Provimux, a request without ttl is no mistake
 	const s = window(provimux, { login: true });
 	t.after(() => s.close());
 	assert.equal((await s.request(stated, PROVIMUX_HOUR, REPORT)).after, `cache warm · 60m left · long 1h (in use) · short 5m · ⚠ sent 5m · ${SUB}`);
-	assert.deepEqual(remembered(), {}, "a request that states its lifetime teaches nothing");
+	mock.timers.reset();
 });
 
-test("keep-warm through Provimux: a request without ttl whose answer reports the 1-hour write is kept warm for the hour, refreshed 3 min before it ends", async (t) => {
+test("keep-warm through Provimux: a request without ttl whose answer wrote all of it as 1-hour writes is kept warm for the hour, refreshed 3 min before it ends", async (t) => {
 	clock();
 	t.after(() => mock.timers.reset());
 	fresh(120);
@@ -258,8 +256,8 @@ test("keep-warm through Provimux: a request without ttl whose answer reports the
 	// 0.11.3 left it to Pi: "an answer of this model reports a 60 min cache write; the request's cache lasts 5 min by the route's data".
 	assert.deepEqual(w.decide(), { action: "stop" }, "the extension keeps it warm");
 	mock.timers.tick(1_000);
-	assert.match(w.footer() ?? "", /^cache warm · 59m left · keep-warm 2h until \S+, \$0 spent of \$0\.0\d+ · long 1h \(in use\) · short 5m · sent short, 1h by the route · sub, counted at \$4\/\$20 per M$/);
 	assert.match(await w.command("cache-keeper"), /\ncache: 59m left \(lifetime 60 min, reported by the provider\)\n/);
+	assert.match(w.footer() ?? "", /^cache warm · 59m left · keep-warm 2h until \S+, \$0 spent of \$0\.0\d+ · long 1h \(in use\) · short 5m · sent short · sub, counted at \$4\/\$20 per M$/);
 	await w.idle(3_430_000);
 	assert.deepEqual(
 		w.warms.map((r) => r.at - answer.timestamp),
@@ -268,7 +266,21 @@ test("keep-warm through Provimux: a request without ttl whose answer reports the
 	);
 });
 
-test("Claude on Anthropic's API: a request without ttl gets 5 minutes and stays \"short 5m\", before and after the first answer; nothing is kept warm for longer", async (t) => {
+test("keep-warm: a write without a 5-minute/1-hour split is no evidence: on a route declaring short 3600, with a 30-minute limit, the extension sends no refresh (as 0.11.3)", async (t) => {
+	clock();
+	t.after(() => mock.timers.reset());
+	fresh(30);
+	const hourRoute = { ...provimux, promptCache: { short: 3600, long: 3600 } };
+	const w = window(hourRoute, { login: true });
+	t.after(() => w.close());
+	const { answer } = await w.request(await piPayload(hourRoute, "turn 1"), NO_SPLIT, REPORT);
+	assert.deepEqual([answer.usage.cacheWrite, answer.usage.cacheWrite1h], [recorded.firstAnswer.usage.cacheWrite, 0], "Pi reads the missing split as no 1-hour writes");
+	assert.equal(w.decide(), undefined, "left to Pi's own warming");
+	await w.idle(31 * 60_000);
+	assert.equal(w.warms.length, 0, "the extension sends nothing");
+});
+
+test("Claude on Anthropic's API: a request without ttl gets 5 minutes and stays \"short 5m\"; kept warm for the five minutes, as 0.11.3", async (t) => {
 	clock();
 	t.after(() => mock.timers.reset());
 	fresh(120);
@@ -277,30 +289,8 @@ test("Claude on Anthropic's API: a request without ttl gets 5 minutes and stays 
 	const { answer, after } = await w.request(await piPayload(direct, "turn 1"), DIRECT_FIVE_MINUTES);
 	assert.equal(answer.usage.cacheWrite1h, 0);
 	assert.match(after ?? "", /^cache warm · 5m left · keep-warm 2h until .* · short 5m \(in use\) · long 1h · sent short · api \$4\/\$20 per M$/);
-	assert.deepEqual(remembered(), { "anthropic/claude-opus-5-5 @ anthropic/claude-opus-5-5": { ms: 300_000, at: Date.now() } });
 	assert.deepEqual(w.decide(), { action: "stop" });
 	await w.idle(280_000);
 	assert.deepEqual(w.warms.map((r) => r.at - answer.timestamp), [275_000], "refreshed 25 s before the five minutes");
-	// After a compaction the route's five minutes, as before.
 	assert.equal(w.compact(), `keep-warm: Pi's (you switched model or branch, or compacted) · short 5m (in use) · long 1h · ${API}`);
-});
-
-test("a compacted session opened where nothing was kept: unknown till the answer, through Provimux and on Anthropic's API alike", async (t) => {
-	clock();
-	t.after(() => mock.timers.reset());
-	for (const [model, login, price] of [
-		[provimux, true, SUB],
-		[direct, false, API],
-	] as const) {
-		fresh();
-		const old = { role: "assistant", content: [], api: "anthropic-messages", provider: model.provider, model: model.id, stopReason: "stop", timestamp: 500, usage: { ...recorded.firstAnswer.usage, totalTokens: PROMPT, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
-		const branch = [
-			{ type: "message", id: "u0", parentId: null, timestamp: new Date(0).toISOString(), message: { role: "user", content: "hi", timestamp: 0 } },
-			{ type: "message", id: "a0", parentId: "u0", timestamp: new Date(500).toISOString(), message: old },
-			{ type: "compaction", id: "k0", parentId: "a0", timestamp: new Date(900).toISOString(), summary: "summary", firstKeptEntryId: "a0", tokensBefore: PROMPT },
-		];
-		const w = window(model, { login, branch });
-		assert.equal(w.footer(), `lifetime in use: unknown till the answer · short 5m · long 1h · ${price}`, `${model.provider}`);
-		w.close();
-	}
 });

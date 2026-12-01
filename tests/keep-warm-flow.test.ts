@@ -1802,8 +1802,8 @@ test("R8: an answer that reports cache writes in both buckets, or a bucket whose
 	fresh({ compactBeforeExpiry: false });
 	const same = harness({ cost: WITH_WRITE, model: { promptCache: FIVE_AND_HOUR }, sent: oneHour, answer: { cacheWrite: 120_000, cacheWrite1h: 120_000 } });
 	assert.equal(await ownedRefresh(same), 3_421_000);
-	// A request that states no lifetime takes the one its answer reports the route gave it: the 1-hour bucket for a
-	// request with no marker is the hour (0.11.3 left it to Pi: "the request's cache lasts 5 min by the route's data").
+	// A request that states no lifetime, whose answer wrote all of it as 1-hour writes where the route's data gives 5
+	// minutes: the route served it for the hour (0.11.3 left it to Pi: "the request's cache lasts 5 min by the route's data").
 	clock();
 	fresh({ compactBeforeExpiry: false });
 	const unstated = harness({ cost: WITH_WRITE, model: { promptCache: FIVE_AND_HOUR }, answer: { cacheWrite: 120_000, cacheWrite1h: 120_000 } });
@@ -1826,7 +1826,7 @@ test("R8: without declared data, the tier the answer reports gives the lifetime;
 	}
 	clock();
 	fresh({ compactBeforeExpiry: false });
-	// A marker without ttl whose answer reports 1-hour writes: the route serves it for an hour (0.11.3 left it to Pi).
+	// A marker without ttl whose answer wrote all of it as 1-hour writes: the route served it for an hour (0.11.3 left it to Pi).
 	const other = harness({ cost: WITH_WRITE, model: { provider: "gateway", promptCache: undefined }, sent: marked({ type: "ephemeral" }), answer: { cacheWrite: 120_000, cacheWrite1h: 120_000 } });
 	assert.equal(await ownedRefresh(other), 3_421_000, "a marker without ttl whose answer reports 1-hour writes");
 });
@@ -2354,13 +2354,15 @@ test("route lifetimes: the same request whose answer reports the 5-minute write 
 	const served = harness({ lifetime: 3600, sent: plainMarker, answer: FIVE_MINUTE_WRITE, report: { provider: "provimux", model: "sub/claude", upstreams: [{ provider: "anthropic", model: "claude-sonnet-5-5", subscription: false }] } });
 	assert.equal(await ownedRefresh(served, HOUR), 276_000, "25 s before the 5-minute expiry");
 	assert.equal(traces().find((r) => r.event === "warm" && r.action === "warm").lifetimeSeconds, 300);
-	// Nobody said so: the data gives the short tier an hour, the answer says five minutes. The request states no lifetime,
-	// so the answer's five minutes are the route's (0.11.3 left it to Pi): owned at 5 minutes, never at an hour.
+	// Nobody said so: the data gives the short tier an hour, the answer says five minutes. They disagree: Pi's.
 	clock();
 	fresh({ compactBeforeExpiry: false });
-	const unsaid = harness({ lifetime: 3600, cost: WITH_WRITE, sent: plainMarker, answer: FIVE_MINUTE_WRITE });
-	assert.equal(await ownedRefresh(unsaid, HOUR), 276_000, "25 s before the 5-minute expiry");
-	assert.equal(traces().find((r) => r.event === "warm" && r.action === "warm").lifetimeSeconds, 300);
+	const unsaid = harness({ lifetime: 3600, sent: plainMarker, answer: FIVE_MINUTE_WRITE });
+	unsaid.emit("agent_settled");
+	assert.equal(unsaid.decide(), undefined, "not owned");
+	assert.match(await unsaid.command("cache-keeper"), /left to Pi's own warming: an answer of this model reports a 5 min cache write; the request's cache lasts 60 min by the route's data/);
+	await unsaid.idle(2 * HOUR);
+	assert.equal(unsaid.state.attempts, 0, "the extension sends nothing");
 });
 
 test("route lifetimes: only the period's own answer confirms a route's lifetime: an answer that only read is Pi's, also after an earlier 1-hour write of the same model", async (t) => {
@@ -2742,9 +2744,9 @@ test("the confirmed short-hour route stays the extension's through refreshes tha
 
 // Every row of the probe (route data in seconds for the short and the long tier, the request's marker, the bucket the
 // answer reports), keep-warm on: owned at a lifetime, with the first refresh 5% (at least 25 s) before it expires, or
-// Pi's, with why. The bucket is evidence of a lifetime: owned only where it is the request's lifetime. A marker without
-// ttl states none: the lifetime its answer reports the route gave it is the request's (0.11.3 went by the data and left
-// a bucket that differed from it to Pi).
+// Pi's, with why. The bucket is evidence of a lifetime: owned only where it is the request's lifetime. For a marker
+// without ttl, a write all of it into the 1-hour cache where the route's data gives the tier less is the request's
+// lifetime: the route served it for the hour (0.11.3 left it to Pi).
 const PROBE_ROUTES: Record<string, { short?: number; long?: number } | undefined> = {
 	"300/3600": { short: 300, long: 3600 },
 	"3600/3600": { short: 3600, long: 3600 },
@@ -2771,19 +2773,19 @@ const KEEP_WARM_ROWS: [string, keyof typeof PROBE_MARKERS, keyof typeof PROBE_BU
 	["300/3600", "1h", "5m", DISAGREE],
 	["300/3600", "1h", "1h", 3600],
 	["300/3600", "1h", "none", 3600],
-	["3600/3600", "plain", "5m", 300],
+	["3600/3600", "plain", "5m", DISAGREE],
 	["3600/3600", "plain", "1h", 3600],
 	["3600/3600", "plain", "none", UNCONFIRMED],
 	["3600/3600", "1h", "5m", DISAGREE],
 	["3600/3600", "1h", "1h", 3600],
 	["3600/3600", "1h", "none", 3600],
-	["3600/-", "plain", "5m", 300],
+	["3600/-", "plain", "5m", DISAGREE],
 	["3600/-", "plain", "1h", 3600],
 	["3600/-", "plain", "none", UNCONFIRMED],
 	["3600/-", "1h", "5m", DISAGREE],
 	["3600/-", "1h", "1h", 3600],
 	["3600/-", "1h", "none", UNKNOWN],
-	["3600/7200", "plain", "5m", 300],
+	["3600/7200", "plain", "5m", DISAGREE],
 	["3600/7200", "plain", "1h", 3600],
 	["3600/7200", "plain", "none", UNCONFIRMED],
 	["3600/7200", "1h", "5m", STATED],
@@ -2795,7 +2797,7 @@ const KEEP_WARM_ROWS: [string, keyof typeof PROBE_MARKERS, keyof typeof PROBE_BU
 	["300/1800", "1h", "5m", STATED],
 	["300/1800", "1h", "1h", STATED],
 	["300/1800", "1h", "none", STATED],
-	["1800/3600", "plain", "5m", 300],
+	["1800/3600", "plain", "5m", DISAGREE],
 	["1800/3600", "plain", "1h", 3600],
 	["1800/3600", "plain", "none", UNCONFIRMED],
 	["1800/3600", "1h", "5m", DISAGREE],
