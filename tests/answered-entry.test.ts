@@ -20,6 +20,10 @@ const { describeFound, findFacts, gatewayEntryOf, loadStore, lookupsFor, parseAn
 const fireworks = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "fixtures", "fireworks-entries.json"), "utf8")) as { entries: Array<{ ref: string; pricing: { billing: string; rules: Array<{ meter: string; amount: number }> } }> };
 
 const fixture = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "fixtures", "providers-dev-entries.json"), "utf8")) as { data: Array<{ provider: string; model: string }> };
+// openai-codex/gpt-6.2-sol as providers.dev gave it on 2026-12-01, and as Provimux's figures state it (see its note).
+const codex = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "fixtures", "openai-codex-gpt-6.2-sol.json"), "utf8")) as { data: Array<Record<string, any>>; figure: Record<string, unknown> };
+// The rows the stand-in providers.dev serves: the fixture's, and what a test adds.
+const served: Array<{ provider: string; model: string }> = [...fixture.data];
 
 const OPENROUTER = "openrouter/anthropic/claude-fable-5.2";
 const LOGIN_ENTRY = "claude-subscription/claude-fable-5-2";
@@ -167,7 +171,7 @@ function harness(branch: unknown[] = [], sessions?: { getBranch(): unknown[]; ge
 		const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
 		if (url === "https://providers.dev/api/v1/meta") return json({ meta: { dataset_version: "d1" }, data: {} });
 		const provider = new URL(url).searchParams.get("provider");
-		return json({ meta: { dataset_version: "d1" }, next_offset: null, data: fixture.data.filter((one) => one.provider === provider) });
+		return json({ meta: { dataset_version: "d1" }, next_offset: null, data: served.filter((one) => one.provider === provider) });
 	}) as never;
 	const listeners = new Map<string, Array<(data: unknown) => void>>();
 	const pi = {
@@ -321,7 +325,7 @@ test("after a fallback: the footer and /cache-keeper's last answer show the entr
 		assert.match(await run(h, FABLE, OPENROUTER_KEY, OPENROUTER, OPENROUTER_ACCOUNT, message(FABLE, 1000, { cacheRead: 4000 })), FALLBACK);
 		assert.match(
 			await h.note(),
-			/^configured route: none for this model \(checked [^;]+; \/cache-keeper-refresh fetches it again\); last answer, from openrouter \(API key\): openrouter\/anthropic\/claude-fable-5\.2 \(Provimux's copy of providers\.dev's data, dataset standin0 of 2026-11-27\): window 1,000,000, short cache 5 min \(measured, 2026-11-17\), long cache 1 h \(measured, 2026-11-17\), price \$10\/\$50 per million \(from Provimux; \/provimux-refresh reads it again\)\. The footer's lifetimes and price are the last answer's\. The countdown, keep-warm and the values in \S+ are what they would be without Provimux's figures$/,
+			/^configured route: none for this model \(checked [^;]+; \/cache-keeper-refresh fetches it again\); last answer, from openrouter \(API key\): openrouter\/anthropic\/claude-fable-5\.2 \(Provimux's copy of providers\.dev's data, dataset standin0 of 2026-11-27\): window 1,000,000, short cache 5 min \(measured, 2026-11-17\), long cache 1 h \(measured, 2026-11-17\), price \$10\/\$50 per million \(from Provimux; \/provimux-refresh reads it again\)\. The footer's lifetimes and price are the last answer's, but for the tier in use the lifetime the countdown counts\. The countdown, keep-warm and the values in \S+ are what they would be without Provimux's figures$/,
 		);
 		// What is registered in Pi is what it was: the figures are shown, never written.
 		assert.equal(JSON.stringify(h.overrides() ?? null), before);
@@ -529,4 +533,78 @@ test("/tree onto the answer itself: its record is found by the answer, off the b
 	} finally {
 		writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
 	}
+});
+
+// The owner's screenshot (2026-11-30, 21:41): gpt-6.2-sol through Provimux on the ChatGPT login, Pi asking for the longer
+// cache (the default), pi-provimux's adapter sending no lifetime. The line said "cache warm · 1:40 left · cache lifetime
+// unknown": the countdown counted providers.dev's 150 seconds for openai-codex/gpt-6.2-sol (written into models.json for
+// the route), while the lifetimes shown were Provimux's figure for the entry that answered, the 0 Pi measured through it
+// (2026-11-27), which is no lifetime to count on. The plan has no longer cache (providers.dev: retention unsupported).
+const SOL = "gpt-6.2-sol";
+const SOL_ENTRY = "openai-codex/gpt-6.2-sol";
+const CODEX_LOGIN = { provider: "openai-codex", subscription: true };
+const solRoutes = () => ({ provider: "provimux", models: { [SOL]: { upstreams: [CODEX_LOGIN] } }, figures: figures({ [SOL_ENTRY]: codex.figure }) });
+/** One turn of gpt-6.2-sol through Provimux, answered `age` ms ago, its request as pi-provimux's adapter sends it. */
+const solTurn = async (h: Harness, age: number) => {
+	const answer = {
+		type: "message",
+		id: `m${Math.random()}`,
+		parentId: null,
+		message: { role: "assistant", provider: "provimux", model: SOL, api: "provimux-codex-responses", content: [{ type: "text", text: "ok" }], timestamp: Date.now() - age, stopReason: "stop", usage: { input: 2000, output: 1, cacheRead: 80_000, cacheWrite: 0, totalTokens: 82_001, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } },
+	};
+	h.handlers.get("agent_start")!({}, h.ctx);
+	h.handlers.get("context_with_system")!({ messages: [{ role: "user", content: "hi", timestamp: Date.now() - age }] }, h.ctx);
+	h.handlers.get("before_provider_request")!({ payload: { model: SOL, input: [{ role: "developer", content: "s" }, { role: "user", content: "hi" }], prompt_cache_key: "s1", store: false, stream: true } }, h.ctx);
+	tell(h.emit, SOL, CODEX_LOGIN, SOL_ENTRY, "a.eeeeeeeeeeeeeeeeeeee");
+	h.branch.push(answer);
+	h.handlers.get("message_end")!({ message: answer.message }, h.ctx);
+	h.handlers.get("agent_settled")!({}, h.ctx);
+	await h.settle();
+	return h.statuses.get("cache-keeper")!;
+};
+const withSol = async (rows: Array<Record<string, any>>, body: (h: Harness) => Promise<void>) => {
+	writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { cacheRetention: "long", compactBeforeExpiry: false } }));
+	rmSync(storePath, { force: true });
+	rmSync(modelsPath, { force: true });
+	served.push(...(rows as never[]));
+	catalog.push({ provider: "provimux", id: SOL, api: "provimux-codex-responses", baseUrl: "http://127.0.0.1:18517/backend-api/", contextWindow: 922_000, maxTokens: 128_000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
+	try {
+		const h = harness();
+		await started(h, solRoutes());
+		h.select(SOL);
+		await body(h);
+		h.handlers.get("session_shutdown")!({}, h.ctx);
+	} finally {
+		served.splice(fixture.data.length);
+		catalog.pop();
+		rmSync(storePath, { force: true });
+		rmSync(modelsPath, { force: true });
+		writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
+	}
+};
+
+test("gpt-6.2-sol through Provimux on the ChatGPT login: the line shows the short lifetime it counts down, providers.dev's 150 seconds, in use; no long one", async () => {
+	await withSol(codex.data, async (h) => {
+		// providers.dev's value for the route is what is written for the model, and what the countdown counts.
+		assert.deepEqual(h.overrides()?.provimux?.modelOverrides?.[SOL]?.promptCache, { short: 150 });
+		const footer = await solTurn(h, 50_000);
+		// It said "cache warm · 1:40 left · cache lifetime unknown · sub, counted at $2/$10 per M".
+		assert.match(footer, /^cache warm · 1:(39|40) left · short 150s \(in use\) · long unknown · sub, counted at \$2\/\$10 per M$/);
+		assert.doesNotMatch(footer, /lifetime unknown|long \S+ \(in use\)/);
+		assert.match(await h.note(), /last answer, from openai-codex \(login\): openai-codex\/gpt-6\.2-sol \(Provimux's copy [^)]*\): .*no safe short cache lifetime.*\. The footer's lifetimes and price are the last answer's, but for the tier in use the lifetime the countdown counts\./);
+	});
+});
+
+test("gpt-6.2-sol through Provimux with no lifetime known for the route: no countdown, and the line says the lifetime is unknown", async () => {
+	// The same entry without providers.dev's 150 seconds: neither the route's data nor the gateway's figure has a lifetime.
+	const row = structuredClone(codex.data[0]);
+	row.safe.cache_short.value = null;
+	row.cache_lifetime.short.safe_s = null;
+	row.cache_lifetime.short.basis = "none";
+	await withSol([row], async (h) => {
+		assert.equal(h.overrides()?.provimux?.modelOverrides?.[SOL]?.promptCache, undefined);
+		const footer = await solTurn(h, 50_000);
+		assert.doesNotMatch(footer, /cache warm|left|cold|\(in use\)/);
+		assert.match(footer, /^cache lifetime unknown · sub, counted at \$2\/\$10 per M$/);
+	});
 });

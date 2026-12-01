@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Fixed
+- **Through a gateway, the footer no longer counts down a lifetime it calls unknown** — With Provimux naming the entry that answered, the footer's lifetimes came from Provimux's figures for that entry, while the countdown counted the route's data from providers.dev. For GPT-6.2 Sol on the ChatGPT login the two differ: providers.dev measured 150 seconds, and Provimux relies on the 0 that Pi measured through it. So the footer said `cache warm · 1:40 left · cache lifetime unknown`. The lifetime marked `(in use)` is now always the one the countdown counts (`cache warm · 1:40 left · short 150s (in use) · long unknown`). Where no lifetime is known, there is still no countdown. The other tier and the price are still the answering entry's.
+
 ## [0.11.3] - 2026-11-30
 
 **The countdown shows the 30 minutes OpenAI really keeps, not 12 hours.** Through Provimux, and on OpenAI with no lifetime asked, the footer's countdown and its `(in use)` lifetime said 12 hours (`long 12h (in use)`, `11h left`) while OpenAI kept the cache for 30 minutes. They now show those 30 minutes (`short 30m (in use)`, `30m left`), and compacting before expiry runs before the 30 minutes end. The docs now say which GPT models get the 12-hour shared system prompt.

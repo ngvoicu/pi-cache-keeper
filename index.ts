@@ -1281,22 +1281,31 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	// What answered, named by the gateway, over the model's own values (`own`, as 0.10.8 reads them): that entry's
 	// lifetimes and price, and "no data for <entry>" where the gateway has none for it; the values the entry replaces
 	// ("no data for this model", "shorter values") go. Everything else, among it the tier marked "(in use)", "sent" and
-	// "answered by", is `own`'s. It reads the session, the answers kept and the figures, and changes nothing.
+	// "answered by", is `own`'s. The lifetime of the tier in use stays `own`'s too, where `own` knows it: it is the one the
+	// countdown counts, so the line never counts down a lifetime it calls unknown or another one (through Provimux on the
+	// ChatGPT login, the gateway's figure for openai-codex/gpt-6.2-sol is a 0 measured through it, while the countdown
+	// counts providers.dev's 150 seconds for that route). It reads the session, the answers kept and the figures, and
+	// changes nothing.
 	const withNamed = (ctx: ExtensionContext, model: Model<Api>, own: NonNullable<typeof modelView>): NonNullable<typeof modelView> => {
 		const named = namedFor(ctx, model);
 		if (!named) return own;
 		const shown = shownModel(model, named);
 		const via = accessVia({ upstreams: named.upstreams });
 		const rates = hasPrices(shown.model) ? priceAt(shown.model.cost, ctx.getContextUsage()?.tokens ?? undefined) : undefined;
-		const { noEntry: _noEntry, guess: _guess, ...data } = own.data ?? {};
-		// "(in use)" only on the tier `own` shows it on: where `own` knows that tier's lifetime.
+		const { noEntry: _noEntry, guess, ...data } = own.data ?? {};
+		// "(in use)" only on the tier `own` shows it on: where `own` knows that tier's lifetime, which is then shown as
+		// `own` shows it (the countdown's), whatever the gateway's figures say of that tier.
 		const inUse = own.lifetimes?.inUse;
-		const tier = inUse && own.lifetimes?.[inUse].seconds !== undefined ? inUse : undefined;
+		const counted = inUse ? own.lifetimes?.[inUse] : undefined;
+		const tier = inUse && counted?.seconds !== undefined ? inUse : undefined;
+		const entry = lifetimesView(shown.model.promptCache, { tier }, shown.found);
+		const lifetimes = tier && counted ? { ...entry, [tier]: counted } : entry;
 		return {
 			...own,
-			lifetimes: lifetimesView(shown.model.promptCache, { tier }, shown.found),
+			lifetimes,
 			price: { ...(via ? { via } : {}), ...(via === "sub" ? { subscription: true } : {}), ...(rates ? { rates } : {}) },
-			data: { ...data, ...(shown.found.refs.length === 0 ? { noData: [named.entry] } : {}) },
+			// A guess `own` marked on the lifetime kept is still explained.
+			data: { ...data, ...(guess && counted?.mark === "guess" ? { guess } : {}), ...(shown.found.refs.length === 0 ? { noData: [named.entry] } : {}) },
 		};
 	};
 	// The model's own values as last read, and the model they were read for: the figures alone change only what is shown.
@@ -2886,7 +2895,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			// The price the footer states: at the current context, its tier included.
 			const rates = hasPrices(shown.model) ? priceAt(shown.model.cost, ctx.getContextUsage()?.tokens ?? undefined) : undefined;
 			const last = named.entry === null ? "no data: Provimux has not named a providers.dev entry for it" : `${describeFound(shown.found, rates)} (from Provimux; /provimux-refresh reads it again)`;
-			return `configured route: ${configured}; last answer, from ${servedText(servedView(named.upstreams, NOTE_ID_COLUMNS))}: ${last}. The footer's lifetimes and price are the last answer's. The countdown, keep-warm and the values in ${modelsPathLabel()} are what they would be without Provimux's figures`;
+			return `configured route: ${configured}; last answer, from ${servedText(servedView(named.upstreams, NOTE_ID_COLUMNS))}: ${last}. The footer's lifetimes and price are the last answer's, but for the tier in use the lifetime the countdown counts. The countdown, keep-warm and the values in ${modelsPathLabel()} are what they would be without Provimux's figures`;
 		}
 		if (data.checkedAt === undefined) return `not fetched yet${failed}; /cache-keeper-refresh fetches it`;
 		const model = ctx.model;
