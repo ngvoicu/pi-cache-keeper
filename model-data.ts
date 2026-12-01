@@ -173,8 +173,12 @@ export interface AccountRow {
 	answered: string[];
 	/** The entry the gateway expects for the model on this account; null where its routing leaves a choice. */
 	expected: string | null;
-	/** What the gateway adds to a request on this account, by providers.dev control id: `{ "cache.retention": "1h" }`. */
-	adds: Record<string, string>;
+	/**
+	 * What the gateway adds to a request on this account, by providers.dev control id: `{ "cache.retention": "1h" }`; {}:
+	 * nothing. null: the gateway states that what it adds is unknown (a payload rule it is configured with can reach the
+	 * request's cache fields), so the lifetime the request gets is unknown (R5). Kept as told, through the stored routes.
+	 */
+	adds: Record<string, string> | null;
 }
 
 /** The events: this extension asks proxy extensions where their models come from; they answer with the routes, and say what answered a request. */
@@ -676,7 +680,7 @@ export function parseRoute(value: unknown): Route | undefined {
 /**
  * The accounts of a route as the gateway states them. A row that can't be read makes the list unread: which accounts
  * the gateway may try is then not known from it (the upstreams and fallbacks stand). Entries are cleaned as keys; an
- * `adds` value that is not a string is left out.
+ * `adds` value that is not a string is left out. `adds: null` stays null (unknown); absent, it adds nothing.
  */
 function parseAccountRows(value: unknown): AccountRow[] | undefined {
 	if (!Array.isArray(value) || value.length === 0) return undefined;
@@ -687,8 +691,8 @@ function parseAccountRows(value: unknown): AccountRow[] | undefined {
 		if (answered.some((one) => one === undefined)) return undefined;
 		const expected = row.expected === null || row.expected === undefined ? null : cleanEntryId(row.expected);
 		if (expected === undefined) return undefined;
-		const adds: Record<string, string> = {};
-		if (isPlainObject(row.adds)) for (const [id, one] of Object.entries(row.adds)) if (typeof one === "string" && cleanEntryId(id) === id) adds[id] = one;
+		const adds: Record<string, string> | null = row.adds === null ? null : {};
+		if (adds && isPlainObject(row.adds)) for (const [id, one] of Object.entries(row.adds)) if (typeof one === "string" && cleanEntryId(id) === id) adds[id] = one;
 		const account = cleanReportedId(row.account);
 		const priority = typeof row.priority === "number" && Number.isInteger(row.priority) ? row.priority : undefined;
 		rows.push({ ...(account ? { account } : {}), ...(priority !== undefined ? { priority } : {}), ...(typeof row.subscription === "boolean" ? { subscription: row.subscription } : {}), answered: answered as string[], expected, adds });

@@ -100,9 +100,16 @@ export function accountsRoute(model: { id: string }, rows: readonly AccountRow[]
 	return {
 		kind: "provimux",
 		model: model.id,
-		accounts: rows.map((row): GatewayAccount => ({ access: row.subscription === false ? "key" : "login", answered: [...row.answered], expected: row.expected, adds: { ...row.adds } })),
+		accounts: rows.map((row): GatewayAccount => ({ access: row.subscription === false ? "key" : "login", answered: [...row.answered], expected: row.expected, adds: row.adds === null ? null : { ...row.adds } })),
 	};
 }
+
+/**
+ * Whether the gateway states, on an account of the route, that what it adds to a request is unknown (`adds` null: a
+ * payload rule it is configured with can reach the request's cache fields): the lifetime a request gets there is
+ * unknown (R5), and so is its cache-write price.
+ */
+export const addsUnknown = (route: Route): boolean => route.kind === "provimux" && route.accounts.some((one) => one.adds === null);
 
 /** The same route with nothing added by the gateway: what each tier lasts, whatever a request carries. */
 export function withoutAdds(route: Route): Route {
@@ -117,13 +124,13 @@ export const namesOf = (account: Pick<GatewayAccount, "answered" | "expected">):
  * where one account names no entry, or names one providers.dev's answers held do not have (a candidate whose values
  * are unknown makes every combined value unknown, the defaults and long options included).
  */
-function members(data: Dataset, route: Route): Array<{ summary: Summary; adds: Record<string, string> }> {
+function members(data: Dataset, route: Route): Array<{ summary: Summary; adds: Record<string, string> | null }> {
 	const held = data.summaries as Summary[];
 	if (route.kind !== "provimux") {
 		const refs = new Set(read(data, route, BASE).entries);
 		return held.filter((one) => refs.has(one.ref)).map((summary) => ({ summary, adds: {} }));
 	}
-	const out: Array<{ summary: Summary; adds: Record<string, string> }> = [];
+	const out: Array<{ summary: Summary; adds: Record<string, string> | null }> = [];
 	for (const account of route.accounts) {
 		const refs = namesOf(account);
 		if (refs.length === 0) return [];
@@ -332,9 +339,12 @@ export interface TierLifetimes {
 /**
  * The lifetime of each tier for a route (R5, R6, R8): `carried` stands for the tier a request seen asked for (the value
  * it carried; undefined: none seen). What the gateway adds is left out here: each tier is the entry's own; the tier a
- * request is on, with the gateway's addition, is profileOf's.
+ * request is on, with the gateway's addition, is profileOf's. Where the gateway states that what it adds on an account
+ * of the route is unknown (`adds` null), the lifetime a request gets there is unknown (R5), whatever tier it asks for:
+ * neither tier has one, so nothing is timed on it.
  */
 export function tierLifetimes(data: Dataset, gatewayRoute: Route, at: string, carried?: { tier: "short" | "long"; value: string | null }): TierLifetimes {
+	if (addsUnknown(gatewayRoute)) return { short: null, long: null };
 	const route = withoutAdds(gatewayRoute);
 	const lifetime = (tier: "short" | "long"): number | null => {
 		// The value the request carried for its tier; where it carried none (the gateway may add one), the tier's option.

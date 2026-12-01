@@ -166,6 +166,8 @@ export interface LifetimeValue {
 /** The two cache lifetimes of the model and the tier in use (none for Claude through pi-claude-bridge: Claude Code picks it). */
 export interface LifetimesView {
 	inUse?: Tier;
+	/** Why both are unknown, where it is said: the gateway says a payload rule can change a request's cache settings. */
+	unknownWhy?: "gateway";
 	short: LifetimeValue;
 	long: LifetimeValue;
 }
@@ -382,7 +384,8 @@ function goalPart(goal: WarmGoal, active: boolean): Part {
 function lifetimeParts(view: LifetimesView): Part[] {
 	const { short, long } = view;
 	if (short.seconds === undefined && long.seconds === undefined) {
-		return [plainPart(PRIORITY.inUse, ["cache lifetime unknown", "lifetime unknown", "lifetime –"], "muted")];
+		const forms = view.unknownWhy === "gateway" ? ["cache lifetime unknown: the gateway may change it", "cache lifetime unknown"] : ["cache lifetime unknown"];
+		return [plainPart(PRIORITY.inUse, [...forms, "lifetime unknown", "lifetime –"], "muted")];
 	}
 	const one = (tier: Tier, value: LifetimeValue, inUse: boolean): Part => {
 		const forms = [false, true].map((narrow): Form => {

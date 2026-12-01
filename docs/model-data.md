@@ -25,7 +25,8 @@ before it starts. The gate reads, at that moment:
   one with a marker but no entry, or one from a fallback: no paid action, since the request's price is not known before it
   leaves. A change of entry or marker
   since the answer a refresh rests on is a refusal. Through a gateway with a fallback account, at most one refresh or summary can be served by the fallback (for example a paid API key while your subscription is exhausted). It costs about one write of the whole context at that key's price, then pi-cache-keeper stops until your next message. The request's tier and lifetime are read on the
-  answering account's row, what the gateway adds there included;
+  answering account's row, what the gateway adds there included; where the gateway states that is unknown (`adds: null`),
+  the lifetime and its write price are unknown, and nothing is sent;
 - **the whole price of exactly this request**: its own size (R3), its date (R4), and the lifetime it reaches the provider
   with (R5: the answer's whole write in one cache, else the request's value with what the gateway adds, else the default).
   The input, output, cache-read and cache-write price for that lifetime, the window and the output limit must all be
@@ -71,7 +72,7 @@ reference reader, and providers.dev's [worked examples](https://providers.dev/re
 | Which entry, for a model behind a proxy | the entry the proxy's gateway named (R2; see [Through a proxy](proxies.md#through-a-proxy)) | no entry named: every value is unknown |
 | Several entries, not known which answers | the smallest window, output limit and lifetime, the whole price of the dearest entry (R8) | a value one of them lacks |
 | Subscription or API key | the entry's `access` | "sub or api" |
-| Price (input, output, cache read, cache write) | `price_at_publication`: the rates in effect, the price by size of request (R3: the request's input tokens, cached ones included, as its answer reported them; never Pi's context total, which counts the answer's output too), at a dated change (R4), before an introductory price's `list_from` that price (`pricing.introductory`, R4), the cache write for the lifetime the request reached the provider with (R5: what the gateway adds, else the request's own; an answer that wrote its whole prompt to the 1-hour cache was on the hour), and a service tier's own price | "price unknown"; no refresh and no summary of the extension's |
+| Price (input, output, cache read, cache write) | `price_at_publication`: the rates in effect, the price by size of request (R3: the request's input tokens, cached ones included, as its answer reported them; never Pi's context total, which counts the answer's output too), at a dated change (R4), before an introductory price's `list_from` that price (`pricing.introductory`, R4), the cache write for the lifetime the request reached the provider with (R5: what the gateway adds, else the request's own; unknown where the gateway states what it adds is unknown, `adds: null`; an answer that wrote its whole prompt to the 1-hour cache was on the hour), and a service tier's own price | "price unknown"; no refresh and no summary of the extension's |
 | What the price is | `pricing.billing`: billed per use; a reference price a subscription is counted at, the API list price of `price_from`; no per-token price | "billing not established" beside the rates |
 | Context window | `safe.input_window`, else the provider's listing (R7); `/cache-keeper` says "at least" where providers.dev publishes it as a lower bound (`at_least`) | no compaction of the extension's |
 | Output limit | `safe.max_output`, else the provider's listing (R7) | none assumed: no summary request of the extension's |

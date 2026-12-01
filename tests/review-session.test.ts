@@ -371,7 +371,7 @@ interface Case {
 	/** Each marker's entry (by default the model's own on its route). */
 	entries?: string[];
 	/** What the gateway adds on each marker's account (by default the hour on a Claude login, nothing on a key). */
-	adds?: Array<Record<string, string>>;
+	adds?: Array<Record<string, string> | null>;
 	/** Called as the provider serves a request (a refresh or a summary), before it answers. */
 	onServe?: (kind: string) => void;
 	/** What a refresh reads and writes, where it is not the whole prompt read. */
@@ -402,7 +402,7 @@ async function replay(c: Case, warm: boolean) {
 	const ref = `${claude && c.login ? "claude-subscription" : provider}/${id}`;
 	const model = { ...MODELS[provider][id], ...(c.gateway ? { provider: "provimux" } : {}), ...(c.piCost ? { cost: c.piCost } : {}) };
 	const upstream = { provider, entry: ref, subscription: !!c.login };
-	const accounts = (c.markers ?? ["a.aaaaaaaaaaaaaaaaaaaa"]).map((account, i) => ({ account, priority: c.priorities?.[i] ?? 1, subscription: !!c.login, answered: [], expected: c.entries?.[i] ?? ref, adds: c.adds?.[i] ?? (c.login && claude ? { "cache.retention": "1h" } : {}) }));
+	const accounts = (c.markers ?? ["a.aaaaaaaaaaaaaaaaaaaa"]).map((account, i) => ({ account, priority: c.priorities?.[i] ?? 1, subscription: !!c.login, answered: [], expected: c.entries?.[i] ?? ref, adds: c.adds !== undefined && i < c.adds.length ? (c.adds[i] as Record<string, string> | null) : c.login && claude ? { "cache.retention": "1h" } : {} }));
 	const prompt = c.prompt ?? PROMPT;
 	const upstreams = c.gateway && !c.unlisted ? { provimux: { [id]: { upstreams: [upstream], accounts } } } : {};
 	const store = storeOf(c.summaries ?? dataset.summaries, { piProviders: dataset.piProviders, upstreams, checkedAt: 1 });
@@ -1124,5 +1124,114 @@ test("the hour told with no 1-hour option published: no summary", async () => {
 		assert.equal(w.traces().findLast((r: Any) => r.event === "compact")?.reason, REFUSED.hourOption);
 	} finally {
 		w.done();
+	}
+});
+
+
+// ------------------------------------------------------------------- what the gateway adds, unknown (`adds: null`)
+
+// Provimux's contract 2 states what it adds to a request on each account: {} (nothing), an object (what it adds), or null
+// (unknown: a payload rule configured there can reach the request's cache fields, Codex's prompt_cache_options or
+// prompt_cache_retention, Claude's cache_control). On null the lifetime the request gets is unknown: no countdown, no
+// refresh and no summary, and the footer and /cache-keeper say why. The three forms, end to end through the gate, on a
+// gateway route to Codex (the plan, whose requests the extension never sends: the gate's verdict and the footer), to
+// OpenAI's API (the same cache control, sent through fetch: kept warm) and to Claude (the login: kept warm, summarized).
+const CODEX_REF = "openai-codex/gpt-6.2-sol";
+const SOL = dataset.summaries.find((one: Any) => one.ref === "openai/gpt-6.2-sol");
+// The Codex entry with Codex's cache control (30 minutes by default, 12 hours as its long option), its writes at $10 and $20.
+const codexPriced = dataset.summaries.map((one: Any) =>
+	one.ref === CODEX_REF
+		? {
+				...one,
+				request_controls: SOL.request_controls,
+				safe: { ...one.safe, cache_short: SOL.safe.cache_short, cache_long: SOL.safe.cache_long },
+				cache_lifetime: SOL.cache_lifetime,
+				price_at_publication: { ...one.price_at_publication, rates: one.price_at_publication.rates.map((rate: Any) => (rate.meter === "text.cache_write" ? { ...rate, amount: rate.lifetime_s === 1800 ? 10 : 20 } : rate)) },
+			}
+		: one,
+);
+const ADDS_ROUTES: Array<{ name: string; c: Case; object: Record<string, string>; plain: string; added: string; sends: boolean; refreshAt?: { plain: number; added: number | null }; summaryAt?: { plain: number; added: number } }> = [
+	{ name: "Codex (the plan)", c: { gateway: true, claude: false, login: true, summaries: codexPriced }, object: { "cache.retention": "12h" }, plain: "short 30m (in use)", added: "long 12h (in use)", sends: false },
+	{ name: "OpenAI (a key)", c: { gateway: true, claude: false }, object: { "cache.retention": "12h" }, plain: "short 30m (in use)", added: "long 12h (in use)", sends: true, refreshAt: { plain: 1710, added: null } },
+	{ name: "Claude (the login)", c: { gateway: true, login: true }, object: { "cache.retention": "1h" }, plain: "short 5m (in use)", added: "long 1h (in use)", sends: true, refreshAt: { plain: 275, added: 3420 }, summaryAt: { plain: 280, added: 3580 } },
+];
+const paid = (w: Any) => w.wires.filter((one: Wire) => one.kind !== "answer").map((one: Wire) => [one.kind, one.at]);
+
+test("adds {} and an object on a gateway route: timed and kept warm (or summarized) on the request's own lifetime, or the one added", async () => {
+	for (const r of ADDS_ROUTES) {
+		for (const [form, adds] of [["{}", {}], ["an object", r.object]] as const) {
+			for (const warm of [true, false]) {
+				// On Claude the answer writes its whole prompt to the hour the gateway added (Anthropic reports the bucket).
+				const w = await replay({ ...r.c, adds: [adds], ...(form === "an object" && r.c.claude !== false ? { hour: true } : {}) }, warm);
+				try {
+					const label = `${r.name}, ${form}, ${warm ? "keep-warm" : "compact before expiry"}`;
+					const status = w.statuses.at(-1);
+					assert.match(status, /^cache warm · \d+[mh]/, `${label}: a countdown: ${status}`);
+					assert.ok(status.includes(form === "{}" ? r.plain : r.added), `${label}: ${status}`);
+					// Codex's requests are never sent by the extension; OpenAI's answers report no write, so compacting before
+					// expiry is left to Pi there (as before).
+					const at = warm ? r.refreshAt : r.summaryAt;
+					if (!r.sends || !at) continue;
+					const first = form === "{}" ? at.plain : at.added;
+					// The 12 hours outlast keep-warm's 2 hours: nothing to refresh, said so.
+					if (first === null) {
+						await w.until(7300);
+						assert.deepEqual(paid(w), [], label);
+						assert.ok(w.traces().some((one: Any) => one.event === "warm" && /the cache lasts to the end of the 2 h limit/.test(one.reason ?? "")), `${label}: ${JSON.stringify(w.traces())}`);
+						continue;
+					}
+					await w.until(first + 1);
+					assert.deepEqual(paid(w)[0], [warm ? "refresh" : "summary", first], `${label}: ${JSON.stringify(paid(w))}`);
+				} finally {
+					w.done();
+				}
+			}
+		}
+	}
+});
+
+test("adds null on a gateway route: no countdown, no refresh, no summary; the footer and /cache-keeper say why in plain words", async () => {
+	for (const r of ADDS_ROUTES) {
+		for (const warm of [true, false]) {
+			const w = await replay({ ...r.c, adds: [null] }, warm);
+			try {
+				const label = `${r.name}, ${warm ? "keep-warm" : "compact before expiry"}`;
+				const status = w.statuses.at(-1);
+				assert.doesNotMatch(status, /left|cache warm|cache cold|\(in use\)/, `${label}: no countdown and no tier claimed: ${status}`);
+				assert.match(status, /cache lifetime unknown: the gateway may change it/, `${label}: ${status}`);
+				if (warm) assert.match(status, /keep-warm: Pi's \(the gateway may change the cache\)/, `${label}: ${status}`);
+				const shown = await w.command();
+				assert.ok(shown.includes(`cache: lifetime unknown (${REFUSED.addsUnknown}), so no countdown`), `${label}: ${shown}`);
+				if (warm) assert.ok(shown.includes("sends none for this model and leaves keeping it warm to Pi (the gateway says a payload rule set up for its account can change a request's cache settings"), `${label}: ${shown}`);
+				// Well past both lifetimes the request could have had.
+				await w.until(warm ? 3700 : 1900);
+				assert.deepEqual(paid(w), [], `${label}: nothing sent`);
+				if (warm) assert.ok(w.traces().some((one: Any) => one.event === "warm" && one.reason === REFUSED.addsUnknown), `${label}: ${JSON.stringify(w.traces())}`);
+				// /compact by hand: the cached path's summary meets the gate, which refuses it (Codex's requests never reach it).
+				w.ctx.compact();
+				await w.compaction();
+				assert.deepEqual(paid(w), [], `${label}: no summary`);
+				if (r.sends) assert.equal(w.traces().findLast((one: Any) => one.event === "compact")?.reason, REFUSED.addsUnknown, `${label}: ${JSON.stringify(w.traces())}`);
+			} finally {
+				w.done();
+			}
+		}
+	}
+});
+// The provider's own report of the write (here Claude's whole prompt in the 1-hour cache) is not timed on either: Pi's own
+// refreshes go through the same gateway rule, so the lifetime the cache gets from them is unknown too.
+test("adds null with the answer's whole write in the 1-hour cache: still no countdown, nothing sent", async () => {
+	for (const warm of [true, false]) {
+		const w = await replay({ gateway: true, login: true, hour: true, adds: [null] }, warm);
+		try {
+			const label = warm ? "keep-warm" : "compact before expiry";
+			assert.doesNotMatch(w.statuses.at(-1), /left|cache warm|\(in use\)/, `${label}: ${w.statuses.at(-1)}`);
+			assert.match(w.statuses.at(-1), /cache lifetime unknown: the gateway may change it/);
+			assert.ok((await w.command()).includes(`cache: lifetime unknown (${REFUSED.addsUnknown}), so no countdown`), label);
+			await w.until(3700);
+			assert.deepEqual(paid(w), [], `${label}: nothing sent`);
+		} finally {
+			w.done();
+		}
 	}
 });

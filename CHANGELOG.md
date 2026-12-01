@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- **What a gateway adds can be unknown.** In Provimux's contract 2 an account's `adds` is `{}` (it adds nothing), an object (what it adds, `{"cache.retention":"1h"}`), or `null`: unknown, which Provimux 8.1.8-pmx.4 states where a payload rule configured on the account can reach the request's cache fields (Codex's `prompt_cache_options` or `prompt_cache_retention`, Claude's and Kimi's `cache_control`). Such a rule can turn a 30-minute request priced at $10 a million into a 12-hour write at $20 after the extension's check. `null` was read as `{}`, so the request's own lifetime was timed and priced. It is now kept as unknown through the model data, the saved routes, the reader (R5) and the gate: on the answering account, no countdown (not even on a write the provider reported: Pi's own refreshes go through the same rule), no keep-warm and no summary. The footer says `cache lifetime unknown: the gateway may change it` (with keep-warm on, `keep-warm: Pi's (the gateway may change the cache)`), and `/cache-keeper` says why in full. Where one entry is named by two accounts and one of them states `null`, its cache-write price is unknown (R8).
+
 ## [0.12.0] - 2026-12-01
 
 **pi-cache-keeper 0.12 sends a paid request only when it knows what it costs.**

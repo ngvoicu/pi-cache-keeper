@@ -109,6 +109,10 @@ test("the cache lifetimes: the countdown's for the tier in use, providers.dev's 
 	assert.equal(formatFooter({ lifetimes: lifetimesView(undefined, { tier: "long", seconds: 1800 }) }), "long 30m (in use) · short unknown");
 	// Nothing known at all.
 	assert.equal(formatFooter({ lifetimes: lifetimesView(undefined, { tier: "long" }) }), "cache lifetime unknown");
+	// Unknown because the gateway says a payload rule can change the request's cache settings (`adds` null): said, and
+	// shortened to the plain form where the line is narrow.
+	assert.equal(formatFooter({ lifetimes: { ...lifetimesView(undefined, {}), unknownWhy: "gateway" } }), "cache lifetime unknown: the gateway may change it");
+	assert.equal(formatFooter({ lifetimes: { ...lifetimesView(undefined, {}), unknownWhy: "gateway" } }, 30), "cache lifetime unknown");
 	// Claude Code picks the tier for the bridge: short then long, neither in use.
 	assert.equal(formatFooter({ lifetimes: lifetimesView({ short: 3600, long: 3600 }, {}) }), "short 1h · long 1h");
 

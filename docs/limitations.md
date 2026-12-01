@@ -46,6 +46,9 @@ The extension is built and checked for Pi with this extension and a provider ext
   resume or `/tree` can show the other of the two accounts as the last answer, until the next answer.
 - When one account answers a tool call and another the final answer of the same turn, only the final answer's entry is
   kept.
+- Where Provimux states that what it adds on an account is unknown (`adds: null`, a payload rule that can reach the
+  request's cache fields), the lifetime a request gets there is unknown: no countdown, no refresh and no summary of
+  this extension's on that account's answers, even where a rule in fact leaves the cache fields alone.
 - What Provimux adds to a request (the hour on a Claude login) is read from pi-provimux's account rows (`adds`). With
   pi-provimux 105.0.12 and older, which send no rows, it is known only from the answer's report of its write, and
   before the first answer the request's own lifetime counts.

@@ -29,8 +29,11 @@ export interface GatewayAccount {
   answered: string[];
   /** The entry the gateway states it expects for the model on this account, where its routing leaves no doubt (D2); null = none. */
   expected: string | null;
-  /** What the gateway adds to a request on this account, by control id: { "cache.retention": "1h" }. */
-  adds: Record<string, string>;
+  /**
+   * What the gateway adds to a request on this account, by control id: { "cache.retention": "1h" }; {}: nothing.
+   * null: unknown, so the lifetime asked for is unknown (R5).
+   */
+  adds: Record<string, string> | null;
 }
 
 /** How a model is reached. */
@@ -166,7 +169,7 @@ export function splitRef(ref: string): { provider: string; model: string } | nul
 }
 
 /** A candidate entry of a route: its ref, its summary where there is one, and its listing row (R7, rows 19 and 20). */
-interface Member { ref: string; summary: Summary | null; row: ListingRow | null; adds: Record<string, string> }
+interface Member { ref: string; summary: Summary | null; row: ListingRow | null; adds: Record<string, string> | null }
 
 function listingRow(ix: Index, provider: string, model: string): ListingRow | null {
   const rows = ix.listings.get(provider)?.models ?? [];
@@ -239,10 +242,12 @@ function retentionControl(summary: Summary | undefined): Control | undefined {
 /**
  * R5. The value a request carries when it reaches the provider: the one the gateway states it adds, else the client's;
  * else the default of the entry's control. The option with that value gives retention_s and profile. No value: the
- * short profile, with no lifetime in seconds. `summary` is an entry's summary as the API gives it; with none, no
- * control names a value.
+ * short profile, with no lifetime in seconds. Where the gateway states that what it adds is unknown (`adds` null), the
+ * value the request carries is unknown: no lifetime and no write price, whatever the client sent. `summary` is an
+ * entry's summary as the API gives it; with none, no control names a value.
  */
-export function askedLifetime(summary: unknown, situation: Pick<Situation, "lifetime">, adds: Record<string, string> = {}): Asked {
+export function askedLifetime(summary: unknown, situation: Pick<Situation, "lifetime">, adds: Record<string, string> | null = {}): Asked {
+  if (adds === null) return { value: null, selected: false, retention_s: null, profile: null };
   const control = retentionControl(summary as Summary | undefined);
   const fromDefault = control?.default && control.default.value !== null && control.default.value !== undefined ? String(control.default.value) : null;
   const value = adds["cache.retention"] ?? situation.lifetime ?? fromDefault;
@@ -434,13 +439,13 @@ function agreed<T>(values: T[]): T | null {
  * R8: several entries, and it is not known which serves. A limit or a lifetime is the smallest any states, unknown
  * where one states none. The price is the whole price of the one entry with the highest input price in effect (then
  * the highest output price, then the first ref in character order, then, for one entry two accounts name, the highest
- * cache-write price: what one account adds may ask a dearer lifetime), unknown where one has none; its billing and
- * price_from go with it. Anything else is what they all state, unknown where two differ.
+ * cache-write price, an unknown one first: what one account adds may ask a dearer lifetime), unknown where one has
+ * none; its billing and price_from go with it. Anything else is what they all state, unknown where two differ.
  */
 function combine(all: Values[]): Values {
   const priced = all.every((one) => one.price.input !== null);
   const dearest = priced
-    ? [...all].sort((a, b) => (b.price.input as number) - (a.price.input as number) || (b.price.output ?? -1) - (a.price.output ?? -1) || byRef(a.entries[0] ?? "", b.entries[0] ?? "") || (b.price.cache_write ?? -1) - (a.price.cache_write ?? -1))[0]
+    ? [...all].sort((a, b) => (b.price.input as number) - (a.price.input as number) || (b.price.output ?? -1) - (a.price.output ?? -1) || byRef(a.entries[0] ?? "", b.entries[0] ?? "") || dearerWrite(a.price.cache_write, b.price.cache_write))[0]
     : undefined;
   return {
     // An entry two accounts name is listed once.
@@ -457,6 +462,17 @@ function combine(all: Values[]): Values {
     input_kinds: agreed(all.map((one) => one.input_kinds)),
     from_listing: [...new Set(all.flatMap((one) => one.from_listing))].sort() as Values["from_listing"],
   };
+}
+
+/**
+ * R8's last tie-break, for one entry two accounts name: the higher cache-write price first, and an unknown one before
+ * any (what the gateway adds there is unknown, so the write could cost any price).
+ */
+function dearerWrite(a: number | null, b: number | null): number {
+  if (a === b) return 0;
+  if (a === null) return -1;
+  if (b === null) return 1;
+  return b - a;
 }
 
 /** The values for nothing known: no entry, every value unknown. */

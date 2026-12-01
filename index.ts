@@ -138,6 +138,7 @@ import {
 	namesOf,
 	lowerBounds,
 	profileValue,
+	addsUnknown,
 	gatewayRoute,
 	describeValues,
 	longOption,
@@ -380,6 +381,8 @@ const MODEL_DATA_OFF_WARM = "model data from providers.dev is off, so this exten
 /** Why /compact with instructions of your own is Pi's: the extension writes no summary for it. */
 const CUSTOM_INSTRUCTIONS = "/compact was given instructions of your own, so Pi's own compaction writes the summary (this extension sends no summary request for it)";
 const OUTPUT_UNKNOWN = "the model's output limit is unknown (providers.dev publishes none for it)";
+/** keep-warm's few words, in the footer, where the gateway says what it adds on the account is unknown. */
+const GATEWAY_RULE_LABEL = "the gateway may change the cache";
 const PRICE_UNKNOWN_WARM = "providers.dev publishes no complete price for this request (input, output, cache read and cache write), so what a refresh costs and the miss it avoids are unknown; keeping the cache warm is left to Pi";
 /** The cached path's reason where a taken period's expiry is unknown: no summary of this extension's on it. */
 const EXPIRY_UNKNOWN = "the prompt cache's expiry is unknown";
@@ -597,6 +600,12 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			asked,
 		);
 		if (p && view.regime === "period" && view.against) handTo(ctx, p, view.against, taken, view);
+		// The gateway says what it adds on the account serving the model is unknown (a payload rule can reach the request's
+		// cache fields): the lifetime its requests get is unknown, Pi's own refreshes' included, so nothing is timed, not even
+		// on a write the provider reported.
+		if (view.regime === "plain" && addsUnknown(routeOf(model, lastServed(ctx, model)))) {
+			return { regime: "plain", cached: view.cached, replied: view.replied, ...(view.answeredAt !== undefined ? { answeredAt: view.answeredAt } : {}), ...(view.cached ? { unknown: "no lifetime can be read" as const } : {}) };
+		}
 		return view;
 	};
 	// Why compacting before expiry may not rely on the cache's lifetime for `model` (cache-state.ts's expiryEvidence), on
@@ -667,6 +676,9 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		if (!modelDataOn()) return no("model data off", MODEL_DATA_OFF_WARM);
 		// Before the lifetime: an unnamed route has no data of its own, and that is not why the period is Pi's.
 		if (route.changed === "unnamed") return no("the route is unknown", "the proxy did not name the route that served the last answer, so which route's cache it wrote is not known");
+		// The gateway says what it adds on the account is unknown (a payload rule can reach the request's cache fields): the
+		// lifetime is unknown for that reason, said as such.
+		if (model && addsUnknown(routeOf(model, route.upstreams))) return no(GATEWAY_RULE_LABEL, REFUSED.addsUnknown);
 		if (!state.lifetime) return no("no cache lifetime", "the cache lifetime is unknown");
 		if (state.lifetime.ms < MIN_OWNED_LIFETIME_MS) return no("lifetime under a minute", `the cache lifetime (${formatDuration(state.lifetime.ms)}) is under a minute, the shortest this extension keeps warm`);
 		// The same state the countdown reads: without a cached answer there is no expiry to keep warm.
@@ -1076,7 +1088,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 				const marker = served[i]?.account;
 				const own = marker ? listed.filter((row) => row.account === marker) : [];
 				const rows = own.length === 1 ? own : ref ? listed.filter((row) => namesOf(row).includes(ref)) : [];
-				return rows.length === 0 ? [account] : rows.map((row) => ({ ...account, adds: { ...row.adds } }));
+				return rows.length === 0 ? [account] : rows.map((row) => ({ ...account, adds: row.adds === null ? null : { ...row.adds } }));
 			});
 			return { ...route, accounts };
 		}
@@ -1141,8 +1153,11 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	};
 	// The tier the gateway puts a request on where it states it adds a cache lifetime on an account of the route (R5: its
 	// value comes after the client's): the profile of a request with none, on every entry the route reaches.
+	// Where it states that what it adds is unknown (`adds` null), the tier is unknown too.
 	const gatewayTier = (route: Route): "short" | "long" | undefined =>
-		route.kind === "provimux" && route.accounts.some((account) => account.adds["cache.retention"] !== undefined) ? profileOf(dataset(), route, null) : undefined;
+		route.kind === "provimux" && route.accounts.some((account) => account.adds !== null && account.adds["cache.retention"] !== undefined) && route.accounts.every((account) => account.adds !== null)
+			? profileOf(dataset(), route, null)
+			: undefined;
 	// The request of a model as the extension saw it last, where it is that model's.
 	const requestOf = (model: Model<Api>) => (captured && captured.model.provider === model.provider && captured.model.id === model.id ? captured : undefined);
 	// The model's default lifetime by its route (row 16), for a request that carries none.
@@ -1528,7 +1543,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		// what the data gives for it.
 		const reportedHere = tier === countdownTier && counted?.source === "reported by the provider" ? counted.ms / 1000 : undefined;
 		const inUse = fixed ? counted && counted.ms / 1000 : (reportedHere ?? declared ?? (tier === countdownTier && counted && counted.source !== DATA_LIFETIME ? counted.ms / 1000 : undefined));
-		const lifetimes = lifetimesView(served.promptCache, { tier, seconds: inUse });
+		const lifetimes = { ...lifetimesView(served.promptCache, { tier, seconds: inUse }), ...(addsUnknown(read.route) ? { unknownWhy: "gateway" as const } : {}) };
 		// The model's last write since the last compaction was all of it 1-hour writes (Anthropic's split, where reported).
 		const wholeHour = cache !== undefined && latestWrite(entries, model) === "hour";
 		const sent = cache && tier ? sentView(cache, { tier, ms: inUse === undefined ? undefined : inUse * 1000, ...(wholeHour ? { wholeHour } : {}) }, served.promptCache, retention) : undefined;
@@ -3148,8 +3163,14 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		// Model data off: no paid action of this extension's, whatever an answer reports (as the footer says).
 		if (!modelDataOn()) return `on, but ${MODEL_DATA_OFF_WARM}`;
 		const p = period;
-		const price = model ? readFor(model, undefined, { request: requestOf(model) }).values.price : undefined;
-		const rule = keepWarmRule(minutes, p?.budget ? p.budget.priced : !price || fullyPriced(price), p?.budget ? p.budget.readPriceUnknown === true : price !== undefined && price.input !== null && !fullyPriced(price));
+		const configured = model ? readFor(model, undefined, { request: requestOf(model) }) : undefined;
+		const price = configured?.values.price;
+		const rule = keepWarmRule(
+			minutes,
+			p?.budget ? p.budget.priced : !price || fullyPriced(price),
+			p?.budget ? p.budget.readPriceUnknown === true : price !== undefined && price.input !== null && !fullyPriced(price),
+			configured !== undefined && addsUnknown(configured.route),
+		);
 		if (!p || running) return rule;
 		const fellBack = fallbackFor(model);
 		const line = fellBack && fallbackLine(fellBack.key, fellBack.at);
@@ -3595,7 +3616,9 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			const entries = ctx.sessionManager.getBranch();
 			const model = ctx.model;
 			const state = model && look(ctx, { model, entries });
-			let cache = "lifetime unknown, so no countdown; this extension neither compacts before expiry nor keeps it warm";
+			// The gateway says what it adds on the account is unknown: said why the lifetime is.
+			const ruled = model !== undefined && addsUnknown(routeOf(model, lastServed(ctx, model)));
+			let cache = `lifetime unknown${ruled ? ` (${REFUSED.addsUnknown})` : ""}, so no countdown; this extension neither compacts before expiry nor keeps it warm`;
 			if (state?.lifetime) {
 				let left = state.replied ? "the last request did not use the prompt cache" : "no request since the session started or compacted";
 				const now = Date.now();

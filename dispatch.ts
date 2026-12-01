@@ -10,7 +10,7 @@
  * a call cost afterwards is the ledger's (`estimate`), display only, from its own reported usage.
  */
 import { askedLifetime, type Dataset, type Route, type Situation } from "./reading.ts";
-import { accountsRoute, namesOf, optionValue, priceSizes, retentionValues, shownValues, withoutAdds } from "./shown.ts";
+import { accountsRoute, addsUnknown, namesOf, optionValue, priceSizes, retentionValues, shownValues, withoutAdds } from "./shown.ts";
 
 export type PaidKind = "refresh" | "summary";
 
@@ -28,7 +28,8 @@ export interface ListedAccount {
 	subscription?: boolean;
 	answered: string[];
 	expected: string | null;
-	adds: Record<string, string>;
+	/** What the gateway adds there; null: unknown (R5), so is the lifetime a request gets on this account. */
+	adds: Record<string, string> | null;
 }
 
 /** A model behind a gateway: every account it lists, and the latest real answer's account (its marker) and entry. */
@@ -144,6 +145,8 @@ export const REFUSED = {
 	hourOption: "the latest answer wrote all of it to the 1-hour cache, and providers.dev publishes no 1-hour option for this entry, so the write price of the lifetime the request reached the provider with is not known",
 	sentLifetime: "the request as built carries another cache lifetime than the one it was quoted at (the retention changed before it left)",
 	noAnswerEntry: "the latest answer named its account but no providers.dev entry, so its price is not known",
+	addsUnknown:
+		"the gateway says a payload rule set up for the account that serves this model can change a request's cache settings, so how long the cache lasts and what writing it costs are not known",
 	noRows: "the gateway lists no accounts for the model, so which account serves a request is not known",
 	priority: "the gateway gives no priority for an account of the model, so which account serves a request is not known",
 	noMarker: "the latest answer named no account (no marker), so which account serves a request is not known",
@@ -183,6 +186,9 @@ const PER_MILLION = 1_000_000;
  * the request's own value with what the gateway adds (the reader's R5), else the entry's default.
  */
 export function requestLifetime(data: Dataset, route: Route, evidence: WriteEvidence, carried: string | null): { route: Route; lifetime: string | null; unknown?: true } {
+	// The gateway states that what it adds is unknown: so is the lifetime the request reached the provider with, and the
+	// price of its write (an answer's write tells the bucket, never the price the gateway's rule put it at).
+	if (addsUnknown(route)) return { route, lifetime: carried, unknown: true };
 	// Only a positive 1-hour count is evidence; anything else is not told, and R5's next source applies. The hour told,
 	// with no 1-hour option published: the lifetime it reached the provider with has no published value, so none.
 	if (evidence === "hour") {
@@ -200,6 +206,8 @@ export function bodyLifetime(input: DispatchInput, entry: string): string | null
 	const serving = servingOf(input, false);
 	if ("reason" in serving) return undefined;
 	const route = serving.route;
+	// What the gateway adds is unknown: so is the lifetime the request reaches the provider with.
+	if (addsUnknown(route)) return undefined;
 	const summary = (input.data.summaries as Array<{ ref?: string }>).find((one) => one.ref === entry);
 	if (!summary) return undefined;
 	return askedLifetime(summary, { lifetime: input.carried }, route.kind === "provimux" && route.accounts.length === 1 ? route.accounts[0]?.adds : {}).value;
@@ -248,6 +256,9 @@ function gate(input: DispatchInput): Verdict {
 	const serving = servingOf(input, false);
 	if ("reason" in serving) return no(serving.reason);
 	const { marker } = serving;
+	// The gateway says what it adds on the serving account is unknown (a payload rule can reach the request's cache
+	// fields): the lifetime the request gets and its write price are unknown, whatever it carries or the answer showed.
+	if (addsUnknown(serving.route)) return no(REFUSED.addsUnknown);
 	const { route, lifetime, unknown } = requestLifetime(input.data, serving.route, input.evidence, input.carried);
 	const situation = (size: number) => ({ input_tokens: size, lifetime, service_tier: input.serviceTier, at: input.at });
 	const values = shownValues(input.data, route, situation(input.size));

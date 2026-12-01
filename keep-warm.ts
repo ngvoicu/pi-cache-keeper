@@ -385,9 +385,12 @@ export const WARM_LIMIT_RULE =
 	"at the idle period's start it counts how many refreshes one cache miss pays for (the miss's cost divided by a refresh's expected cost, at providers.dev's prices for the request) and sends at most that many; warming also ends once the period's refreshes have together written a tenth of the context, at a refresh that misses the cache, at an answer from a gateway's fallback account, and when the request's size moves to another price tier";
 
 /** The rule as the settings and /cache-keeper say it. */
-export function keepWarmRule(minutes: number, priced: boolean, readPriceUnknown = false): string {
+export function keepWarmRule(minutes: number, priced: boolean, readPriceUnknown = false, gatewayRule = false): string {
 	if (minutes <= 0) return "off";
-	const why = readPriceUnknown ? "providers.dev publishes no cache-read or cache-write price for this model, so what a refresh or a miss costs is unknown" : "providers.dev publishes no price for this model, so the cost of a miss is unknown";
+	// The gateway says what it adds on the account is unknown: the lifetime and the write price are unknown for that reason.
+	const why = gatewayRule
+		? "the gateway says a payload rule set up for its account can change a request's cache settings, so how long the cache lasts and what a refresh or a miss costs are not known"
+		: readPriceUnknown ? "providers.dev publishes no cache-read or cache-write price for this model, so what a refresh or a miss costs is unknown" : "providers.dev publishes no price for this model, so the cost of a miss is unknown";
 	// A refresh is paid: without every price published, the extension sends none (keeping warm is left to Pi).
 	const cap = priced ? WARM_LIMIT_RULE : `sends none for this model and leaves keeping it warm to Pi (${why})`;
 	return `re-sends your last request with a one-token answer shortly before the cache expires, for up to ${keepWarmLabel(minutes)} after Pi goes idle; ${cap}`;
