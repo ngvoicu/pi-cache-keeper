@@ -269,12 +269,18 @@ function piMembers(ix: Index, route: Extract<Route, { kind: "pi_key" | "pi_login
 
 /**
  * R2: the entries of a model behind a gateway, exactly as the gateway names them: for each account it may try, the
- * entries its answers named, else the entry it expects (D2). A gateway that names none: no entry (D3).
+ * entries its answers named, else the entry it expects (D2). A gateway that names none: no entry (D3). An account that
+ * names none, beside one that names an entry, is a candidate of which nothing is known: R8 then knows no smallest limit
+ * and no dearest price, so every value is unknown (it may be the account that answers).
  */
 function gatewayMembers(ix: Index, route: Extract<Route, { kind: "provimux" }>): Member[] {
 	const members: Member[] = [];
 	for (const account of route.accounts) {
 		const named = account.answered.length > 0 ? account.answered : account.expected ? [account.expected] : [];
+		if (named.length === 0) {
+			members.push({ ref: "", summary: null, row: null, adds: account.adds });
+			continue;
+		}
 		for (const ref of named) {
 			if (members.some((one) => one.ref === ref)) continue;
 			const summary = ix.byRef.get(ref) ?? null;
@@ -548,10 +554,10 @@ export const UNKNOWN: Values = {
 	from_listing: [],
 };
 
-/** The entries a route reaches (R1, R2), as refs. */
+/** The entries a route reaches (R1, R2), as refs: an account that names none adds none. */
 export function entriesOf(data: Dataset, route: Route): string[] {
 	const ix = indexOf(data);
-	return (route.kind === "provimux" ? gatewayMembers(ix, route) : piMembers(ix, route)).map((one) => one.ref);
+	return (route.kind === "provimux" ? gatewayMembers(ix, route) : piMembers(ix, route)).map((one) => one.ref).filter((ref) => ref !== "");
 }
 
 /** The values of section 1 for one route in one situation, by R1 to R8. */

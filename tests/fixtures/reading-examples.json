@@ -2063,6 +2063,61 @@
       }
     },
     {
+      "id": "r8-an-account-that-names-none",
+      "rules": [
+        "R2",
+        "R8"
+      ],
+      "says": "A login that named its entry and an API key that may answer and names none: nothing is known of the key's candidate, so R8 has no smallest limit and no dearest price. Every value is unknown; only the named entry is listed.",
+      "route": {
+        "kind": "provimux",
+        "model": "acme-large",
+        "accounts": [
+          {
+            "access": "login",
+            "answered": [
+              "acme-plan/acme-large"
+            ],
+            "expected": null,
+            "adds": {}
+          },
+          {
+            "access": "key",
+            "answered": [],
+            "expected": null,
+            "adds": {}
+          }
+        ]
+      },
+      "situation": {
+        "input_tokens": 0,
+        "lifetime": null,
+        "service_tier": null,
+        "at": "2027-01-10T06:00:00.000Z"
+      },
+      "values": {
+        "entries": [
+          "acme-plan/acme-large"
+        ],
+        "access": null,
+        "billing": null,
+        "price_from": null,
+        "price": {
+          "input": null,
+          "output": null,
+          "cache_read": null,
+          "cache_write": null
+        },
+        "window": null,
+        "max_output": null,
+        "lifetime_s": null,
+        "long_retention": null,
+        "reasoning_levels": null,
+        "input_kinds": null,
+        "from_listing": []
+      }
+    },
+    {
       "id": "row9-service-tier-not-published",
       "rules": [
         "R3"
