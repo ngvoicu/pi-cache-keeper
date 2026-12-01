@@ -2,7 +2,9 @@
 
 ## [Unreleased]
 
-**A subscription is counted at the reference price providers.dev publishes for it again; compacting before expiry runs only where the last answer's write agrees with the declared lifetime, so it no longer sends a summary on a cache that is already gone; a missing cache-read price is no longer read as free; two windows saving settings no longer undo each other.** The README leads with the measured numbers, against plain Pi.
+## [0.11.5] - 2026-12-01
+
+**Compacting before an idle cache expires now runs only when the provider's own answer confirms how long the cache lasts (today: Anthropic's report of a 5-minute or 1-hour write); everywhere else, Pi's own compaction runs.** Keep-warm counts in dollars only where providers.dev publishes the model's cache-read price, and otherwise in refreshes (at most 10). Two Pi windows saving settings can no longer undo each other. Through Provimux, a subscription is counted at the reference price providers.dev publishes. The README states the measured numbers against plain Pi.
 
 ### Fixed
 - **A subscription is counted at the reference price providers.dev publishes for it** — Through Provimux on the Claude login, Opus 5.5 read `sub, no per-token price` where it read `sub, counted at $4/$20 per M`. The line's price was only Provimux's figure for the entry that answered (`claude-subscription/claude-opus-5-5`), and from 2026-11-30 to 2026-12-01 providers.dev published that entry with no price, so Provimux's copy has none. providers.dev now publishes what a subscription entry is counted at in the entry's own summary (`billing: "reference"`): `price_in`/`price_out`, the cache read and the cache writes by lifetime of `price_at_publication`, and the size tiers. Where the gateway's figure has no price, that is the price shown, with `price_from` naming the API entry in `/cache-keeper` (`the API list price of anthropic/claude-opus-5-5, from providers.dev's data`). Nothing is mapped or guessed: no other entry is looked up, Pi's registered price is not used, and where the entry publishes none the line still reads `sub, no per-token price`. The saved model data is read again once.
