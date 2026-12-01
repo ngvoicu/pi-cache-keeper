@@ -16,7 +16,7 @@ import {
 	type SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 import { Container, fuzzyFilter, getKeybindings, Input, SettingsList, Text, type Component, type SettingItem } from "@earendil-works/pi-tui";
-import { cacheTier, hasExplicitPromptCache, isKimiOnMoonshot, latestWrite, lifetimeFor } from "./cache-state.ts";
+import { cacheTier, expiryEvidence, hasExplicitPromptCache, isKimiOnMoonshot, latestWrite, lifetimeFor } from "./cache-state.ts";
 import {
 	fallbackChoiceParts,
 	fallbackModelFit,
@@ -394,8 +394,6 @@ const FALLBACK_ROW_LABEL = "When the cache can't be used, compact with";
 const FALLBACK_DEFAULT_PICK = "default";
 const FORK_REQUEST_HEADER = "x-claude-bridge-fork";
 const EXPIRY_LEAD_MS = 20_000;
-// Why a summary before expiry is left to Pi where the latest cache write went partly to each cache.
-const SPLIT_REASON = "the last cache write was split between the 5-minute and the 1-hour cache, so its lifetime is not known";
 const RETENTION_MARKER = "PI_CACHE_KEEPER_RETENTION";
 const INTERACTIVE_OWNER = Symbol.for("pi-cache-keeper.interactive-long-retention");
 
@@ -659,6 +657,13 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		if (p && view.regime === "period" && view.against) handTo(ctx, p, view.against, taken, view);
 		return view;
 	};
+	// Why compacting before expiry may not rely on the cache's lifetime for `model` (cache-state.ts's expiryEvidence), on
+	// the route that serves it and for the tier its latest request asked for; undefined where the evidence agrees.
+	const expiryAgainst = (model: Model<Api>, entries: SessionEntry[]): string | undefined => {
+		const key = `${model.provider}/${model.id}`;
+		const asked = (captured && `${captured.model.provider}/${captured.model.id}` === key ? shownTier(captured) : undefined) ?? (process.env.PI_CACHE_RETENTION === "long" ? "long" : "short");
+		return expiryEvidence(servedModel(model), entries, asked);
+	};
 	// The last moment a refresh for a cache counted from `from` may leave: half the warm lead before its expiry.
 	const lastSafeMoment = (from: number, lifetimeMs: number) => from + lifetimeMs - Math.floor(warmLeadMs(lifetimeMs, EXPIRY_LEAD_MS) / 2);
 	// R9: each model's run of refreshes without a hit, and the models two in a row left to Pi (see WARM_MISSES).
@@ -764,7 +769,8 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		}
 		// Owned or left alone, never in between: where one refresh costs as much as the miss it avoids, the gate would
 		// stop the first refresh, so the period is not taken from Pi at all.
-		if (state.answerPrompt !== undefined && !refreshCanPay(warmBudget(request.model, state.answerPrompt, readPriceUnknown(ctx, request.model)))) return no("a refresh costs a miss", "at this model's prices a refresh costs as much as a miss");
+		// Pi's prices are enough to say no: where they make a refresh cost as much as a miss, no budget makes it pay.
+		if (state.answerPrompt !== undefined && !refreshCanPay(warmBudget(request.model, state.answerPrompt))) return no("a refresh costs a miss", "at this model's prices a refresh costs as much as a miss");
 		return started;
 	};
 	// Pi is idle. After a run that brought a new real answer (or at a session's start) a new period starts; after one that
@@ -805,7 +811,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		const clock = "clock" in took ? took.clock : undefined;
 		const request = clock ? answerRequest : undefined;
 		const onAtStart = warmMinutes(true) > 0;
-		const budget = request && state?.answerPrompt !== undefined ? warmBudget(request.model, state.answerPrompt, readPriceUnknown(ctx, request.model)) : undefined;
+		const budget = request && state?.answerPrompt !== undefined ? warmBudget(request.model, state.answerPrompt, !readPriceShown(ctx, request.model)) : undefined;
 		const fixed = request && model && clock ? { model: `${model.provider}/${model.id}`, tier: requested, requested } : undefined;
 		period = {
 			warm: WAITING,
@@ -1049,12 +1055,14 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		};
 	};
 	const foundFor = (ctx: ExtensionContext, model: Model<Api>, accessOf = accessReader(ctx)): Found => findFacts(lookupsFor(model, accessOf(model), data.piProviders), data.providers);
-	// Whether the model's cache-read rate is unknown: Pi's cost has none (0), and providers.dev publishes none for it. Then
-	// keep-warm counts it as unpriced (refreshes, not dollars), never a free read.
-	const readPriceUnknown = (ctx: ExtensionContext, model: Model<Api>): boolean => {
-		if (!config.modelData || data.checkedAt === undefined || !model.cost || model.cost.cacheRead > 0) return false;
+	// Whether keep-warm may count this model's refreshes in dollars: only where the model data, read in the current format
+	// (DATA_READING), shows a published cache-read price for it. Anything else (no data, data saved by an earlier version
+	// that a failed refresh left in place, a price without a cache-read rate) is unpriced: the refresh-count limit.
+	const readPriceShown = (ctx: ExtensionContext, model: Model<Api>): boolean => {
+		if (!config.modelData || data.reading !== DATA_READING) return false;
 		try {
-			return foundFor(ctx, model).facts.readPriceUnknown === true;
+			const { facts } = foundFor(ctx, model);
+			return facts.cost !== undefined && facts.readPriceUnknown !== true;
 		} catch {
 			return false;
 		}
@@ -1518,7 +1526,6 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		remainingMs: number,
 		expiresAt: number,
 		traced: Set<string>,
-		view: CacheView,
 		timer: TimerContext = {},
 	): "compacting" | "postponed" | "skipped" => {
 		if (!inEffect().compactBeforeExpiry) return "skipped";
@@ -1536,9 +1543,9 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			return skip(`Pi's settings could not be read: ${error instanceof Error ? error.message : String(error)}`);
 		}
 		if (!compactionOn) return skip("automatic compaction is off in Pi's settings");
-		// Only on a lifetime the answer reported whole, else the one declared for the tier asked: where the reports
-		// disagree (a write split between the 5-minute and 1-hour caches), the summary is left to Pi.
-		if (view.split) return skip(SPLIT_REASON);
+		// Only where the model's latest answer reported its whole write in the lifetime declared for the tier asked.
+		const against = ctx.model ? expiryAgainst(ctx.model, ctx.sessionManager.getBranch()) : "no model";
+		if (against) return skip(`${against}: compacting is left to Pi`);
 		if (!ctx.isIdle() || ctx.hasPendingMessages()) return skip("Pi is busy or has queued messages", "postponed");
 		if (contextTokens === undefined) return skip("the context size is unknown");
 		const { minContextTokens } = inEffect();
@@ -2200,14 +2207,14 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 				} else if (expiresAt !== undefined && remaining <= EXPIRY_LEAD_MS && !spentFor(view.answeredAt).has(expiresAt)) {
 					// Pi's own refresh may still be in flight; its usage entry moves the expiry when it lands.
 					if (piWarmAt !== undefined && Date.now() - piWarmAt < 30_000) return;
-					if (compactBeforeExpiry(ctx, remaining, expiresAt, skipsTraced, view) !== "postponed") spentFor(view.answeredAt).add(expiresAt);
+					if (compactBeforeExpiry(ctx, remaining, expiresAt, skipsTraced) !== "postponed") spentFor(view.answeredAt).add(expiresAt);
 				}
 			} else {
 				// A taken period, whoever warms it: its refresh where the extension warms it, and compacting before the expiry
 				// its own facts give (Pi's refreshes do not move it, so nothing waits for them).
 				if (remaining <= warmLead) keepWarm(ctx, timer);
 				if (!warming && !out && expiresAt !== undefined && remaining <= EXPIRY_LEAD_MS && !spentFor(view.answeredAt).has(expiresAt)) {
-					if (compactBeforeExpiry(ctx, remaining, expiresAt, skipsTraced, view, timer) !== "postponed") spentFor(view.answeredAt).add(expiresAt);
+					if (compactBeforeExpiry(ctx, remaining, expiresAt, skipsTraced, timer) !== "postponed") spentFor(view.answeredAt).add(expiresAt);
 				}
 			}
 		};
@@ -2739,8 +2746,9 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			} catch {
 				view = undefined;
 			}
-			if (view?.sendBy !== undefined && Date.now() < view.sendBy && !view.split) return;
-			expiredAtGate = view?.split ? `${SPLIT_REASON} before the summary request left` : view?.unknown ? `the prompt cache's expiry became unknown before the summary request left: ${view.unknown}` : "the prompt cache expired before the summary request left";
+			const against = expiryAgainst(request.model, ctx.sessionManager.getBranch());
+			if (!against && view?.sendBy !== undefined && Date.now() < view.sendBy) return;
+			expiredAtGate = against ? `${against}, read again before the summary request left: compacting is left to Pi` : view?.unknown ? `the prompt cache's expiry became unknown before the summary request left: ${view.unknown}` : "the prompt cache expired before the summary request left";
 			throw new Error(expiredAtGate);
 		};
 		const thinkingLevel = pi.getThinkingLevel();

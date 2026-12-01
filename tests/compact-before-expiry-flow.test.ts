@@ -32,7 +32,11 @@ function harness(promptCache = { short: 3600, long: 3600 }) {
 
 	const model = { provider: "provimux", id: "sub/claude", api: "anthropic-messages", promptCache, contextWindow: 1_000_000, maxTokens: 64_000 };
 	const user = { role: "user", content: [{ type: "text", text: "hi" }], timestamp: 0 };
-	const reply = { role: "assistant", content: [{ type: "text", text: "hello" }], timestamp: 1_000, stopReason: "stop", usage: { input: 2, output: 5, cacheRead: 600_000, cacheWrite: 0 } };
+	// The answer writes its last 1,000 tokens, all of it in the 1-hour cache the route declares (the evidence compacting
+	// before expiry needs), or in the 5-minute cache where the route declares 5 minutes for the tier asked.
+	const asked = process.env.PI_CACHE_RETENTION === "long" ? "long" : "short";
+	const hour = promptCache[asked] === 3600;
+	const reply = { role: "assistant", content: [{ type: "text", text: "hello" }], timestamp: 1_000, stopReason: "stop", provider: model.provider, model: model.id, usage: { input: 2, output: 5, cacheRead: 599_000, cacheWrite: 1_000, cacheWrite1h: hour ? 1_000 : 0 } };
 	const branch: unknown[] = [
 		{ type: "message", id: "u", parentId: null, timestamp: new Date(0).toISOString(), message: user },
 		{ type: "message", id: "a", parentId: "u", timestamp: new Date(1_000).toISOString(), message: reply },
@@ -267,10 +271,10 @@ test("a run that sends nothing after a failed compaction does not give the same 
 	assert.equal(h.state.compacts, 2);
 });
 
-// The review's sequence: a route whose short cache lasts 300 s and long one 305 s; the reply lands at
-// 1 s, so the expiries are 301 s and 306 s. Every compaction fails. The retention goes short -> long -> short for the
-// same answer: the first expiry, tried already, is not tried again on its return. One try per expiry the answer has had.
-test("a retention switched short -> long -> short for the same answer tries each expiry once: 300, 305, not 300 again", (t) => {
+// The review's sequence: a route whose short cache lasts 300 s and long one 305 s; the reply lands at 1 s and reports
+// its whole write in the 5-minute cache. Every compaction fails. The retention goes short -> long -> short for the same
+// answer: the reported write sets the lifetime (300 s) whatever tier is asked, so there is one expiry, tried once.
+test("a retention switched short -> long -> short for the same answer: its reported 5-minute write sets the one expiry, tried once at 300 s", (t) => {
 	const h = start(t, { short: 300, long: 305 });
 	const retention = process.env.PI_CACHE_RETENTION;
 	t.after(() => {
@@ -280,17 +284,16 @@ test("a retention switched short -> long -> short for the same answer tries each
 	delete process.env.PI_CACHE_RETENTION;
 	h.state.fail = true;
 	h.to(281_000);
-	assert.equal(h.state.compacts, 1, "the short expiry, 20 s before it");
+	assert.equal(h.state.compacts, 1, "the expiry, 20 s before it");
 	process.env.PI_CACHE_RETENTION = "long";
 	h.to(286_000);
-	assert.equal(h.state.compacts, 2, "the long expiry gets its own try");
 	process.env.PI_CACHE_RETENTION = "";
 	h.to(290_000);
 	h.to(301_000);
-	assert.equal(h.state.compacts, 2, "the short expiry again: tried already for this answer");
+	assert.equal(h.state.compacts, 1, "the same expiry: tried already for this answer");
 	// Each try's expiry, from its trace record: when it was made plus the seconds left. Counted from the reply at 1 s.
 	const lifetimes = traces()
 		.filter((r) => r.action === "compact")
 		.map((r) => (Date.parse(r.at) + r.secondsLeft * 1_000 - 1_000) / 1_000);
-	assert.deepEqual(lifetimes, [300, 305], "one summary request per expiry: 300, 305, and not 300 again");
+	assert.deepEqual(lifetimes, [300], "one summary request for the one expiry");
 });

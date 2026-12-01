@@ -84,6 +84,8 @@ interface Options {
 	sessionAnswer?: "summary" | Error | Record<string, unknown>;
 	/** No request before the compaction. */
 	noRequest?: boolean;
+	/** Over the first answer's usage (a full read of the cache by default). */
+	answerUsage?: Record<string, number>;
 	/** The model has no cache lifetime. */
 	noLifetime?: boolean;
 	hasUI?: boolean;
@@ -113,7 +115,7 @@ function harness(o: Options = {}) {
 	if (o.noLifetime) session.promptCache = undefined;
 	const models = o.models ?? [session, gemini()];
 	const user = { role: "user", content: [{ type: "text", text: "hi" }], timestamp: 0 };
-	const reply = { role: "assistant", content: [{ type: "text", text: "hello" }], timestamp: 1_000, stopReason: "stop", provider: "anthropic", model: "claude-opus-4-5", api: "anthropic-messages", usage: { input: 2, output: 5, cacheRead: 600_000, cacheWrite: 0, totalTokens: 600_007, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
+	const reply = { role: "assistant", content: [{ type: "text", text: "hello" }], timestamp: 1_000, stopReason: "stop", provider: "anthropic", model: "claude-opus-4-5", api: "anthropic-messages", usage: { input: 2, output: 5, cacheRead: 600_000, cacheWrite: 0, totalTokens: 600_007, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }, ...o.answerUsage } };
 	const branch: Any[] = [
 		{ type: "message", id: "u", parentId: null, timestamp: new Date(0).toISOString(), message: user },
 		{ type: "message", id: "a", parentId: "u", timestamp: new Date(1_000).toISOString(), message: reply },
@@ -325,7 +327,8 @@ test("a previous summary is sent as <previous-summary>; a split turn sends two r
 // 14
 test("before expiry: a cache that went cold at the gate cancels, and the fallback model gets no request", async (t) => {
 	clock(t);
-	const h = harness({ settings: { compactBeforeExpiry: true, minContextTokens: 100_000 }, hasUI: true });
+	// The answer wrote its last 1,000 tokens to the 1-hour cache the route declares: compacting before expiry may start.
+	const h = harness({ settings: { compactBeforeExpiry: true, minContextTokens: 100_000 }, hasUI: true, answerUsage: { cacheRead: 599_000, cacheWrite: 1_000, cacheWrite1h: 1_000 } });
 	let started: Promise<Any> | undefined;
 	// The session's own summary request takes 21 s to leave (a credential lookup): the cache has expired by then.
 	const stream = h.ctx.modelRegistry.streamSimple;

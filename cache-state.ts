@@ -43,11 +43,6 @@ export interface CacheState {
 	 * provider), with when each was recorded. A later answer that wrote is a new answer itself.
 	 */
 	piRefreshes?: { at: number; written: Written }[];
-	/**
-	 * The latest cache write (the model's own, with keep-warm on) reported part of it in the 5-minute cache and part in
-	 * the 1-hour cache: two lifetimes, so nothing that pays (a summary before expiry) is sent on the expiry counted.
-	 */
-	split?: true;
 }
 
 /**
@@ -84,7 +79,7 @@ export function evidencedLifetime(model: Model<Api>, asked: "short" | "long", la
  * write reported where it reported one whole (all of it in the 5-minute cache, or all in the 1-hour cache), whatever the
  * data declares for the tier it is named after; else, where it reported no breakdown or nothing, the data for the tier
  * asked (`lifetimeFor`). A write split between both caches gives the data for the long tier, as before, for display
- * only: `cacheState` marks it `split`, and nothing is sent on it.
+ * only: compacting before expiry asks `expiryEvidence`, which sends nothing on it.
  */
 function plainLifetime(model: Model<Api>, latest: Written | undefined, asked: "short" | "long"): CacheState["lifetime"] {
 	if (latest === "hour" || latest === "five minutes") {
@@ -202,7 +197,6 @@ export function cacheState(model: Model<Api>, entries: SessionEntry[], warmedAt?
 		...(refreshedAt === undefined ? {} : { refreshedAt }),
 		replied,
 		...(keepWarmOn && latest !== undefined ? { latestWritten: latest } : {}),
-		...(latest === "both" ? { split: true as const } : {}),
 		...(answer
 			? {
 					answeredAt: answer.at,
@@ -212,4 +206,36 @@ export function cacheState(model: Model<Api>, entries: SessionEntry[], warmedAt?
 				}
 			: {}),
 	};
+}
+
+/**
+ * Whether compacting before expiry may rely on the cache's lifetime; the reason it may not, else undefined. Only the
+ * latest answer on the branch since the last compaction is read, and it must be `model`'s own (a switch of model, an
+ * answer of another model after it, resets it). That answer must have written to the cache, all of it in one cache (5
+ * minutes or 1 hour, Anthropic's split), and that lifetime must be the one `model` declares for the tier the request
+ * asked for (`asked`). Pi's adapter reports a write whose split was left out exactly as an all-5-minute write, so a
+ * 5-minute write is evidence only where the declared tier is 5 minutes. Every other case is Pi's.
+ */
+export function expiryEvidence(model: Model<Api>, entries: SessionEntry[], asked: "short" | "long"): string | undefined {
+	let latest: { own: boolean; usage: { cacheRead: number; cacheWrite: number; cacheWrite1h?: number } } | undefined;
+	for (const entry of entries) {
+		if (entry.type === "compaction") latest = undefined;
+		else if (entry.type === "message" && entry.message.role === "assistant") {
+			const { usage, stopReason } = entry.message;
+			// A failed request that used no cache may not have reached it.
+			if ((stopReason === "error" || stopReason === "aborted") && usage.cacheRead + usage.cacheWrite === 0) continue;
+			latest = { own: entry.message.provider === model.provider && entry.message.model === model.id, usage };
+		}
+	}
+	if (!latest) return "no answer of this model since the last compaction";
+	if (!latest.own) return "the latest answer on this branch is another model's";
+	const wrote = written(latest.usage);
+	if (wrote === "nothing") return "the last answer wrote nothing to the cache, so it reported no lifetime";
+	if (wrote === "no breakdown") return "the last answer did not report which cache it wrote";
+	if (wrote === "both") return "the last cache write was split between the 5-minute and the 1-hour cache";
+	const declared = model.promptCache?.[asked];
+	if (declared === undefined) return `the model declares no lifetime for the ${asked} tier the request asked for`;
+	const ms = writtenMs(wrote) as number;
+	if (declared * 1000 !== ms) return `the last answer wrote ${wrote === "hour" ? "a 1-hour" : "a 5-minute"} cache, and the ${asked} tier the request asked for is declared ${declared} s`;
+	return undefined;
 }

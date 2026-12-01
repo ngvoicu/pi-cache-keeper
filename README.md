@@ -5,7 +5,7 @@
 | One real session: 642k tokens on Opus 5.5, at Anthropic's list prices | Without pi-cache-keeper | With pi-cache-keeper |
 |---|---|---|
 | Compacting it | $0.796, Pi's own compaction | **$0.224**, 72% less: 99.7% read from the cache |
-| The next message after an idle hour | $3.21 with plain Pi (its default 5-minute cache), or $5.14 if you ask for the 1-hour cache | **$0.53**: compacted 19 s before the cache expired, then the same message. 84% less than plain Pi, 90% less than the 1-hour cache |
+| The next message after an idle hour | $3.21 with plain Pi (its default 5-minute cache), computed from the measured tokens; or $5.14 if you ask for the 1-hour cache | **$0.53**: compacted 19 s before the cache expired, then the same message. 84% less than plain Pi, 90% less than the 1-hour cache |
 
 Measured with pi-cache-keeper 0.11.1 on 2026-11-30. Both compactions, the $0.53 and the $5.14 were run; the $3.21 is the same rewrite's tokens at the 5-minute write price ($5 per million instead of $8), not counting any refreshes Pi's own idle warming sends in its first 30 minutes. Setup, raw usage and arithmetic: [Measured by us](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/live-tests.md#measured-by-us).
 
@@ -13,7 +13,7 @@ Measured with pi-cache-keeper 0.11.1 on 2026-11-30. Both compactions, the $0.53 
 pi install npm:pi-cache-keeper
 ```
 
-**On by default, and what costs money.** In interactive sessions it asks for the longer cache: 1 hour instead of 5 minutes on Anthropic, where a cache write then costs more (on Opus 5.5, $8 instead of $5 per million tokens; reads cost the same). With Pi's automatic compaction on, it compacts after a turn once the chat fills 90% of the model's window, and, for an idle chat of 140k tokens or more, 20 s before the cache expires. It writes providers.dev's cache lifetimes, input limits and prices for your models into Pi's `models.json`. Keeping the cache warm during breaks is off, and so is a fallback model for summaries. Each is a [setting](#settings).
+**On by default, and what costs money.** In interactive sessions it asks for the longer cache: 1 hour instead of 5 minutes on Anthropic, where a cache write then costs more (on Opus 5.5, $8 instead of $5 per million tokens; reads cost the same). With Pi's automatic compaction on, it compacts after a turn once the chat fills 90% of the model's window, and, for an idle chat of 140k tokens or more, 20 s before the cache expires, where the last answer reported writing the cache in the lifetime the model declares (Anthropic's 5-minute/1-hour split; elsewhere that is Pi's). It writes providers.dev's cache lifetimes, input limits and prices for your models into Pi's `models.json`. Keeping the cache warm during breaks is off, and so is a fallback model for summaries. Each is a [setting](#settings).
 
 Based on Nico Bailon's [pi-cached-compaction](https://github.com/nicobailon/pi-cached-compaction): compaction from the cache and compacting before the cache expires are his work.
 
@@ -24,7 +24,7 @@ After installing, run `/reload` in Pi (Pi loads extensions only at startup or on
 On by default, and measured above:
 
 - **Compaction from the cache.** When a chat gets long, Pi replaces older messages with a summary. pi-cache-keeper sends the conversation exactly as it was, plus one instruction, so the provider reads it at its cache-read price instead of the full input price. *See it:* after each summary, a card compares its cost with an estimate for Pi's compaction (token counts where price data is missing).
-- **Less to resend after a break.** If Pi stays open and idle with a known cache lifetime, automatic compaction summarizes a chat of 140,000 tokens or more from the warm cache 20 s before it expires (`compactBeforeExpiry`, `minContextTokens`). Your next message then carries the summary and recent messages. A smaller chat, one whose cache lifetime is unknown, or a chat whose Pi was closed while you were away can pay to send everything again.
+- **Less to resend after a break.** If Pi stays open and idle, and the model's last answer reported writing all of its cache write in the lifetime the model declares for the tier asked (Anthropic's 5-minute/1-hour split), automatic compaction summarizes a chat of 140,000 tokens or more from the warm cache 20 s before it expires (`compactBeforeExpiry`, `minContextTokens`). Your next message then carries the summary and recent messages. A smaller chat, one whose answers report no such split (OpenAI, Kimi and the other formats), or a chat whose Pi was closed while you were away can pay to send everything again.
 - **More of your tool output reaches the summarizer.** Cached compaction uses the text already in the conversation, including the part past Pi's usual 2,000-character cut: in the session above, Pi's compaction showed its summarizer 21% of the tool output. That can include failures at the bottom of a log. Through pi-claude-bridge, Claude Code keeps a tool result over about 50 KB as a 2 KB preview, so the summary sees that preview. *See it:* [Nico Bailon's tool-output comparison](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/live-tests.md#how-much-tool-output-pis-compaction-shows).
 
 Also on by default:
@@ -110,7 +110,7 @@ Change them with `/cache-keeper-settings`, or under `cacheKeeper` in `~/.pi/agen
 | `compactAtPercent` | `90` | yes | Compact once the context fills this share of the window. `0` is off. |
 | `compactAtTokens` | `0` (off) | yes | Also compact once the context holds this many tokens, on any model. |
 | `fallbackCompactionModel` | `""` (off) | yes | The model (`"provider/modelId"`) that writes the summary when the cache can't be used. |
-| `compactBeforeExpiry` | `true` | yes | Compact 20 s before the cache expires, when Pi is idle. |
+| `compactBeforeExpiry` | `true` | yes | Compact 20 s before the cache expires, when Pi is idle and the last answer's write agrees with the declared lifetime. |
 | `minContextTokens` | `140000` | yes | Compact before expiry only from this many tokens. |
 | `keepWarmMinutes` | `0` (off) | yes | Keep the cache warm up to this many minutes after Pi goes idle. |
 | `cacheRetention` | `"long"` | no | Ask for the longer cache (1 hour on Anthropic, where a write costs 2× the input price, not 1.25×). `"short"` keeps Pi's. |
@@ -124,13 +124,13 @@ Cached compaction, the footer's countdown and the model data are three separate 
 
 | Provider | Compaction from the cache | Countdown in the footer | Compact before expiry | Longer cache |
 |---|---|---|---|---|
-| Anthropic API, Claude on opencode-go | yes | 1 hour (5 minutes with `"cacheRetention": "short"`) | yes | 1 hour instead of 5 minutes |
-| Claude through pi-claude-bridge | yes, on a copy of the Claude Code conversation (the extension can't check that request) | 1 hour | yes | Claude Code decides |
-| GPT-5.6, GPT-6 and Daybreak on `openai` | yes, not tested live yet | 30 minutes, the conversation cache the request asks for | yes, on that countdown | a 12-hour shared system prompt on the models whose request starts with it ([which ones](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/providers.md#providers)); 30 minutes on the others |
-| GPT-5.6 Luna and GPT-6 Luna on opencode-go | yes | after a flag in `models.json` | after the flag | after the flag |
-| Kimi K3 on `moonshotai`, `moonshotai-cn` | yes, not tested live yet | 5 minutes or 1 hour | yes | 1 hour instead of 5 minutes |
-| `openai-codex` (ChatGPT sign-in) | yes, not tested live yet | with providers.dev's lifetime | yes, with that lifetime | no |
-| Other Responses and Chat Completions APIs | yes | with a lifetime from providers.dev or your own, or the write an Anthropic Messages answer reports | yes, with a countdown | the provider's own |
+| Anthropic API, Claude on opencode-go | yes | 1 hour (5 minutes with `"cacheRetention": "short"`) | where the last answer wrote all of it in the lifetime declared for the tier asked | 1 hour instead of 5 minutes |
+| Claude through pi-claude-bridge | yes, on a copy of the Claude Code conversation (the extension can't check that request) | 1 hour | where its answers report Anthropic's split, as above | Claude Code decides |
+| GPT-5.6, GPT-6 and Daybreak on `openai` | yes, not tested live yet | 30 minutes, the conversation cache the request asks for | no: its answers report no 5-minute/1-hour split, so Pi's compaction runs | a 12-hour shared system prompt on the models whose request starts with it ([which ones](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/providers.md#providers)); 30 minutes on the others |
+| GPT-5.6 Luna and GPT-6 Luna on opencode-go | yes | after a flag in `models.json` | no, as for GPT above | after the flag |
+| Kimi K3 on `moonshotai`, `moonshotai-cn` | yes, not tested live yet | 5 minutes or 1 hour | no: its answers report no 5-minute/1-hour split, so Pi's compaction runs | 1 hour instead of 5 minutes |
+| `openai-codex` (ChatGPT sign-in) | yes, not tested live yet | with providers.dev's lifetime | no: its answers report no 5-minute/1-hour split, so Pi's compaction runs | no |
+| Other Responses and Chat Completions APIs | yes | with a lifetime from providers.dev or your own, or the write an Anthropic Messages answer reports | only an Anthropic Messages answer that reports the split, as for Anthropic | the provider's own |
 | Google and others | no: Pi's compaction runs | when a lifetime is declared and the answer reports cache use | no cached pre-expiry summary on this API | no |
 
 **Model data** covers more than this table: providers.dev has entries for many providers and logins, and what it has varies by model. Which providers.dev provider each Pi provider is, with an API key and with a login, comes from providers.dev's own match, and the lookup follows the login where its model has a matching entry. For ChatGPT through Pi's `openai` route, the extension checks both possible entries: where they differ it uses the smaller input limit or cache lifetime, a value only one has is not used, and prices that differ are left out. Through a gateway, the last answer's displayed figures can differ from the countdown's, except the lifetime marked `(in use)`, which is the one the countdown counts. After a switch of route, the countdown can show the old route's time until its next check, at most 15 seconds later. [Works with](https://github.com/ngvoicu/pi-cache-keeper#works-with) lists every provider and login, and the providers.dev provider it is looked up at.

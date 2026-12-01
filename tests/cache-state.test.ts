@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { cacheState, cacheTier } from "../cache-state.ts";
+import { cacheState, cacheTier, expiryEvidence } from "../cache-state.ts";
 
 const claude = { provider: "anthropic", id: "claude", api: "anthropic-messages" } as Model<Api>;
 const reply = (id: string, timestamp: number, usage: { cacheRead?: number; cacheWrite?: number; cacheWrite1h?: number }, stopReason = "stop") =>
@@ -55,9 +55,7 @@ test("the lifetime is the one the latest write reported whole, whatever the mode
 	const anthropic = { ...claude, promptCache: { short: 300, long: 3600 } } as Model<Api>;
 	assert.deepEqual(lifetime(anthropic, [long]), { ms: 3_600_000, source: "declared by the model" }, "where the data agrees, its source");
 	assert.deepEqual(lifetime(declared, [reply("a", 1, {})]), { ms: 60_000, source: "declared by the model" }, "no write reported: the tier asked");
-	const split = cacheState(declared, [reply("a", 1, { cacheWrite: 500, cacheWrite1h: 200 })]);
-	assert.equal(split.split, true, "a write split between the caches is marked");
-	assert.equal(cacheState(declared, [long]).split, undefined);
+
 	const gpt = { provider: "openai", id: "gpt-6-luna", api: "openai-responses", compat: { supportsExplicitPromptCacheMode: true } } as Model<Api>;
 	assert.deepEqual(lifetime(gpt, [reply("a", 1, { cacheRead: 500 })]), { ms: 1_800_000, source: "OpenAI's minimum" });
 });
@@ -144,4 +142,27 @@ test("with keep-warm on, the tier is the one the model's own answers reported", 
 	own.message.model = "kimi-k3";
 	assert.equal(cacheState(kimi, [bridge, own]).lifetime?.ms, 3_600_000, "keep-warm off: as before");
 	assert.equal(cacheState(kimi, [bridge, own], undefined, true).lifetime?.ms, 300_000);
+});
+
+test("compacting before expiry relies on the cache's lifetime only where the model's latest answer wrote all of it in the lifetime declared for the tier asked", () => {
+	const route = { ...claude, promptCache: { short: 300, long: 3600 } } as Model<Api>;
+	const of = (provider: string, model: string, usage: Parameters<typeof reply>[2], stopReason = "stop") => {
+		const entry = reply("x", 1, usage, stopReason) as SessionEntry & { message: Record<string, unknown> };
+		return { ...entry, message: { ...entry.message, provider, model } } as SessionEntry;
+	};
+	const own = (usage: Parameters<typeof reply>[2], stopReason?: string) => of("anthropic", "claude", usage, stopReason);
+	const hour = own({ cacheWrite: 500, cacheWrite1h: 500 });
+	const five = own({ cacheWrite: 500, cacheWrite1h: 0 });
+	assert.equal(expiryEvidence(route, [hour], "long"), undefined, "whole 1 h on a 1 h tier");
+	assert.equal(expiryEvidence(route, [five], "short"), undefined, "whole 5 min on a 5 min tier");
+	assert.match(expiryEvidence(route, [five], "long")!, /wrote a 5-minute cache, and the long tier the request asked for is declared 3600 s/, "an omitted split reads as 5 min: no evidence for the hour");
+	assert.match(expiryEvidence(route, [hour], "short")!, /wrote a 1-hour cache/);
+	assert.match(expiryEvidence(route, [own({ cacheWrite: 500, cacheWrite1h: 200 })], "long")!, /split between the 5-minute and the 1-hour cache/);
+	assert.match(expiryEvidence(route, [own({ cacheWrite: 500 })], "long")!, /did not report which cache it wrote/);
+	assert.match(expiryEvidence(route, [hour, own({ cacheRead: 500 })], "long")!, /wrote nothing to the cache/, "only the latest answer counts");
+	assert.match(expiryEvidence(route, [hour, of("openai", "gpt", { cacheRead: 500 })], "long")!, /another model's/, "another model's answer after it resets it");
+	assert.equal(expiryEvidence(route, [of("openai", "gpt", { cacheRead: 500 }), hour], "long"), undefined, "back on the model: its own latest answer");
+	assert.equal(expiryEvidence(route, [hour, own({}, "error")], "long"), undefined, "a failed request that used no cache is skipped");
+	assert.match(expiryEvidence(route, [hour, compaction], "long")!, /no answer of this model since the last compaction/);
+	assert.match(expiryEvidence(claude, [hour], "long")!, /declares no lifetime for the long tier/);
 });

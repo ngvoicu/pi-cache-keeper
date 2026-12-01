@@ -4,14 +4,14 @@
 
 | Provider | Cached compaction | Countdown in the footer | Compact before expiry | Longer cache (interactive) |
 |---|---|---|---|---|
-| Claude via pi-claude-bridge | yes, on a copy of the Claude Code conversation | 1 hour | yes | Claude Code decides |
-| Anthropic API | yes | 1 hour (5 minutes with `"cacheRetention": "short"`) | yes | 1 hour instead of 5 minutes |
-| Claude on opencode-go | yes | 1 hour (5 minutes with `"cacheRetention": "short"`) | yes | 1 hour instead of 5 minutes |
-| GPT-5.6, GPT-6 and Daybreak on `openai` | yes, not tested live yet | 30 minutes, the conversation cache the request asks for | yes, on that countdown | a 12-hour shared system prompt on the models whose request starts with it (below); 30 minutes on the others |
-| GPT-5.6 Luna and GPT-6 Luna on opencode-go | yes | after you set the flag in `models.json` (below) | after the flag | after the flag |
-| Kimi K3 on `moonshotai` and `moonshotai-cn` | yes, not tested live yet | 5 minutes or 1 hour | yes | 1 hour instead of 5 minutes |
-| Other Responses and Chat Completions APIs | yes | with a lifetime from providers.dev, or one you declare (`modelOverrides.promptCache`), or the write an Anthropic Messages answer reports | yes, with a countdown | the provider's own |
-| `openai-codex` (ChatGPT sign-in) | yes, not tested live yet | with the lifetime providers.dev has for the model; there's no documented one | yes, with that lifetime | no |
+| Claude via pi-claude-bridge | yes, on a copy of the Claude Code conversation | 1 hour | where its answers report Anthropic's split, as below | Claude Code decides |
+| Anthropic API | yes | 1 hour (5 minutes with `"cacheRetention": "short"`) | where the last answer wrote all of it in the lifetime declared for the tier asked | 1 hour instead of 5 minutes |
+| Claude on opencode-go | yes | 1 hour (5 minutes with `"cacheRetention": "short"`) | where the last answer wrote all of it in the lifetime declared for the tier asked | 1 hour instead of 5 minutes |
+| GPT-5.6, GPT-6 and Daybreak on `openai` | yes, not tested live yet | 30 minutes, the conversation cache the request asks for | no: its answers report no 5-minute/1-hour split, so Pi's compaction runs | a 12-hour shared system prompt on the models whose request starts with it (below); 30 minutes on the others |
+| GPT-5.6 Luna and GPT-6 Luna on opencode-go | yes | after you set the flag in `models.json` (below) | no, as for GPT above | after the flag |
+| Kimi K3 on `moonshotai` and `moonshotai-cn` | yes, not tested live yet | 5 minutes or 1 hour | no: its answers report no 5-minute/1-hour split, so Pi's compaction runs | 1 hour instead of 5 minutes |
+| Other Responses and Chat Completions APIs | yes | with a lifetime from providers.dev, or one you declare (`modelOverrides.promptCache`), or the write an Anthropic Messages answer reports | only an Anthropic Messages answer that reports the split, as for Anthropic | the provider's own |
+| `openai-codex` (ChatGPT sign-in) | yes, not tested live yet | with the lifetime providers.dev has for the model; there's no documented one | no: its answers report no 5-minute/1-hour split, so Pi's compaction runs | no |
 | Google and others | no, Pi's compaction runs | when a lifetime is declared and the answer reports cache use | no cached pre-expiry summary on this API | no |
 
 **Claude through pi-claude-bridge.** These models run in Claude Code, so there's no HTTP payload for the extension to compare. Instead it sends the summary request with the bridge's `x-claude-bridge-fork: 1` header. The bridge runs it on a temporary copy of the live Claude Code conversation, which reads its cache, and then deletes the copy. The live conversation is only read. A bridge without fork support runs the request as a one-shot: the summary still works without the cache hit, and the card shows that. Claude Code keeps any tool result over about 50 KB as a file with a 2 KB preview, so for those the summary sees the preview, the same as the live model did.

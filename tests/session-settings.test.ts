@@ -294,7 +294,8 @@ test("keep-warm reads the session's own keepWarmMinutes: on over a default of of
 		await w.ticks(280);
 		assert.equal(await w.decide(), "stop", "the extension keeps it warm, Pi's warming is told to stop");
 		// The footer shows the value in effect, as for a default.
-		assert.match(w.footer() ?? "", /^cache warm · 4m left · keep-warm 2h until \d\d:\d\d, \$0\.036 spent of \$0\.41 · /);
+		// Model data is off here, so no published cache-read price is shown: the budget counts refreshes.
+		assert.match(w.footer() ?? "", /^cache warm · 4m left · keep-warm 2h until \d\d:\d\d, 1 of 10 refreshes · /);
 		// Another window saves the default off: this session's own value still holds.
 		writeDefaults({ keepWarmMinutes: 0 });
 		await w.ticks(300);

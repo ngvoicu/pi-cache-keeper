@@ -12,6 +12,7 @@ const dir = mkdtempSync(join(tmpdir(), "pck-route-clock-"));
 process.env.PI_CODING_AGENT_DIR = dir;
 process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
 const { default: cacheKeeper } = await import("../index.ts");
+const { DATA_READING } = await import("../model-data.ts");
 const { formatRemaining } = await import("../trace.ts");
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async () => {
@@ -331,8 +332,9 @@ for (const on of [11, 1]) {
 		let refreshes = 0;
 		const s = await session({
 			model: claudeGateway(),
-			store: { providers: {}, upstreams: {} },
-			settings: { keepWarmMinutes: 720, compactBeforeExpiry: true },
+			// Current-format model data showing the route's published cache-read price: the budget is in dollars.
+			store: { reading: DATA_READING, providers: { "gateway-fixture": { [CLAUDE_ID]: { cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 } } } }, upstreams: {} },
+			settings: { keepWarmMinutes: 720, compactBeforeExpiry: true, modelData: true },
 			prompt: N,
 			answered: { read: 0, write: N, oneHour: N },
 			serve: ({ kind, at }) => {
@@ -410,7 +412,7 @@ test("a refresh that misses while the gateway announces its 150-second route: no
 });
 
 for (const route of ["the 150-second route is announced just before the summary's payload hook", "the route stays"] as const) {
-	test(`a covered period, compacting before expiry at 3,580 s: ${route}`, async (t) => {
+	test(`a covered period at 3,580 s, its answer reporting no cache write: no summary, ${route}`, async (t) => {
 		const N = 180_000;
 		let expires = 3600;
 		let life = 3600;
@@ -438,16 +440,11 @@ for (const route of ["the 150-second route is announced just before the summary'
 		t.after(() => s.done());
 		await s.until(4000);
 		assert.deepEqual(s.traces().filter((r: Any) => r.stop).map((r: Any) => r.stop), ["limit"], "the hour covers the 30 minutes");
-		assert.deepEqual(s.compactions, [3580]);
-		const record = s.traces().find((r: Any) => r.event === "compact");
-		if (changes) {
-			assert.deepEqual(s.wires, [], "nothing reaches the transport");
-			assert.deepEqual([record.outcome, record.reason], ["cancelled", "the prompt cache's expiry became unknown before the summary request left: the route changed"]);
-			assert.deepEqual(await s.compaction(), { cancel: true });
-		} else {
-			assert.deepEqual(s.wires.map((w) => [w.kind, w.at, w.read]), [["summary", 3580, N]], "the summary reads the whole prompt");
-			assert.equal(record.outcome, "cached");
-		}
+		// Chat Completions answers report no cache write: no lifetime is evidenced, so compacting before expiry is Pi's
+		// and nothing starts at 3,580 s, whether the route changes or stays.
+		assert.deepEqual(s.compactions, []);
+		assert.deepEqual(s.wires.filter((w) => w.kind === "summary"), [], "nothing reaches the transport");
+		assert.deepEqual(s.traces().filter((r: Any) => r.event === "expiry").map((r: Any) => [r.action, r.reason]), [["skip", "the last answer wrote nothing to the cache, so it reported no lifetime: compacting is left to Pi"]]);
 	});
 }
 
@@ -806,14 +803,14 @@ test("keep-warm off: the 150-second route reported at 143 s sends nothing, as on
 	assert.deepEqual(s.compactions, []);
 });
 
-test("keep-warm off: route B reported at 600 s and A again at 602 s: the summary at 3,580 s reads the cache, as on 0.5.3", async (t) => {
-	const { s, N, to } = await offPeriod(t);
+test("keep-warm off: route B reported at 600 s and A again at 602 s: no summary at 3,580 s, the answer reported no cache write", async (t) => {
+	const { s, to } = await offPeriod(t);
 	await s.until(600);
 	to("B");
 	await s.until(602);
 	to("A");
 	await s.until(3600);
-	assert.deepEqual(s.wires.map((w) => [w.kind, w.at, w.read]), [["summary", 3580, N]]);
+	assert.deepEqual(s.wires, [], "compacting before expiry is left to Pi");
 });
 
 // ------------------------------------------------------------------------------- keep-warm switched off mid-period
@@ -823,7 +820,7 @@ test("keep-warm off: route B reported at 600 s and A again at 602 s: the summary
 // switched off. From then on the cache is read as with keep-warm off: Pi's six refreshes keep it to 1,920 s, and the
 // summary leaves at 1,900 s reading all of it, as on 0.5.3.
 for (const how of ["in this window's settings menu", "saved from another window"] as const) {
-	test(`keep-warm switched off ${how} after the route changed: the countdown runs again, the summary at 1,900 s reads the cache`, async (t) => {
+	test(`keep-warm switched off ${how} after the route changed: the countdown runs again; no summary at 1,900 s, the answer reported no cache write`, async (t) => {
 		const N = 1_000_000;
 		const expiry: Record<string, number> = { A: 300, B: 0 };
 		let current = "A";
@@ -853,11 +850,8 @@ for (const how of ["in this window's settings menu", "saved from another window"
 		assert.match(s.statuses.at(-1) ?? "", /^cache warm · 2m left/, "the footer counts Pi's last refresh, as /cache-keeper does");
 		assert.match(await s.command(), /\ncache: 2m left \(/);
 		await s.until(1930);
-		assert.deepEqual(s.wires.map((w) => [w.kind, Math.round(w.at), w.read]), [
-			...[270, 540, 810, 1080, 1350, 1620].map((at, i) => ["pi", at, i === 0 ? 0 : N]),
-			["summary", 1900, N],
-		]);
-		assert.deepEqual(s.compactions, [1900]);
+		assert.deepEqual(s.wires.map((w) => [w.kind, Math.round(w.at), w.read]), [...[270, 540, 810, 1080, 1350, 1620].map((at, i) => ["pi", at, i === 0 ? 0 : N])]);
+		assert.deepEqual(s.compactions, [], "compacting before expiry is left to Pi");
 	});
 }
 

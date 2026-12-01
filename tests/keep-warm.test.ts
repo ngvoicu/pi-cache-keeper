@@ -258,5 +258,5 @@ test("an unknown cache-read rate gives no dollar budget: the model is counted as
 	assert.deepEqual(budget, { priced: false, readPriceUnknown: true, refreshCost: 0, missCost: 0 });
 	assert.equal(gateAllows(budget, { spent: 9, refreshes: 9 }), true);
 	assert.equal(gateAllows(budget, { spent: 10, refreshes: 10 }), false, "the eleventh is refused");
-	assert.match(keepWarmRule(120, false, true), /at most 10 refreshes \(this model's cache-read price is not published, so what a refresh costs is unknown\)$/);
+	assert.match(keepWarmRule(120, false, true), /at most 10 refreshes \(no model data shows a published cache-read price for this model, so what a refresh costs is unknown\)$/);
 });

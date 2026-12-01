@@ -7,7 +7,7 @@ We measured one real session with pi-cache-keeper 0.11.1 on 2026-11-30: 642k tok
 | The 642k-token session (`claude-opus-5-5`) | Without pi-cache-keeper | With pi-cache-keeper |
 |---|---|---|
 | Compacting it | $0.796, Pi's own compaction | **$0.224**, 72% less: 99.7% read from the cache, 19 s before the cache expired |
-| The next message after an idle hour | $3.21 with plain Pi (its default 5-minute cache), or $5.14 if you ask for the 1-hour cache | **$0.53**, the compaction and then the same message: 84% less than plain Pi, 90% less than the 1-hour cache |
+| The next message after an idle hour | $3.21 with plain Pi (its default 5-minute cache), computed from the measured tokens; or $5.14 if you ask for the 1-hour cache | **$0.53**, the compaction and then the same message: 84% less than plain Pi, 90% less than the 1-hour cache |
 
 - **What Pi's summarizer saw.** Pi's compaction showed its summarizer 21% of the tool output. Of one test run, our summary recorded "438 of 488 pass and 50 fail"; Pi's wrote "about 50 failures".
 - **A break.** After an idle hour the cache had expired, and the next message wrote the whole session to the cache again. pi-cache-keeper asks for the 1-hour cache, and that rewrite was measured at $5.14 (641,802 tokens at $8 per million). Plain Pi asks for the 5-minute cache, where the same tokens cost $3.21 at $5 per million; that figure is computed from the measured tokens, and leaves out any refreshes Pi's own idle warming sends in its first 30 minutes. Compacting 19 s before the hour ran out, and then the same message, cost $0.53.
