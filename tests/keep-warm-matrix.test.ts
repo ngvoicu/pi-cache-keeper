@@ -455,6 +455,8 @@ const reasonOf = (reason: string) =>
 const SHORT: [RegExp, string][] = [
 	[/^the cache lifetime is unknown$/, "no lifetime"],
 	[/^providers\.dev publishes no complete price for this request/, "no price"],
+	[/^no providers\.dev entry serves the request$/, "no entry"],
+	[/^more than one (account|providers\.dev entry) can serve the request|^more than one providers\.dev entry may serve/, "several accounts"],
 	[/^model data from providers\.dev is off/, "model data off"],
 	[/^this API's requests are not re-sent/, "API not re-sent"],
 	[/^the request turns thinking on/, "thinking enabled"],
@@ -611,7 +613,7 @@ test("the table of who keeps a session warm (docs/keep-warm.md) holds for the mo
 	// budget-based thinking. Without them: Pi (a refresh is paid, and no price is published).
 	for (const o of where((x) => x.provider === "anthropic")) {
 		if (o.owned) assert.equal(o.lifetime, tierLifetime(o), o.key);
-		else assert.match(o.reason ?? "", withData(o) ? /^the request turns thinking on \(thinking: \{ type: "enabled" \} with a budget of \d+ tokens\)/ : /^(the cache lifetime is unknown|providers\.dev publishes no complete price|the request turns thinking on)/, o.key);
+		else assert.match(o.reason ?? "", withData(o) ? /^the request turns thinking on \(thinking: \{ type: "enabled" \} with a budget of \d+ tokens\)/ : /^(the cache lifetime is unknown|providers\.dev publishes no complete price|no providers\.dev entry serves the request|the request turns thinking on)/, o.key);
 		assert.ok(!o.owned || withData(o), o.key);
 	}
 	// Kimi K3 on Moonshot's API: providers.dev's lifetime for the tier; without data, Pi (its answers report no write).

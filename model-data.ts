@@ -22,7 +22,7 @@ const REQUEST_TIMEOUT_MS = 20_000;
  * when the dataset has not changed. 6: providers.dev's answers held as received (the summaries of the providers read,
  * their listings, the match of Pi's providers), read by its rules R1 to R8; nothing worked out from them is saved.
  * 7: the summaries keep pricing.introductory (R4: the introductory price before its list_from), and a listing that could
- * not be read is not saved as published.
+ * not be read (any failure but a 404, or an answer that is not a listing) is not saved as published.
  */
 export const DATA_READING = 7;
 
@@ -545,7 +545,8 @@ export async function fetchDataset(
 		// the data is not complete, and the next refresh reads it again.
 		try {
 			const body = await getJson(fetchImpl, `${DATA_API}/listings/${encodeURIComponent(id)}`, {}, options.signal);
-			listings[id] = isPlainObject(body) && isPlainObject(body.data) ? heldListing(body.data) : null;
+			// Only a listing is held: an answer that is not one (`{}`, no `data`) is not "none published", and is read again.
+			if (isPlainObject(body) && isPlainObject(body.data) && typeof body.data.provider === "string" && (Array.isArray(body.data.models) || body.data.models === null)) listings[id] = heldListing(body.data);
 		} catch (error) {
 			if (options.signal?.aborted) throw error;
 			if (error instanceof HttpStatusError && error.status === 404) listings[id] = null;

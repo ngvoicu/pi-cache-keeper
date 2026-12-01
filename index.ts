@@ -35,6 +35,7 @@ import {
 	type FallbackRow,
 	type LinePart,
 } from "./fallback-compaction.ts";
+import { book, inTier, mayDispatch, missCostOf, REFUSED, type Approved, type DispatchInput, type PaidKind, type Quote, type Verdict } from "./dispatch.ts";
 import { cacheView, PeriodClock, startFacts, type CacheView, type StartFacts } from "./cache-clock.ts";
 import { written } from "./lifetime-evidence.ts";
 import {
@@ -115,12 +116,10 @@ import {
 	payloadTier,
 	REPLAYABLE_APIS,
 	requestCache,
-	refreshCanPay,
 	whyNotReplayable,
 	reserveFor,
 	spendingText,
 	wantsWarm,
-	warmBudget,
 	warmLeadMs,
 	warmPayload,
 	type WarmBudget,
@@ -326,8 +325,8 @@ interface WarmPeriod {
 	/** The request of the period's answer; forgotten with the cached request (model switch, compaction, branch move). */
 	request?: CapturedRequest;
 	budget?: WarmBudget;
-	/** Pi's model at providers.dev's prices for the period's request (its size and lifetime): what each refresh is booked at. */
-	pricing?: Model<Api>;
+	/** The gate's quote for the period's request at its start: what each refresh must still rest on (entry, account). */
+	quote?: Quote;
 	spending: WarmSpending;
 	/** Where the period's refreshes stand: waiting, one out, or ended (see warm-period.ts). Only its functions move it. */
 	warm: WarmPhase;
@@ -385,13 +384,17 @@ const COMPACTION_ABORTED = "the compaction was aborted";
  * window for it. Pi may then compact after every answer (it reads an unknown window as 0); its own compaction runs, or
  * the model's extension cancels it.
  */
+/** A refresh of the model data let go because model data was turned off: not a failure. */
+class RefreshAborted extends Error {
+	constructor() {
+		super("model data from providers.dev was turned off");
+	}
+}
 const WINDOW_UNKNOWN = "the model's context window is unknown (providers.dev publishes none for it)";
 /** Why the extension takes no paid action: model data is off, so it knows no value from providers.dev. */
 const MODEL_DATA_OFF_WARM = "model data from providers.dev is off, so this extension sends no refresh; keeping the cache warm is left to Pi";
 /** Why no summary request is sent: a value it needs is not published (or model data is off). */
-const MODEL_DATA_OFF_SUMMARY = "model data from providers.dev is off, so this extension sends no summary request; compaction is left to Pi";
 const OUTPUT_UNKNOWN = "the model's output limit is unknown (providers.dev publishes none for it)";
-const PRICE_UNKNOWN_SUMMARY = "the model's price is unknown (providers.dev publishes no complete price for it: input, output, cache read and cache write)";
 const PRICE_UNKNOWN_WARM = "providers.dev publishes no complete price for this request (input, output, cache read and cache write), so what a refresh costs and the miss it avoids are unknown; keeping the cache warm is left to Pi";
 /** The cached path's reason where a taken period's expiry is unknown: Pi's own compaction runs, never the fallback model. */
 const EXPIRY_UNKNOWN = "the prompt cache's expiry is unknown";
@@ -427,8 +430,9 @@ function sharedPrefixKey(cwd: string): string | undefined {
 	return `pi-${createHash("sha256").update(cwd).digest("hex").slice(0, 40)}`;
 }
 
-function traceUsage(usage: Usage): TraceUsage {
-	return { input: usage.input, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite, output: usage.output, cost: usage.cost.total };
+/** A request's usage for the log and every text, at the cost booked for it (never the cost Pi worked out from its price). */
+function traceUsage(usage: Usage, cost: number): TraceUsage {
+	return { input: usage.input, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite, output: usage.output, cost };
 }
 
 function applyRetention(preferLong: boolean, interactive: boolean): void {
@@ -731,7 +735,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		model: Model<Api> | undefined,
 		route: { identity: string; changed?: "while out" | "after the answer" | "unnamed"; upstreams?: Upstream[] },
 		ctx: ExtensionContext,
-	): { reason: string; label?: string } | { clock: PeriodClock } => {
+	): { reason: string; label?: string } | { clock: PeriodClock; quote: Quote } => {
 		const no = (label: string | undefined, reason: string) => ({ reason, ...(label ? { label } : {}) });
 		const fellBack = fallbackFor(model);
 		// While it lasts the footer says it on its own; after /cache-keeper-warm the period stays Pi's until the next answer.
@@ -739,7 +743,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		if (state?.answeredAt === undefined) return no(undefined, "no answer has read or written the prompt cache yet");
 		// A refresh is paid: the extension sends one only on values providers.dev publishes. With model data off it knows
 		// none, whatever the answer reported.
-		if (!config.modelData) return no("model data off", MODEL_DATA_OFF_WARM);
+		if (!modelDataOn()) return no("model data off", MODEL_DATA_OFF_WARM);
 		// Before the lifetime: an unnamed route has no data of its own, and that is not why the period is Pi's.
 		if (route.changed === "unnamed") return no("the route is unknown", "the proxy did not name the route that served the last answer, so which route's cache it wrote is not known");
 		if (!state.lifetime) return no("no cache lifetime", "the cache lifetime is unknown");
@@ -781,17 +785,18 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		// providers.dev's values for the route that served the answer (else what may serve it), for the request as sent.
 		const asking = { request, ...(state.answerPrompt !== undefined ? { tokens: state.answerPrompt } : {}) };
 		const routed = route.upstreams ? servedModel(request.model, route.upstreams, asking) : configuredModel(request.model, asking);
-		// What a refresh costs and the miss it avoids, at providers.dev's prices for the request as it reached the provider
-		// (R5): every part published, or the period is Pi's.
-		if (!fullyPriced(readFor(request.model, route.upstreams, pricedAsk(ctx, request, state.answerPrompt)).values.price)) return no("price unknown", PRICE_UNKNOWN_WARM);
+		// The gate (dispatch.ts), as each refresh will meet it: model data, the one account and entry that served the
+		// answer, its marker, and the whole price of this request at its size and lifetime. Refused, the period is Pi's.
+		const gated = quoteFor("refresh", ctx, { model: request.model, request, size: state.answerPrompt ?? 0, ...(route.upstreams ? { served: route.upstreams } : {}) });
+		if (!gated.ok) return no(refusalLabel(gated.reason), gated.reason === REFUSED.price ? PRICE_UNKNOWN_WARM : gated.reason);
 		const tier = shownTier(request, route.upstreams) ?? cache.tier;
 		const started = PeriodClock.start({ facts: state, api: request.model.api, cache, dataMs: lifetimeFor(routed, tier)?.ms, defaultMs: defaultMsOf(request.model, route.upstreams), routeKey: route.identity });
 		if ("declined" in started) return started.declined;
 		// Owned or left alone, never in between: where one refresh costs as much as the miss it avoids, the gate would
 		// stop the first refresh, so the period is not taken from Pi at all.
 		// providers.dev's prices are enough to say no: where they make a refresh cost as much as a miss, no budget makes it pay.
-		if (state.answerPrompt !== undefined && !refreshCanPay(warmBudget(routed, state.answerPrompt))) return no("a refresh costs a miss", "at this model's prices a refresh costs as much as a miss");
-		return started;
+		if (!(gated.quote.expected < missCostOf(gated.quote))) return no("a refresh costs a miss", "at this model's prices a refresh costs as much as a miss");
+		return { clock: started.clock, quote: gated.quote };
 	};
 	// Pi is idle. After a run that brought a new real answer (or at a session's start) a new period starts; after one that
 	// sent nothing, the period goes on, with its spending and its time limit.
@@ -828,16 +833,17 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		const state = model ? startFacts(reported ? servedModel(model, reported.upstreams, asking) : configuredModel(model, asking), ctx.sessionManager.getBranch(), requested) : undefined;
 		const answeredAt = state?.answeredAt;
 		if (!fresh && period && (answeredAt === undefined || answeredAt === period.answeredAt)) return;
+		// A real answer: evidence again, so paid actions may resume (a refusal ended them until now).
+		paidHalted = undefined;
 		const took = whyNotOwned(state, answerRequest?.model ?? ctx.model, route, ctx);
 		const why = "reason" in took ? took : undefined;
 		const clock = "clock" in took ? took.clock : undefined;
 		const request = clock ? answerRequest : undefined;
 		const onAtStart = warmMinutes(true) > 0;
-		// The budget at providers.dev's prices for the route that served the answer, the request's size and lifetime.
-		// The lifetime is the one R5 gives: an answer that wrote its whole prompt to the 1-hour cache was on the hour.
-		const priced = request && state?.answerPrompt !== undefined ? pricedAsk(ctx, request, state.answerPrompt) : undefined;
-		const pricing = request && priced ? readFor(request.model, reported?.upstreams, priced).model : undefined;
-		const budget = request && priced && pricing && state?.answerPrompt !== undefined ? warmBudget(pricing, state.answerPrompt, !readPriceShown(request.model, reported?.upstreams, priced)) : undefined;
+		// The budget at the gate's quote for the period's request (its size, its lifetime, the account that served it): a
+		// refresh's expected cost, and one cache miss.
+		const startQuote = "quote" in took ? took.quote : undefined;
+		const budget: WarmBudget | undefined = request && startQuote ? { priced: true, refreshCost: startQuote.expected, missCost: missCostOf(startQuote) } : undefined;
 		const fixed = request && model && clock ? { model: `${model.provider}/${model.id}`, tier: requested, requested } : undefined;
 		period = {
 			warm: WAITING,
@@ -857,7 +863,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			...(fixed && state?.lifetime ? { logged: { model: fixed.model, lifetimeSeconds: state.lifetime.ms / 1000, lifetimeSource: state.lifetime.source } } : {}),
 			request,
 			budget,
-			...(pricing ? { pricing } : {}),
+			...(startQuote ? { quote: startQuote } : {}),
 			spending: { spent: 0, refreshes: 0 },
 			fixed,
 		};
@@ -1195,20 +1201,6 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		}
 		return undefined;
 	};
-	// What a request reached the provider with, for its prices (R5): the request as sent, and, where the model's latest
-	// answer wrote its whole prompt to the 1-hour cache, the long option's value (something on the way asked for the hour).
-	const pricedAsk = (ctx: ExtensionContext, request: CapturedRequest, tokens: number | undefined): Asked => {
-		const base: Asked = { request, ...(tokens !== undefined ? { tokens } : {}) };
-		let branch: SessionEntry[];
-		try {
-			branch = ctx.sessionManager.getBranch();
-		} catch {
-			return base;
-		}
-		if (latestWrite(branch, request.model) !== "hour") return base;
-		const hour = profileValue(dataset(), routeOf(request.model), "long");
-		return hour ? { ...base, lifetime: hour } : base;
-	};
 	// The tier the gateway puts a request on where it states it adds a cache lifetime on an account of the route (R5: its
 	// value comes after the client's): the profile of a request with none, on every entry the route reaches.
 	const gatewayTier = (route: Route): "short" | "long" | undefined =>
@@ -1217,17 +1209,6 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	const requestOf = (model: Model<Api>) => (captured && captured.model.provider === model.provider && captured.model.id === model.id ? captured : undefined);
 	// The model's default lifetime by its route (row 16), for a request that carries none.
 	const defaultMsOf = (model: Model<Api>, served?: Upstream[]) => defaultLifetimeMs(dataset(), routeOf(model, served));
-	// Whether keep-warm may count this model's refreshes in dollars: only where providers.dev publishes every part of its
-	// price for the request (input, output, cache read, cache write). Anything else (no data, data of an earlier reading,
-	// a part not published) is unpriced: the refresh-count limit.
-	const readPriceShown = (model: Model<Api>, served: Upstream[] | undefined, asked: Asked): boolean => {
-		if (!config.modelData || data.reading !== DATA_READING) return false;
-		try {
-			return fullyPriced(readFor(model, served, asked).values.price);
-		} catch {
-			return false;
-		}
-	};
 
 	// What served the last request to a proxy model, as its extension said. The values are those of the entries it named:
 	// what may serve it until an answer names its entry, then that answer's entry.
@@ -1265,18 +1246,80 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			: values.billing !== "not_applicable" && !fullyPriced(values.price)
 				? "providers.dev publishes no complete price for it (input, output, cache read and cache write)"
 				: undefined;
-	// Why the extension sends no summary request for the model as it is served now (its last answer, else what may serve
-	// it): a summary is paid, so every value it needs is providers.dev's: model data on, the window, the output limit and
-	// the whole price published. Undefined: all of them are known.
-	const summaryUnknown = (model: Model<Api> | undefined, asked?: Asked): string | undefined => {
-		if (!config.modelData) return MODEL_DATA_OFF_SUMMARY;
-		if (!model) return WINDOW_UNKNOWN;
-		const values = readFor(model, servedNow(model), asked ?? { request: requestOf(model) }).values;
-		if (values.window === null || values.window <= 0) return WINDOW_UNKNOWN;
-		if (values.max_output === null || values.max_output <= 0) return OUTPUT_UNKNOWN;
-		if (values.billing !== "not_applicable" && !fullyPriced(values.price)) return PRICE_UNKNOWN_SUMMARY;
-		return undefined;
+	// ---- The one gate of every paid action (dispatch.ts): what it reads, fresh, at the moment of sending.
+	// Model data seen off, in memory or on disk, latches: no paid action until the session starts again.
+	let modelDataSeenOff = false;
+	const modelDataOn = (): boolean => {
+		if (modelDataSeenOff) return false;
+		let onDisk: boolean;
+		try {
+			onDisk = loadConfig().modelData;
+		} catch {
+			// Settings that can't be read: no paid action now (not latched: nothing was seen off).
+			return false;
+		}
+		if (!config.modelData || !onDisk) modelDataSeenOff = true;
+		return !modelDataSeenOff;
 	};
+	// A refusal (every one but the budget's) ends paid actions until the next real answer: no resume inside an idle period.
+	let paidHalted: string | undefined;
+	// What the extension's last summary request was booked at (its quote), for the compaction's result record.
+	let lastBooked: number | undefined;
+	interface QuoteAsk {
+		model: Model<Api>;
+		request?: { payload?: Payload; model?: Model<Api> };
+		/** The request's own input tokens. */
+		size: number;
+		/** What answered (else what the extension knows serves the model now). */
+		served?: Upstream[];
+		expected?: DispatchInput["expected"];
+		budget?: DispatchInput["budget"];
+	}
+	const quoteFor = (kind: PaidKind, ctx: ExtensionContext | undefined, ask: QuoteAsk): Verdict => {
+		// Halted by a refusal since the last real answer: the same refusal, until the next answer.
+		if (paidHalted) return { ok: false, reason: paidHalted, halt: false };
+		const verdict = (() => {
+			const held = dataset();
+			const served = ask.served ?? servedNow(ask.model);
+			const route = routeOf(ask.model, served);
+			const marker = served && served.length === 1 ? (served[0]?.account ?? null) : null;
+			const payload = ask.request?.payload;
+			const read = payload ? carriedLifetime(held, route, payload) : null;
+			// Undefined: several values, or no entry to say where to look (then the gate finds no entry).
+			const several = read === undefined && shownValues(held, route, { input_tokens: 0, lifetime: null, service_tier: null, at: new Date().toISOString() }).entries.length > 0;
+			if (several) return { ok: false as const, reason: "the request carries more than one cache lifetime", halt: true };
+			const carried = read ?? null;
+			let branch: SessionEntry[] = [];
+			try {
+				branch = (ctx ?? sessionCtx ?? lastCtx)?.sessionManager.getBranch() ?? [];
+			} catch {
+				// A session that is gone: no evidence.
+			}
+			return mayDispatch({
+				kind,
+				modelDataOn: modelDataOn(),
+				data: held,
+				route,
+				marker,
+				...(ask.expected ? { expected: ask.expected } : {}),
+				size: ask.size,
+				carried,
+				evidence: latestWrite(branch, ask.model),
+				serviceTier: typeof payload?.service_tier === "string" ? payload.service_tier : null,
+				at: new Date().toISOString(),
+				...(ask.budget ? { budget: ask.budget } : {}),
+			});
+		})();
+		if (!verdict.ok && verdict.halt) paidHalted = verdict.reason;
+		return verdict;
+	};
+	// The only two places a paid request leaves this extension; each takes a quote the gate approved (`Approved` is made
+	// by mayDispatch alone). A source test checks that no streamSimple or ctx.compact call is anywhere else.
+	const dispatchStream = (_approved: Approved, registry: ExtensionContext["modelRegistry"], ...args: Parameters<ExtensionContext["modelRegistry"]["streamSimple"]>) => registry.streamSimple(...args);
+	const dispatchCompact = (_approved: Approved, ctx: ExtensionContext, options: Parameters<ExtensionContext["compact"]>[0]) => ctx.compact(options);
+	// The footer's few words for a refusal.
+	const refusalLabel = (reason: string): string =>
+		reason === REFUSED.modelDataOff ? "model data off" : reason === REFUSED.severalAccounts || reason === REFUSED.severalEntries ? "several accounts" : reason.startsWith(REFUSED.routeChanged) ? "route changed" : reason === REFUSED.budget ? "budget" : "price unknown";
 	// The model with the values of what may serve it, before any answer (the period's route where none was reported).
 	const configuredModel = (model: Model<Api>, asked: Asked = { request: requestOf(model) }): Model<Api> => readFor(model, undefined, asked).model;
 	// The long option of a model's route for its request's endpoint (row 15), where providers.dev publishes one.
@@ -1604,15 +1647,29 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 
 	// The refresh in flight, aborted when model data is turned off: its requests end, and none starts after.
 	let dataAbort: AbortController | undefined;
-	const MODEL_DATA_TURNED_OFF = "model data from providers.dev was turned off";
-	const refreshData = (ctx: ExtensionContext, force: boolean): Promise<DataSummary> =>
-		(dataRefresh ??= (async () => {
-			const controller = new AbortController();
-			dataAbort = controller;
-			// No request leaves once model data is off (in this window's menu, or read from settings since).
-			const guarded: Fetch = (url, init) => (controller.signal.aborted || !config.modelData ? Promise.reject(new Error(MODEL_DATA_TURNED_OFF)) : httpFetch(url, init));
-			const dataset = await fetchDataset((match) => neededProviders(ctx, match), data, guarded, { force, signal: controller.signal });
-			if (controller.signal.aborted || !config.modelData) throw new Error(MODEL_DATA_TURNED_OFF);
+	// Model data on, in this window and on disk now (another window may have turned it off).
+	const dataOnNow = (): boolean => {
+		try {
+			return config.modelData && loadConfig().modelData;
+		} catch {
+			return false;
+		}
+	};
+	const refreshData = (ctx: ExtensionContext, force: boolean): Promise<DataSummary> => {
+		if (dataRefresh) return dataRefresh;
+		const controller = new AbortController();
+		dataAbort = controller;
+		const run: Promise<DataSummary> = (async () => {
+			// No request leaves once model data is off (in this window's menu, or in another window's, read from disk).
+			const guarded: Fetch = (url, init) => (controller.signal.aborted || !dataOnNow() ? Promise.reject(new RefreshAborted()) : httpFetch(url, init));
+			let dataset: Awaited<ReturnType<typeof fetchDataset>>;
+			try {
+				dataset = await fetchDataset((match) => neededProviders(ctx, match), data, guarded, { force, signal: controller.signal });
+			} catch (error) {
+				if (controller.signal.aborted || !dataOnNow()) throw new RefreshAborted();
+				throw error;
+			}
+			if (controller.signal.aborted || !dataOnNow()) throw new RefreshAborted();
 			// providers.dev's match of Pi's providers: the one just read, else the one saved before.
 			const piProviders = dataset.piProviders ?? data.piProviders;
 			data = {
@@ -1638,9 +1695,13 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 				throw new DataNotApplied("models.json unchanged", error);
 			}
 		})().finally(() => {
-			dataRefresh = undefined;
-			dataAbort = undefined;
-		}));
+			// A refresh aborted when model data was turned off was let go then: a newer one is not this one.
+			if (dataRefresh === run) dataRefresh = undefined;
+			if (dataAbort === controller) dataAbort = undefined;
+		});
+		dataRefresh = run;
+		return run;
+	};
 
 	// Runs a refresh and reports it: in the log, in the footer, and (when asked for, or when something changed) as a notice.
 	const refreshAndReport = async (ctx: ExtensionContext, force: boolean, announce: boolean) => {
@@ -1656,8 +1717,8 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 				ctx.ui.notify(`Model data from ${DATA_SOURCE}: ${changed}${announce ? current : ""}`, "info");
 			});
 		} catch (error) {
-			// Turned off while it ran: nothing failed, nothing is said.
-			if (!config.modelData) return;
+			// Turned off while it ran (aborted): nothing failed, nothing is said, whatever the setting is now.
+			if (error instanceof RefreshAborted || !config.modelData) return;
 			dataError = error instanceof Error ? error.message : String(error);
 			const text =
 				!(error instanceof DataNotApplied)
@@ -1737,8 +1798,6 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			return skip(`Pi's settings could not be read: ${error instanceof Error ? error.message : String(error)}`);
 		}
 		if (!compactionOn) return skip("automatic compaction is off in Pi's settings");
-		const unknown = summaryUnknown(ctx.model);
-		if (unknown) return skip(unknown);
 		// Only where the model's latest answer reported its whole write in the lifetime declared for the tier asked.
 		const against = ctx.model ? expiryAgainst(ctx.model, ctx.sessionManager.getBranch()) : "no model";
 		if (against) return skip(`${against}: compacting is left to Pi`);
@@ -1750,13 +1809,16 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		}
 		const check = checkCachedPath(ctx, ctx.sessionManager.getBranch(), ctx.model);
 		if ("reason" in check) return skip(check.reason);
+		// The gate, last: the compaction it starts ends in a paid summary request.
+		const verdict = ctx.model ? quoteFor("summary", ctx, { model: ctx.model, request: check.request, size: contextTokens }) : undefined;
+		if (!verdict?.ok) return skip(verdict?.reason ?? "no model");
 		trace(ctx, { event: "expiry", action: "compact", secondsLeft, contextTokens, ...timer });
 		ownTrigger = "expiry";
 		stopTimer(ctx);
 		if (ctx.hasUI) {
 			ctx.ui.notify(`Prompt cache expires in ${secondsLeft}s with ${formatTokens(contextTokens)} tokens of context. Compacting now, while the cache is warm.`, "info");
 		}
-		ctx.compact({
+		dispatchCompact(verdict.quote, ctx, {
 			onComplete: () => {
 				ownTrigger = undefined;
 			},
@@ -1799,9 +1861,6 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			return false;
 		};
 		if (fullStuck === mark) return skip("the last compaction left the context past the mark (raise compactAtPercent or compactAtTokens, or keep fewer recent tokens)");
-		// A compaction this extension starts ends in a summary request: only on values providers.dev publishes.
-		const unknown = summaryUnknown(ctx.model);
-		if (unknown) return skip(unknown);
 		let compactionOn: boolean;
 		try {
 			compactionOn = autoCompactionEnabled(ctx.isProjectTrusted() ? ctx.cwd : undefined);
@@ -1810,6 +1869,9 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		}
 		if (!compactionOn) return skip("automatic compaction is off in Pi's settings");
 		if (!ctx.isIdle() || ctx.hasPendingMessages()) return skip("Pi is busy or has queued messages");
+		// The gate, last: the compaction it starts ends in a paid summary request.
+		const verdict = ctx.model ? quoteFor("summary", ctx, { model: ctx.model, request: requestOf(ctx.model), size: contextTokens }) : undefined;
+		if (!verdict?.ok) return skip(verdict?.reason ?? "no model");
 		lastFullSkip = undefined;
 		trace(ctx, { event: "full", action: "compact", ...base });
 		ownTrigger = "full";
@@ -1818,7 +1880,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			const past = cap === undefined ? `${compactAtPercent}% of the model's window` : `your ${formatTokens(cap)}-token cap`;
 			ctx.ui.notify(`The context holds ${formatTokens(contextTokens)} tokens, past ${past}. Compacting now, while the cache is warm.`, "info");
 		}
-		ctx.compact({
+		dispatchCompact(verdict.quote, ctx, {
 			onComplete: () => {
 				ownTrigger = undefined;
 				ifSessionAlive(() => {
@@ -2079,8 +2141,24 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			trace(ctx, { ...base, action: "skip", ...endWarm(p, "budget", budgetReason(p, true)), budget: budgetRecord(p) });
 			return;
 		}
+		// The gate (dispatch.ts) on what this refresh rests on: the period's entry and account, its price, its budget.
+		const ask = (spent: number): QuoteAsk => ({
+			model: check.request.model,
+			request: check.request,
+			size: p.quote?.size ?? 0,
+			...(p.quote ? { expected: { entry: p.quote.entry, marker: p.quote.marker } } : {}),
+			budget: { spent, limit: p.budget.missCost, ...(p.spending.last !== undefined ? { last: p.spending.last } : {}) },
+		});
+		const approved = quoteFor("refresh", ctx, ask(p.spending.spent));
+		if (!approved.ok) {
+			const stop: WarmStop = approved.reason === REFUSED.budget ? "budget" : "unable";
+			trace(ctx, { ...base, action: "skip", ...endWarm(p, stop, approved.reason), budget: budgetRecord(p) });
+			return;
+		}
 		p.doneFor = expiresAt;
 		const { request } = check;
+		// The quote the refresh is sent and booked at: the gate's at the moment it leaves.
+		let sentQuote: Quote = approved.quote;
 		const sent = request.payload as Payload;
 		const { budget, spending } = p;
 		let out = false;
@@ -2139,8 +2217,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			let response: AssistantMessage | undefined;
 			let error: string | undefined;
 			try {
-				response = await ctx.modelRegistry
-					.streamSimple(request.model, { messages: convertToLlm(request.transcript) }, {
+				response = await dispatchStream(approved.quote, ctx.modelRegistry, request.model, { messages: convertToLlm(request.transcript) }, {
 						reasoning: thinkingLevel === "off" ? undefined : thinkingLevel,
 						maxTokens: 1,
 						maxRetries: 0,
@@ -2193,11 +2270,19 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 									refusedStop = last.stop;
 									return Promise.reject(new Error(last.refuse));
 								}
+								// The gate again, read fresh at the send: nothing is awaited between it and the request leaving.
+								const atSend = quoteFor("refresh", ctx, ask(spending.spent - reserved));
+								if (!atSend.ok) {
+									takeBack();
+									refused = atSend.reason;
+									refusedStop = atSend.reason === REFUSED.budget ? "budget" : "unable";
+									return Promise.reject(new Error(atSend.reason));
+								}
+								sentQuote = atSend.quote;
 							}
 							return globalThis.fetch(input, init);
 						},
-					})
-					.result();
+					}).result();
 			} catch (caught) {
 				error = caught instanceof Error ? caught.message : String(caught);
 			}
@@ -2209,16 +2294,17 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			// abort before any usage, usage omitted or output only, a model without prices) what it cost is unknown and the
 			// reserve stays.
 			const reportedPrompt = response?.usage ? response.usage.input + response.usage.cacheRead + response.usage.cacheWrite : 0;
-			// Booked at providers.dev's rates for the request (the period's `pricing`), never at the cost Pi worked out from
-			// its own registered prices.
+			// Booked at the gate's quote for this refresh, never at the cost Pi worked out from its own registered price.
 			const used0 = response?.usage;
-			const reported = out && budget.priced && reportedPrompt > 0 && p.pricing && used0 ? calculateCost(p.pricing, { ...used0, cost: { ...used0.cost } }).total : 0;
+			const reported = out && reportedPrompt > 0 && used0 ? book(sentQuote, used0) : 0;
+			// Its reported size in another price tier than the one it was quoted at: the quote no longer holds for the next.
+			const tierMoved = out && reportedPrompt > 0 && !inTier(sentQuote.tier, reportedPrompt);
 			if (reported > 0) {
 				spending.spent += reported - reserved;
 				spending.last = reported;
 			}
 			const used = response?.usage;
-			const usage = out && used && used.input + used.cacheRead + used.cacheWrite + used.output > 0 ? traceUsage(used) : undefined;
+			const usage = out && used && used.input + used.cacheRead + used.cacheWrite + used.output > 0 ? traceUsage(used, reported) : undefined;
 			const seconds = (Date.now() - started) / 1000;
 			const aborted = controller.signal.aborted || response?.stopReason === "aborted";
 			const failed = !aborted && !held && !settling && !waitingOut && !refused && !late && (!response || response.stopReason === "error");
@@ -2260,6 +2346,11 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 				p.warm = settled.state;
 				if (settled.hitSentAt !== undefined) p.clock.hit(settled.hitSentAt);
 				if (!ended && why && p.warm !== before) ended = { stop: why[0], reason: why[1] };
+				if (!ended && tierMoved) {
+					const reason = `the refresh's size (${formatTokens(reportedPrompt)}) is not in the price tier it was quoted at, so its price is not known before it leaves`;
+					paidHalted = reason;
+					ended = endWarm(p, "unable", reason);
+				}
 			} else if (refused) ended = refusedEnded ?? endWarm(p, refusedStop ?? "unable", refused);
 			else if (failed) ended = endWarm(p, "failed", failure);
 			// Then the cache's clock is read, where the session is alive: a refresh that read 95% and wrote the rest into a cache
@@ -2487,6 +2578,9 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	});
 	pi.on("session_start", (_event, ctx) => {
 		sessionCtx = ctx;
+		// A session (re)started: model data seen off no longer latches, and paid actions wait for no answer of the last one.
+		modelDataSeenOff = false;
+		paidHalted = undefined;
 		sessionId = ctx.sessionManager.getSessionId();
 		// This session's own settings (a resumed or forked session's latest entry on its branch), before anything reads them.
 		readOwn(ctx);
@@ -2591,7 +2685,8 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			by: event.fromExtension ? "extension" : "pi",
 			entryId: entry.id,
 			tokensBefore: entry.tokensBefore,
-			usage: entry.usage ? traceUsage(entry.usage) : undefined,
+			// The extension's summary at the quote it was booked at; Pi's own at providers.dev's price for the model.
+			usage: entry.usage ? traceUsage(entry.usage, event.fromExtension && lastBooked !== undefined ? lastBooked : ctx.model ? calculateCost(servedModel(ctx.model), { ...entry.usage, cost: { ...entry.usage.cost } }).total : 0) : undefined,
 			summaryChars: entry.summary.length,
 		});
 		// Pi redraws the chat after this handler returns; appending now would put the card above the summary.
@@ -2650,7 +2745,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		// Kept per model, whole, with when it came; and among the current run's reports.
 		const key = `${event.provider}/${event.model}`;
 		const seq = ++order;
-		const report: RouteReport = { at: Date.now(), seq, key, identity: unnamed ? `a route the proxy did not name (#${seq})` : canonical(payload), upstreams: event.upstreams };
+		const report: RouteReport = { at: Date.now(), seq, key, identity: unnamed ? `a route the proxy did not name (#${seq})` : `${canonical(payload)}${event.upstreams.length === 1 && event.upstreams[0]?.account ? ` account ${event.upstreams[0].account}` : ""}`, upstreams: event.upstreams };
 		reports.set(key, report);
 		runLog.push(report);
 		// The period's clock is told the route that served its model, also where nothing reads it before it changes again;
@@ -2838,10 +2933,20 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		// that doesn't end in a normal stop, or holds no summary once the file lists are taken out, is a failure, and nothing
 		// more is sent (a split turn's prefix included).
 		let failure: string | undefined;
+		// The gate's refusal of a request to the fallback model, and the quotes of those it approved.
+		let refusedBy: string | undefined;
+		const quotes: Quote[] = [];
 		cold.requests = 0;
 		const transport: StreamFn = (target, context, options) => {
 			if (signal.aborted) throw new Error(COMPACTION_ABORTED);
 			if (failure) throw new Error(failure);
+			// The gate, immediately before each request to the fallback model leaves.
+			const approved = quoteFor("summary", ctx, { model: target as Model<Api>, size: cold.needTokens ?? 0 });
+			if (!approved.ok) {
+				refusedBy = approved.reason;
+				throw new Error(approved.reason);
+			}
+			quotes.push(approved.quote);
 			// Counted once it is really dispatched: its body was built (every adapter of Pi's hands it to onPayload just before
 			// sending), or a reply came that a provider wrote (a normal end, or tokens counted). A request that failed before
 			// leaving (no credentials at request time, say) is not counted.
@@ -2852,7 +2957,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 				cold.requests = (cold.requests ?? 0) + 1;
 			};
 			const onPayload = options?.onPayload;
-			const stream = ctx.modelRegistry.streamSimple(target, context, {
+			const stream = dispatchStream(approved.quote, ctx.modelRegistry, target, context, {
 				...options,
 				maxTokens: Math.min(options?.maxTokens ?? Infinity, fit.maxTokens),
 				onPayload: (payload, model) => {
@@ -2878,7 +2983,13 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			result = await compact(preparation, model, undefined, undefined, event.customInstructions, signal, thinking, transport);
 		} catch (error) {
 			if (signal.aborted) return cancel();
-			return skip(failure ?? `its request failed: ${error instanceof Error ? error.message : String(error)}`);
+			// Refused at the gate: a compaction this extension started is cancelled, never left to Pi's summarizer.
+			if (refusedBy && ownTrigger !== undefined) {
+				cold.skipped = refusedBy;
+				decision = trace(ctx, { ...base, outcome: "cancelled", reason: refusedBy, cold });
+				return { cancel: true };
+			}
+			return skip(refusedBy ?? failure ?? `its request failed: ${error instanceof Error ? error.message : String(error)}`);
 		}
 		if (signal.aborted) return cancel();
 		// Checked again on the whole: no summary once the file lists are taken out is no summary.
@@ -2886,7 +2997,10 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		if (!body) return skip("it returned no summary text");
 		const checkpoint = checkpointSummary(result.summary, preparation.fileOps, getLatestCompactionEntry(event.branchEntries)?.details);
 		const usage: Usage = result.usage ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
-		cold.response = { seconds: (Date.now() - started) / 1000, usage: traceUsage(usage), summaryChars: body.length };
+		// Booked at the quotes the gate approved (a split turn's prefix is a request of its own, at the same quote).
+		const quoted = quotes[0];
+		lastBooked = quoted ? book(quoted, usage) : 0;
+		cold.response = { seconds: (Date.now() - started) / 1000, usage: traceUsage(usage, lastBooked), summaryChars: body.length };
 		decision = trace(ctx, { ...base, outcome: "cold", cold });
 		return {
 			compaction: {
@@ -2930,12 +3044,15 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			}
 			return fallbackSummary(ctx, event, { ...record, reason, mismatch: diff });
 		};
-		// No window known: no summary request of this extension's, by the cache or the fallback model; Pi's own compaction
-		// runs (or the model's extension cancels it), and one this extension started is cancelled.
-		const unknown = summaryUnknown(ctx.model);
-		if (unknown) {
-			decision = trace(ctx, { ...record, outcome: fromExpiry ? "cancelled" : "fallback", reason: unknown });
-			return fromExpiry ? { cancel: true } : undefined;
+		// The gate: a summary request is paid. Refused, no summary request of this extension's, by the cache or the fallback
+		// model: a compaction this extension started (before expiry, when full) is cancelled, never left to Pi's summarizer;
+		// Pi's own (its /compact, its threshold) runs as Pi's.
+		const ownStarted = ownTrigger !== undefined;
+		const first = ctx.model ? quoteFor("summary", ctx, { model: ctx.model, request: requestOf(ctx.model), size: preparation.tokensBefore }) : undefined;
+		if (!first?.ok) {
+			const reason = first?.reason ?? "no model";
+			decision = trace(ctx, { ...record, outcome: ownStarted ? "cancelled" : "fallback", reason });
+			return ownStarted ? { cancel: true } : undefined;
 		}
 		if (event.reason === "overflow") return fallBack("the last request overflowed the context window");
 		const check = checkCachedPath(ctx, event.branchEntries, ctx.model);
@@ -2959,8 +3076,8 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		if (budget !== undefined && budget < MIN_SUMMARY_TOKENS) {
 			return fallBack(`only ${formatTokens(budget)} tokens of the context window are left for the summary (it needs ${formatTokens(MIN_SUMMARY_TOKENS)})`);
 		}
-		// An unknown window or output limit is never taken for infinity: no summary request (summaryUnknown says which).
-		if (budget === undefined) return fallBack(summaryUnknown(request.model, { request }) ?? OUTPUT_UNKNOWN);
+		// An unknown window or output limit is never taken for infinity: no summary request.
+		if (budget === undefined) return fallBack(OUTPUT_UNKNOWN);
 		const maxTokens = budget;
 
 		const kept = keptStart(event.branchEntries, preparation.firstKeptEntryId, [...request.transcript, ...trailing]);
@@ -3008,12 +3125,17 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 				return fallBack(expiredAtGate ?? "the prompt cache expired before the summary request left");
 			}
 		}
+		// The gate, immediately before the request leaves: its quote is what this summary is booked at.
+		const approved = quoteFor("summary", ctx, { model: request.model, request, size: preparation.tokensBefore });
+		if (!approved.ok) {
+			decision = trace(ctx, { ...record, outcome: ownStarted ? "cancelled" : "fallback", reason: approved.reason });
+			return ownStarted ? { cancel: true } : undefined;
+		}
 		const started = Date.now();
 		const sent = [...request.transcript, ...trailing, instruction];
 		let response: AssistantMessage;
 		try {
-			response = await ctx.modelRegistry
-				.streamSimple(request.model, { messages: convertToLlm(sent) }, {
+			response = await dispatchStream(approved.quote, ctx.modelRegistry, request.model, { messages: convertToLlm(sent) }, {
 				reasoning: thinkingLevel === "off" ? undefined : thinkingLevel,
 				maxTokens,
 				sessionId: ctx.sessionManager.getSessionId(),
@@ -3033,8 +3155,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 						},
 					}
 					: { headers: { [FORK_REQUEST_HEADER]: "1" }, cacheRetention: "none" as const }),
-				})
-				.result();
+				}).result();
 		} catch (error) {
 			if (expiredAtGate) return fallBack(expiredAtGate);
 			return fallBack(`the summary request failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -3045,7 +3166,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		record.response = {
 			stopReason: response.stopReason,
 			seconds: (Date.now() - started) / 1000,
-			usage: traceUsage(response.usage),
+			usage: traceUsage(response.usage, (lastBooked = book(approved.quote, response.usage))),
 			summaryChars: summary.length,
 			error: mismatch ? undefined : response.errorMessage,
 		};
@@ -3149,7 +3270,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		const minutes = warmMinutes(true);
 		if (minutes <= 0) return "off: this extension sends no refresh while you are away; Pi's own warming works as usual";
 		// Model data off: no paid action of this extension's, whatever an answer reports (as the footer says).
-		if (!config.modelData) return `on, but ${MODEL_DATA_OFF_WARM}`;
+		if (!modelDataOn()) return `on, but ${MODEL_DATA_OFF_WARM}`;
 		const p = period;
 		const price = model ? readFor(model, undefined, { request: requestOf(model) }).values.price : undefined;
 		const rule = keepWarmRule(minutes, p?.budget ? p.budget.priced : !price || fullyPriced(price), p?.budget ? p.budget.readPriceUnknown === true : price !== undefined && price.input !== null && !fullyPriced(price));
@@ -3189,14 +3310,18 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		const model = ctx.model;
 		if (!model) return `no model (${checked})`;
 		// What may serve the model, and, where another route answered, what answered.
-		const configured = readFor(model, undefined, { request: requestOf(model) });
+		// At the request's own size (R3): the input tokens the model's latest answer reported, as the footer reads them.
+		const size = inputTokensOf(ctx.sessionManager.getBranch(), model);
+		const configured = readFor(model, undefined, { request: requestOf(model), ...(size !== undefined ? { tokens: size } : {}) });
 		let found = describeRead(configured);
 		const last = lastServed(ctx, model);
 		const route = data.upstreams[model.provider]?.[model.id];
 		// Where the gateway lists its accounts, what it adds is the answering account's: the last answer is said too.
 		if (last && (!route || route.accounts !== undefined || entriesKey(last) !== entriesKey([...route.upstreams, ...(route.fallbacks ?? [])]))) {
 			const answer = readFor(model, last, { request: requestOf(model), tokens: inputTokensOf(ctx.sessionManager.getBranch(), model) });
-			found += `; the last answer came from ${servedText(servedView(last, NOTE_ID_COLUMNS))}: ${describeRead(answer)}. The footer shows the last answer's values`;
+			// The account by its marker, where the gateway named it.
+			const marker = last.length === 1 && last[0]?.account ? ` via account ${last[0].account}` : "";
+			found += `; the last answer came from ${servedText(servedView(last, NOTE_ID_COLUMNS))}${marker}: ${describeRead(answer)}. The footer shows the last answer's values`;
 		}
 		// A model Pi uses directly: which providers.dev provider it is, by providers.dev's match of Pi's providers.
 		if (configured.route.kind !== "provimux") {
@@ -3569,8 +3694,12 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 						void refreshAndReport(ctx, false, true);
 						pi.events.emit(REQUEST_EVENT, {});
 					} else {
+						// Aborted and let go at once: turning it on again starts a new refresh, never this one.
 						dataAbort?.abort();
-						void (dataRefresh ?? Promise.resolve())
+						dataAbort = undefined;
+						const aborted = dataRefresh;
+						dataRefresh = undefined;
+						void (aborted ?? Promise.resolve())
 							.catch(() => {})
 							.then(() => applyData(ctx))
 							.then(() => ifSessionAlive(() => showData(ctx)))

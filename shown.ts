@@ -181,6 +181,20 @@ export function profileValue(data: Dataset, route: Route, profile: "short" | "lo
 }
 
 /**
+ * The value of the cache-retention option of a profile ("5m" for short, "1h" for long), as every entry the route reaches
+ * states it; null where none names one or they differ. Unlike profileValue, the short profile's own value too: what a
+ * request on that profile carried, where an answer's write shows it was on it.
+ */
+export function optionValue(data: Dataset, route: Route, profile: "short" | "long"): string | null {
+	const values = reached(data, route).map((summary) => {
+		const option = (retentionOf(summary)?.options ?? []).find((one) => one.value !== null && one.attributes?.profile === profile);
+		return option ? String(option.value) : null;
+	});
+	const [first] = values;
+	return first !== undefined && first !== null && values.every((value) => value === first) ? first : null;
+}
+
+/**
  * The profile a value of the cache-retention control selects (row 17), as every entry the route reaches states it;
  * undefined where no option names it or they differ. null: the request carries none, the entries' default.
  */
@@ -348,7 +362,7 @@ export const fullyPriced = (price: ShownValues["price"]): boolean => price.input
 // --------------------------------------------------------------------------------------------- what models.json gets
 
 /** The sizes of request at which a route's entries publish a price by size (R3), now and at their next change. */
-function priceSizes(data: Dataset, route: Route): number[] {
+export function priceSizes(data: Dataset, route: Route): number[] {
 	const sizes = new Set<number>();
 	const add = (tiers: unknown) => {
 		for (const tier of Array.isArray(tiers) ? tiers : []) if (isRecord(tier) && typeof tier.input_tokens_above === "number" && tier.input_tokens_above > 0) sizes.add(tier.input_tokens_above);

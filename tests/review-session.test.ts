@@ -204,6 +204,8 @@ async function session(s: Setup) {
 			getAvailable: () => [s.model],
 			streamSimple: (m: Any, context: unknown, options: Any) => {
 				const kind: Kind = options.maxTokens === 1 ? "refresh" : "summary";
+				// The extension's own transport where it gives one (the refresh's check at the send), on to the provider.
+				globalThis.fetch = transport(kind) as typeof fetch;
 				return streamSimple(m, context, {
 					...options,
 					apiKey: keyFor(s.model), ...codexOptions(s.model),
@@ -211,9 +213,9 @@ async function session(s: Setup) {
 					cacheRetention: s.ret ?? "short",
 					onPayload: async (params: unknown) => {
 						s.beforeHook?.(kind);
-						return options.onPayload(params);
+						return options.onPayload ? options.onPayload(params) : params;
 					},
-					fetch: transport(kind),
+					fetch: options.fetch ?? transport(kind),
 				});
 			},
 		},
@@ -331,7 +333,7 @@ async function session(s: Setup) {
 		await until(at);
 		return streamSimple(s.model, { messages: sent }, { apiKey: keyFor(s.model), ...codexOptions(s.model), sessionId, maxTokens: 8192, cacheRetention: s.ret ?? "short", maxRetries: 0, fetch: transport("answer") }).result();
 	};
-	return { routes: (payload: unknown) => bus.get("model-upstreams")?.(payload), ctx, emit, wires, decisions, announceFor, switchOffInMenu, statuses, compactions, branch, until, decide, command, announce, traces, streamSimple, continueAt, compaction: () => compaction, done: () => (warmer?.cancel(), emit("session_shutdown"), mock.timers.reset()) };
+	return { notes, routes: (payload: unknown) => bus.get("model-upstreams")?.(payload), ctx, emit, wires, decisions, announceFor, switchOffInMenu, statuses, compactions, branch, until, decide, command, announce, traces, streamSimple, continueAt, compaction: () => compaction, done: () => (warmer?.cancel(), emit("session_shutdown"), mock.timers.reset()) };
 }
 
 let entryEvent: ((payload: unknown) => void) | undefined;
@@ -353,6 +355,10 @@ interface Case {
 	summaries?: Any[];
 	/** Pi's registered price for the model, in place of its catalog's. */
 	piCost?: Any;
+	/** The gateway's accounts that name the entry, by marker (the first one answers); by default one. */
+	markers?: string[];
+	/** The prompt's size (by default 200,000). */
+	prompt?: number;
 }
 async function replay(c: Case, warm: boolean) {
 	const claude = c.claude ?? true;
@@ -361,7 +367,8 @@ async function replay(c: Case, warm: boolean) {
 	const ref = `${claude && c.login ? "claude-subscription" : provider}/${id}`;
 	const model = { ...MODELS[provider][id], ...(c.gateway ? { provider: "provimux" } : {}), ...(c.piCost ? { cost: c.piCost } : {}) };
 	const upstream = { provider, entry: ref, subscription: !!c.login };
-	const accounts = [{ account: "a.aaaaaaaaaaaaaaaaaaaa", subscription: !!c.login, answered: [], expected: ref, adds: c.login && claude ? { "cache.retention": "1h" } : {} }];
+	const accounts = (c.markers ?? ["a.aaaaaaaaaaaaaaaaaaaa"]).map((account) => ({ account, subscription: !!c.login, answered: [], expected: ref, adds: c.login && claude ? { "cache.retention": "1h" } : {} }));
+	const prompt = c.prompt ?? PROMPT;
 	const upstreams = c.gateway ? { provimux: { [id]: { upstreams: [upstream], accounts } } } : {};
 	const store = storeOf(c.summaries ?? dataset.summaries, { piProviders: dataset.piProviders, upstreams, checkedAt: 1 });
 	const named = c.named === undefined ? ref : c.named;
@@ -371,9 +378,9 @@ async function replay(c: Case, warm: boolean) {
 		login: c.login,
 		ret: c.ret ?? "short",
 		settings: { keepWarmMinutes: warm ? 120 : 0, compactBeforeExpiry: !warm, ...c.settings },
-		prompt: PROMPT,
-		answered: { read: PROMPT - 100, write: claude ? 100 : 0, oneHour: c.hour ? 100 : 0 },
-		serve: () => ({ read: PROMPT, write: 0, oneHour: 0 }),
+		prompt,
+		answered: { read: prompt - 100, write: claude ? 100 : 0, oneHour: c.hour ? 100 : 0 },
+		serve: () => ({ read: prompt, write: 0, oneHour: 0 }),
 		whileOut: c.gateway
 			? (announce) => {
 					entryEvent?.({ provider: "provimux", model: id, entry: named, account: accounts[0].account });
@@ -381,7 +388,10 @@ async function replay(c: Case, warm: boolean) {
 				}
 			: undefined,
 	});
-	return w;
+	return Object.assign(w, { tell: (account: string) => {
+		entryEvent?.({ provider: "provimux", model: id, entry: ref, account });
+		w.announce([upstream]);
+	} });
 }
 const lifetimeOf = (c: Case) => ((c.claude ?? true) ? (c.hour ? 3600 : 300) : 1800);
 const refreshes = (w: Any) => w.traces().filter((r: Any) => r.event === "warm" && r.refresh);
@@ -403,7 +413,9 @@ test("model data off: no refresh and no summary, though the answer reports a who
 				assert.match(w.statuses.at(-1), /keep-warm: Pi's \(model data off\)/);
 				assert.match(shown, /keep warm while you are away: on, but model data from providers\.dev is off, so this extension sends no refresh; keeping the cache warm is left to Pi/);
 			} else {
-				assert.ok(w.traces().some((r: Any) => r.event === "expiry" && r.action === "skip" && /model data from providers\.dev is off/.test(r.reason)));
+				// The try before expiry is skipped (with model data off nothing is known, so an earlier check may say so first).
+				assert.ok(w.traces().some((r: Any) => r.event === "expiry" && r.action === "skip"));
+				assert.ok(!w.traces().some((r: Any) => r.event === "expiry" && r.action === "compact"));
 			}
 		} finally {
 			w.done();
@@ -480,9 +492,176 @@ test("an unknown price: no refresh at 275 s and no summary at 280 s", async () =
 			await w.until(300);
 			assert.deepEqual(w.wires, [], warm ? "no refresh" : "no summary");
 			if (warm) assert.match(w.statuses.at(-1), /keep-warm: Pi's \(price unknown\)/);
-			else assert.ok(w.traces().some((r: Any) => r.event === "expiry" && r.action === "skip" && /price is unknown/.test(r.reason)));
+			else assert.ok(w.traces().some((r: Any) => r.event === "expiry" && r.action === "skip" && /^providers\.dev publishes no complete price for this request/.test(r.reason)));
 		} finally {
 			w.done();
 		}
+	}
+});
+
+// ---- The second review (T-1124): one gate, read fresh at the moment of sending (dispatch.ts).
+const { saveConfig } = await import("../config.ts");
+const { noticeOf } = await import("../trace.ts");
+const A = "a.aaaaaaaaaaaaaaaaaaaa";
+const B = "a.bbbbbbbbbbbbbbbbbbbb";
+const restore = () => writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheKeeper: { cacheRetention: "short" } }));
+
+// Item 2: another window turns model data off after the period started (its settings saved to disk). The gate reads the
+// setting from disk at the send: no refresh at 275 s, no summary at 280 s, from that moment on.
+test("model data turned off in another window (on disk): no refresh at 275 s and no summary at 280 s", async () => {
+	for (const warm of [true, false]) {
+		const w = await replay({}, warm);
+		try {
+			saveConfig({ modelData: false });
+			await w.until(300);
+			assert.deepEqual(w.wires, [], warm ? "no refresh" : "no summary");
+		} finally {
+			w.done();
+			restore();
+		}
+	}
+});
+
+// Item 4: through Provimux two accounts name the one entry; A answers, then the gateway names B (idle, or during the
+// first refresh). The period rests on A: a change of marker ends it, and paid actions wait for the next answer (no
+// summary before expiry either). /cache-keeper names each account by its marker.
+test("a change of account marker since the period began ends it: B named while idle sends no refresh (nor a summary); B named during the first refresh sends no second", async () => {
+	const w = await replay({ gateway: true, markers: [A, B] }, true);
+	try {
+		assert.match(await w.command(), new RegExp(`the last answer came from [^:]* via account ${A.replace(/\./g, "\\.")}:`));
+		w.tell(B);
+		await w.until(300);
+		assert.deepEqual(w.wires, [], "no refresh on B's cache");
+		assert.match(await w.command(), new RegExp(`via account ${B.replace(/\./g, "\\.")}:`));
+	} finally {
+		w.done();
+	}
+	// With compacting before expiry on too: the refused refresh ends paid actions until the next answer.
+	const both = await replay({ gateway: true, markers: [A, B], settings: { compactBeforeExpiry: true } }, true);
+	try {
+		both.tell(B);
+		await both.until(300);
+		assert.deepEqual(both.wires, [], "no refresh, and no summary before expiry");
+	} finally {
+		both.done();
+	}
+	// B named while the first refresh is out: the second (at 550 s) does not go.
+	let refreshed = 0;
+	const during = await replay({ gateway: true, markers: [A, B] }, true);
+	try {
+		const serve = during.wires;
+		await during.until(270);
+		assert.equal(serve.length, 0);
+		await during.until(276);
+		assert.deepEqual(serve.map((one: Wire) => [one.kind, one.at]), [["refresh", 275]]);
+		during.tell(B);
+		refreshed = serve.length;
+		await during.until(600);
+		assert.equal(during.wires.length, refreshed, "no second refresh");
+	} finally {
+		during.done();
+	}
+});
+
+// Item 5: every text says the cost the refresh was booked at, the gate's quote: never Pi's own (here $100 a million).
+test("the transcript says the booked cost, the quote's: $0.04, never Pi's $20.00", async () => {
+	const w = await replay({ piCost: { input: 100, output: 100, cacheRead: 100, cacheWrite: 100 } }, true);
+	try {
+		await w.until(280);
+		const [first] = refreshes(w);
+		assert.ok(near(first.usage.cost, 0.040036), JSON.stringify(first.usage));
+		assert.equal(noticeOf(first)?.text, "Cache warmed (pi-cache-keeper, refresh 1): 99% of 200k from the cache, $0.04; $0.04 spent, a miss costs $0.96");
+	} finally {
+		w.done();
+	}
+});
+
+// Item 5 and R3: GPT-6.2 Sol on OpenAI's API at 272,000 tokens, the edge of its price by size. The refresh is quoted at
+// the base tier for its size, booked at that quote and said at it; when what it reported is in another tier (272,004 is
+// above 272,000), the quote no longer holds for the next one, and warming ends.
+test("a refresh is booked and said at its quote; one whose reported size crossed the price tier ends warming", async () => {
+	const w = await replay({ claude: false, prompt: 272_000 }, true);
+	try {
+		await w.until(1800);
+		const [first] = refreshes(w);
+		assert.ok(first, "refreshed at 1,710 s");
+		assert.ok(near(first.usage.cost, first.budget.spent), "booked and said at one cost");
+		// 4 in at $2, 272,000 read at $0.10, 1 out at $10: the base tier it was quoted at.
+		assert.ok(near(first.usage.cost, 0.027218), `${first.usage.cost}`);
+		assert.equal(refreshes(w).length, 1);
+		assert.ok(w.traces().some((r: Any) => r.stop === "unable" && /price tier it was quoted at/.test(r.reason)));
+	} finally {
+		w.done();
+	}
+});
+
+// Item 6: /cache-keeper for a direct session reads the price at the request's size, as the footer does: GPT-6.2 Sol at
+// 300,000 tokens is $4/$15, above its 272,000-token tier.
+test("/cache-keeper reads the price at the request's own size: $4/$15 at 300,000 tokens, as the footer", async () => {
+	const w = await replay({ claude: false, prompt: 300_000 }, true);
+	try {
+		assert.match(w.statuses.at(-1), /api \$4\/\$15 per M$/);
+		assert.match(await w.command(), /model data from providers\.dev: openai\/gpt-6\.2-sol: API, [^;]*\$4\/\$15 per million in\/out/);
+	} finally {
+		w.done();
+	}
+});
+
+// Item 11: the one-hour write price removed from the published Opus entry; the answer wrote its whole prompt to the
+// 1-hour cache, so a request reaches the provider on the hour, whose write price is unknown. No summary when full, none
+// for /compact through the cached path, no refresh.
+test("no published price for the lifetime the answer showed (the hour): no summary when full, none on /compact, no refresh", async () => {
+	const one = structuredClone(dataset.summaries.find((x: Any) => x.ref === "anthropic/claude-opus-5-5"));
+	one.price_at_publication.rates = one.price_at_publication.rates.filter((rate: Any) => rate.lifetime_s !== 3600);
+	const summariesWithout = dataset.summaries.map((x: Any) => (x.ref === one.ref ? one : x));
+	const full = await replay({ hour: true, summaries: summariesWithout, settings: { compactBeforeExpiry: false, compactAtTokens: 145_000 } }, false);
+	try {
+		await full.until(100);
+		assert.deepEqual(full.wires, [], "no summary when full");
+		assert.equal(full.compactions.length, 0, "not even started");
+	} finally {
+		full.done();
+	}
+	const manual = await replay({ hour: true, summaries: summariesWithout, settings: { compactBeforeExpiry: false } }, false);
+	try {
+		await manual.until(60);
+		manual.ctx.compact();
+		await manual.compaction();
+		assert.deepEqual(manual.wires, [], "no summary on /compact: Pi's own compaction");
+		const record = manual.traces().findLast((r: Any) => r.event === "compact");
+		assert.equal(record.outcome, "fallback");
+		assert.match(record.reason, /^providers\.dev publishes no complete price for this request/);
+	} finally {
+		manual.done();
+	}
+	const warm = await replay({ hour: true, summaries: summariesWithout }, true);
+	try {
+		await warm.until(3600);
+		assert.deepEqual(warm.wires, [], "no refresh");
+	} finally {
+		warm.done();
+	}
+});
+
+// The advisor's 5: a compaction this extension started (before expiry) that the gate refuses at the send is cancelled,
+// never left to Pi's summarizer. Here model data goes off between the start and the summary request.
+test("a compaction the extension started and the gate refuses is cancelled, not handed to Pi's summarizer", async () => {
+	const w = await replay({}, false);
+	try {
+		const compact = w.ctx.compact;
+		w.ctx.compact = (...args: Any[]) => {
+			saveConfig({ modelData: false });
+			return compact(...args);
+		};
+		await w.until(300);
+		assert.deepEqual(w.wires, [], "no summary request");
+		assert.equal(w.compactions.length, 1, "the extension started one at 280 s");
+		assert.deepEqual(await w.compaction(), { cancel: true });
+		const record = w.traces().findLast((r: Any) => r.event === "compact");
+		assert.equal(record.outcome, "cancelled");
+		assert.match(record.reason, /model data from providers\.dev is off/);
+	} finally {
+		w.done();
+		restore();
 	}
 });

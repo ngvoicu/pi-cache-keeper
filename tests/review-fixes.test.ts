@@ -142,3 +142,23 @@ test("a lower bound is said as one: window at least 999,500", () => {
 	const plain = datasetOf({ ...held, providers: { devin: [heldSummary(exact)] } });
 	assert.match(describeValues(shownValues(plain, route, SITUATION), lowerBounds(plain, route, shownValues(plain, route, SITUATION))), /, window 999,500, /);
 });
+
+// The second review's listing case: the listing answers HTTP 200 with `{}` (no listing in it). Only a 404 is "none
+// published": this one is not held, and the next ordinary refresh of the same dataset reads it again.
+test("a listing answer that is not a listing (200 with {}) is not saved as none: it is read again and the window comes back", async () => {
+	let reads = 0;
+	const fetcher: Fetch = async (url: string) => {
+		const ok = (body: unknown) => ({ ok: true, status: 200, json: async () => body }) as never;
+		if (url.includes("/meta")) return ok({ meta: { dataset_version: "A" } });
+		if (url.includes("/pi-providers")) return ok({ data: [{ pi_provider: "p", api_key: { providers: ["p"] }, login: null }], next_offset: null });
+		if (url.includes("/entries")) return ok({ data: [summary("p/m")], next_offset: null, meta: { dataset_version: "A" } });
+		if (reads++ === 0) return ok({});
+		return ok({ data: { provider: "p", models: [{ id: "m", entry: { provider: "p", model: "m" }, max_input: 12_345, max_output: 4000 }] } });
+	};
+	const first = await fetchDataset(["p"], emptyStore(), fetcher);
+	assert.deepEqual(first.listings, {}, "not held");
+	const after: DataStore = { ...emptyStore(), providers: first.providers, listings: first.listings, datasetVersion: "A", reading: DATA_READING, checkedAt: 1 };
+	const second = await fetchDataset(["p"], after, fetcher);
+	assert.equal(reads, 2);
+	assert.equal(shownValues(datasetOf({ ...after, piProviders: second.piProviders, providers: second.providers, listings: second.listings }), piRoute({ provider: "p", id: "m" }, false), SITUATION).window, 12_345);
+});

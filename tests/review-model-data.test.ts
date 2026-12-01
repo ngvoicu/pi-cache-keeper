@@ -314,3 +314,39 @@ test("turning model data off in the menu aborts the catalog requests in flight a
 	h.handlers.get("session_shutdown")!({}, h.ctx);
 	writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
 });
+
+// The second review's rapid toggle: /meta is out (an abort-aware fetch), the user turns model data off and at once on
+// again. The aborted refresh is let go, never reused: turning it on starts a new one, which reads providers.dev and saves
+// the data; nothing is said of the aborted one as a failure.
+test("off then on before the first refresh settles: the aborted refresh is let go, a new one starts and saves the data, and no failure is said", async () => {
+	rmSync(storePath, { force: true });
+	rmSync(modelsPath, { force: true });
+	writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
+	const h = harness();
+	h.ctx.mode = "tui";
+	let release!: () => void;
+	const held = new Promise<void>((resolve) => (release = resolve));
+	const served = globalThis.fetch;
+	let metas = 0;
+	globalThis.fetch = (async (url: string, init: { signal?: AbortSignal; headers: Record<string, string> }) => {
+		if (String(url).endsWith("/meta") && metas++ === 0) {
+			await Promise.race([held, new Promise((_, reject) => init.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true }))]);
+		}
+		return served(url as never, init as never);
+	}) as never;
+	h.handlers.get("session_start")!({}, h.ctx);
+	await h.settle();
+	await switchModelData(h);
+	assert.equal(read(settingsPath).cacheKeeper.modelData, false);
+	await switchModelData(h);
+	assert.equal(read(settingsPath).cacheKeeper.modelData, true);
+	release();
+	await h.settle();
+	assert.deepEqual(h.notices.filter((one) => /could not fetch/.test(one)), [], "the aborted refresh is no failure");
+	assert.ok(existsSync(storePath), "the new refresh saved the data");
+	assert.ok(h.requests.some((request) => request.url.includes("/entries?")), "the new refresh read providers.dev");
+	assert.doesNotMatch(h.statuses.get("cache-keeper") ?? "", /fetch failed/);
+	h.handlers.get("session_shutdown")!({}, h.ctx);
+	globalThis.fetch = served;
+	writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
+});

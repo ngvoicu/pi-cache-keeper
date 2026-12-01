@@ -8,11 +8,27 @@ an API key, and which long cache option a request may carry. Where providers.dev
 the value is unknown. It does not fall back to Pi's own catalog, to a value you set in `models.json`, to a lifetime
 assumed for a model family, or to a value worked out from another entry or from a model's name.
 
-**A paid action only on published values.** The extension sends a refresh (keep-warm) or a summary request (compaction)
-only where every value that action needs is providers.dev's: model data on, and for a refresh the cache lifetime and the
-whole price of the request (input, output, cache read, cache write); for a summary the window, the output limit and the
-price (or providers.dev's word that the account has no per-token price). Otherwise the action is Pi's: Pi's own warming,
-Pi's own compaction. An unknown value is never taken for 0 or for infinity.
+**A paid action only on published values: one gate.** Every request this extension pays for (a keep-warm refresh, a
+summary before expiry, when full, through the cached path on Pi's `/compact`, by the fallback compaction model) passes one
+gate, `mayDispatch` in `dispatch.ts`, immediately before it is sent, and every compaction it starts passes it before it
+starts. The gate reads, at that moment:
+
+- **the model-data setting**, in this window and on disk (another window's switch counts at once). Seen off once, it stays
+  off for paid actions until the session starts again;
+- **the route that will serve**: one providers.dev entry and, through a gateway, one account, by its marker. Where more than
+  one account or entry can serve, the request's price is not known before it leaves: no paid action. A change of entry or
+  marker since the answer a refresh rests on is a refusal;
+- **the whole price of exactly this request**: its own size (R3), its date (R4), and the lifetime it reaches the provider
+  with (R5: the answer's whole write in one cache, else the request's value with what the gateway adds, else the default).
+  The input, output, cache-read and cache-write price for that lifetime, the window and the output limit must all be
+  published, and, for a refresh, the cache lifetime;
+- **a refresh's budget**: what the refreshes so far cost plus this one, within one cache miss.
+
+It returns a quote (the entry, the account, the price tier, the lifetime, the four prices, the size): the ledger books
+exactly that quote, and every text says it; Pi's own cost of a request is never used. Refused, the action is Pi's: Pi's
+own warming, Pi's own compaction. A compaction the extension started that is refused is cancelled, never handed to Pi's
+summarizer. A refusal (all but the budget's) ends paid actions until your next message. An unknown value is never taken
+for 0 or for infinity.
 
 ## Where each value comes from
 

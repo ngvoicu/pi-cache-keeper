@@ -232,7 +232,7 @@ test("before any answer, a name's values are its accounts' entries together (R8)
 	// The login or the key may answer: the smaller lifetimes, the dearer whole price (OpenRouter's), access unknown.
 	assert.equal(h.statuses.get("cache-keeper"), "short 5m · long 1h · sub or api $10/$50 per M");
 	assert.match(await run(h, FABLE, OPENROUTER_KEY, OPENROUTER, OPENROUTER_ACCOUNT, message(FABLE, 1000, { cacheRead: 4000 })), FALLBACK);
-	assert.match(await h.note(), /^claude-subscription\/claude-fable-5-2 or openrouter\/anthropic\/claude-fable-5\.2 \(one of them, not known which\): [^;]*; the last answer came from openrouter \(API key\): openrouter\/anthropic\/claude-fable-5\.2: API, window 1,000,000, output 128,000, cache 5 min, long option 1h, \$10\/\$50 per million in\/out, cache read \$0\.5, cache write \$12\.5\. The footer shows the last answer's values \(dataset d1, checked /);
+	assert.match(await h.note(), /^claude-subscription\/claude-fable-5-2 or openrouter\/anthropic\/claude-fable-5\.2 \(one of them, not known which\): [^;]*; the last answer came from openrouter \(API key\) via account a\.dddddddddddddddddddd: openrouter\/anthropic\/claude-fable-5\.2: API, window 1,000,000, output 128,000, cache 5 min, long option 1h, \$10\/\$50 per million in\/out, cache read \$0\.5, cache write \$12\.5\. The footer shows the last answer's values \(dataset d1, checked /);
 	assert.equal(h.overrides()?.provimux, undefined, "nothing written for the proxy's model");
 	// The login answers again: its own hour, at the API list price.
 	assert.equal(await run(h, FABLE, LOGIN, LOGIN_ENTRY, LOGIN_ACCOUNT, message(FABLE, 0, { cacheRead: 4000 })), "cache warm · 60m left · short 1h (in use) · long 1h · sub, counted at $8/$40 per M");
