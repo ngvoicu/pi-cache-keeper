@@ -101,16 +101,19 @@ export function cacheTier(entries: SessionEntry[], model?: { provider: string; i
 }
 
 /**
- * What the latest answer of `model` on the branch that wrote to the cache wrote, since the last compaction (see
- * lifetime-evidence.ts): "hour" only where all of its write went to the 1-hour cache. Undefined where none has written.
+ * What the latest answer on the branch wrote, since the last compaction (see lifetime-evidence.ts), where it is
+ * `model`'s own and reported a write above zero: "hour" only where all of its write went to the 1-hour cache. Evidence
+ * comes from that answer only: never carried across a later answer that only read, or another model's. Undefined
+ * otherwise.
  */
 export function latestWrite(entries: SessionEntry[], model: { provider: string; id: string }): Written | undefined {
 	let latest: Written | undefined;
 	for (const entry of entries) {
 		if (entry.type === "compaction") latest = undefined;
-		else if (entry.type === "message" && entry.message.role === "assistant" && entry.message.provider === model.provider && entry.message.model === model.id) {
-			const wrote = written(entry.message.usage);
-			if (wrote !== "nothing") latest = wrote;
+		else if (entry.type === "message" && entry.message.role === "assistant") {
+			const own = entry.message.provider === model.provider && entry.message.model === model.id;
+			const wrote = own ? written(entry.message.usage) : "nothing";
+			latest = wrote === "nothing" ? undefined : wrote;
 		}
 	}
 	return latest;

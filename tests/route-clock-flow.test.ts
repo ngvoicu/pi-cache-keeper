@@ -13,7 +13,7 @@ process.env.PI_CODING_AGENT_DIR = dir;
 process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
 const { default: cacheKeeper } = await import("../index.ts");
 const { DATA_READING } = await import("../model-data.ts");
-const { store: storeOf, summary, valuesOfModel } = await import("./data-fixture.ts");
+const { store: storeOf, summary, valuesOfModel, viaCaller } = await import("./data-fixture.ts");
 const { formatRemaining } = await import("../trace.ts");
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async () => {
@@ -258,7 +258,8 @@ async function session(s: Setup) {
 						s.beforeHook?.(kind);
 						return options.onPayload(params);
 					},
-					fetch: transport(kind),
+					// The extension's transport, checked at the send, in front of the provider's.
+					fetch: viaCaller(options.fetch, transport(kind) as never),
 				});
 			},
 		},

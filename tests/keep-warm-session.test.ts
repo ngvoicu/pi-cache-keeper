@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { mock, test } from "node:test";
 
 const dir = mkdtempSync(join(tmpdir(), "pcc-session-"));
-const { storeForModels, writeStore } = await import("./data-fixture.ts");
+const { storeForModels, viaCaller, writeStore } = await import("./data-fixture.ts");
 process.env.PI_CODING_AGENT_DIR = dir;
 const cwd = join(dir, "project");
 mkdirSync(cwd);
@@ -136,7 +136,7 @@ async function inRuntime(
 	const sessions = runtime.session.sessionManager;
 	let refreshes = 0;
 	ctx.modelRegistry.streamSimple = (m: Any, context: Any, options: Any) =>
-		anthropic.streamSimple(m, context, { ...options, apiKey: "sk-fixture", maxRetries: 0, cacheRetention: tier, fetch: async (_input: unknown, init?: { body?: unknown }) => refresh(++refreshes, options.signal, JSON.parse(String(init?.body))) });
+		anthropic.streamSimple(m, context, { ...options, apiKey: "sk-fixture", maxRetries: 0, cacheRetention: tier, fetch: viaCaller(options.fetch, async (_input: unknown, init?: { body?: unknown }) => refresh(++refreshes, options.signal, JSON.parse(String(init?.body)))) });
 	mock.timers.reset();
 	mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"], now: 100_000_000 });
 	const prior: unknown[] = [];

@@ -15,7 +15,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Container, SettingsList, Text, type SettingItem } from "@earendil-works/pi-tui";
 import { cacheTier, DATA_LIFETIME, expiryEvidence, latestWrite, lifetimeFor } from "./cache-state.ts";
-import { estimate, FETCH_APIS, mayDispatch, unsentApi, missCostOf, REFUSED, refreshesThatFit, refreshLimitOf, samePriceAt, writeLimitOf, type Approved, type DispatchInput, type Estimate, type GatewayServing, type PaidKind, type Quote, type Verdict } from "./dispatch.ts";
+import { bodyLifetime, estimate, FETCH_APIS, mayDispatch, registeredHandlerServes, unsentApi, missCostOf, REFUSED, refreshesThatFit, refreshLimitOf, samePriceAt, writeLimitOf, type Approved, type DispatchInput, type Estimate, type GatewayServing, type PaidKind, type Quote, type Verdict } from "./dispatch.ts";
 import { cacheView, PeriodClock, startFacts, type CacheView, type StartFacts } from "./cache-clock.ts";
 import { written } from "./lifetime-evidence.ts";
 import {
@@ -357,6 +357,11 @@ const REFRESH_LINE_TYPE = "cache-keeper-refresh";
 const PREFIX_MISMATCH = "pi-cache-keeper: request prefix differs from the cached request";
 const BRIDGE_API = "claude-bridge";
 const COMPACTION_ABORTED = "the compaction was aborted";
+/**
+ * A paid request (a refresh or a summary) that went out without passing the transport this extension checks at its send
+ * (an adapter that ignored it): nothing more is sent until the next real answer.
+ */
+const BYPASSED_SEND = "a paid request (a refresh or a summary) left without the gate's check at its send (its adapter did not use the transport this extension passed), so paid actions stop until your next message";
 /**
  * Why this extension starts no compaction and sends no summary request for a model: providers.dev publishes no context
  * window for it. Pi may then compact after every answer (it reads an unknown window as 0); its own compaction runs, or
@@ -1193,8 +1198,6 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		request?: { payload?: Payload; model?: Model<Api> };
 		/** The request's own input tokens. */
 		size: number;
-		/** A summary: the largest size its request may reach (see DispatchInput.upTo). */
-		upTo?: number;
 		/** What answered (else what the extension knows serves the model now). */
 		served?: Upstream[];
 		expected?: DispatchInput["expected"];
@@ -1243,7 +1246,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 				...(gateway ? { gateway } : {}),
 				...(ask.expected ? { expected: ask.expected } : {}),
 				size: ask.size,
-				...(ask.upTo !== undefined ? { upTo: ask.upTo } : {}),
+				...(registeredHandlerOf(ctx, ask.model) ? { registeredHandler: true } : {}),
 				carried,
 				evidence: ask.evidence !== undefined ? ask.evidence : latestWrite(branch, ask.model),
 				serviceTier: typeof payload?.service_tier === "string" ? payload.service_tier : null,
@@ -1251,6 +1254,35 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 				...(ask.budget ? { budget: ask.budget } : {}),
 			};
 		}
+	};
+	// Whether Pi sends this model's requests through an extension's own handler (its provider registered with a stream of
+	// its own for the model's API, as Pi 1.6.0's provider composer does): such a request may bypass the checked transport.
+	const registeredHandlerOf = (ctx: ExtensionContext | undefined, model: Model<Api>): boolean => {
+		try {
+			const registry = (ctx ?? sessionCtx ?? lastCtx)?.modelRegistry as { getRegisteredProviderConfig?: (provider: string) => { api?: string; streamSimple?: unknown } | undefined } | undefined;
+			return registeredHandlerServes(registry?.getRegisteredProviderConfig?.(model.provider), model.api);
+		} catch {
+			// A registry that can't say: not known to be Pi's own adapter.
+			return true;
+		}
+	};
+	// The lifetime a request as built reaches the provider with by its own value (bodyLifetime), for the request of `ask`
+	// with `payload` in its place; undefined where it can't be read.
+	const lifetimeAsBuilt = (kind: PaidKind, ctx: ExtensionContext | undefined, ask: QuoteAsk, payload: Payload | undefined, entry: string): string | null | undefined => {
+		if (!payload) return undefined;
+		try {
+			const input = dispatchInput(kind, ctx, { ...ask, request: { ...ask.request, payload } });
+			return "ok" in input ? undefined : bodyLifetime(input, entry);
+		} catch {
+			return undefined;
+		}
+	};
+	// The check at the send of what the body carries: the lifetime the outgoing request reaches the provider with must be
+	// the one of the request it was quoted on (a retention changed in between would send it at another write price).
+	const sentLifetimeDiffers = (kind: PaidKind, ctx: ExtensionContext | undefined, ask: QuoteAsk, quoted: Payload | undefined, outgoing: Payload | undefined, entry: string): string | undefined => {
+		const was = lifetimeAsBuilt(kind, ctx, ask, quoted, entry);
+		const now = lifetimeAsBuilt(kind, ctx, ask, outgoing, entry);
+		return was === undefined || now === undefined || was !== now ? `${REFUSED.sentLifetime}: quoted on ${was ?? "an unknown lifetime"}, sent with ${now ?? "an unknown lifetime"}` : undefined;
 	};
 	// A paid request whose own answer came from another account than its quote's (a fallback took it): paid actions stop
 	// until the next real answer (the bound: at most one refresh or summary answered by the fallback).
@@ -2177,6 +2209,8 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		// Set once the last gate passed: the expiry it read, for the check at the send, made once.
 		let passedFor: number | undefined;
 		let checkedAtSend = false;
+		// The body as Pi's adapter built it, for the check at the send.
+		let builtPayload: Payload | undefined;
 		const controller = new AbortController();
 		warming = controller;
 		// Its entry among the model's refreshes on their way, once it goes out (see REFRESH_HOLD_MAX_MS).
@@ -2245,6 +2279,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 							}
 							// The adapter sends the request after this returns: the check at the send is in `fetch`.
 							passedFor = verdict.sendBy;
+							builtPayload = payload;
 							goesOut();
 							return payload;
 						},
@@ -2272,6 +2307,14 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 									refusedStop = atSend.reason === REFUSED.budget ? "budget" : "unable";
 									return Promise.reject(new Error(atSend.reason));
 								}
+								// The lifetime the body as built carries: the one of the request it was quoted on.
+								const differs = sentLifetimeDiffers("refresh", ctx, ask(spending.refreshes - 1), sent, builtPayload, atSend.quote.entry);
+								if (differs) {
+									takeBack();
+									refused = differs;
+									refusedStop = "unable";
+									return Promise.reject(new Error(differs));
+								}
 								sentQuote = atSend.quote;
 							}
 							return globalThis.fetch(input, init);
@@ -2288,6 +2331,9 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			const used0 = response?.usage;
 			// Its own answer came from another account (a fallback took it): paid actions stop until the next real answer.
 			const fell = out && reportedPrompt > 0 && used0 ? fellToFallback("refresh", sentQuote, request.model) : undefined;
+			// It went out without the check at its send (an adapter that ignored the transport): paid actions stop too.
+			const bypassed = out && !checkedAtSend && used0 !== undefined && used0.input + used0.cacheRead + used0.cacheWrite + used0.output > 0;
+			if (bypassed) paidHalted = BYPASSED_SEND;
 			// The ledger (display only): its own usage at the answering entry's published prices; never Pi's own figure.
 			// One that left without reporting usage cost something unknown.
 			const booked = !out ? 0 : used0 && used0.input + used0.cacheRead + used0.cacheWrite + used0.output > 0 ? ledger("refresh", ctx, request.model, used0, request) : null;
@@ -2343,6 +2389,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 				if (settled.hitSentAt !== undefined) p.clock.hit(settled.hitSentAt);
 				if (!ended && why && p.warm !== before) ended = { stop: why[0], reason: why[1] };
 				if (!ended && fell) ended = endWarm(p, "unable", fell.reason);
+				if (!ended && bypassed) ended = endWarm(p, "unable", BYPASSED_SEND);
 				if (!ended && tierMoved) {
 					const reason = `the refresh's size (${formatTokens(reportedPrompt)}) is not at the price it was quoted at (a price by size, service tier or date), so the next one's price is not known before it leaves`;
 					paidHalted = reason;
@@ -2821,9 +2868,6 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		sent();
 		return (own ?? globalThis.fetch)(input, init);
 	};
-	// A paid request that went out without passing the transport above (an adapter that ignored it): nothing more is sent
-	// until the next real answer.
-	const BYPASSED_SEND = "a summary request left without the gate's check at its send (its adapter did not use the transport this extension passed), so paid actions stop until your next message";
 
 	pi.on("session_before_compact", async (event, ctx) => {
 		// Before expiry, Pi's own compaction would pay full price for nothing urgent, so a failed cached path cancels;
@@ -2861,10 +2905,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		// estimate; the same complete price must hold at the reported size and half again the estimate (`upTo`).
 		const lastUsage = getLastAssistantUsage(event.branchEntries);
 		const reportedPrompt = lastUsage ? lastUsage.input + lastUsage.cacheRead + lastUsage.cacheWrite : 0;
-		const sizeOf = (instructionTokens: number) => {
-			const estimated = Math.max(0, preparation.tokensBefore - reportedPrompt) + instructionTokens;
-			return { size: reportedPrompt + estimated, upTo: Math.ceil(reportedPrompt + 1.5 * estimated) };
-		};
+		const sizeOf = (instructionTokens: number) => ({ size: reportedPrompt + Math.max(0, preparation.tokensBefore - reportedPrompt) + instructionTokens });
 		// The gate: a summary request is paid. Refused, no summary request of this extension's.
 		const first = ctx.model ? quoteFor("summary", ctx, { model: ctx.model, request: requestOf(ctx.model), ...sizeOf(0) }) : undefined;
 		if (!first?.ok) return refused(first?.reason ?? "no model");
@@ -2935,9 +2976,12 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		record.request = requestInfo;
 		// The gate, before the request is built; at its send (`fetch`) it is read again, fresh.
 		const sized = sizeOf(estimateTokens(instruction));
-		const ask = (): Verdict => quoteFor("summary", ctx, { model: request.model, request, ...sized });
+		const asked: QuoteAsk = { model: request.model, request, ...sized };
+		const ask = (): Verdict => quoteFor("summary", ctx, asked);
 		const approved = ask();
 		if (!approved.ok) return refused(approved.reason);
+		// The body as Pi's adapter built it, for the check at the send.
+		let outgoing: Payload | undefined;
 		let refusedAtSend: string | undefined;
 		let leftThroughSend = false;
 		const started = Date.now();
@@ -2958,17 +3002,22 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 						mismatch = built;
 						throw new Error(PREFIX_MISMATCH);
 					}
+					outgoing = built.payload as Payload;
 					return built.payload;
 				},
-				// The check at the send: the cache's clock (before expiry) and the gate, read fresh, nothing awaited between them
-				// and the request leaving.
+				// The check at the send: the cache's clock (before expiry), the gate read fresh, and the lifetime the body as built
+				// carries against the one it was quoted on, nothing awaited between them and the request leaving.
 				fetch: sendChecked(
 					() => {
 						gate();
 						const again = ask();
-						if (again.ok) return undefined;
-						refusedAtSend = again.reason;
-						return again.reason;
+						if (!again.ok) {
+							refusedAtSend = again.reason;
+							return again.reason;
+						}
+						const differs = sentLifetimeDiffers("summary", ctx, asked, request.payload, outgoing, again.quote.entry);
+						if (differs) refusedAtSend = differs;
+						return differs;
 					},
 					() => {
 						leftThroughSend = true;

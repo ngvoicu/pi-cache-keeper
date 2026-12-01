@@ -27,6 +27,10 @@ const withPriority = (one: Record<string, any>) => {
 	const scaled = (k: number) => one.price_at_publication.rates.map((rate: Record<string, any>) => ({ ...rate, amount: rate.amount * k }));
 	one.price_at_publication.service_tiers = [{ value: "priority", rates: scaled(1.5), tiers: [{ input_tokens_above: 200_000, input: 12, output: 45, cache_read: 0.6, cache_write: 15, cache_write_lifetimes: [] }], next_change: null }];
 };
+// A priority schedule with an interior step: higher from 272,000 to 273,000, the base again above (the review's case).
+const withInteriorStep = (one: Record<string, any>) => {
+	one.price_at_publication.service_tiers = [{ value: "priority", rates: one.price_at_publication.rates, tiers: [{ input_tokens_above: 272_000, input: 8, output: 30, cache_read: 0.4, cache_write: 10, cache_write_lifetimes: [] }, { input_tokens_above: 273_000, input: 4, output: 20, cache_read: 0.2, cache_write: 5, cache_write_lifetimes: [] }], next_change: null }];
+};
 // A change dated in the past, with a price by size at 200,000 tokens the published one lacks.
 const withChange = (one: Record<string, any>) => {
 	one.price_at_publication.next_change = { at: "2026-01-01T00:00:00Z", rates: one.price_at_publication.rates, tiers: [{ input_tokens_above: 200_000, input: 8, output: 30, cache_read: 0.4, cache_write: 10, cache_write_lifetimes: [] }] };
@@ -68,23 +72,36 @@ const cases: Array<[string, Partial<DispatchInput>, string | { ok: true; check?:
 		REFUSED.price,
 	],
 	// The size tier (R3).
-	["a summary of 260,000 tokens: the base price", { kind: "summary", size: 260_000 }, { ok: true, check: (q) => assert.equal(q.price.input, 4) }],
+	["a summary of 200,000 tokens: the base price", { kind: "summary", size: 200_000 }, { ok: true, check: (q) => assert.equal(q.price.input, 4) }],
 	["272,001 tokens: the tier above 272,000", { size: 272_001 }, { ok: true, check: (q) => assert.equal(q.price.input, 8) }],
-	// Near a point where the price changes (TIER_MARGIN, 1%): the reader's price at the size and at 1% more differ. The
-	// review's case: a refresh quoted at 272,000 whose re-sent request reported 272,004, in the tier above.
-	["a refresh at 269,306 (1% more is 272,000): the base price", { size: 269_306 }, { ok: true, check: (q) => assert.equal(q.price.input, 4) }],
-	["a refresh at 269,307 (1% more passes 272,000)", { size: 269_307 }, REFUSED.nearTier],
+	// A refresh: within 1% under a published boundary (input_tokens_above) is refused. The review's case: a refresh quoted
+	// at 272,000 whose re-sent request reported 272,004, in the tier above.
+	["a refresh at 269,280 (1% under 272,000): the base price", { size: 269_280 }, { ok: true, check: (q) => assert.equal(q.price.input, 4) }],
+	["a refresh at 269,281 (within 1% under 272,000)", { size: 269_281 }, REFUSED.nearTier],
 	["a refresh at the boundary (272,000, the review's 272,004 case)", { size: 272_000 }, REFUSED.nearTier],
-	["a summary near the boundary, even with the tier above priced", { kind: "summary", size: 271_000 }, REFUSED.nearTier],
-	// A summary's estimated part counted half again (`upTo`): the same complete price there too.
-	["a summary whose estimate, half again, stays under the boundary", { kind: "summary", size: 250_000, upTo: 265_000 }, { ok: true }],
-	["a summary whose estimate, half again, passes the boundary", { kind: "summary", size: 250_000, upTo: 275_000 }, REFUSED.upTo],
-	// Boundaries without a list of sizes: a service tier's own price by size, and a dated change's (the review's cases;
-	// without them, at 199,000 the base price holds).
+	// The review's interior step: a priority schedule priced higher only from 272,000 to 273,000, the same again above. A
+	// price sampled at the size and 1% more is the same; the published boundary list is not.
+	["a refresh at 271,500 under an interior step of the priority schedule", { serviceTier: "priority", size: 271_500, data: dataOf([entry(withInteriorStep)]) }, REFUSED.nearTier],
+	["a refresh at 260,000 under that interior step: well under it", { serviceTier: "priority", size: 260_000, data: dataOf([entry(withInteriorStep)]) }, { ok: true }],
+	// A summary: refused where a published boundary lies between 0.8 and 1.25 times its estimated size, either way the
+	// estimate is off (the review's reasoning tokens counted in, and a trailing tool result counted low).
+	["a summary at 217,600 (1.25 times reaches 272,000)", { kind: "summary", size: 217_600 }, REFUSED.summaryTier],
+	["a summary at 217,599", { kind: "summary", size: 217_599 }, { ok: true }],
+	["a summary at 260,000", { kind: "summary", size: 260_000 }, REFUSED.summaryTier],
+	["a summary at 340,000 (0.8 times is 272,000)", { kind: "summary", size: 340_000 }, REFUSED.summaryTier],
+	["a summary at 340,001: the tier above", { kind: "summary", size: 340_001 }, { ok: true, check: (q) => assert.equal(q.price.input, 8) }],
+	// Boundaries in the selected service tier's schedule, and a dated change's.
 	["no service tier at 199,000: the base price", { size: 199_000, data: dataOf([entry(withPriority)]) }, { ok: true, check: (q) => assert.equal(q.price.input, 4) }],
 	["a service tier with a price by size: near its boundary", { serviceTier: "priority", size: 199_000, data: dataOf([entry(withPriority)]) }, REFUSED.nearTier],
 	["a service tier with a price by size: well under it, that tier's price", { serviceTier: "priority", size: 150_000, data: dataOf([entry(withPriority)]) }, { ok: true, check: (q) => assert.deepEqual([q.serviceTier, q.price.input], ["priority", 6]) }],
 	["a dated change in effect with a price by size: near its boundary", { size: 199_000, data: dataOf([entry(withChange)]) }, REFUSED.nearTier],
+	// Only Pi's built-in adapter sends (a provider registered with a stream of its own for the model's API: refused).
+	["a provider registered with its own stream for the model's API", { registeredHandler: true }, REFUSED.registeredHandler],
+	// Every option of the entry's retention control has a published write price (the hour's removed: refused, both ways).
+	["the hour's write price not published, the request on 5 minutes", { data: dataOf([entry((one) => (one.price_at_publication.rates = one.price_at_publication.rates.filter((rate: { lifetime_s?: number }) => rate.lifetime_s !== 3600)))]) }, REFUSED.retentionPrices],
+	["one lifetime only: its price is enough", { data: dataOf([entry((one) => { one.request_controls = { items: [{ ...one.request_controls.items[0], options: one.request_controls.items[0].options.slice(0, 1) }] }; one.price_at_publication.rates = one.price_at_publication.rates.filter((rate: { lifetime_s?: number }) => rate.lifetime_s !== 3600); })]) }, { ok: true }],
+	// The answer's whole write in the hour, and no 1-hour option published (the review's bug 4): no quote.
+	["the hour told, no 1-hour option published", { evidence: "hour", data: dataOf([entry((one) => (one.request_controls = { items: [{ ...one.request_controls.items[0], options: one.request_controls.items[0].options.filter((o: { attributes?: { profile?: string } }) => o.attributes?.profile !== "long") }] }))]) }, REFUSED.hourOption],
 	// A lifetime of 0 seconds keeps nothing warm.
 	["a refresh on a 0-second lifetime", { data: dataOf([entry((one) => (one.safe.cache_short = { value: 0 }))]) }, REFUSED.lifetimeZero],
 	// The route's kind and the accounts.

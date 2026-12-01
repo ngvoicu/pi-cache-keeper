@@ -23,7 +23,7 @@ const { clockText } = await import("../footer.ts");
 const { formatRemaining, noticeOf } = await import("../trace.ts");
 const { writeStop } = await import("../stop-record.ts");
 const { DATA_READING } = await import("../model-data.ts");
-const { store, storeForModels, summary, writeStore } = await import("./data-fixture.ts");
+const { sendThrough, store, storeForModels, summary, viaCaller, writeStore } = await import("./data-fixture.ts");
 const STOP_FILE = join(dir, "cache-keeper-stop.json");
 
 const HOUR = 3_600_000;
@@ -224,6 +224,9 @@ function harness(options: Options = {}) {
 					thrown = error;
 				}
 				if (thrown) return { result: () => Promise.reject(thrown) };
+				// The adapter's send: through the extension's transport, checked there.
+				let refusedAtSend: unknown;
+				const sentThrough = sendThrough(options2 as never).catch((error) => (refusedAtSend = error));
 				warms.push({ payload, options: options2, at: Date.now(), attempt: state.attempts });
 				const n = warms.length;
 				const answer = respond?.(n) ?? {};
@@ -231,13 +234,16 @@ function harness(options: Options = {}) {
 				const response = { stopReason: answer.stopReason ?? "stop", errorMessage: answer.errorMessage, usage };
 				return {
 					result: () =>
-						options.hold?.(n)
-							? new Promise((resolve) => {
-									pending = () => resolve(response);
-									// A transport that does not pass the cancellation on keeps the request open.
-									if (!state.ignoresAbort) options2.signal.addEventListener("abort", () => resolve({ stopReason: "aborted", usage: state.abortReports ? usage : refreshUsage({ input: 0, output: 0, cacheRead: 0 }) }));
-								})
-							: Promise.resolve(response),
+						sentThrough.then(() => {
+							if (refusedAtSend) throw refusedAtSend;
+							return options.hold?.(n)
+								? new Promise((resolve) => {
+										pending = () => resolve(response);
+										// A transport that does not pass the cancellation on keeps the request open.
+										if (!state.ignoresAbort) options2.signal.addEventListener("abort", () => resolve({ stopReason: "aborted", usage: state.abortReports ? usage : refreshUsage({ input: 0, output: 0, cacheRead: 0 }) }));
+									})
+								: response;
+						}),
 				};
 			},
 		},
@@ -1274,7 +1280,7 @@ function inMemory(model: { api: string }, cacheRetention: string, reply: () => R
 	return (options: Record<string, unknown> & { onPayload: (p: unknown) => unknown; signal: AbortSignal }) => ({
 		result: async () => {
 			const { streamSimple } = await realAdapter(model);
-			return streamSimple(model, piContext(), { ...options, apiKey: "sk-fixture", cacheRetention, maxRetries: 0, fetch: async () => reply() }).result();
+			return streamSimple(model, piContext(), { ...options, apiKey: "sk-fixture", cacheRetention, maxRetries: 0, fetch: viaCaller(options.fetch as typeof fetch | undefined, async () => reply()) }).result();
 		},
 	});
 }

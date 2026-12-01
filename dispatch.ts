@@ -10,7 +10,7 @@
  * a call cost afterwards is the ledger's (`estimate`), display only, from its own reported usage.
  */
 import { askedLifetime, type Dataset, type Route, type Situation } from "./reading.ts";
-import { accountsRoute, namesOf, optionValue, shownValues, withoutAdds } from "./shown.ts";
+import { accountsRoute, namesOf, optionValue, priceSizes, retentionValues, shownValues, withoutAdds } from "./shown.ts";
 
 export type PaidKind = "refresh" | "summary";
 
@@ -59,10 +59,10 @@ export interface DispatchInput {
 	/** The request's input tokens, cached ones included: its own size (R3). */
 	size: number;
 	/**
-	 * A summary: the largest size its request may reach (its estimated part counted half again): the price there must be
-	 * the same, complete, as at `size`.
+	 * The model's provider was registered by an extension with a stream handler of its own for the model's API (Pi then
+	 * sends through that handler, not its built-in adapter): the request may not reach the transport this extension checks.
 	 */
-	upTo?: number;
+	registeredHandler?: boolean;
 	/** The lifetime value the request carries, as sent (R5); null: none. */
 	carried: string | null;
 	/** The latest answer's write, all of it in one cache: the lifetime its request was on (R5, evidence first). */
@@ -88,12 +88,16 @@ export interface WarmLimit {
 }
 
 /**
- * How close under a point where the price changes a request's size may be: the reader's price at the size must be the
- * one at the size and this share more, in the same situation (service tier, date, lifetime). Else the request is near a
- * boundary (a price by size, also inside a service tier's or a dated change's prices), and is refused. 1%: from 269,307
- * tokens under 272,000.
+ * How close under a published price-tier boundary (`input_tokens_above`, in the base schedule, its dated change, and the
+ * selected service tier's) a refresh's size may be: within it, the refresh is refused (the tokens a re-sent request adds
+ * could take it over). 1%: from 269,281 tokens under 272,000.
  */
 export const TIER_MARGIN = 0.01;
+/**
+ * A summary's size is an estimate (Pi's count of what was added since the last answer, reasoning tokens and trailing tool
+ * results included, can be far off): it is refused where a published boundary lies between these shares of its size.
+ */
+export const SUMMARY_SPAN = { below: 0.8, above: 1.25 } as const;
 
 /** A priced quote: what the request costs, per million tokens, and what it rests on. */
 export interface Quote {
@@ -133,8 +137,12 @@ export const REFUSED = {
 	price: "providers.dev publishes no complete price for this request (input, output, cache read, and the cache write for its lifetime)",
 	budget: "another refresh would pass the idle period's limit: as many refreshes as one cache miss pays for at the period's quote, or a tenth of the context written by refreshes",
 	lifetimeZero: "providers.dev publishes a cache lifetime of 0 seconds for this request, so there is no cache to keep warm",
-	nearTier: `the request's size is within ${TIER_MARGIN * 100}% under a point where its price changes, so the price it is billed at is not known before it leaves`,
-	upTo: "the summary request may grow past a point where its price changes (its estimated part counted half again), so the price it is billed at is not known before it leaves",
+	nearTier: `the request's size is within ${TIER_MARGIN * 100}% under a published price tier boundary, so the price it is billed at is not known before it leaves`,
+	summaryTier: `a published price tier boundary lies between ${SUMMARY_SPAN.below} and ${SUMMARY_SPAN.above} times the summary's estimated size, so the price it is billed at is not known before it leaves`,
+	registeredHandler: "an extension registered this model's provider with a stream handler of its own for its API, so the request may not go through the transport this extension checks at its send",
+	retentionPrices: "providers.dev publishes no cache-write price for every option of this entry's cache-retention control, so a change of retention before the request leaves would send it at an unknown price",
+	hourOption: "the latest answer wrote all of it to the 1-hour cache, and providers.dev publishes no 1-hour option for this entry, so the write price of the lifetime the request reached the provider with is not known",
+	sentLifetime: "the request as built carries another cache lifetime than the one it was quoted at (the retention changed before it left)",
 	noAnswerEntry: "the latest answer named its account but no providers.dev entry, so its price is not known",
 	noRows: "the gateway lists no accounts for the model, so which account serves a request is not known",
 	priority: "the gateway gives no priority for an account of the model, so which account serves a request is not known",
@@ -174,12 +182,31 @@ const PER_MILLION = 1_000_000;
  * answer's whole write in one cache first (its option's value, the gateway's additions then known to be in it), else
  * the request's own value with what the gateway adds (the reader's R5), else the entry's default.
  */
-export function requestLifetime(data: Dataset, route: Route, evidence: WriteEvidence, carried: string | null): { route: Route; lifetime: string | null } {
-	// Only a positive 1-hour count is evidence; anything else is not told, and R5's next source applies.
-	const shown = evidence === "hour" ? optionValue(data, route, "long") : null;
-	if (shown) return { route: withoutAdds(route), lifetime: shown };
+export function requestLifetime(data: Dataset, route: Route, evidence: WriteEvidence, carried: string | null): { route: Route; lifetime: string | null; unknown?: true } {
+	// Only a positive 1-hour count is evidence; anything else is not told, and R5's next source applies. The hour told,
+	// with no 1-hour option published: the lifetime it reached the provider with has no published value, so none.
+	if (evidence === "hour") {
+		const shown = optionValue(data, route, "long");
+		return shown ? { route: withoutAdds(route), lifetime: shown } : { route, lifetime: carried, unknown: true };
+	}
 	return { route, lifetime: carried };
 }
+
+/**
+ * The lifetime a request as built reaches the provider with by its own value (R5 without evidence: the value it carries,
+ * what the answering account's gateway adds, else the entry's default), on the entry `entry`; undefined where not known.
+ */
+export function bodyLifetime(input: DispatchInput, entry: string): string | null | undefined {
+	const serving = servingOf(input, false);
+	if ("reason" in serving) return undefined;
+	const route = serving.route;
+	const summary = (input.data.summaries as Array<{ ref?: string }>).find((one) => one.ref === entry);
+	if (!summary) return undefined;
+	return askedLifetime(summary, { lifetime: input.carried }, route.kind === "provimux" && route.accounts.length === 1 ? route.accounts[0]?.adds : {}).value;
+}
+
+/** Whether Pi sends a model's requests through an extension's own handler: its provider registered with a `streamSimple` for the model's API. */
+export const registeredHandlerServes = (config: { api?: string; streamSimple?: unknown } | undefined, api: string): boolean => typeof config?.streamSimple === "function" && config.api === api;
 
 type Price = { input: number | null; output: number | null; cache_read: number | null; cache_write: number | null };
 const completePrice = (p: Price): p is Quote["price"] => p.input !== null && p.output !== null && p.cache_read !== null && p.cache_write !== null;
@@ -215,14 +242,19 @@ function servingOf(input: DispatchInput, anyAccount: boolean): { reason: string 
 function gate(input: DispatchInput): Verdict {
 	const no = (reason: string, halt = true): Verdict => ({ ok: false, reason, halt });
 	if (!input.modelDataOn) return no(REFUSED.modelDataOff);
+	// Only Pi's built-in adapter sends a paid request of this extension's: it hands the request to the transport checked
+	// at the send.
+	if (input.registeredHandler) return no(REFUSED.registeredHandler);
 	const serving = servingOf(input, false);
 	if ("reason" in serving) return no(serving.reason);
 	const { marker } = serving;
-	const { route, lifetime } = requestLifetime(input.data, serving.route, input.evidence, input.carried);
+	const { route, lifetime, unknown } = requestLifetime(input.data, serving.route, input.evidence, input.carried);
 	const situation = (size: number) => ({ input_tokens: size, lifetime, service_tier: input.serviceTier, at: input.at });
 	const values = shownValues(input.data, route, situation(input.size));
 	if (values.entries.length === 0) return no(REFUSED.noEntry);
 	if (values.entries.length > 1) return no(REFUSED.severalEntries);
+	// The hour told by the answer, with no 1-hour option published for the entry: no quote.
+	if (unknown) return no(REFUSED.hourOption);
 	const entry = values.entries[0] as string;
 	if (input.expected && (input.expected.entry !== entry || input.expected.marker !== marker)) {
 		const was = `${input.expected.entry}${input.expected.marker ? ` (account ${input.expected.marker})` : ""}`;
@@ -238,14 +270,17 @@ function gate(input: DispatchInput): Verdict {
 	if (values.max_output === null || !(values.max_output > 0)) return no(REFUSED.output);
 	const price = values.price;
 	if (!completePrice(price)) return no(REFUSED.price);
-	// Near a point where the price changes: the reader's price at the size and at TIER_MARGIN more, in the same situation
-	// (service tier, date, lifetime), must be the same. A summary also at the largest size its request may reach.
-	const holdsAt = (size: number): boolean => {
-		const there = shownValues(input.data, route, situation(size));
-		return there.entries.length === 1 && there.entries[0] === entry && samePrice(there.price, price);
-	};
-	if (!holdsAt(Math.ceil(input.size * (1 + TIER_MARGIN)))) return no(REFUSED.nearTier);
-	if (input.kind === "summary" && input.upTo !== undefined && input.upTo > input.size && !holdsAt(Math.ceil(input.upTo))) return no(REFUSED.upTo);
+	// Every option of the entry's retention control has a published write price (a single lifetime passes): a retention
+	// changed before the request leaves never sends it at an unknown price.
+	for (const value of retentionValues(input.data, route)) {
+		const option = shownValues(input.data, withoutAdds(route), { ...situation(input.size), lifetime: value });
+		if (option.price.cache_write === null) return no(REFUSED.retentionPrices);
+	}
+	// The published price-tier boundaries, the base schedule's, its dated change's and the selected service tier's: a
+	// refresh within TIER_MARGIN under one, a summary with one between SUMMARY_SPAN of its estimated size, is refused.
+	const boundaries = priceSizes(input.data, route, input.serviceTier);
+	if (input.kind === "refresh" && boundaries.some((b) => b >= input.size && input.size > b * (1 - TIER_MARGIN))) return no(REFUSED.nearTier);
+	if (input.kind === "summary" && boundaries.some((b) => b >= input.size * SUMMARY_SPAN.below && b <= input.size * SUMMARY_SPAN.above)) return no(REFUSED.summaryTier);
 	const expected = (input.size * price.cache_read + price.output) / PER_MILLION;
 	const quote: Quote = {
 		kind: input.kind,
@@ -298,7 +333,8 @@ export function samePriceAt(input: DispatchInput, quote: Pick<Quote, "price" | "
 	if (!input.modelDataOn) return false;
 	const serving = servingOf(input, true);
 	if ("reason" in serving) return false;
-	const { route, lifetime } = requestLifetime(input.data, serving.route, input.evidence, input.carried);
+	const { route, lifetime, unknown } = requestLifetime(input.data, serving.route, input.evidence, input.carried);
+	if (unknown) return false;
 	const there = shownValues(input.data, route, { input_tokens: size, lifetime, service_tier: input.serviceTier, at: input.at });
 	return there.entries.length === 1 && there.entries[0] === quote.entry && samePrice(there.price, quote.price);
 }
@@ -337,7 +373,8 @@ export function estimate(input: DispatchInput, usage: ReportedUsage): Estimate |
 	if ("reason" in serving) return null;
 	const size = usage.input + usage.cacheRead + usage.cacheWrite;
 	const at = (route: Route, lifetime: string | null) => shownValues(input.data, route, { input_tokens: size, lifetime, service_tier: input.serviceTier, at: input.at });
-	const { route, lifetime } = requestLifetime(input.data, serving.route, input.evidence, input.carried);
+	const { route, lifetime, unknown } = requestLifetime(input.data, serving.route, input.evidence, input.carried);
+	if (unknown) return null;
 	const values = at(route, lifetime);
 	if (values.entries.length !== 1) return null;
 	const entry = values.entries[0];

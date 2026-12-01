@@ -100,6 +100,12 @@ interface Setup {
 	prompt: number;
 	/** What Pi counts in the context when it compacts (`preparation.tokensBefore`; by default the prompt). */
 	tokensBefore?: number;
+	/** What Pi's registry says an extension registered for the model's provider (`getRegisteredProviderConfig`). */
+	registered?: { api?: string; streamSimple?: unknown };
+	/** The provider's stream ignores the transport the extension passes (a registered handler with its own HTTP client). */
+	bypass?: boolean;
+	/** Pi's cache retention when the summary request is built (the setting changed after the answer). */
+	summaryRet?: "short" | "long";
 	answered: { read: number; write: number; oneHour: number };
 	/** The provider: given what is sent and when (and the request's body), what is read and written, and into which
 	 * cache; or that it rejects the request. */
@@ -204,6 +210,7 @@ async function session(s: Setup) {
 			isUsingOAuth: () => !!s.login,
 			getProvider: () => ({ auth: { oauth: { isSubscription: !!s.login } } }),
 			getAvailable: () => [s.model],
+			getRegisteredProviderConfig: () => s.registered,
 			streamSimple: (m: Any, context: unknown, options: Any) => {
 				const kind: Kind = options.maxTokens === 1 ? "refresh" : "summary";
 				// The extension's own transport where it gives one (the refresh's check at the send), on to the provider.
@@ -212,12 +219,12 @@ async function session(s: Setup) {
 					...options,
 					apiKey: keyFor(s.model), ...codexOptions(s.model),
 					maxRetries: 0,
-					cacheRetention: s.ret ?? "short",
+					cacheRetention: (kind === "summary" ? s.summaryRet : undefined) ?? s.ret ?? "short",
 					onPayload: async (params: unknown) => {
 						s.beforeHook?.(kind);
 						return options.onPayload ? options.onPayload(params) : params;
 					},
-					fetch: options.fetch ?? transport(kind),
+					fetch: s.bypass ? transport(kind) : (options.fetch ?? transport(kind)),
 				});
 			},
 		},
@@ -379,8 +386,16 @@ interface Case {
 	beforeHook?: (kind: Kind) => void;
 	/** What Pi counts in the context when it compacts. */
 	tokensBefore?: number;
+	registered?: { api?: string; streamSimple?: unknown };
+	bypass?: boolean;
+	summaryRet?: "short" | "long";
+	/** The period's run sends its request(s) through Pi's adapter (two legs: a tool call between). */
+	send?: { legs: 1 | 2 };
+	/** What each of the run's answers reads and writes (the n-th answer), where it is not the default. */
+	answerServes?: (n: number) => { read: number; write: number; oneHour: number };
 }
 async function replay(c: Case, warm: boolean) {
+	let answers = 0;
 	const claude = c.claude ?? true;
 	const provider = claude ? "anthropic" : c.login ? "openai-codex" : "openai";
 	const id = claude ? "claude-opus-5-5" : "gpt-6.2-sol";
@@ -401,8 +416,13 @@ async function replay(c: Case, warm: boolean) {
 		prompt,
 		...(c.beforeHook ? { beforeHook: c.beforeHook } : {}),
 		...(c.tokensBefore !== undefined ? { tokensBefore: c.tokensBefore } : {}),
+		...(c.registered ? { registered: c.registered } : {}),
+		...(c.bypass ? { bypass: true } : {}),
+		...(c.summaryRet ? { summaryRet: c.summaryRet } : {}),
+		...(c.send ? { send: c.send } : {}),
 		answered: { read: prompt - 100, write: claude ? 100 : 0, oneHour: c.hour ? 100 : 0 },
 		serve: ({ kind }) => {
+			if (kind === "answer" && c.answerServes) return c.answerServes(++answers);
 			if (kind !== "answer") c.onServe?.(kind);
 			if (kind === "refresh" && c.refreshServes) return c.refreshServes;
 			return { read: prompt, write: 0, oneHour: 0 };
@@ -648,7 +668,7 @@ test("a refresh within 1% under a price tier boundary is never sent; further und
 		await w.until(1800);
 		assert.equal(refreshes(w).length, 0);
 		assert.equal(w.wires.filter((one: Wire) => one.kind === "refresh").length, 0, "nothing sent");
-		assert.match(await w.command(), /within 1% under a point where its price changes, so the price it is billed at is not known before it leaves/);
+		assert.match(await w.command(), /within 1% under a published price tier boundary, so the price it is billed at is not known before it leaves/);
 	} finally {
 		w.done();
 	}
@@ -914,26 +934,29 @@ test("the owner's route with the hour's write rate removed and the split left ou
 	}
 });
 
-// Fix 3b: a summary is quoted at the reported prompt and the estimate beyond it (what Pi counts since, the summary
-// instruction), and the same complete price must hold at the reported prompt and half again the estimate. Opus 5.5 with
-// a price by size above 272,000 tokens (the review's cached-size case went from 268,000 to 275,004 on the wire): 260,000
-// reported, 8,000 more counted by Pi takes the estimate, half again, past the boundary: no summary request; 2,000 more
-// does not: sent.
-test("a cached summary whose estimated part, half again, would pass a price boundary is not sent; within it, it is", async () => {
+// A summary is refused where a published price boundary lies between 0.8 and 1.25 times its estimated size (the
+// reported prompt and what Pi counts since, the summary instruction included): Opus 5.5 with a price by size above
+// 272,000 tokens, on /compact after a 200,000-token answer. The review's two directions: reasoning tokens Pi counts that
+// are not sent (Pi's 280,005 against 260,504 on the wire) and a trailing tool result Pi counts low (Pi's 6,000 against
+// 24,004 on the wire): both refused. With little added (500), sent.
+test("a cached summary is refused where a price boundary lies between 0.8 and 1.25 times its estimated size, both ways", async () => {
 	const OPUS = "anthropic/claude-opus-5-5";
 	const tiered = dataset.summaries.map((one: Any) =>
 		one.ref === OPUS ? { ...one, price_at_publication: { ...one.price_at_publication, tiers: [{ input_tokens_above: 272_000, input: 8, output: 30, cache_read: 0.4, cache_write: 10, cache_write_lifetimes: [] }] } } : one,
 	);
-	for (const [more, sent] of [
-		[8_000, false],
-		[2_000, true],
+	for (const [tokensBefore, sent] of [
+		[280_005, false],
+		[220_000, false],
+		[200_500, true],
 	] as const) {
-		const w = await replay({ prompt: 260_000, tokensBefore: 260_000 + more, summaries: tiered, settings: { compactAtTokens: 200_000 } }, false);
+		const w = await replay({ prompt: 200_000, tokensBefore, summaries: tiered }, false);
 		try {
 			await w.until(5);
+			w.ctx.compact();
+			await w.compaction();
 			const summaries = w.wires.filter((one: Wire) => one.kind === "summary");
-			assert.equal(summaries.length, sent ? 1 : 0, `${more} more: ${JSON.stringify(w.traces().filter((r: Any) => r.event === "compact"))}`);
-			if (!sent) assert.equal(w.traces().findLast((r: Any) => r.event === "compact")?.reason, REFUSED.upTo, `${more} more`);
+			assert.equal(summaries.length, sent ? 1 : 0, `${tokensBefore}: ${JSON.stringify(w.traces())}`);
+			if (!sent) assert.equal(w.traces().findLast((r: Any) => r.event === "compact")?.reason, REFUSED.summaryTier, `${tokensBefore}`);
 		} finally {
 			w.done();
 		}
@@ -964,5 +987,142 @@ test("a published zero write price is not kept warm; a published zero read price
 		assert.deepEqual([stop?.stop, stop?.budget.limit], ["limit", 28]);
 	} finally {
 		zeroRead.done();
+	}
+});
+
+// ------------------------------------------------------------------------------- the review of 2026-12-01, the fifth
+
+// (a), the review's registered-transport case: the model's provider registered by an extension with a stream handler of
+// its own for the model's API (Pi then sends through that handler, which may use its own HTTP client): no refresh and no
+// summary. pi-provimux's registration (its stream for provimux-codex-responses only) leaves its Opus route to Pi's
+// built-in Anthropic adapter: still kept warm, refreshed at 3,420 s.
+test("a provider registered with a stream of its own for the model's API: no refresh, no summary; pi-provimux's Opus route still sends", async () => {
+	const own = { api: "anthropic-messages", streamSimple: () => undefined };
+	for (const warm of [true, false]) {
+		const w = await replay({ registered: own }, warm);
+		try {
+			await w.until(305);
+			assert.deepEqual(w.wires.filter((one: Wire) => one.kind !== "answer"), [], `${warm ? "keep-warm" : "before expiry"}: nothing sent`);
+			assert.ok(w.traces().some((r: Any) => r.reason === REFUSED.registeredHandler || r.notOwned === REFUSED.registeredHandler) || /an extension registered this model's provider/.test(await w.command()), JSON.stringify(w.traces()));
+		} finally {
+			w.done();
+		}
+	}
+	const provimux = await replay({ ...owner, registered: { api: "provimux-codex-responses", streamSimple: () => undefined } }, true);
+	try {
+		await provimux.until(3600);
+		assert.deepEqual(provimux.wires.filter((one: Wire) => one.kind === "refresh").map((one: Wire) => one.at), [3420]);
+	} finally {
+		provimux.done();
+	}
+});
+
+// The backstop: a refresh that left without the gate's check at its send (its adapter ignored the extension's transport)
+// stops paid actions until the next message, and says so; no second refresh.
+test("a refresh that bypassed the transport checked at its send: warming ends, paid actions stop, and the text says it covers refreshes", async () => {
+	const w = await replay({ bypass: true }, true);
+	try {
+		await w.until(900);
+		assert.deepEqual(w.wires.filter((one: Wire) => one.kind === "refresh").map((one: Wire) => one.at), [275], "one, then nothing");
+		const stop = w.traces().find((r: Any) => r.stop);
+		assert.equal(stop?.stop, "unable");
+		assert.match(stop?.reason ?? "", /^a paid request \(a refresh or a summary\) left without the gate's check at its send/);
+	} finally {
+		w.done();
+	}
+});
+
+// (b), the review's retention switch between the answer and /compact, both ways: the summary as built carries another
+// lifetime than the one it was quoted on, so it does not leave (Pi's own compaction runs). And where the entry publishes
+// no write price for one of its retention options, no quote at all.
+test("the retention switched between the answer and /compact: the summary as built carries another lifetime, and does not leave", async () => {
+	for (const [ret, summaryRet, hour] of [
+		["short", "long", false],
+		["long", "short", true],
+	] as const) {
+		const w = await replay({ ret, summaryRet, hour }, false);
+		try {
+			await w.until(5);
+			w.ctx.compact();
+			assert.equal(await w.compaction(), undefined, `${ret} to ${summaryRet}: Pi's own`);
+			assert.deepEqual(w.wires.filter((one: Wire) => one.kind === "summary"), [], `${ret} to ${summaryRet}: nothing sent`);
+			const reason: string = w.traces().findLast((r: Any) => r.event === "compact")?.reason ?? "";
+			assert.ok(reason.startsWith(REFUSED.sentLifetime), reason);
+			assert.match(reason, ret === "short" ? /quoted on 5m, sent with 1h$/ : /quoted on 1h, sent with 5m$/);
+		} finally {
+			w.done();
+		}
+	}
+	// The same retention: sent.
+	const same = await replay({ ret: "short", summaryRet: "short" }, false);
+	try {
+		await same.until(5);
+		same.ctx.compact();
+		await same.compaction();
+		assert.equal(same.wires.filter((one: Wire) => one.kind === "summary").length, 1);
+	} finally {
+		same.done();
+	}
+	// The hour's write price not published (the review's fixture): no quote before anything is built.
+	const OPUS = "anthropic/claude-opus-5-5";
+	const noHour = dataset.summaries.map((one: Any) => (one.ref === OPUS ? { ...one, price_at_publication: { ...one.price_at_publication, rates: one.price_at_publication.rates.filter((rate: Any) => rate.lifetime_s !== 3600) } } : one));
+	const unpriced = await replay({ ret: "short", summaryRet: "long", summaries: noHour }, false);
+	try {
+		await unpriced.until(5);
+		unpriced.ctx.compact();
+		await unpriced.compaction();
+		assert.deepEqual(unpriced.wires.filter((one: Wire) => one.kind === "summary"), []);
+		assert.equal(unpriced.traces().findLast((r: Any) => r.event === "compact")?.reason, REFUSED.retentionPrices);
+	} finally {
+		unpriced.done();
+	}
+});
+
+// (c), the review's two-call tool loop: the first call wrote 100 tokens to the hour, the second only read. Evidence comes
+// from the model's latest answer only, which wrote nothing: none is carried across it, so the summary is quoted on the
+// lifetime its request carries (5 minutes), the one it is sent with.
+test("a tool loop whose latest call only read: no evidence carried across it; the summary is quoted and sent on its own lifetime", async () => {
+	const { latestWrite } = await import("../cache-state.ts");
+	const model = { provider: "anthropic", id: "claude-opus-5-5" };
+	const answer = (usage: Any) => ({ type: "message", message: { role: "assistant", provider: model.provider, model: model.id, usage } });
+	const hourWrite = answer({ input: 4, output: 1, cacheRead: 199_900, cacheWrite: 100, cacheWrite1h: 100 });
+	const readOnly = answer({ input: 4, output: 1, cacheRead: 200_000, cacheWrite: 0, cacheWrite1h: 0 });
+	assert.equal(latestWrite([hourWrite] as never, model), "hour");
+	assert.equal(latestWrite([hourWrite, readOnly] as never, model), undefined, "never across a read-only answer");
+	const other = { type: "message", message: { role: "assistant", provider: "openai", model: "gpt", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 10 } } };
+	assert.equal(latestWrite([hourWrite, other] as never, model), undefined, "nor across another model's");
+	const w = await replay({ send: { legs: 2 }, answerServes: (n) => (n === 1 ? { read: 199_900, write: 100, oneHour: 100 } : { read: 200_000, write: 0, oneHour: 0 }) }, false);
+	try {
+		await w.until(5);
+		w.ctx.compact();
+		await w.compaction();
+		assert.equal(w.wires.filter((one: Wire) => one.kind === "summary").length, 1, JSON.stringify(w.traces()));
+	} finally {
+		w.done();
+	}
+});
+
+// The review's bug 4: the answer's whole write in the hour, and providers.dev publishes no 1-hour option (nor its price)
+// for the entry: no quote, nothing sent (before: the summary went out a second later and wrote 100 at the hour).
+test("the hour told with no 1-hour option published: no summary", async () => {
+	const OPUS = "anthropic/claude-opus-5-5";
+	const noOption = dataset.summaries.map((one: Any) =>
+		one.ref === OPUS
+			? {
+					...one,
+					request_controls: { ...one.request_controls, items: one.request_controls.items.map((item: Any) => (item.id === "cache.retention" ? { ...item, options: item.options.filter((o: Any) => o.attributes?.profile !== "long") } : item)) },
+					price_at_publication: { ...one.price_at_publication, rates: one.price_at_publication.rates.filter((rate: Any) => rate.lifetime_s !== 3600) },
+				}
+			: one,
+	);
+	const w = await replay({ hour: true, summaries: noOption }, false);
+	try {
+		await w.until(5);
+		w.ctx.compact();
+		await w.compaction();
+		assert.deepEqual(w.wires.filter((one: Wire) => one.kind === "summary"), []);
+		assert.equal(w.traces().findLast((r: Any) => r.event === "compact")?.reason, REFUSED.hourOption);
+	} finally {
+		w.done();
 	}
 });

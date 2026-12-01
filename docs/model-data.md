@@ -29,9 +29,21 @@ before it starts. The gate reads, at that moment:
 - **the whole price of exactly this request**: its own size (R3), its date (R4), and the lifetime it reaches the provider
   with (R5: the answer's whole write in one cache, else the request's value with what the gateway adds, else the default).
   The input, output, cache-read and cache-write price for that lifetime, the window and the output limit must all be
-  published, and, for a refresh, a cache lifetime longer than 0 seconds. Within 1% under a published price-tier boundary
-  (from 269,281 tokens under 272,000), a refresh is refused (the tokens a re-sent request adds could take it over), and a
-  summary needs a complete price in the tier above too;
+  published, and, for a refresh, a cache lifetime longer than 0 seconds. Every option of the entry's cache-retention
+  control must have a published write price (an entry with one lifetime passes), and an answer that wrote all of it to
+  the 1-hour cache needs a published 1-hour option. The published price-tier boundaries (`input_tokens_above`, in the
+  base schedule, its dated change and the selected service tier's) decide by size: a refresh within 1% under one (from
+  269,281 tokens under 272,000) is refused, the tokens a re-sent request adds could take it over; a summary, whose size is
+  Pi's estimate, is refused where one lies between 0.8 and 1.25 times that size;
+- **who sends it**: only Pi's built-in adapter, which hands the request to the transport checked at its send. A model whose
+  provider an extension registered with a stream of its own for the model's API (Pi 1.6.0 then sends through that
+  stream) gets no paid action. pi-provimux registers one only for its Codex format, so its Claude models are Pi's
+  adapter's. A paid request that left without that check (an adapter that ignored the transport) stops paid actions
+  until your next message;
+- **what the body carries**, at the send: the lifetime the request as built reaches the provider with must be the one of
+  the request it was quoted on (a retention changed in between is refused);
+- **the evidence**: only the model's latest answer, and only where it reported a write; never carried across an answer
+  that only read;
 - **a refresh's limit** in its idle period: as many refreshes as one cache miss pays for at the period's start quote (the
   miss's cost divided by a refresh's expected cost), and a tenth of the context in the cache writes they reported.
 

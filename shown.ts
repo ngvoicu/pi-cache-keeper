@@ -194,6 +194,13 @@ export function optionValue(data: Dataset, route: Route, profile: "short" | "lon
 	return first !== undefined && first !== null && values.every((value) => value === first) ? first : null;
 }
 
+/** Every value the cache-retention control of the entries a route reaches offers (its options'), once each. */
+export function retentionValues(data: Dataset, route: Route): string[] {
+	const values = new Set<string>();
+	for (const summary of reached(data, route)) for (const option of retentionOf(summary)?.options ?? []) if (option.value !== null && option.value !== undefined) values.add(String(option.value));
+	return [...values];
+}
+
 /**
  * The profile a value of the cache-retention control selects (row 17), as every entry the route reaches states it;
  * undefined where no option names it or they differ. null: the request carries none, the entries' default.
@@ -361,8 +368,11 @@ export const fullyPriced = (price: ShownValues["price"]): boolean => price.input
 
 // --------------------------------------------------------------------------------------------- what models.json gets
 
-/** The sizes of request at which a route's entries publish a price by size (R3), now and at their next change. */
-export function priceSizes(data: Dataset, route: Route): number[] {
+/**
+ * The sizes of request at which a route's entries publish a price by size (R3), now and at their next change; with a
+ * service tier named, that tier's schedules too.
+ */
+export function priceSizes(data: Dataset, route: Route, serviceTier: string | null = null): number[] {
 	const sizes = new Set<number>();
 	const add = (tiers: unknown) => {
 		for (const tier of Array.isArray(tiers) ? tiers : []) if (isRecord(tier) && typeof tier.input_tokens_above === "number" && tier.input_tokens_above > 0) sizes.add(tier.input_tokens_above);
@@ -371,6 +381,13 @@ export function priceSizes(data: Dataset, route: Route): number[] {
 		const pap = isRecord(summary.price_at_publication) ? summary.price_at_publication : {};
 		add(pap.tiers);
 		add(isRecord(pap.next_change) ? pap.next_change.tiers : undefined);
+		if (serviceTier !== null && Array.isArray(pap.service_tiers)) {
+			for (const tier of pap.service_tiers) {
+				if (!isRecord(tier) || tier.value !== serviceTier) continue;
+				add(tier.tiers);
+				add(isRecord(tier.next_change) ? tier.next_change.tiers : undefined);
+			}
+		}
 		const safe = isRecord(summary.safe) && isRecord(summary.safe.price) ? summary.safe.price : {};
 		const statement = Array.isArray(safe.sources) ? safe.sources.find((one) => isRecord(one) && one.source === safe.source) : undefined;
 		if (!Array.isArray(pap.tiers)) add(isRecord(statement) ? statement.tiers : undefined);

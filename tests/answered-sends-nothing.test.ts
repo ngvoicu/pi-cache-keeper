@@ -16,7 +16,7 @@ process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
 const { default: cacheKeeper } = await import("../index.ts");
 const { default: releasedKeeper } = process.env.PCK_RELEASED ? await import(process.env.PCK_RELEASED) : { default: cacheKeeper };
 const { formatRemaining } = await import("../trace.ts");
-const { store: storeOf, summary } = await import("./data-fixture.ts");
+const { store: storeOf, summary, viaCaller } = await import("./data-fixture.ts");
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async () => {
 	throw new Error("no network in tests");
@@ -216,7 +216,8 @@ async function session(s: Setup) {
 						s.beforeHook?.(kind);
 						return options.onPayload(params);
 					},
-					fetch: transport(kind),
+					// The extension's transport, checked at the send, in front of the provider's.
+					fetch: viaCaller(options.fetch, transport(kind) as never),
 				});
 			},
 		},
