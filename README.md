@@ -15,6 +15,8 @@ pi install npm:pi-cache-keeper
 
 **On by default, and what costs money.** In interactive sessions it asks for the longer cache: 1 hour instead of 5 minutes on Anthropic, where a cache write then costs more (on Opus 5.5, $8 instead of $5 per million tokens; reads cost the same). With Pi's automatic compaction on, it compacts after a turn once the chat fills 90% of the model's window, and, for an idle chat of 140k tokens or more, 20 s before the cache expires, where the last answer reported writing the cache in the lifetime the model declares (Anthropic's 5-minute/1-hour split; elsewhere that is Pi's). It writes providers.dev's cache lifetimes, input limits and prices for your models into Pi's `models.json`. Keeping the cache warm during breaks is off. Each is a [setting](#settings).
 
+**Paid requests only on known values.** pi-cache-keeper sends a refresh or a summary only when every price and limit it needs is published by providers.dev, and checks them again at the moment the request leaves; otherwise compaction and warming are Pi's own. In 0.12 that means: compacting before expiry runs on Anthropic-format routes through Pi's own adapter, and keep-warm on Anthropic Messages, OpenAI Chat Completions and OpenAI Responses through Pi's own adapter; Codex and Claude through pi-claude-bridge are left to Pi; through Provimux, paid actions need pi-provimux 106 or later, and until then gateway routes are left to Pi.
+
 Based on Nico Bailon's [pi-cached-compaction](https://github.com/nicobailon/pi-cached-compaction): compaction from the cache and compacting before the cache expires are his work.
 
 After installing, run `/reload` in Pi (Pi loads extensions only at startup or on `/reload`). It needs Pi 1.6.0 or newer.
@@ -127,6 +129,7 @@ Cached compaction, the footer's countdown and the model data are three separate 
 | GPT-5.6 Luna and GPT-6 Luna on opencode-go | yes | after a flag in `models.json` | no, as for GPT above | after the flag |
 | Kimi K3 on `moonshotai`, `moonshotai-cn` | yes, not tested live yet | 5 minutes or 1 hour | no: its answers report no 5-minute/1-hour split, so Pi's compaction runs | 1 hour instead of 5 minutes |
 | `openai-codex` (ChatGPT sign-in) | no: Pi's Codex adapter tries a WebSocket first, where the gate can't check a request at its send, so in 0.12 this extension sends no summary or refresh on it; Pi's own compaction runs | with providers.dev's lifetime | no | no |
+| Through Provimux (pi-provimux) | with pi-provimux 106 or later (it tells each account's priority); with 105 the gateway's routes are left to Pi | with providers.dev's lifetime for the answering entry | as for the entry's API, with pi-provimux 106 or later | what the gateway adds |
 | Other Responses and Chat Completions APIs | yes | with a lifetime from providers.dev, or the write an Anthropic Messages answer reports | only an Anthropic Messages answer that reports the split, as for Anthropic | the provider's own |
 | Google and others | no: Pi's compaction runs | when providers.dev publishes a lifetime and the answer reports cache use | no cached pre-expiry summary on this API | no |
 
@@ -134,7 +137,7 @@ The lifetimes in this table are what providers.dev publishes today for those ent
 
 Details, and the opencode-go flag: [Providers](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/providers.md).
 
-**Using a proxy** such as Provimux? The values are those of the providers.dev entry the gateway named, and the footer says which account really answered: [Through a proxy](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/proxies.md).
+**Using a proxy** such as Provimux? The values are those of the providers.dev entry the gateway named, and the footer says which account really answered. Paid actions through Provimux need pi-provimux 106 or later, which tells each account's priority; with pi-provimux 105 the extension sends no refresh or summary through the gateway, and Pi's own compaction and warming apply: [Through a proxy](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/proxies.md).
 
 **The fallback bound.** Through a gateway with a fallback account (a paid API key behind your subscription, say), pi-cache-keeper refreshes and summarizes only while the latest answer came from the one account at the top priority. A gateway can still hand one request to the fallback without warning: so one refresh or summary may be answered by the fallback key, and it costs at most about one write of the context at that key's price. pi-cache-keeper then sends nothing more until your next message.
 

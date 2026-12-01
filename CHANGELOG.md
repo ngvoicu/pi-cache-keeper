@@ -1,8 +1,15 @@
 # Changelog
 
-## [Unreleased]
+## [0.12.0] - 2026-12-01
 
-**Every value comes from providers.dev, as published.** The cache lifetimes, the context window, the output limit, the price, whether a model is reached with a subscription or an API key, and the long cache option a request may carry are read from providers.dev's answers by providers.dev's own reading rules ([Reading the data as a client](https://providers.dev/docs/api/#reading), R1 to R8), for the entry the model reaches. Where providers.dev publishes no value, the extension says it is unknown. Nothing is taken from Pi's catalog, from your `models.json`, from Provimux's figures, from a lifetime assumed for a model family, from another entry or from a model's name.
+**pi-cache-keeper 0.12 sends a paid request only when it knows what it costs.**
+
+- **Every value comes from providers.dev, as published.** Cache lifetimes, the context window, the output limit and the price are providers.dev's for the model's entry. Where providers.dev publishes nothing, the value is unknown, never guessed.
+- **A refresh or a summary only when every price and limit it needs is known,** checked again at the moment the request is sent. Otherwise compaction and warming are Pi's own.
+- **Keep-warm stops after a count** set at the start of each idle period (what a cache miss costs divided by what a refresh costs), or once its refreshes have written a tenth of the context.
+- **Removed:** the fallback compaction model. **Not in 0.12:** paid actions on the Codex adapters, and through pi-claude-bridge; Pi's own compaction and warming apply there.
+- **Through Provimux,** paid actions need pi-provimux 106 or later (it tells each account's priority). Until then, gateway routes are left to Pi.
+- **The bounds:** at most one request answered by a gateway's fallback key, and at most one write of the context where a gateway's added hour was not honoured.
 
 ### What you will see change
 - **The fallback compaction model is gone.** The setting (`fallbackCompactionModel`), its row and list in `/cache-keeper-settings`, its `/cache-keeper` line and its send path are removed in 0.12. A saved `fallbackCompactionModel`, in the defaults or a session's own values, is read as none (no error, no notice). Where the cache can't write a summary, Pi's own compaction runs; a compaction this extension started is cancelled.
