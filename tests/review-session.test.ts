@@ -382,6 +382,9 @@ interface Case {
 	unlisted?: boolean;
 	/** The gateway's answer names no account (no marker). */
 	noMarker?: boolean;
+	/** The list as pi-provimux 106 gives it: the route's upstream is the entry (its provider the entry's), each account
+	 * row names the entry it answered with, and the answer's upstream is the entry too. */
+	listed106?: boolean;
 	/** Called just before the extension's payload hook of a request it sends. */
 	beforeHook?: (kind: Kind) => void;
 	/** What Pi counts in the context when it compacts. */
@@ -401,8 +404,8 @@ async function replay(c: Case, warm: boolean) {
 	const id = claude ? "claude-opus-5-5" : "gpt-6.2-sol";
 	const ref = `${claude && c.login ? "claude-subscription" : provider}/${id}`;
 	const model = { ...MODELS[provider][id], ...(c.gateway ? { provider: "provimux" } : {}), ...(c.piCost ? { cost: c.piCost } : {}) };
-	const upstream = { provider, entry: ref, subscription: !!c.login };
-	const accounts = (c.markers ?? ["a.aaaaaaaaaaaaaaaaaaaa"]).map((account, i) => ({ account, priority: c.priorities?.[i] ?? 1, subscription: !!c.login, answered: [], expected: c.entries?.[i] ?? ref, adds: c.adds !== undefined && i < c.adds.length ? (c.adds[i] as Record<string, string> | null) : c.login && claude ? { "cache.retention": "1h" } : {} }));
+	const upstream = c.listed106 ? { provider: ref.split("/")[0], model: id, subscription: !!c.login, entry: ref } : { provider, entry: ref, subscription: !!c.login };
+	const accounts = (c.markers ?? ["a.aaaaaaaaaaaaaaaaaaaa"]).map((account, i) => ({ account, priority: c.priorities?.[i] ?? 1, subscription: !!c.login, answered: c.listed106 ? [c.entries?.[i] ?? ref] : [], expected: c.entries?.[i] ?? ref, adds: c.adds !== undefined && i < c.adds.length ? (c.adds[i] as Record<string, string> | null) : c.login && claude ? { "cache.retention": "1h" } : {} }));
 	const prompt = c.prompt ?? PROMPT;
 	const upstreams = c.gateway && !c.unlisted ? { provimux: { [id]: { upstreams: [upstream], accounts } } } : {};
 	const store = storeOf(c.summaries ?? dataset.summaries, { piProviders: dataset.piProviders, upstreams, checkedAt: 1 });
@@ -1235,6 +1238,48 @@ test("adds null with the answer's whole write in the 1-hour cache: still no coun
 			assert.doesNotMatch(w.statuses.at(-1), /left|cache warm|\(in use\)/, `${label}: ${w.statuses.at(-1)}`);
 			assert.match(w.statuses.at(-1), /cache lifetime unknown: the gateway may change it/);
 			assert.ok((await w.command()).includes(`cache: lifetime unknown (${REFUSED.addsUnknown}), so no countdown`), label);
+			await w.until(3700);
+			assert.deepEqual(paid(w), [], `${label}: nothing sent`);
+		} finally {
+			w.done();
+		}
+	}
+});
+
+// The warming design (task C): the list pi-provimux 106 gives for a Claude login (its account row expected and named the
+// login's entry) with what the gateway adds there. Pi asks the short tier. With the hour added (adds 1h), the request
+// reaches Anthropic with the hour: the countdown runs on the hour, the refresh and the summary go out before it, and
+// compacting before expiry does not skip with "the short tier the request asked for is declared 300 s". On usage credits
+// (adds {}), the request's own 5 minutes. With adds null, unknown: no countdown and no paid action.
+test("pi-provimux 106's list, a Claude login asking the short tier: adds 1h is timed on the hour, {} on 5 minutes, null on nothing", async () => {
+	const DECLARED = /tier the request asked for is declared 300 s/;
+	const cases: Array<{ adds: Record<string, string>; hour: boolean; status: RegExp; refresh: number; summary: number }> = [
+		{ adds: { "cache.retention": "1h" }, hour: true, status: /^cache warm · 60m left · (.* · )?long 1h \(in use\)/, refresh: 3420, summary: 3580 },
+		{ adds: {}, hour: false, status: /^cache warm · 5m left · (.* · )?short 5m \(in use\)/, refresh: 275, summary: 280 },
+	];
+	for (const k of cases) {
+		for (const warm of [true, false]) {
+			const label = `adds ${JSON.stringify(k.adds)}, ${warm ? "keep-warm" : "compact before expiry"}`;
+			const w = await replay({ gateway: true, login: true, listed106: true, hour: k.hour, adds: [k.adds] }, warm);
+			try {
+				assert.match(w.statuses.at(-1), k.status, `${label}: ${w.statuses.at(-1)}`);
+				assert.doesNotMatch(w.statuses.at(-1), /⚠/, `${label}: the login tried first answered`);
+				assert.match(await w.command(), new RegExp(`cache: ${k.hour ? 60 : 5}m left \\(lifetime ${k.hour ? 60 : 5} min`), label);
+				const at = warm ? k.refresh : k.summary;
+				await w.until(at + 1);
+				assert.deepEqual(paid(w)[0], [warm ? "refresh" : "summary", at], `${label}: ${JSON.stringify(paid(w))}`);
+				assert.ok(!w.traces().some((one: Any) => DECLARED.test(JSON.stringify(one))), `${label}: ${JSON.stringify(w.traces())}`);
+			} finally {
+				w.done();
+			}
+		}
+	}
+	for (const warm of [true, false]) {
+		const label = `adds null, ${warm ? "keep-warm" : "compact before expiry"}`;
+		const w = await replay({ gateway: true, login: true, listed106: true, hour: true, adds: [null] }, warm);
+		try {
+			assert.match(w.statuses.at(-1), /cache lifetime unknown: the gateway may change it/, label);
+			assert.doesNotMatch(w.statuses.at(-1), /left|cache warm|\(in use\)/, label);
 			await w.until(3700);
 			assert.deepEqual(paid(w), [], `${label}: nothing sent`);
 		} finally {
