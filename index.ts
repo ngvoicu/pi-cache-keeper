@@ -1168,7 +1168,6 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	// Kept per model: a report about another model never replaces this one's (a model switch forgets them all).
 	const answeredBy = new Map<string, Upstream[]>();
 	const answeredFor = (model: { provider: string; id: string } | undefined): Upstream[] | undefined => (model ? answeredBy.get(`${model.provider}/${model.id}`) : undefined);
-	const entriesKey = (upstreams: Upstream[]) => upstreams.map((one) => one.entry ?? "").sort().join(" ");
 	// Whether an answering upstream is a listed one: by its entry where the listed one names an entry; else (a proxy whose
 	// routes name no entry, as pi-provimux 105) by what the listed one states: its provider, and its kind of credential and
 	// its model where it states them.
@@ -1178,12 +1177,22 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			: answer.provider === listed.provider && (listed.subscription === undefined || answer.subscription === listed.subscription) && (listed.model === undefined || answer.model === listed.model);
 	// What answered (`upstreams`, by default the last answer reported for any model), when it is not one of the upstreams
 	// the proxy tries first: a fallback, an upstream it did not name for the model, or an account the gateway does not
-	// list for it (where it lists every account by its marker). Display only: the footer's warning.
+	// list for it (where it lists every account by its marker). Display only: the footer's warning, and the last answer
+	// said in /cache-keeper, by this one check.
+	// Where the gateway lists every account with its marker and priority and the answer names its account, the account
+	// decides, whatever entry it names: one of the highest priority (those tried first) is no other route; any other
+	// listed account is (a fallback naming the same entry may add something else), and so is one not listed.
 	const servedOtherwise = (model: Model<Api> | undefined, upstreams = answeredFor(model)): Upstream[] | undefined => {
 		const route = model ? data.upstreams[model.provider]?.[model.id] : undefined;
 		// An answer that named nothing is no other account: its values are unknown, and the footer says no entry was named.
 		if (!model || !upstreams || !route || upstreams.length === 0) return undefined;
 		const rows = route.accounts ?? [];
+		if (rows.length > 0 && rows.every((row) => row.account !== undefined && row.priority !== undefined) && upstreams.every((one) => one.account !== undefined)) {
+			const top = Math.max(...rows.map((row) => row.priority as number));
+			const first = new Set(rows.filter((row) => row.priority === top).map((row) => row.account));
+			return upstreams.every((one) => first.has(one.account)) ? undefined : upstreams;
+		}
+		// Else (no marker on one side, as with pi-provimux 105): by the upstreams the route names.
 		const unlisted = (one: Upstream) => one.account !== undefined && rows.length > 0 && rows.every((row) => row.account !== undefined && row.account !== one.account);
 		return upstreams.every((one) => !unlisted(one) && route.upstreams.some((listed) => isListed(one, listed))) ? undefined : upstreams;
 	};
@@ -3222,9 +3231,8 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		const configured = readFor(model, undefined, { request: requestOf(model), ...(size !== undefined ? { tokens: size } : {}) });
 		let found = describeRead(configured);
 		const last = lastServed(ctx, model);
-		const route = data.upstreams[model.provider]?.[model.id];
-		// Where the gateway lists its accounts, what it adds is the answering account's: the last answer is said too.
-		if (last && (!route || route.accounts !== undefined || entriesKey(last) !== entriesKey([...route.upstreams, ...(route.fallbacks ?? [])]))) {
+		// Where the footer warns that another route answered (the same check), the last answer is said too.
+		if (last && servedOtherwise(model, last)) {
 			const answer = readFor(model, last, { request: requestOf(model), tokens: inputTokensOf(ctx.sessionManager.getBranch(), model) });
 			// The account by its marker, where the gateway named it.
 			const marker = last.length === 1 && last[0]?.account ? ` via account ${last[0].account}` : "";

@@ -3,6 +3,8 @@
 ## [Unreleased]
 
 - **`⚠ answered by` no longer warns when the account tried first answered.** With pi-provimux 105, whose routes name each account's provider and kind of credential and no entry, every answer was compared by entry with a route that names none, so the Claude login tried first read as `⚠ answered by anthropic (login)`. The answer is now compared with what the route states: by entry where it names entries, else by provider and kind of credential. With pi-provimux 106, an account whose answers named more than one entry no longer warns when it answers under one of them. A fallback, an upstream the route does not name, or an account the gateway does not list still warns. Display only: no refresh, summary or countdown reads it.
+- **Where the gateway ranks its accounts, the answering account decides the warning.** With pi-provimux 106 (each account listed with its marker and priority) an answer from an account of the highest priority gives no warning, whatever entry it names and also while that account has named none yet; an answer from any other listed account warns, also when it names the first account's entry, since what the gateway adds can differ per account.
+- **`/cache-keeper` says "the last answer came from …" exactly where the footer warns,** by the same check.
 
 ## [0.12.1] - 2026-12-02
 

@@ -413,11 +413,13 @@ test("R8 and the answering account: two accounts naming one entry, A adding the 
 			const second = await run(h, id, up, OPUS, OPENROUTER_ACCOUNT, message(id, 1000, { cacheRead: 4000 }));
 			assert.match(second, /· short 5m \(in use\) · long 1h · sub, counted at \$4\/\$20 per M$/, `${order}: B answered`);
 			assert.doesNotMatch(second, /long 1h \(in use\)/, order);
-			assert.match(await h.note(), /the last answer came from [^:]*: claude-subscription\/claude-opus-5-5: subscription, [^;]*cache 5 min, [^;]*cache write \$5[,.]/, `${order}: B's write price`);
+			// Both accounts are tried first (no priority listed, one entry): no other route, so no warning and no last answer said.
+			assert.doesNotMatch(second, /⚠/, order);
+			assert.doesNotMatch(await h.note(), /the last answer came from/, order);
 			// A answers: the hour A adds, at $8 a write.
 			const first = await run(h, id, up, OPUS, LOGIN_ACCOUNT, message(id, 1000, { cacheRead: 4000 }));
 			assert.match(first, /· long 1h \(in use\) · short 5m · sub, counted at \$4\/\$20 per M$/, `${order}: A answered`);
-			assert.match(await h.note(), /the last answer came from [^:]*: claude-subscription\/claude-opus-5-5: subscription, [^;]*cache 1 h, [^;]*cache write \$8[,.]/, `${order}: A's write price`);
+			assert.doesNotMatch(first, /⚠/, order);
 			h.handlers.get("session_shutdown")!({}, h.ctx);
 		} finally {
 			served.splice(0, served.length, ...kept);
@@ -522,52 +524,92 @@ test("one served model: the footer, /cache-keeper and compaction read the same l
 });
 const FALLBACK_VALUES = /⚠ answered by openrouter \(API key\) · short 5m( \(in use\))? · long 1h · api \$10\/\$50 per M$/;
 
-// "⚠ answered by" means the answer came from another account than the ones the gateway tries first. The owner's case
-// (pi-provimux 105.0.12): its routes name each account's provider and kind of credential, and no entry; the answer's
-// entry comes just before its report. The Claude login answering, the account tried first, is no other route.
+// "⚠ answered by" means the answer came from another account than the ones the gateway tries first, and /cache-keeper
+// names the last answer exactly where the footer warns: one check for both.
+/** One answer: its footer, and whether the footer warns and /cache-keeper says the last answer, which must agree. */
+const answer = async (h: Harness, upstream: Record<string, unknown>, ref: string | null, account: string | undefined, warns: boolean, why: string) => {
+	h.handlers.get("agent_start")!({}, h.ctx);
+	tell(h.emit, FABLE, upstream, ref, account);
+	const reply = message(FABLE, 0, { cacheRead: 4000 });
+	h.branch.push(reply);
+	h.handlers.get("message_end")!({ message: reply.message }, h.ctx);
+	h.handlers.get("agent_settled")!({}, h.ctx);
+	await h.settle();
+	const footer = h.statuses.get("cache-keeper")!;
+	const note = await h.note();
+	assert.equal(footer.includes("⚠ answered by"), warns, `${why}: ${footer}`);
+	assert.equal(/the last answer came from/.test(note), warns, `${why}, /cache-keeper: ${note}`);
+	return footer;
+};
+
+// The owner's case (pi-provimux 105.0.12): its routes name each account's provider and kind of credential, and no entry
+// and no marker; the answer's entry comes just before its report. The Claude login answering, the account tried first,
+// is no other route.
 const ROUTES_105 = { provider: "provimux", models: { [FABLE]: { upstreams: [{ provider: "anthropic", subscription: true }], fallbacks: [{ provider: "anthropic", subscription: false }] } } };
 
-test("routes that name no entry (pi-provimux 105.0.12): the first account answering is no other route; the listed fallback and an unlisted upstream are", async () => {
+test("routes that name no entry and no account (pi-provimux 105.0.12): the first account answering is no other route; the listed fallback and an unlisted upstream are", async () => {
 	fresh();
 	const h = harness();
 	await started(h, ROUTES_105);
 	h.select(FABLE);
-	const login = await run(h, FABLE, { provider: "anthropic", subscription: true }, LOGIN_ENTRY, LOGIN_ACCOUNT, message(FABLE, 1000, { cacheRead: 4000 }));
-	assert.doesNotMatch(login, /⚠/, "the login tried first answered");
-	assert.match(login, /· sub, counted at \$8\/\$40 per M$/);
-	// The fallback the route lists: the API key of the same provider.
-	assert.match(await run(h, FABLE, { provider: "anthropic", subscription: false }, "anthropic/claude-fable-5-2", OPENROUTER_ACCOUNT, message(FABLE, 0, { cacheRead: 4000 })), /⚠ answered by anthropic \(API key\)/);
-	// An upstream the route does not list at all.
-	assert.match(await run(h, FABLE, { provider: "openrouter", subscription: false }, OPENROUTER, OPENROUTER_ACCOUNT, message(FABLE, 0, { cacheRead: 4000 })), /⚠ answered by openrouter \(API key\)/);
-	// The login again: the warning goes.
-	assert.doesNotMatch(await run(h, FABLE, { provider: "anthropic", subscription: true }, LOGIN_ENTRY, LOGIN_ACCOUNT, message(FABLE, 0, { cacheRead: 4000 })), /⚠/);
+	const login = { provider: "anthropic", subscription: true };
+	assert.match(await answer(h, login, LOGIN_ENTRY, LOGIN_ACCOUNT, false, "the login tried first"), /· sub, counted at \$8\/\$40 per M$/);
+	assert.match(await answer(h, { provider: "anthropic", subscription: false }, "anthropic/claude-fable-5-2", OPENROUTER_ACCOUNT, true, "the listed fallback"), /⚠ answered by anthropic \(API key\)/);
+	assert.match(await answer(h, { provider: "openrouter", subscription: false }, OPENROUTER, OPENROUTER_ACCOUNT, true, "an upstream not listed"), /⚠ answered by openrouter \(API key\)/);
+	await answer(h, login, LOGIN_ENTRY, undefined, false, "the login again, no marker");
 	h.handlers.get("session_shutdown")!({}, h.ctx);
 });
 
 // pi-provimux 106 (Provimux's contract 2): the routes name the entries each account answered with, else the one the
-// gateway expects there, with the provider of that entry; the accounts are listed with their markers. The first
-// account's upstreams are every entry it named: one answer names one of them.
-const OLDER_LOGIN_ENTRY = "claude-subscription/claude-fable-5-2-preview";
-const accountRows = [
-	{ account: LOGIN_ACCOUNT, priority: 10, subscription: true, answered: [LOGIN_ENTRY, OLDER_LOGIN_ENTRY], expected: LOGIN_ENTRY, adds: {} },
+// gateway expects there; the accounts are listed with their markers and priorities. Where the answer names its account,
+// the account decides, whatever entry it names.
+const FALLBACK_LOGIN = "a.ffffffffffffffffffff";
+const rows106 = (first: { answered: string[]; expected: string | null }) => [
+	{ account: LOGIN_ACCOUNT, priority: 10, subscription: true, adds: {}, ...first },
+	{ account: FALLBACK_LOGIN, priority: 5, subscription: true, answered: [LOGIN_ENTRY], expected: LOGIN_ENTRY, adds: {} },
 	{ account: OPENROUTER_ACCOUNT, priority: 0, subscription: false, answered: [OPENROUTER], expected: OPENROUTER, adds: {} },
 ];
-const ROUTES_106 = {
+const OTHER_LOGIN_ENTRY = "claude-subscription/claude-fable-5-2-preview";
+const routes106 = (upstreams: unknown[], first: { answered: string[]; expected: string | null }, ranked = true) => ({
 	provider: "provimux",
-	models: { [FABLE]: { upstreams: [LOGIN, { provider: "claude-subscription", model: "claude-fable-5-2-preview", subscription: true, entry: OLDER_LOGIN_ENTRY }], fallbacks: [OPENROUTER_KEY], accounts: accountRows } },
-};
+	models: { [FABLE]: { upstreams, fallbacks: [OPENROUTER_KEY], accounts: rows106(first).map((row) => (ranked ? row : { ...row, priority: undefined })) } },
+});
+const PREVIEW = { provider: "claude-subscription", model: "claude-fable-5-2-preview", subscription: true, entry: OTHER_LOGIN_ENTRY };
 
-test("routes that name entries and list accounts (pi-provimux 106): the first account answering is no other route; the fallback and an unlisted account are", async () => {
+test("routes with ranked accounts (pi-provimux 106): the account decides; one of the highest priority is no other route, whatever entry it names; any other listed account and an unlisted one are", async () => {
 	fresh();
 	const h = harness();
-	await started(h, ROUTES_106);
+	await started(h, routes106([LOGIN], { answered: [LOGIN_ENTRY], expected: LOGIN_ENTRY }));
 	h.select(FABLE);
-	const login = await run(h, FABLE, LOGIN, LOGIN_ENTRY, LOGIN_ACCOUNT, message(FABLE, 1000, { cacheRead: 4000 }));
-	assert.doesNotMatch(login, /⚠/, "one of the first account's entries answered");
-	assert.match(login, /· sub, counted at \$8\/\$40 per M$/);
-	assert.match(await run(h, FABLE, OPENROUTER_KEY, OPENROUTER, OPENROUTER_ACCOUNT, message(FABLE, 0, { cacheRead: 4000 })), FALLBACK_VALUES);
-	// The login's entry, from an account the gateway does not list for the model.
-	assert.match(await run(h, FABLE, LOGIN, LOGIN_ENTRY, "a.eeeeeeeeeeeeeeeeeeee", message(FABLE, 0, { cacheRead: 4000 })), /⚠ answered by claude-subscription \(login\)/);
-	assert.doesNotMatch(await run(h, FABLE, LOGIN, LOGIN_ENTRY, LOGIN_ACCOUNT, message(FABLE, 0, { cacheRead: 4000 })), /⚠/);
+	assert.match(await answer(h, LOGIN, LOGIN_ENTRY, LOGIN_ACCOUNT, false, "the first account, its entry"), /· sub, counted at \$8\/\$40 per M$/);
+	await answer(h, PREVIEW, OTHER_LOGIN_ENTRY, LOGIN_ACCOUNT, false, "the first account, an entry the route does not name");
+	// A fallback account naming the first account's entry: what the gateway adds there can differ.
+	assert.match(await answer(h, LOGIN, LOGIN_ENTRY, FALLBACK_LOGIN, true, "a fallback account, the same entry"), /⚠ answered by claude-subscription \(login\)/);
+	assert.match(await answer(h, OPENROUTER_KEY, OPENROUTER, OPENROUTER_ACCOUNT, true, "the OpenRouter fallback"), FALLBACK_VALUES);
+	assert.match(await answer(h, LOGIN, LOGIN_ENTRY, "a.eeeeeeeeeeeeeeeeeeee", true, "an account not listed"), /⚠ answered by claude-subscription \(login\)/);
+	// The answer names no marker: the entries decide, as with 105's shape.
+	await answer(h, LOGIN, LOGIN_ENTRY, undefined, false, "no marker, the first account's entry");
+	assert.match(await answer(h, PREVIEW, OTHER_LOGIN_ENTRY, undefined, true, "no marker, an entry the route does not name"), /⚠ answered by claude-subscription \(login\)/);
+	h.handlers.get("session_shutdown")!({}, h.ctx);
+});
+
+test("pi-provimux 106, the first account naming no entry yet (the route's upstreams empty): its answer is no other route; a fallback's is", async () => {
+	fresh();
+	const h = harness();
+	await started(h, routes106([], { answered: [], expected: null }));
+	h.select(FABLE);
+	assert.match(await answer(h, LOGIN, LOGIN_ENTRY, LOGIN_ACCOUNT, false, "the first account, naming no entry in the list"), /· sub, counted at \$8\/\$40 per M$/);
+	assert.match(await answer(h, LOGIN, LOGIN_ENTRY, FALLBACK_LOGIN, true, "a fallback account"), /⚠ answered by claude-subscription \(login\)/);
+	h.handlers.get("session_shutdown")!({}, h.ctx);
+});
+
+test("pi-provimux 106 with accounts listed without priorities: the entries decide, as with 105's shape", async () => {
+	fresh();
+	const h = harness();
+	await started(h, routes106([LOGIN], { answered: [LOGIN_ENTRY], expected: LOGIN_ENTRY }, false));
+	h.select(FABLE);
+	await answer(h, LOGIN, LOGIN_ENTRY, FALLBACK_LOGIN, false, "a listed account naming the first upstream's entry");
+	assert.match(await answer(h, OPENROUTER_KEY, OPENROUTER, OPENROUTER_ACCOUNT, true, "the OpenRouter fallback"), FALLBACK_VALUES);
+	assert.match(await answer(h, LOGIN, LOGIN_ENTRY, "a.eeeeeeeeeeeeeeeeeeee", true, "an account not listed"), /⚠ answered by claude-subscription \(login\)/);
 	h.handlers.get("session_shutdown")!({}, h.ctx);
 });

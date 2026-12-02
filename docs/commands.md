@@ -60,7 +60,7 @@ This session (its latest 12 entries in the log, at most):
 
 `no providers.dev entry for this model: its cache lifetimes and price are unknown, and so are its window and output limit` means providers.dev has no entry for it: there is no countdown, no keep-warm and no compaction by window. Pi's own values, yours in `models.json` included, are not read.
 
-Through a proxy such as pi-provimux, after an answer from another route than the accounts tried first:
+Through a proxy such as pi-provimux, after an answer from another route than the accounts tried first (exactly where the footer shows `⚠ answered by …`):
 
 ```text
 model data from providers.dev: claude-subscription/claude-fable-5-2 or openrouter/anthropic/claude-fable-5.2 (one of them, not known which): …; the last answer came from openrouter (API key): openrouter/anthropic/claude-fable-5.2: API, window 1,000,000, output 128,000, cache 5 min, long option 1h, $10/$50 per million in/out, cache read $0.5, cache write $12.5. The footer shows the last answer's values (dataset d1, checked 0 s ago; /cache-keeper-refresh fetches it again)

@@ -480,7 +480,9 @@ test("an answer that names no entry has unknown values: no summary at 3,580 s, n
 			assert.deepEqual(w.wires, [], "nothing sent");
 			assert.ok(!w.statuses.at(-1).includes("$4/$20"), w.statuses.at(-1));
 			assert.match(w.statuses.at(-1), /price unknown/);
-			assert.match(await w.command(), /model data from providers\.dev: claude-subscription\/claude-opus-5-5: [^;]*; the last answer came from [^:]*: no providers\.dev entry for this model/);
+			// An answer that names no entry is no other route: the footer has no warning, and /cache-keeper names no last answer.
+			assert.doesNotMatch(w.statuses.at(-1), /⚠/);
+			assert.doesNotMatch(await w.command(), /the last answer came from/);
 		} finally {
 			w.done();
 		}
@@ -587,7 +589,9 @@ test("the pool rule, in the gate: A and B at one priority send nothing after A a
 	// A over B: A's answer is the top account's, alone there: kept warm.
 	const top = await replay({ gateway: true, markers: [A, B], priorities: [5, 1] }, true);
 	try {
-		assert.match(await top.command(), new RegExp(`the last answer came from [^:]* via account ${A.replace(/\./g, "\\.")}:`));
+		// A is the account tried first: no warning, so /cache-keeper names no other answer either.
+		assert.doesNotMatch(top.statuses.at(-1), /⚠/);
+		assert.doesNotMatch(await top.command(), /the last answer came from/);
 		await top.until(280);
 		assert.deepEqual(top.wires.map((one: Wire) => [one.kind, one.at]), [["refresh", 275]]);
 	} finally {
