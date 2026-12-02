@@ -723,7 +723,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		const gated = quoteFor("refresh", ctx, { model: request.model, request, size: state.answerPrompt ?? 0, ...(route.upstreams ? { served: route.upstreams } : {}) });
 		if (!gated.ok) return no(refusalLabel(gated.reason), gated.reason === REFUSED.price ? PRICE_UNKNOWN_WARM : gated.reason);
 		const tier = shownTier(request, route.upstreams) ?? cache.tier;
-		const started = PeriodClock.start({ facts: state, api: request.model.api, cache, dataMs: lifetimeFor(routed, tier)?.ms, defaultMs: defaultMsOf(request.model, route.upstreams), routeKey: route.identity });
+		const started = PeriodClock.start({ facts: state, api: request.model.api, cache, dataMs: lifetimeFor(routed, tier)?.ms, longMs: lifetimeFor(routed, "long")?.ms, defaultMs: defaultMsOf(request.model, route.upstreams), routeKey: route.identity });
 		if ("declined" in started) return started.declined;
 		// Owned or left alone, never in between: where one refresh costs as much as the miss it avoids, the gate would
 		// stop the first refresh, so the period is not taken from Pi at all.

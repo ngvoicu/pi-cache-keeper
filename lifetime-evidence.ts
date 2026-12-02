@@ -4,8 +4,8 @@
  * A request asks for a tier (short, long); how long a tier lasts is the route's (its model data); what a provider reports
  * writing (Anthropic's 5-minute or 1-hour cache) is evidence of a lifetime, never the name of a tier. A period counts with
  * one lifetime: the one its request states (`ttl`, OpenAI's and Kimi's values), else the route's for the tier asked (the
- * hour, where the period's own answer reported all of its write as 1-hour writes for a request that states none and the
- * data gives less; else the data), else the request format's default (cache-clock.ts reads which and passes it here as
+ * 1-hour cache's, where the period's own answer reported all of its write as 1-hour writes for a request that states none
+ * and the data gives less; else the data), else the request format's default (cache-clock.ts reads which and passes it here as
  * the route's). Everything else is a report about it, and this file answers one question from them:
  * does everything seen agree with that lifetime?
  *
@@ -47,11 +47,21 @@ export function written(usage: { cacheWrite: number; cacheWrite1h?: number }): W
 }
 
 /**
- * The lifetime a write is evidence of: the hour for a write all in the 1-hour cache; the shorter, five minutes, for one
- * split with a positive 1-hour part (the split was told, so its rest went to the 5-minute cache); none for the rest.
+ * The lifetime a write is evidence of: the 1-hour cache's (`hourMs`, see hourCacheMs) for a write all in that cache; the
+ * shorter, five minutes, for one split with a positive 1-hour part (the split was told, so its rest went to the 5-minute
+ * cache); none for the rest.
  */
-export function writtenMs(w: Written): number | undefined {
-	return w === "hour" ? ONE_HOUR_MS : w === "both" ? FIVE_MINUTES_MS : undefined;
+export function writtenMs(w: Written, hourMs = ONE_HOUR_MS): number | undefined {
+	return w === "hour" ? hourMs : w === "both" ? FIVE_MINUTES_MS : undefined;
+}
+
+/**
+ * The lifetime to rely on in the 1-hour cache: providers.dev's for the route's long tier (`longMs`) where it is one of
+ * that cache, above five minutes and up to the hour (3,300 s for Fable 5.2 through Provimux, measured), else the hour. A
+ * write says which cache it went to, not how long to rely on it.
+ */
+export function hourCacheMs(longMs: number | undefined): number {
+	return longMs !== undefined && longMs > FIVE_MINUTES_MS && longMs <= ONE_HOUR_MS ? longMs : ONE_HOUR_MS;
 }
 
 /** Where a report comes from. */
@@ -105,6 +115,8 @@ export function periodLifetime(request: RequestLifetime, dataMs: number | undefi
 export interface Evidence {
 	reports: readonly Report[];
 	routeMs: number | undefined;
+	/** The lifetime to rely on in the 1-hour cache on this route (hourCacheMs); by default the hour. */
+	hourMs?: number;
 }
 
 export type Verdict =
@@ -125,7 +137,7 @@ export function agrees(period: PeriodLifetime, evidence: Evidence, atStart: bool
 	const routeAgainst = period.stated ? routeMs !== undefined && (atStart ? routeMs !== period.ms : routeMs < period.ms) : routeMs !== period.ms;
 	if (routeAgainst) return { agrees: false, why: "route", routeMs };
 	for (const report of evidence.reports) {
-		const ms = writtenMs(report.written);
+		const ms = writtenMs(report.written, evidence.hourMs);
 		if (ms === undefined) continue;
 		// What the request's own write, or the latest before it, says is compared both ways (the period's start); a later
 		// report about a lifetime the request states only where it is shorter.
@@ -133,7 +145,7 @@ export function agrees(period: PeriodLifetime, evidence: Evidence, atStart: bool
 		const against = period.stated && later ? ms < period.ms : report.written === "both" || ms !== period.ms;
 		if (against) return { agrees: false, why: "write", report, ms };
 	}
-	if (period.confirm && (own === undefined || writtenMs(own.written) !== period.ms)) return { agrees: false, why: "unconfirmed" };
+	if (period.confirm && (own === undefined || writtenMs(own.written, evidence.hourMs) !== period.ms)) return { agrees: false, why: "unconfirmed" };
 	return { agrees: true };
 }
 
@@ -144,6 +156,6 @@ export function agrees(period: PeriodLifetime, evidence: Evidence, atStart: bool
  */
 export function shortestMs(period: PeriodLifetime, evidence: Evidence): number {
 	if (evidence.routeMs === undefined && !period.stated) return 0;
-	const read = evidence.reports.map((r) => writtenMs(r.written)).filter((ms): ms is number => ms !== undefined);
+	const read = evidence.reports.map((r) => writtenMs(r.written, evidence.hourMs)).filter((ms): ms is number => ms !== undefined);
 	return Math.min(period.ms, ...(evidence.routeMs === undefined ? [] : [evidence.routeMs]), ...read);
 }

@@ -385,6 +385,8 @@ interface Case {
 	/** The list as pi-provimux 106 gives it: the route's upstream is the entry (its provider the entry's), each account
 	 * row names the entry it answered with, and the answer's upstream is the entry too. */
 	listed106?: boolean;
+	/** The Claude model, where not Opus 5.5 (its entries must be among the summaries). */
+	claudeId?: string;
 	/** Called just before the extension's payload hook of a request it sends. */
 	beforeHook?: (kind: Kind) => void;
 	/** What Pi counts in the context when it compacts. */
@@ -401,7 +403,7 @@ async function replay(c: Case, warm: boolean) {
 	let answers = 0;
 	const claude = c.claude ?? true;
 	const provider = claude ? "anthropic" : c.login ? "openai-codex" : "openai";
-	const id = claude ? "claude-opus-5-5" : "gpt-6.2-sol";
+	const id = claude ? (c.claudeId ?? "claude-opus-5-5") : "gpt-6.2-sol";
 	const ref = `${claude && c.login ? "claude-subscription" : provider}/${id}`;
 	const model = { ...MODELS[provider][id], ...(c.gateway ? { provider: "provimux" } : {}), ...(c.piCost ? { cost: c.piCost } : {}) };
 	const upstream = c.listed106 ? { provider: ref.split("/")[0], model: id, subscription: !!c.login, entry: ref } : { provider, entry: ref, subscription: !!c.login };
@@ -1284,6 +1286,43 @@ test("pi-provimux 106's list, a Claude login asking the short tier: adds 1h is t
 			assert.deepEqual(paid(w), [], `${label}: nothing sent`);
 		} finally {
 			w.done();
+		}
+	}
+});
+
+// Fable 5.2 through Provimux on the Claude login (the review of pi-provimux's warming change): providers.dev publishes
+// 3,300 s as the hour's lifetime to rely on for Pi with pi-provimux through Provimux (measured; Opus 5.5's is 3,600). The
+// answer reports its whole write in the 1-hour cache: which cache was written, not how long to rely on it. One value,
+// providers.dev's, everywhere: the countdown, keep-warm's refresh and compaction before expiry, none refused for it.
+const FABLE_ID = "claude-fable-5-2";
+const fableLogin = (() => {
+	const opus = structuredClone(dataset.summaries.find((one: Any) => one.ref === "claude-subscription/claude-opus-5-5"));
+	const ref = `claude-subscription/${FABLE_ID}`;
+	for (const item of opus.cache_lifetime.lifetimes) if (item.retention_profile === "long" && item.client === "agent+cliproxyapi") item.lifetime_s = 3300;
+	return { ...opus, ref, model: FABLE_ID, canonical_id: FABLE_ID, name: "Claude Fable 5.2" };
+})();
+test("Fable 5.2 on the Claude login through Provimux (106's list, adds 1h): the countdown, the refresh and the summary all run on providers.dev's 3,300 s; Opus 5.5 on its 3,600 s", async () => {
+	for (const r of [{ id: "claude-opus-5-5", s: 3600 }, { id: FABLE_ID, s: 3300 }]) {
+		for (const warm of [true, false]) {
+			const label = `${r.id}, ${warm ? "keep-warm" : "compact before expiry"}`;
+			const w = await replay({ gateway: true, login: true, listed106: true, hour: true, adds: [{ "cache.retention": "1h" }], claudeId: r.id, summaries: [...dataset.summaries, fableLogin] }, warm);
+			try {
+				const minutes = r.s / 60;
+				const status = w.statuses.at(-1);
+				const shown = await w.command();
+				assert.match(status, new RegExp(`^cache warm · ${minutes}m left · `), `${label}: ${status}`);
+				assert.match(shown, new RegExp(`cache: ${minutes}m left \\(lifetime ${minutes} min, providers\\.dev\\)`), label);
+				assert.match(shown, new RegExp(`model data from providers\\.dev: claude-subscription/${r.id}: [^;]*cache ${r.s === 3600 ? "1 h" : `${minutes} min`}, `), label);
+				// The request states no lifetime and its answer wrote the 1-hour cache: no warning about what was sent.
+				assert.doesNotMatch(status, /⚠/, `${label}: ${status}`);
+				// Keep-warm refreshes 5% of the lifetime before it ends (180 s of the hour, 165 s of 3,300 s); a summary 20 s before.
+				const at = warm ? r.s - Math.floor(r.s * 0.05) : r.s - 20;
+				await w.until(at + 1);
+				assert.deepEqual(paid(w)[0], [warm ? "refresh" : "summary", at], `${label}: ${JSON.stringify(paid(w))} ${JSON.stringify(w.traces().filter((one: Any) => one.reason))}`);
+				assert.ok(!w.traces().some((one: Any) => /is declared \d+ s/.test(one.reason ?? "")), `${label}: nothing refused for the two numbers`);
+			} finally {
+				w.done();
+			}
 		}
 	}
 });

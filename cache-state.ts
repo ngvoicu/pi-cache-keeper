@@ -1,6 +1,6 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { FIVE_MINUTES_MS, written, writtenMs, type Written } from "./lifetime-evidence.ts";
+import { FIVE_MINUTES_MS, hourCacheMs, ONE_HOUR_MS, written, writtenMs, type Written } from "./lifetime-evidence.ts";
 
 /** The two caches an answer reports writing to, by the names of its own fields (5 minutes, 1 hour). */
 const REPORTED_TIER_SECONDS = { short: 300, long: 3600 } as const;
@@ -50,30 +50,35 @@ export function lifetimeFor(model: Model<Api>, asked: "short" | "long"): CacheSt
 
 /**
  * The lifetime a request's cache lasts, by the evidence: the answer's whole write in the 1-hour cache where one reported
- * it (an hour, whatever the data says for either tier; with the data's source where the data gives the tier asked that
- * same lifetime), else the route's data for the tier the request asked for (`lifetimeFor`). A write with nothing in the
+ * it (that cache's lifetime, hourHeld: the data for the long tier where it is one of that cache, else the hour, whatever
+ * the data says for the tier asked), else the route's data for the tier the request asked for (`lifetimeFor`). A write with nothing in the
  * 1-hour cache is not told (Pi's split left out reads 0), never five minutes.
  */
 export function evidencedLifetime(model: Model<Api>, asked: "short" | "long", latest: Written | undefined): CacheState["lifetime"] {
-	const data = lifetimeFor(model, asked);
-	const bucketMs = latest === "hour" ? writtenMs(latest) : undefined;
-	if (bucketMs === undefined) return data;
-	return data?.ms === bucketMs ? data : { ms: bucketMs, source: "reported by the provider" };
+	return latest === "hour" ? hourHeld(model, asked) : lifetimeFor(model, asked);
 }
 
 /**
- * The lifetime counted with keep-warm off, and the one compacting before expiry relies on: the lifetime the latest cache
- * write reported where it reported one whole (all of it in the 5-minute cache, or all in the 1-hour cache), whatever the
- * data declares for the tier it is named after; else, where it reported no breakdown or nothing, the data for the tier
+ * The lifetime of a cache written all of it in the 1-hour cache: the data's for the long tier where it is one of that
+ * cache (above five minutes, up to the hour), else the hour, as the provider reported which cache. The write says which
+ * cache it went to, not how long to rely on it. Named the data's where the data gives the tier `named` (the tier asked,
+ * or with keep-warm off the long tier) that lifetime, or where it is the data's long tier below the hour; else the
+ * provider's report.
+ */
+function hourHeld(model: Model<Api>, named: "short" | "long"): NonNullable<CacheState["lifetime"]> {
+	const ms = hourCacheMs(lifetimeFor(model, "long")?.ms);
+	return lifetimeFor(model, named)?.ms === ms || ms !== ONE_HOUR_MS ? { ms, source: DATA_LIFETIME } : { ms, source: "reported by the provider" };
+}
+
+/**
+ * The lifetime counted with keep-warm off, and the one compacting before expiry relies on: where the latest cache write
+ * was all of it in the 1-hour cache, that cache's (hourHeld: the data for the long tier where it is one of that cache,
+ * else the hour), whatever the data declares for the tier asked; else, where it reported no breakdown or nothing, the data for the tier
  * asked (`lifetimeFor`). A write split between both caches gives the data for the long tier, as before, for display
  * only: compacting before expiry asks `expiryEvidence`, which sends nothing on it.
  */
 function plainLifetime(model: Model<Api>, latest: Written | undefined, asked: "short" | "long"): CacheState["lifetime"] {
-	if (latest === "hour") {
-		const tier = "long";
-		const seconds = REPORTED_TIER_SECONDS[tier];
-		return model.promptCache?.[tier] === seconds ? { ms: seconds * 1000, source: DATA_LIFETIME } : { ms: seconds * 1000, source: "reported by the provider" };
-	}
+	if (latest === "hour") return hourHeld(model, "long");
 	if (latest === "both") {
 		const declared = model.promptCache?.long;
 		return declared !== undefined ? { ms: declared * 1000, source: DATA_LIFETIME } : { ms: REPORTED_TIER_SECONDS.long * 1000, source: "reported by the provider" };
@@ -237,7 +242,7 @@ export function expiryEvidence(model: Model<Api>, entries: SessionEntry[], asked
 	if (wrote === "both") return "the last cache write was split between the 5-minute and the 1-hour cache";
 	const declared = model.promptCache?.[asked];
 	if (declared === undefined) return `the model declares no lifetime for the ${asked} tier the request asked for`;
-	const ms = writtenMs(wrote) as number;
+	const ms = writtenMs(wrote, hourCacheMs(model.promptCache?.long === undefined ? undefined : model.promptCache.long * 1000)) as number;
 	if (declared * 1000 !== ms) return `the last answer wrote a 1-hour cache, and the ${asked} tier the request asked for is declared ${declared} s`;
 	return undefined;
 }

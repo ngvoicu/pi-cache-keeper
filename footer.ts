@@ -1,5 +1,6 @@
 import { visibleWidth } from "@earendil-works/pi-tui";
 import type { CacheMarker } from "./keep-warm.ts";
+import { hourCacheMs } from "./lifetime-evidence.ts";
 import { accessVia, tokenCount, type Upstream, type Via } from "./model-data.ts";
 import type { Values } from "./reading.ts";
 import { formatCacheStatus, formatRemaining, stopLabel, type WarmStop } from "./trace.ts";
@@ -300,8 +301,9 @@ export function sentView(
 	const seconds = declared?.[cache.tier];
 	const ms = cache.mixed ? undefined : (lifetimes[0] ?? (seconds === undefined ? undefined : seconds * 1000));
 	// A request that states no lifetime, whose last answer wrote all of it as 1-hour writes, counted as the hour: the route
-	// served it for an hour (Provimux on a Claude login), which is no mistake of the request.
-	const routeHour = inUse.wholeHour === true && !cache.mixed && lifetimes.length === 0 && inUse.ms === 3_600_000;
+	// served it for an hour (Provimux on a Claude login), which is no mistake of the request. Counted as that cache's
+	// lifetime on this route: the data's for the long tier where it is one of that cache (3,300 s for Fable 5.2), else the hour.
+	const routeHour = inUse.wholeHour === true && !cache.mixed && lifetimes.length === 0 && inUse.ms === hourCacheMs(declared?.long === undefined ? undefined : declared.long * 1000);
 	const conflict = counted && !routeHour && (cache.mixed || (ms !== undefined && ms !== inUse.ms));
 	return { what, conflict, ...(!conflict && cache.tier !== retention ? { retention } : {}) };
 }

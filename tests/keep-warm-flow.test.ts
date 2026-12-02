@@ -2963,7 +2963,8 @@ const KEEP_WARM_ROWS: [string, keyof typeof PROBE_MARKERS, keyof typeof PROBE_BU
 	["3600/7200", "1h", "1h", STATED],
 	["3600/7200", "1h", "none", STATED],
 	["300/1800", "plain", "5m", 300],
-	["300/1800", "plain", "1h", 3600],
+	// The 1-hour cache's lifetime on this route is the data's for its long tier, 30 min: the write says which cache.
+	["300/1800", "plain", "1h", 1800],
 	["300/1800", "plain", "none", 300],
 	["300/1800", "1h", "5m", STATED],
 	["300/1800", "1h", "1h", STATED],
