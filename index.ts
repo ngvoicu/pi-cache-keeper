@@ -1169,7 +1169,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	const answeredBy = new Map<string, Upstream[]>();
 	const answeredFor = (model: { provider: string; id: string } | undefined): Upstream[] | undefined => (model ? answeredBy.get(`${model.provider}/${model.id}`) : undefined);
 	// Whether an answering upstream is a listed one: by its entry where the listed one names an entry; else (a proxy whose
-	// routes name no entry, as pi-provimux 105) by what the listed one states: its provider, and its kind of credential and
+	// routes name no entry, as pi-provimux 105.0.12 and older) by what the listed one states: its provider, and its kind of credential and
 	// its model where it states them.
 	const isListed = (answer: Upstream, listed: Upstream): boolean =>
 		listed.entry
@@ -1192,7 +1192,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			const first = new Set(rows.filter((row) => row.priority === top).map((row) => row.account));
 			return upstreams.every((one) => first.has(one.account)) ? undefined : upstreams;
 		}
-		// Else (no marker on one side, as with pi-provimux 105): by the upstreams the route names.
+		// Else (no marker on one side, as with pi-provimux 105.0.12 and older): by the upstreams the route names.
 		const unlisted = (one: Upstream) => one.account !== undefined && rows.length > 0 && rows.every((row) => row.account !== undefined && row.account !== one.account);
 		return upstreams.every((one) => !unlisted(one) && route.upstreams.some((listed) => isListed(one, listed))) ? undefined : upstreams;
 	};

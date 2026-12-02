@@ -1295,17 +1295,16 @@ test("pi-provimux 106's list, a Claude login asking the short tier: adds 1h is t
 // answer reports its whole write in the 1-hour cache: which cache was written, not how long to rely on it. One value,
 // providers.dev's, everywhere: the countdown, keep-warm's refresh and compaction before expiry, none refused for it.
 const FABLE_ID = "claude-fable-5-2";
-const fableLogin = (() => {
-	const opus = structuredClone(dataset.summaries.find((one: Any) => one.ref === "claude-subscription/claude-opus-5-5"));
-	const ref = `claude-subscription/${FABLE_ID}`;
-	for (const item of opus.cache_lifetime.lifetimes) if (item.retention_profile === "long" && item.client === "agent+cliproxyapi") item.lifetime_s = 3300;
-	return { ...opus, ref, model: FABLE_ID, canonical_id: FABLE_ID, name: "Claude Fable 5.2" };
-})();
+// providers.dev's published Fable 5.2 rows (the API key's and the Claude login's): on the login, 3,600 s for its long
+// tier direct, 3,300 s through Provimux (the lowest of its measurements with pi-provimux's client).
+const FABLE_ROWS: Any[] = JSON.parse(readFileSync(new URL("./fixtures/fable-5-2.json", import.meta.url), "utf8"));
+const fableLogin = FABLE_ROWS.find((one: Any) => one.ref === `claude-subscription/${FABLE_ID}`);
+const withFable = [...dataset.summaries, ...FABLE_ROWS];
 test("Fable 5.2 on the Claude login through Provimux (106's list, adds 1h): the countdown, the refresh and the summary all run on providers.dev's 3,300 s; Opus 5.5 on its 3,600 s", async () => {
 	for (const r of [{ id: "claude-opus-5-5", s: 3600 }, { id: FABLE_ID, s: 3300 }]) {
 		for (const warm of [true, false]) {
 			const label = `${r.id}, ${warm ? "keep-warm" : "compact before expiry"}`;
-			const w = await replay({ gateway: true, login: true, listed106: true, hour: true, adds: [{ "cache.retention": "1h" }], claudeId: r.id, summaries: [...dataset.summaries, fableLogin] }, warm);
+			const w = await replay({ gateway: true, login: true, listed106: true, hour: true, adds: [{ "cache.retention": "1h" }], claudeId: r.id, summaries: withFable }, warm);
 			try {
 				const minutes = r.s / 60;
 				const status = w.statuses.at(-1);
@@ -1323,6 +1322,119 @@ test("Fable 5.2 on the Claude login through Provimux (106's list, adds 1h): the 
 			} finally {
 				w.done();
 			}
+		}
+	}
+});
+
+// The cases 0.12.2 leaves exactly as 0.12.1 has them, for 0.13: these tests pin today's behaviour, so that 0.13 changes
+// them knowingly. Through Provimux, pi-provimux 105.0.13's list: the Claude login's account row adds the hour.
+const VIA_PROVIMUX: Case = { gateway: true, login: true, listed106: true, adds: [{ "cache.retention": "1h" }] };
+const modelsOnDisk = () => JSON.parse(readFileSync(join(dir, "cache-keeper-models.json"), "utf8"));
+const fableNoLong = (() => {
+	const one = structuredClone(fableLogin);
+	one.safe.cache_long = { value: null, source: null, date: null, unknown_reason: "not measured" };
+	one.cache_lifetime.lifetimes = one.cache_lifetime.lifetimes.filter((item: Any) => item.retention_profile !== "long");
+	return one;
+})();
+
+// For 0.13: a request that itself asks the hour (Pi's long retention, `ttl: "1h"`). As in 0.12.1, a stated lifetime that
+// differs from providers.dev's is left to Pi: direct on the Claude login Fable 5.2 is published at the hour, so it is kept
+// warm at 3,420 s; through Provimux at 3,300 s, so keep-warm is Pi's (`lifetime differs from the data`, `⚠ sent 1h`).
+// Compacting before expiry reads the answer's whole 1-hour write on the published value (3,280 s through Provimux; 0.12.1
+// sent none there, refusing on the two numbers). No lifetime published for the long tier: the stated hour, as in 0.12.1.
+test("for 0.13: Fable 5.2 with the request asking the hour (ttl 1h) is as in 0.12.1: kept warm direct on its published hour, Pi's through Provimux; no long lifetime published, the stated hour; adds unknown, nothing", async () => {
+	const cases: Array<[string, Case, { minutes: number; warm: Array<[string, number]>; summary: Array<[string, number]> }]> = [
+		["direct", { login: true, summaries: withFable }, { minutes: 60, warm: [["refresh", 3420]], summary: [["summary", 3580]] }],
+		["Provimux", { ...VIA_PROVIMUX, summaries: withFable }, { minutes: 55, warm: [], summary: [["summary", 3280]] }],
+		["direct, no long lifetime published", { login: true, summaries: [...dataset.summaries, fableNoLong] }, { minutes: 60, warm: [["refresh", 3420]], summary: [] }],
+		["Provimux, no long lifetime published", { ...VIA_PROVIMUX, summaries: [...dataset.summaries, fableNoLong] }, { minutes: 60, warm: [["refresh", 3420]], summary: [] }],
+		["Provimux, adds unknown", { ...VIA_PROVIMUX, adds: [null], summaries: withFable }, { minutes: 0, warm: [], summary: [] }],
+	];
+	for (const [via, route, k] of cases) {
+		for (const warm of [true, false]) {
+			const label = `${via}, ${warm ? "keep-warm" : "compact before expiry"}`;
+			const w = await replay({ ...route, hour: true, ret: "long", claudeId: FABLE_ID }, warm);
+			try {
+				const status = w.statuses.at(-1);
+				if (k.minutes === 0) assert.match(status, /cache lifetime unknown: the gateway may change it/, `${label}: ${status}`);
+				else assert.match(status, new RegExp(`^cache warm · ${k.minutes}m left · `), `${label}: ${status}`);
+				if (via === "Provimux") {
+					assert.match(status, / · ⚠ sent 1h · /, `${label}: ${status}`);
+					if (warm) assert.match(await w.command(), /this session is left to Pi's own warming: the request's cache lifetime does not match the model data/, label);
+				}
+				await w.until(3601);
+				assert.deepEqual(paid(w), warm ? k.warm : k.summary, label);
+			} finally {
+				w.done();
+			}
+		}
+	}
+});
+
+// The review's case on the gateway-added path: an answer whose whole write went into the 5-minute cache (a login on usage
+// credits), which Pi records as 0 in the hour part. No refresh and no summary, as in 0.12.1: the hour is not confirmed.
+test("Fable 5.2 through Provimux with the hour the gateway adds, an answer whose whole write went into the 5-minute cache: no refresh and no summary", async () => {
+	const fiveMinuteWrite = { read: 0, write: PROMPT, oneHour: 0 };
+	for (const warm of [true, false]) {
+		const label = warm ? "keep-warm" : "compact before expiry";
+		const w = await replay({ ...VIA_PROVIMUX, claudeId: FABLE_ID, summaries: withFable, send: { legs: 1 }, answerServes: () => fiveMinuteWrite, refreshServes: fiveMinuteWrite }, warm);
+		try {
+			if (warm) assert.match(w.statuses.at(-1), /keep-warm: Pi's \(route's lifetime unconfirmed\)/, `${label}: ${w.statuses.at(-1)}`);
+			await w.until(3601);
+			assert.deepEqual(paid(w), [], `${label}: ${JSON.stringify(paid(w))}`);
+		} finally {
+			w.done();
+		}
+	}
+});
+
+// For 0.13: what the gateway adds on the account changes while Pi is idle. As in 0.12.1, the period goes on with the
+// lifetime it started on: the refreshes go out (Fable at 3,135 s and 6,270 s, on the published 3,300 s; Opus 5.5 at
+// 3,420 s and 6,840 s), each writing its 100 tokens with none in the 1-hour cache (Pi records 0 there).
+test("for 0.13: the account's addition changes while idle (adds 1h becomes nothing, or 5m under a stated hour): the refreshes go out as in 0.12.1", async () => {
+	const cases: Array<{ label: string; id: string; ret: "short" | "long"; adds: Record<string, string>; times: number[] }> = [
+		{ label: "Fable 5.2, adds 1h, then nothing", id: FABLE_ID, ret: "short", adds: {}, times: [3135, 6270] },
+		{ label: "Opus 5.5, ttl 1h and adds 1h, then adds 5m", id: "claude-opus-5-5", ret: "long", adds: { "cache.retention": "5m" }, times: [3420, 6840] },
+	];
+	for (const k of cases) {
+		const w = await replay({ ...VIA_PROVIMUX, hour: true, ret: k.ret, claudeId: k.id, summaries: withFable, refreshServes: { read: PROMPT - 100, write: 100, oneHour: 0 } }, true);
+		try {
+			assert.match(w.statuses.at(-1), /keep-warm 2h until/, `${k.label}: ${w.statuses.at(-1)}`);
+			await w.until(100);
+			const models = modelsOnDisk().upstreams.provimux;
+			models[k.id].accounts[0].adds = k.adds;
+			w.routes({ provider: "provimux", models });
+			await w.until(7000);
+			assert.deepEqual(paid(w), k.times.map((at) => ["refresh", at]), k.label);
+		} finally {
+			w.done();
+		}
+	}
+});
+
+// For 0.13: a shorter lifetime published while Pi is idle (another Pi window saves providers.dev's 3,300 s for a period
+// that started on 3,600 s: the answer's whole 1-hour write, on an account that adds nothing). As in 0.12.1, keep-warm goes
+// on with the hour (refreshes at 3,420 s and 6,840 s); compacting before expiry sends nothing (the short tier asked is
+// 5 minutes, and the answer wrote the 1-hour cache).
+test("for 0.13: a shorter lifetime published while idle (3,600 s, then 3,300 s): keep-warm goes on with the hour, as in 0.12.1", async () => {
+	const hour = structuredClone(fableLogin);
+	for (const item of hour.cache_lifetime.lifetimes) if (item.retention_profile === "long" && item.client === "agent+cliproxyapi") item.lifetime_s = 3600;
+	for (const warm of [true, false]) {
+		const label = warm ? "keep-warm" : "compact before expiry";
+		const w = await replay({ ...VIA_PROVIMUX, adds: [{}], hour: true, claudeId: FABLE_ID, summaries: [...dataset.summaries, ...FABLE_ROWS.filter((one: Any) => one.ref !== fableLogin.ref), hour] }, warm);
+		try {
+			assert.match(w.statuses.at(-1), /^cache warm · 60m left · /, `${label}: ${w.statuses.at(-1)}`);
+			await w.until(60);
+			const disk = modelsOnDisk();
+			disk.providers["claude-subscription"] = disk.providers["claude-subscription"].map((one: Any) => (one.ref === fableLogin.ref ? fableLogin : one));
+			disk.datasetVersion = "with-3300";
+			writeFileSync(join(dir, "cache-keeper-models.json"), JSON.stringify(disk));
+			await w.until(62);
+			assert.match(await w.command(), /dataset with-330/, label);
+			await w.until(7000);
+			assert.deepEqual(paid(w), warm ? [["refresh", 3420], ["refresh", 6840]] : [], label);
+		} finally {
+			w.done();
 		}
 	}
 });

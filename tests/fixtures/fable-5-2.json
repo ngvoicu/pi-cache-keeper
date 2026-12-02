@@ -1,0 +1,2563 @@
+[
+ {
+  "ref": "anthropic/claude-fable-5-2",
+  "provider": "anthropic",
+  "model": "claude-fable-5-2",
+  "name": "Claude Fable 5.2",
+  "type": "chat",
+  "family": "claude-fable",
+  "canonical_id": "anthropic/claude-fable-5-2",
+  "status": null,
+  "release_date": "2026-11-09",
+  "access": "api",
+  "origin": "modified",
+  "context": 1000000,
+  "input": null,
+  "max_output": 128000,
+  "input_window": {
+   "tokens": 1000000,
+   "basis": "documented",
+   "bound": "limit",
+   "scope": "window",
+   "source": "models.dev",
+   "date": "2026-12-01",
+   "documented_tokens": 1000000,
+   "documented_field": "limit.context",
+   "documented_source": "models.dev",
+   "documented_date": "2026-12-01",
+   "documented_status": null,
+   "measured_tokens": null,
+   "measured_bound": null,
+   "measured_kind": null,
+   "measured_refused": null,
+   "measured_date": null,
+   "clients": 0,
+   "evaluations": 0,
+   "measurements": []
+  },
+  "safe": {
+   "input_window": {
+    "value": 1000000,
+    "unit": "tokens",
+    "at_least": false,
+    "scope": "window",
+    "window_tokens": null,
+    "source": "models.dev",
+    "date": "2026-12-01",
+    "agreement": "agree",
+    "sources": [
+     {
+      "source": "models.dev",
+      "value": 1000000,
+      "withheld": false,
+      "at_least": false,
+      "below": null,
+      "scope": "window",
+      "date": "2026-12-01",
+      "evidence_url": null,
+      "client": null,
+      "client_label": null,
+      "client_kind": null,
+      "evaluation_id": null
+     },
+     {
+      "source": "pi.dev",
+      "value": 1000000,
+      "withheld": false,
+      "at_least": false,
+      "below": null,
+      "scope": "window",
+      "date": "2026-12-01",
+      "evidence_url": null,
+      "client": null,
+      "client_label": null,
+      "client_kind": null,
+      "evaluation_id": null
+     }
+    ],
+    "unknown_reason": null
+   },
+   "max_output": {
+    "value": 128000,
+    "unit": "tokens",
+    "at_least": false,
+    "scope": null,
+    "window_tokens": null,
+    "source": "models.dev",
+    "date": "2026-12-01",
+    "agreement": "agree",
+    "sources": [
+     {
+      "source": "models.dev",
+      "value": 128000,
+      "withheld": false,
+      "at_least": false,
+      "below": null,
+      "scope": null,
+      "date": "2026-12-01",
+      "evidence_url": null,
+      "client": null,
+      "client_label": null,
+      "client_kind": null,
+      "evaluation_id": null
+     },
+     {
+      "source": "pi.dev",
+      "value": 128000,
+      "withheld": false,
+      "at_least": false,
+      "below": null,
+      "scope": null,
+      "date": "2026-12-01",
+      "evidence_url": null,
+      "client": null,
+      "client_label": null,
+      "client_kind": null,
+      "evaluation_id": null
+     }
+    ],
+    "unknown_reason": null
+   },
+   "cache_short": {
+    "value": 300,
+    "unit": "seconds",
+    "at_least": false,
+    "scope": null,
+    "window_tokens": null,
+    "source": "measured",
+    "date": "2026-11-17",
+    "agreement": "agree",
+    "sources": [
+     {
+      "source": "measured",
+      "value": 300,
+      "withheld": false,
+      "at_least": false,
+      "below": 450,
+      "scope": null,
+      "date": "2026-11-17",
+      "evidence_url": "https://github.com/ngvoicu/groundtruth/blob/main/results/direct-2026-11-17/an-fable-5m-2026-11-17T12-24-16.json",
+      "client": "direct",
+      "client_label": "groundtruth's probe, straight to the provider",
+      "client_kind": "direct",
+      "evaluation_id": "direct-2026-11-17/an-fable-5m"
+     },
+     {
+      "source": "models.dev",
+      "value": 300,
+      "withheld": false,
+      "at_least": false,
+      "below": null,
+      "scope": null,
+      "date": "2026-12-01",
+      "evidence_url": null,
+      "client": null,
+      "client_label": null,
+      "client_kind": null,
+      "evaluation_id": null
+     },
+     {
+      "source": "pi.dev",
+      "value": 300,
+      "withheld": false,
+      "at_least": false,
+      "below": null,
+      "scope": null,
+      "date": "2026-12-01",
+      "evidence_url": null,
+      "client": null,
+      "client_label": null,
+      "client_kind": null,
+      "evaluation_id": null
+     }
+    ],
+    "unknown_reason": null
+   },
+   "cache_long": {
+    "value": 3600,
+    "unit": "seconds",
+    "at_least": false,
+    "scope": null,
+    "window_tokens": null,
+    "source": "measured",
+    "date": "2026-11-17",
+    "agreement": "agree",
+    "sources": [
+     {
+      "source": "measured",
+      "value": 3600,
+      "withheld": false,
+      "at_least": false,
+      "below": 3900,
+      "scope": null,
+      "date": "2026-11-17",
+      "evidence_url": "https://github.com/ngvoicu/groundtruth/blob/main/results/direct-2026-11-17/an-fable-1h-2026-11-17T12-24-21.json",
+      "client": "direct",
+      "client_label": "groundtruth's probe, straight to the provider",
+      "client_kind": "direct",
+      "evaluation_id": "direct-2026-11-17/an-fable-1h"
+     },
+     {
+      "source": "models.dev",
+      "value": 3600,
+      "withheld": false,
+      "at_least": false,
+      "below": null,
+      "scope": null,
+      "date": "2026-12-01",
+      "evidence_url": null,
+      "client": null,
+      "client_label": null,
+      "client_kind": null,
+      "evaluation_id": null
+     },
+     {
+      "source": "pi.dev",
+      "value": 3600,
+      "withheld": false,
+      "at_least": false,
+      "below": null,
+      "scope": null,
+      "date": "2026-12-01",
+      "evidence_url": null,
+      "client": null,
+      "client_label": null,
+      "client_kind": null,
+      "evaluation_id": null
+     }
+    ],
+    "unknown_reason": null
+   },
+   "price": {
+    "source": "models.dev",
+    "date": "2026-12-01",
+    "agreement": "agree",
+    "differs": [],
+    "sources": [
+     {
+      "source": "models.dev",
+      "withheld": false,
+      "input": 8,
+      "output": 40,
+      "cache_read": 0.2,
+      "cache_write": null,
+      "cache_write_lifetimes": [
+       {
+        "lifetime_s": 300,
+        "lifetime_value": null,
+        "price": 10
+       },
+       {
+        "lifetime_s": 3600,
+        "lifetime_value": null,
+        "price": 16
+       }
+      ],
+      "tiers": [],
+      "date": "2026-12-01",
+      "evidence_url": null
+     },
+     {
+      "source": "pi.dev",
+      "withheld": false,
+      "input": 8,
+      "output": 40,
+      "cache_read": 0.2,
+      "cache_write": 10,
+      "cache_write_lifetimes": [],
+      "tiers": [],
+      "date": "2026-12-01",
+      "evidence_url": null
+     }
+    ]
+   },
+   "differing": []
+  },
+  "cache": "yes",
+  "cache_modes": [
+   "explicit"
+  ],
+  "cache_mode_support": {
+   "implicit": "unknown",
+   "explicit": "supported"
+  },
+  "cache_retention": "supported",
+  "cache_lifetime": {
+   "short": {
+    "safe_s": 300,
+    "basis": "measured",
+    "source": "providers.dev",
+    "date": "2026-11-17",
+    "documented_s": 300,
+    "measured_s": 300,
+    "documented_status": "not_contradicted",
+    "clients": 1,
+    "evaluations": 1,
+    "checks": 13,
+    "hits": 7,
+    "checks_inside": 7,
+    "hits_inside": 7,
+    "tested_from_s": 150,
+    "first_miss_s": 450
+   },
+   "long": {
+    "safe_s": 3600,
+    "basis": "measured",
+    "source": "providers.dev",
+    "date": "2026-11-17",
+    "documented_s": 3600,
+    "measured_s": 3600,
+    "documented_status": "not_contradicted",
+    "clients": 1,
+    "evaluations": 1,
+    "checks": 40,
+    "hits": 34,
+    "checks_inside": 34,
+    "hits_inside": 34,
+    "tested_from_s": 150,
+    "first_miss_s": 3900
+   },
+   "lifetimes": [
+    {
+     "retention_profile": "short",
+     "basis": "documented",
+     "source": "models.dev",
+     "date": "2026-12-01",
+     "lifetime_s": 300,
+     "mode": "explicit",
+     "documented_as": "5m",
+     "client": null,
+     "client_label": null,
+     "parameter": null,
+     "value": null,
+     "asked_by": null,
+     "setting_id": null,
+     "request_settings": null,
+     "added_by_proxy": null,
+     "evaluations": 0,
+     "evaluation_ids": [],
+     "checks": 0,
+     "hits": 0,
+     "tested_from_s": null,
+     "first_miss_s": null,
+     "results": null,
+     "client_kind": null,
+     "chosen": false
+    },
+    {
+     "retention_profile": "short",
+     "basis": "measured",
+     "source": "providers.dev",
+     "date": "2026-11-17",
+     "lifetime_s": 300,
+     "mode": null,
+     "documented_as": null,
+     "client": "direct",
+     "client_label": "groundtruth's probe, straight to the provider",
+     "parameter": null,
+     "value": null,
+     "asked_by": null,
+     "setting_id": "37898b4d074b",
+     "request_settings": {
+      "format": "messages"
+     },
+     "added_by_proxy": {},
+     "evaluations": 1,
+     "evaluation_ids": [
+      "direct-2026-11-17/an-fable-5m"
+     ],
+     "checks": 13,
+     "hits": 7,
+     "tested_from_s": 150,
+     "first_miss_s": 450,
+     "results": [
+      {
+       "kind": "control",
+       "age_s": 0,
+       "hits": 1,
+       "checks": 1,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 150,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 300,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 450,
+       "hits": 0,
+       "checks": 3,
+       "hit_rate_pct": 0
+      },
+      {
+       "kind": "timed",
+       "age_s": 600,
+       "hits": 0,
+       "checks": 3,
+       "hit_rate_pct": 0
+      }
+     ],
+     "client_kind": "direct",
+     "chosen": true
+    },
+    {
+     "retention_profile": "long",
+     "basis": "documented",
+     "source": "models.dev",
+     "date": "2026-12-01",
+     "lifetime_s": 3600,
+     "mode": "explicit",
+     "documented_as": "1h",
+     "client": null,
+     "client_label": null,
+     "parameter": null,
+     "value": null,
+     "asked_by": null,
+     "setting_id": null,
+     "request_settings": null,
+     "added_by_proxy": null,
+     "evaluations": 0,
+     "evaluation_ids": [],
+     "checks": 0,
+     "hits": 0,
+     "tested_from_s": null,
+     "first_miss_s": null,
+     "results": null,
+     "client_kind": null,
+     "chosen": false
+    },
+    {
+     "retention_profile": "long",
+     "basis": "measured",
+     "source": "providers.dev",
+     "date": "2026-11-17",
+     "lifetime_s": 3600,
+     "mode": null,
+     "documented_as": null,
+     "client": "direct",
+     "client_label": "groundtruth's probe, straight to the provider",
+     "parameter": "cache_control.ttl",
+     "value": "1h",
+     "asked_by": "client",
+     "setting_id": "7d97b041dd0d",
+     "request_settings": {
+      "format": "messages",
+      "ttl": "1h"
+     },
+     "added_by_proxy": {},
+     "evaluations": 1,
+     "evaluation_ids": [
+      "direct-2026-11-17/an-fable-1h"
+     ],
+     "checks": 40,
+     "hits": 34,
+     "tested_from_s": 150,
+     "first_miss_s": 3900,
+     "results": [
+      {
+       "kind": "control",
+       "age_s": 0,
+       "hits": 1,
+       "checks": 1,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 150,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 300,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 450,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 600,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 900,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 1200,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 1500,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 1800,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 2400,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 3000,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 3600,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 3900,
+       "hits": 0,
+       "checks": 3,
+       "hit_rate_pct": 0
+      },
+      {
+       "kind": "timed",
+       "age_s": 4500,
+       "hits": 0,
+       "checks": 3,
+       "hit_rate_pct": 0
+      }
+     ],
+     "client_kind": "direct",
+     "chosen": true
+    }
+   ]
+  },
+  "evaluation_count": 2,
+  "price_in": 8,
+  "price_out": 40,
+  "price_from": null,
+  "price_at_publication": {
+   "rates": [
+    {
+     "meter": "text.input",
+     "lifetime_s": null,
+     "lifetime_value": null,
+     "amount": 8,
+     "currency": "USD",
+     "unit": {
+      "name": "token",
+      "quantity": 1000000
+     }
+    },
+    {
+     "meter": "text.cache_read",
+     "lifetime_s": null,
+     "lifetime_value": null,
+     "amount": 0.2,
+     "currency": "USD",
+     "unit": {
+      "name": "token",
+      "quantity": 1000000
+     }
+    },
+    {
+     "meter": "text.output",
+     "lifetime_s": null,
+     "lifetime_value": null,
+     "amount": 40,
+     "currency": "USD",
+     "unit": {
+      "name": "token",
+      "quantity": 1000000
+     }
+    },
+    {
+     "meter": "web_search",
+     "lifetime_s": null,
+     "lifetime_value": null,
+     "amount": 10,
+     "currency": "USD",
+     "unit": {
+      "name": "search",
+      "quantity": 1000
+     }
+    },
+    {
+     "meter": "text.cache_write",
+     "lifetime_s": 300,
+     "lifetime_value": null,
+     "amount": 10,
+     "currency": "USD",
+     "unit": {
+      "name": "token",
+      "quantity": 1000000
+     }
+    },
+    {
+     "meter": "text.cache_write",
+     "lifetime_s": 3600,
+     "lifetime_value": null,
+     "amount": 16,
+     "currency": "USD",
+     "unit": {
+      "name": "token",
+      "quantity": 1000000
+     }
+    }
+   ],
+   "date_rules": [],
+   "next_change": null,
+   "tiers": [],
+   "service_tiers": [
+    {
+     "value": "fast",
+     "rates": [
+      {
+       "meter": "text.input",
+       "lifetime_s": null,
+       "lifetime_value": null,
+       "amount": 16,
+       "currency": "USD",
+       "unit": {
+        "name": "token",
+        "quantity": 1000000
+       }
+      },
+      {
+       "meter": "text.cache_read",
+       "lifetime_s": null,
+       "lifetime_value": null,
+       "amount": 0.4,
+       "currency": "USD",
+       "unit": {
+        "name": "token",
+        "quantity": 1000000
+       }
+      },
+      {
+       "meter": "text.output",
+       "lifetime_s": null,
+       "lifetime_value": null,
+       "amount": 80,
+       "currency": "USD",
+       "unit": {
+        "name": "token",
+        "quantity": 1000000
+       }
+      },
+      {
+       "meter": "web_search",
+       "lifetime_s": null,
+       "lifetime_value": null,
+       "amount": 10,
+       "currency": "USD",
+       "unit": {
+        "name": "search",
+        "quantity": 1000
+       }
+      },
+      {
+       "meter": "text.cache_write",
+       "lifetime_s": 300,
+       "lifetime_value": null,
+       "amount": 20,
+       "currency": "USD",
+       "unit": {
+        "name": "token",
+        "quantity": 1000000
+       }
+      },
+      {
+       "meter": "text.cache_write",
+       "lifetime_s": 3600,
+       "lifetime_value": null,
+       "amount": 32,
+       "currency": "USD",
+       "unit": {
+        "name": "token",
+        "quantity": 1000000
+       }
+      }
+     ],
+     "tiers": [],
+     "next_change": null
+    }
+   ]
+  },
+  "api_twin": null,
+  "api_twin_unknown_reason": null,
+  "counted_price": null,
+  "pricing": {
+   "coverage": "partial",
+   "billing": "per_use",
+   "reference_ref": null,
+   "rules": [
+    {
+     "id": "cost.text.input.price",
+     "when": null,
+     "meter": "text.input",
+     "operation": "set",
+     "amount": 8,
+     "currency": "USD",
+     "unit": {
+      "name": "token",
+      "quantity": 1000000
+     },
+     "applies_to": "all_usage",
+     "source_path": "cost.text.input.price",
+     "period": null,
+     "resulting_rates": null
+    },
+    {
+     "id": "cost.text.input.cache.read",
+     "when": null,
+     "meter": "text.cache_read",
+     "operation": "set",
+     "amount": 0.2,
+     "currency": "USD",
+     "unit": {
+      "name": "token",
+      "quantity": 1000000
+     },
+     "applies_to": "all_usage",
+     "source_path": "cost.text.input.cache.read",
+     "period": null,
+     "resulting_rates": null
+    },
+    {
+     "id": "cost.text.output.price",
+     "when": null,
+     "meter": "text.output",
+     "operation": "set",
+     "amount": 40,
+     "currency": "USD",
+     "unit": {
+      "name": "token",
+      "quantity": 1000000
+     },
+     "applies_to": "all_usage",
+     "source_path": "cost.text.output.price",
+     "period": null,
+     "resulting_rates": null
+    },
+    {
+     "id": "cost.web_search.price",
+     "when": null,
+     "meter": "web_search",
+     "operation": "set",
+     "amount": 10,
+     "currency": "USD",
+     "unit": {
+      "name": "search",
+      "quantity": 1000
+     },
+     "applies_to": "all_usage",
+     "source_path": "cost.web_search.price",
+     "period": null,
+     "resulting_rates": null
+    },
+    {
+     "id": "cost.text.input.cache.write.5m",
+     "when": {
+      "kind": "predicate",
+      "field": "cache.retention_s",
+      "op": "eq",
+      "value": 300
+     },
+     "meter": "text.cache_write",
+     "operation": "set",
+     "amount": 10,
+     "currency": "USD",
+     "unit": {
+      "name": "token",
+      "quantity": 1000000
+     },
+     "applies_to": "all_usage",
+     "source_path": "cost.text.input.cache.write.5m",
+     "period": null,
+     "resulting_rates": null
+    },
+    {
+     "id": "cost.text.input.cache.write.1h",
+     "when": {
+      "kind": "predicate",
+      "field": "cache.retention_s",
+      "op": "eq",
+      "value": 3600
+     },
+     "meter": "text.cache_write",
+     "operation": "set",
+     "amount": 16,
+     "currency": "USD",
+     "unit": {
+      "name": "token",
+      "quantity": 1000000
+     },
+     "applies_to": "all_usage",
+     "source_path": "cost.text.input.cache.write.1h",
+     "period": null,
+     "resulting_rates": null
+    },
+    {
+     "id": "cost.multipliers[0].factor.text",
+     "when": {
+      "kind": "predicate",
+      "field": "request.service_tier",
+      "op": "eq",
+      "value": "fast"
+     },
+     "meter": "text.*",
+     "operation": "multiply",
+     "amount": 2,
+     "currency": null,
+     "unit": null,
+     "applies_to": "all_usage",
+     "source_path": "cost.multipliers[0].factor.text",
+     "period": null,
+     "resulting_rates": [
+      {
+       "meter": "text.input",
+       "amount": 16,
+       "currency": "USD",
+       "unit": {
+        "name": "token",
+        "quantity": 1000000
+       }
+      },
+      {
+       "meter": "text.cache_read",
+       "amount": 0.4,
+       "currency": "USD",
+       "unit": {
+        "name": "token",
+        "quantity": 1000000
+       }
+      },
+      {
+       "meter": "text.output",
+       "amount": 80,
+       "currency": "USD",
+       "unit": {
+        "name": "token",
+        "quantity": 1000000
+       }
+      }
+     ]
+    },
+    {
+     "id": "cost.multipliers[1].factor.text",
+     "when": {
+      "kind": "predicate",
+      "field": "request.region",
+      "op": "eq",
+      "value": "us"
+     },
+     "meter": "text.*",
+     "operation": "multiply",
+     "amount": 1.1,
+     "currency": null,
+     "unit": null,
+     "applies_to": "all_usage",
+     "source_path": "cost.multipliers[1].factor.text",
+     "period": null,
+     "resulting_rates": [
+      {
+       "meter": "text.input",
+       "amount": 8.8,
+       "currency": "USD",
+       "unit": {
+        "name": "token",
+        "quantity": 1000000
+       }
+      },
+      {
+       "meter": "text.cache_read",
+       "amount": 0.22,
+       "currency": "USD",
+       "unit": {
+        "name": "token",
+        "quantity": 1000000
+       }
+      },
+      {
+       "meter": "text.output",
+       "amount": 44,
+       "currency": "USD",
+       "unit": {
+        "name": "token",
+        "quantity": 1000000
+       }
+      }
+     ]
+    },
+    {
+     "id": "cost.multipliers[2].factor.text",
+     "when": {
+      "kind": "unknown",
+      "raw": {
+       "batch": {
+        "equals": true
+       }
+      }
+     },
+     "meter": "text.*",
+     "operation": "multiply",
+     "amount": 0.5,
+     "currency": null,
+     "unit": null,
+     "applies_to": "all_usage",
+     "source_path": "cost.multipliers[2].factor.text",
+     "period": null,
+     "resulting_rates": [
+      {
+       "meter": "text.input",
+       "amount": 4,
+       "currency": "USD",
+       "unit": {
+        "name": "token",
+        "quantity": 1000000
+       }
+      },
+      {
+       "meter": "text.cache_read",
+       "amount": 0.1,
+       "currency": "USD",
+       "unit": {
+        "name": "token",
+        "quantity": 1000000
+       }
+      },
+      {
+       "meter": "text.output",
+       "amount": 20,
+       "currency": "USD",
+       "unit": {
+        "name": "token",
+        "quantity": 1000000
+       }
+      }
+     ]
+    }
+   ],
+   "rule_order": "listed",
+   "unparsed": [],
+   "conditions": [],
+   "introductory": null,
+   "evidence": [
+    {
+     "kind": "documented",
+     "url": "https://models.dev",
+     "date": "2026-12-01",
+     "note": "The cost models.dev records for this entry. Rules are in the order models.dev applies them: base prices, overrides in their order, then multipliers."
+    }
+   ]
+  },
+  "request_controls": {
+   "coverage": "partial",
+   "items": [
+    {
+     "id": "cache.retention",
+     "support": "supported",
+     "when": null,
+     "bindings": [
+      {
+       "location": "body",
+       "path": "/cache_control/ttl",
+       "scope": "content_block"
+      }
+     ],
+     "options": [
+      {
+       "value": "5m",
+       "attributes": {
+        "retention_s": 300,
+        "profile": "short"
+       },
+       "settings": [
+        {
+         "location": "body",
+         "path": "/cache_control/type",
+         "scope": "content_block",
+         "value": "ephemeral"
+        },
+        {
+         "location": "body",
+         "path": "/cache_control/ttl",
+         "scope": "content_block",
+         "value": "5m"
+        }
+       ],
+       "when": null
+      },
+      {
+       "value": "1h",
+       "attributes": {
+        "retention_s": 3600,
+        "profile": "long"
+       },
+       "settings": [
+        {
+         "location": "body",
+         "path": "/cache_control/type",
+         "scope": "content_block",
+         "value": "ephemeral"
+        },
+        {
+         "location": "body",
+         "path": "/cache_control/ttl",
+         "scope": "content_block",
+         "value": "1h"
+        }
+       ],
+       "when": null
+      }
+     ],
+     "default": {
+      "value": "5m"
+     },
+     "conditions": [],
+     "client_defaults": [],
+     "evidence": [
+      {
+       "kind": "documented",
+       "url": "https://platform.claude.com/docs/en/api/messages/create",
+       "date": "2026-11-14",
+       "note": "cache_control: 'ttl: optional \"5m\" or \"1h\". The time-to-live for the cache control breakpoint. [...] Defaults to 5m.'"
+      }
+     ]
+    },
+    {
+     "id": "service_tier",
+     "support": "supported",
+     "when": null,
+     "bindings": null,
+     "options": [
+      {
+       "value": "fast",
+       "attributes": null,
+       "settings": null,
+       "when": null
+      }
+     ],
+     "default": null,
+     "conditions": [],
+     "client_defaults": [],
+     "evidence": [
+      {
+       "kind": "documented",
+       "url": "https://models.dev",
+       "date": "2026-12-01",
+       "note": "Imported capabilities; corrections are recorded in providers_dev.provenance."
+      }
+     ]
+    }
+   ]
+  },
+  "measured_input_accepted": null,
+  "measured_input_refused": null,
+  "measured_limit_count": 0,
+  "overridden_fields": [],
+  "verified": "2026-11-17",
+  "shard": 0,
+  "pi": {
+   "ref": "anthropic/claude-fable-5-2",
+   "api": "anthropic-messages",
+   "match": "id",
+   "difference_count": 0
+  }
+ },
+ {
+  "ref": "claude-subscription/claude-fable-5-2",
+  "provider": "claude-subscription",
+  "model": "claude-fable-5-2",
+  "name": "Claude Fable 5.2",
+  "type": "chat",
+  "family": "claude-fable",
+  "canonical_id": "anthropic/claude-fable-5-2",
+  "status": null,
+  "release_date": "2026-11-09",
+  "access": "subscription",
+  "origin": "added",
+  "context": 1000000,
+  "input": null,
+  "max_output": 128000,
+  "input_window": {
+   "tokens": 1000000,
+   "basis": "measured",
+   "bound": "limit",
+   "scope": "window",
+   "source": "providers.dev",
+   "date": "2026-11-17",
+   "documented_tokens": null,
+   "documented_field": null,
+   "documented_source": null,
+   "documented_date": null,
+   "documented_status": null,
+   "measured_tokens": 1000000,
+   "measured_bound": "limit",
+   "measured_kind": "window",
+   "measured_refused": null,
+   "measured_date": "2026-11-17",
+   "clients": 1,
+   "evaluations": 1,
+   "measurements": [
+    {
+     "client": "cliproxyapi",
+     "client_label": "groundtruth's probe, through Provimux",
+     "route": "claude-subscription",
+     "route_label": "Claude Pro/Max login (the Claude Code subscription)",
+     "date": "2026-11-17",
+     "tokens": 1000000,
+     "bound": "limit",
+     "kind": "window",
+     "accepted": null,
+     "refused": null,
+     "named": 1000000,
+     "read": null,
+     "source": "https://github.com/ngvoicu/groundtruth/blob/main/results/logins-2026-11-17/limits-claude.jsonl",
+     "client_kind": "proxy",
+     "chosen": true
+    }
+   ]
+  },
+  "safe": {
+   "input_window": {
+    "value": 1000000,
+    "unit": "tokens",
+    "at_least": false,
+    "scope": "window",
+    "window_tokens": null,
+    "source": "measured",
+    "date": "2026-11-17",
+    "agreement": "single",
+    "sources": [
+     {
+      "source": "measured",
+      "value": 1000000,
+      "withheld": false,
+      "at_least": false,
+      "below": null,
+      "scope": "window",
+      "date": "2026-11-17",
+      "evidence_url": "https://github.com/ngvoicu/groundtruth/blob/main/results/logins-2026-11-17/limits-claude.jsonl",
+      "client": "cliproxyapi",
+      "client_label": "groundtruth's probe, through Provimux",
+      "client_kind": "proxy",
+      "evaluation_id": null
+     }
+    ],
+    "unknown_reason": null
+   },
+   "max_output": {
+    "value": 128000,
+    "unit": "tokens",
+    "at_least": false,
+    "scope": null,
+    "window_tokens": null,
+    "source": "providers.dev",
+    "date": "2026-12-01",
+    "agreement": "single",
+    "sources": [
+     {
+      "source": "providers.dev",
+      "value": 128000,
+      "withheld": false,
+      "at_least": false,
+      "below": null,
+      "scope": null,
+      "date": "2026-12-01",
+      "evidence_url": "https://code.claude.com/docs/en/env-vars",
+      "client": null,
+      "client_label": null,
+      "client_kind": null,
+      "evaluation_id": null
+     }
+    ],
+    "unknown_reason": null
+   },
+   "cache_short": {
+    "value": 300,
+    "unit": "seconds",
+    "at_least": false,
+    "scope": null,
+    "window_tokens": null,
+    "source": "providers.dev",
+    "date": "2026-11-29",
+    "agreement": "single",
+    "sources": [
+     {
+      "source": "providers.dev",
+      "value": 300,
+      "withheld": false,
+      "at_least": false,
+      "below": null,
+      "scope": null,
+      "date": "2026-11-29",
+      "evidence_url": "https://code.claude.com/docs/en/prompt-caching",
+      "client": null,
+      "client_label": null,
+      "client_kind": null,
+      "evaluation_id": null
+     }
+    ],
+    "unknown_reason": null
+   },
+   "cache_long": {
+    "value": 3600,
+    "unit": "seconds",
+    "at_least": false,
+    "scope": null,
+    "window_tokens": null,
+    "source": "measured",
+    "date": "2026-11-30",
+    "agreement": "agree",
+    "sources": [
+     {
+      "source": "measured",
+      "value": 3600,
+      "withheld": false,
+      "at_least": false,
+      "below": 3900,
+      "scope": null,
+      "date": "2026-11-30",
+      "evidence_url": "https://github.com/ngvoicu/groundtruth/blob/main/results/parity-2026-11-29/claude-fable-1h-32k.jsonl",
+      "client": "claude-code",
+      "client_label": "Anthropic's Claude Code",
+      "client_kind": "own_client",
+      "evaluation_id": "parity-2026-11-29/fable-own"
+     },
+     {
+      "source": "providers.dev",
+      "value": 3600,
+      "withheld": false,
+      "at_least": false,
+      "below": null,
+      "scope": null,
+      "date": "2026-11-29",
+      "evidence_url": "https://code.claude.com/docs/en/prompt-caching",
+      "client": null,
+      "client_label": null,
+      "client_kind": null,
+      "evaluation_id": null
+     }
+    ],
+    "unknown_reason": null
+   },
+   "price": {
+    "source": "models.dev",
+    "date": "2026-12-01",
+    "agreement": "single",
+    "differs": [],
+    "sources": [
+     {
+      "source": "models.dev",
+      "withheld": false,
+      "input": 8,
+      "output": 40,
+      "cache_read": 0.2,
+      "cache_write": null,
+      "cache_write_lifetimes": [
+       {
+        "lifetime_s": 300,
+        "lifetime_value": null,
+        "price": 10
+       },
+       {
+        "lifetime_s": 3600,
+        "lifetime_value": null,
+        "price": 16
+       }
+      ],
+      "tiers": [],
+      "date": "2026-12-01",
+      "evidence_url": null
+     }
+    ]
+   },
+   "differing": []
+  },
+  "cache": "yes",
+  "cache_modes": [
+   "explicit"
+  ],
+  "cache_mode_support": {
+   "implicit": "unknown",
+   "explicit": "supported"
+  },
+  "cache_retention": "supported",
+  "cache_lifetime": {
+   "short": {
+    "safe_s": 300,
+    "basis": "documented",
+    "source": "providers.dev",
+    "date": "2026-11-29",
+    "documented_s": 300,
+    "measured_s": null,
+    "documented_status": null,
+    "clients": 0,
+    "evaluations": 0,
+    "checks": 0,
+    "hits": 0,
+    "checks_inside": null,
+    "hits_inside": null,
+    "tested_from_s": null,
+    "first_miss_s": null
+   },
+   "long": {
+    "safe_s": 3600,
+    "basis": "measured",
+    "source": "providers.dev",
+    "date": "2026-11-30",
+    "documented_s": 3600,
+    "measured_s": 3600,
+    "documented_status": "not_contradicted",
+    "clients": 1,
+    "evaluations": 1,
+    "checks": 30,
+    "hits": 23,
+    "checks_inside": 23,
+    "hits_inside": 23,
+    "tested_from_s": 3300,
+    "first_miss_s": 3900
+   },
+   "lifetimes": [
+    {
+     "retention_profile": "short",
+     "basis": "documented",
+     "source": "providers.dev",
+     "date": "2026-11-29",
+     "lifetime_s": 300,
+     "mode": "explicit",
+     "documented_as": "5m",
+     "client": null,
+     "client_label": null,
+     "parameter": null,
+     "value": null,
+     "asked_by": null,
+     "setting_id": null,
+     "request_settings": null,
+     "added_by_proxy": null,
+     "evaluations": 0,
+     "evaluation_ids": [],
+     "checks": 0,
+     "hits": 0,
+     "tested_from_s": null,
+     "first_miss_s": null,
+     "results": null,
+     "client_kind": null,
+     "chosen": false
+    },
+    {
+     "retention_profile": "long",
+     "basis": "documented",
+     "source": "providers.dev",
+     "date": "2026-11-29",
+     "lifetime_s": 3600,
+     "mode": "explicit",
+     "documented_as": "1h",
+     "client": null,
+     "client_label": null,
+     "parameter": null,
+     "value": null,
+     "asked_by": null,
+     "setting_id": null,
+     "request_settings": null,
+     "added_by_proxy": null,
+     "evaluations": 0,
+     "evaluation_ids": [],
+     "checks": 0,
+     "hits": 0,
+     "tested_from_s": null,
+     "first_miss_s": null,
+     "results": null,
+     "client_kind": null,
+     "chosen": false
+    },
+    {
+     "retention_profile": "long",
+     "basis": "measured",
+     "source": "providers.dev",
+     "date": "2026-11-30",
+     "lifetime_s": 3600,
+     "mode": null,
+     "documented_as": null,
+     "client": "agent+cliproxyapi",
+     "client_label": "Pi with pi-provimux, through Provimux",
+     "parameter": "cache_control.ttl",
+     "value": "1h",
+     "asked_by": "client",
+     "setting_id": "a840d756bc6e",
+     "request_settings": {
+      "ttl": "1h",
+      "reasoning": "low"
+     },
+     "added_by_proxy": {},
+     "evaluations": 1,
+     "evaluation_ids": [
+      "parity-2026-11-29/fable-gw"
+     ],
+     "checks": 31,
+     "hits": 23,
+     "tested_from_s": 3300,
+     "first_miss_s": 3900,
+     "results": [
+      {
+       "kind": "control",
+       "age_s": 0,
+       "hits": 1,
+       "checks": 1,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 3300,
+       "hits": 12,
+       "checks": 12,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 3600,
+       "hits": 10,
+       "checks": 10,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 3900,
+       "hits": 0,
+       "checks": 8,
+       "hit_rate_pct": 0
+      }
+     ],
+     "client_kind": "proxy",
+     "chosen": false
+    },
+    {
+     "retention_profile": "long",
+     "basis": "measured",
+     "source": "providers.dev",
+     "date": "2026-11-27",
+     "lifetime_s": 3300,
+     "mode": null,
+     "documented_as": null,
+     "client": "agent+cliproxyapi",
+     "client_label": "Pi with pi-provimux, through Provimux",
+     "parameter": "cache_control.ttl",
+     "value": "1h",
+     "asked_by": "proxy",
+     "setting_id": "a4ae22058542",
+     "request_settings": {
+      "ttl": "1h",
+      "reasoning": "low"
+     },
+     "added_by_proxy": {
+      "ttl": "1h"
+     },
+     "evaluations": 1,
+     "evaluation_ids": [
+      "agent-gateway-2026-11-27/F1"
+     ],
+     "checks": 16,
+     "hits": 13,
+     "tested_from_s": 240,
+     "first_miss_s": 3900,
+     "results": [
+      {
+       "kind": "control",
+       "age_s": 0,
+       "hits": 1,
+       "checks": 1,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 240,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 360,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 1800,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 3300,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 3900,
+       "hits": 0,
+       "checks": 3,
+       "hit_rate_pct": 0
+      }
+     ],
+     "client_kind": "proxy",
+     "chosen": false
+    },
+    {
+     "retention_profile": "long",
+     "basis": "measured",
+     "source": "providers.dev",
+     "date": "2026-11-30",
+     "lifetime_s": 3600,
+     "mode": null,
+     "documented_as": null,
+     "client": "claude-code",
+     "client_label": "Anthropic's Claude Code",
+     "parameter": "cache_control.ttl",
+     "value": "1h",
+     "asked_by": "client",
+     "setting_id": "a840d756bc6e",
+     "request_settings": {
+      "ttl": "1h",
+      "reasoning": "low"
+     },
+     "added_by_proxy": {},
+     "evaluations": 1,
+     "evaluation_ids": [
+      "parity-2026-11-29/fable-own"
+     ],
+     "checks": 30,
+     "hits": 23,
+     "tested_from_s": 3300,
+     "first_miss_s": 3900,
+     "results": [
+      {
+       "kind": "control",
+       "age_s": 0,
+       "hits": 1,
+       "checks": 1,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 3300,
+       "hits": 12,
+       "checks": 12,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 3600,
+       "hits": 10,
+       "checks": 10,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 3900,
+       "hits": 0,
+       "checks": 7,
+       "hit_rate_pct": 0
+      }
+     ],
+     "client_kind": "own_client",
+     "chosen": true
+    },
+    {
+     "retention_profile": "long",
+     "basis": "measured",
+     "source": "providers.dev",
+     "date": "2026-11-17",
+     "lifetime_s": 3600,
+     "mode": null,
+     "documented_as": null,
+     "client": "cliproxyapi",
+     "client_label": "groundtruth's probe, through Provimux",
+     "parameter": "cache_control.ttl",
+     "value": "1h",
+     "asked_by": "client",
+     "setting_id": "7d97b041dd0d",
+     "request_settings": {
+      "format": "messages",
+      "ttl": "1h"
+     },
+     "added_by_proxy": {},
+     "evaluations": 1,
+     "evaluation_ids": [
+      "logins-2026-11-17/LF2"
+     ],
+     "checks": 40,
+     "hits": 34,
+     "tested_from_s": 150,
+     "first_miss_s": 3900,
+     "results": [
+      {
+       "kind": "control",
+       "age_s": 0,
+       "hits": 1,
+       "checks": 1,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 150,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 300,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 450,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 600,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 900,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 1200,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 1500,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 1800,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 2400,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 3000,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 3600,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 3900,
+       "hits": 0,
+       "checks": 3,
+       "hit_rate_pct": 0
+      },
+      {
+       "kind": "timed",
+       "age_s": 4500,
+       "hits": 0,
+       "checks": 3,
+       "hit_rate_pct": 0
+      }
+     ],
+     "client_kind": "proxy",
+     "chosen": false
+    },
+    {
+     "retention_profile": "long",
+     "basis": "measured",
+     "source": "providers.dev",
+     "date": "2026-11-17",
+     "lifetime_s": 3600,
+     "mode": null,
+     "documented_as": null,
+     "client": "cliproxyapi",
+     "client_label": "groundtruth's probe, through Provimux",
+     "parameter": "cache_control.ttl",
+     "value": "1h",
+     "asked_by": "proxy",
+     "setting_id": "5fd05c30f2cd",
+     "request_settings": {
+      "format": "messages",
+      "ttl": "1h"
+     },
+     "added_by_proxy": {
+      "ttl": "1h"
+     },
+     "evaluations": 1,
+     "evaluation_ids": [
+      "logins-2026-11-17/LF1"
+     ],
+     "checks": 40,
+     "hits": 34,
+     "tested_from_s": 150,
+     "first_miss_s": 3900,
+     "results": [
+      {
+       "kind": "control",
+       "age_s": 0,
+       "hits": 1,
+       "checks": 1,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 150,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 300,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 450,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 600,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 900,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 1200,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 1500,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 1800,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 2400,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 3000,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 3600,
+       "hits": 3,
+       "checks": 3,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 3900,
+       "hits": 0,
+       "checks": 3,
+       "hit_rate_pct": 0
+      },
+      {
+       "kind": "timed",
+       "age_s": 4500,
+       "hits": 0,
+       "checks": 3,
+       "hit_rate_pct": 0
+      }
+     ],
+     "client_kind": "proxy",
+     "chosen": false
+    },
+    {
+     "retention_profile": "long",
+     "basis": "measured",
+     "source": "providers.dev",
+     "date": "2026-11-30",
+     "lifetime_s": 3600,
+     "mode": null,
+     "documented_as": null,
+     "client": "pi",
+     "client_label": "Pi, straight to the provider",
+     "parameter": "cache_control.ttl",
+     "value": "1h",
+     "asked_by": "client",
+     "setting_id": "a840d756bc6e",
+     "request_settings": {
+      "ttl": "1h",
+      "reasoning": "low"
+     },
+     "added_by_proxy": {},
+     "evaluations": 1,
+     "evaluation_ids": [
+      "parity-2026-11-29/fable-pi"
+     ],
+     "checks": 30,
+     "hits": 23,
+     "tested_from_s": 3300,
+     "first_miss_s": 3900,
+     "results": [
+      {
+       "kind": "control",
+       "age_s": 0,
+       "hits": 1,
+       "checks": 1,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 3300,
+       "hits": 12,
+       "checks": 12,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 3600,
+       "hits": 10,
+       "checks": 10,
+       "hit_rate_pct": 100
+      },
+      {
+       "kind": "timed",
+       "age_s": 3900,
+       "hits": 0,
+       "checks": 7,
+       "hit_rate_pct": 0
+      }
+     ],
+     "client_kind": "direct",
+     "chosen": false
+    }
+   ]
+  },
+  "evaluation_count": 6,
+  "price_in": 8,
+  "price_out": 40,
+  "price_from": "anthropic/claude-fable-5-2",
+  "price_at_publication": {
+   "rates": [
+    {
+     "meter": "text.input",
+     "lifetime_s": null,
+     "lifetime_value": null,
+     "amount": 8,
+     "currency": "USD",
+     "unit": {
+      "name": "token",
+      "quantity": 1000000
+     }
+    },
+    {
+     "meter": "text.cache_read",
+     "lifetime_s": null,
+     "lifetime_value": null,
+     "amount": 0.2,
+     "currency": "USD",
+     "unit": {
+      "name": "token",
+      "quantity": 1000000
+     }
+    },
+    {
+     "meter": "text.output",
+     "lifetime_s": null,
+     "lifetime_value": null,
+     "amount": 40,
+     "currency": "USD",
+     "unit": {
+      "name": "token",
+      "quantity": 1000000
+     }
+    },
+    {
+     "meter": "web_search",
+     "lifetime_s": null,
+     "lifetime_value": null,
+     "amount": 10,
+     "currency": "USD",
+     "unit": {
+      "name": "search",
+      "quantity": 1000
+     }
+    },
+    {
+     "meter": "text.cache_write",
+     "lifetime_s": 300,
+     "lifetime_value": null,
+     "amount": 10,
+     "currency": "USD",
+     "unit": {
+      "name": "token",
+      "quantity": 1000000
+     }
+    },
+    {
+     "meter": "text.cache_write",
+     "lifetime_s": 3600,
+     "lifetime_value": null,
+     "amount": 16,
+     "currency": "USD",
+     "unit": {
+      "name": "token",
+      "quantity": 1000000
+     }
+    }
+   ],
+   "date_rules": [],
+   "next_change": null,
+   "tiers": [],
+   "service_tiers": [
+    {
+     "value": "fast",
+     "rates": [
+      {
+       "meter": "text.input",
+       "lifetime_s": null,
+       "lifetime_value": null,
+       "amount": 16,
+       "currency": "USD",
+       "unit": {
+        "name": "token",
+        "quantity": 1000000
+       }
+      },
+      {
+       "meter": "text.cache_read",
+       "lifetime_s": null,
+       "lifetime_value": null,
+       "amount": 0.4,
+       "currency": "USD",
+       "unit": {
+        "name": "token",
+        "quantity": 1000000
+       }
+      },
+      {
+       "meter": "text.output",
+       "lifetime_s": null,
+       "lifetime_value": null,
+       "amount": 80,
+       "currency": "USD",
+       "unit": {
+        "name": "token",
+        "quantity": 1000000
+       }
+      },
+      {
+       "meter": "web_search",
+       "lifetime_s": null,
+       "lifetime_value": null,
+       "amount": 10,
+       "currency": "USD",
+       "unit": {
+        "name": "search",
+        "quantity": 1000
+       }
+      },
+      {
+       "meter": "text.cache_write",
+       "lifetime_s": 300,
+       "lifetime_value": null,
+       "amount": 20,
+       "currency": "USD",
+       "unit": {
+        "name": "token",
+        "quantity": 1000000
+       }
+      },
+      {
+       "meter": "text.cache_write",
+       "lifetime_s": 3600,
+       "lifetime_value": null,
+       "amount": 32,
+       "currency": "USD",
+       "unit": {
+        "name": "token",
+        "quantity": 1000000
+       }
+      }
+     ],
+     "tiers": [],
+     "next_change": null
+    }
+   ]
+  },
+  "api_twin": {
+   "id": "anthropic/claude-fable-5-2",
+   "basis": "authored",
+   "source": "https://code.claude.com/docs/en/prompt-caching#cache-lifetime",
+   "date": "2026-12-01"
+  },
+  "api_twin_unknown_reason": null,
+  "counted_price": {
+   "source": "models.dev",
+   "date": "2026-12-01",
+   "agreement": "agree",
+   "differs": [],
+   "sources": [
+    {
+     "source": "models.dev",
+     "withheld": false,
+     "input": 8,
+     "output": 40,
+     "cache_read": 0.2,
+     "cache_write": null,
+     "cache_write_lifetimes": [
+      {
+       "lifetime_s": 300,
+       "lifetime_value": null,
+       "price": 10
+      },
+      {
+       "lifetime_s": 3600,
+       "lifetime_value": null,
+       "price": 16
+      }
+     ],
+     "tiers": [],
+     "date": "2026-12-01",
+     "evidence_url": null
+    },
+    {
+     "source": "pi.dev",
+     "withheld": false,
+     "input": 8,
+     "output": 40,
+     "cache_read": 0.2,
+     "cache_write": 10,
+     "cache_write_lifetimes": [],
+     "tiers": [],
+     "date": "2026-12-01",
+     "evidence_url": null
+    }
+   ]
+  },
+  "pricing": {
+   "coverage": "partial",
+   "billing": "reference",
+   "reference_ref": "anthropic/claude-fable-5-2",
+   "rules": [
+    {
+     "id": "cost.text.input.price",
+     "when": null,
+     "meter": "text.input",
+     "operation": "set",
+     "amount": 8,
+     "currency": "USD",
+     "unit": {
+      "name": "token",
+      "quantity": 1000000
+     },
+     "applies_to": "all_usage",
+     "source_path": "cost.text.input.price",
+     "period": null,
+     "resulting_rates": null
+    },
+    {
+     "id": "cost.text.input.cache.read",
+     "when": null,
+     "meter": "text.cache_read",
+     "operation": "set",
+     "amount": 0.2,
+     "currency": "USD",
+     "unit": {
+      "name": "token",
+      "quantity": 1000000
+     },
+     "applies_to": "all_usage",
+     "source_path": "cost.text.input.cache.read",
+     "period": null,
+     "resulting_rates": null
+    },
+    {
+     "id": "cost.text.output.price",
+     "when": null,
+     "meter": "text.output",
+     "operation": "set",
+     "amount": 40,
+     "currency": "USD",
+     "unit": {
+      "name": "token",
+      "quantity": 1000000
+     },
+     "applies_to": "all_usage",
+     "source_path": "cost.text.output.price",
+     "period": null,
+     "resulting_rates": null
+    },
+    {
+     "id": "cost.web_search.price",
+     "when": null,
+     "meter": "web_search",
+     "operation": "set",
+     "amount": 10,
+     "currency": "USD",
+     "unit": {
+      "name": "search",
+      "quantity": 1000
+     },
+     "applies_to": "all_usage",
+     "source_path": "cost.web_search.price",
+     "period": null,
+     "resulting_rates": null
+    },
+    {
+     "id": "cost.text.input.cache.write.5m",
+     "when": {
+      "kind": "predicate",
+      "field": "cache.retention_s",
+      "op": "eq",
+      "value": 300
+     },
+     "meter": "text.cache_write",
+     "operation": "set",
+     "amount": 10,
+     "currency": "USD",
+     "unit": {
+      "name": "token",
+      "quantity": 1000000
+     },
+     "applies_to": "all_usage",
+     "source_path": "cost.text.input.cache.write.5m",
+     "period": null,
+     "resulting_rates": null
+    },
+    {
+     "id": "cost.text.input.cache.write.1h",
+     "when": {
+      "kind": "predicate",
+      "field": "cache.retention_s",
+      "op": "eq",
+      "value": 3600
+     },
+     "meter": "text.cache_write",
+     "operation": "set",
+     "amount": 16,
+     "currency": "USD",
+     "unit": {
+      "name": "token",
+      "quantity": 1000000
+     },
+     "applies_to": "all_usage",
+     "source_path": "cost.text.input.cache.write.1h",
+     "period": null,
+     "resulting_rates": null
+    },
+    {
+     "id": "cost.multipliers[0].factor.text",
+     "when": {
+      "kind": "predicate",
+      "field": "request.service_tier",
+      "op": "eq",
+      "value": "fast"
+     },
+     "meter": "text.*",
+     "operation": "multiply",
+     "amount": 2,
+     "currency": null,
+     "unit": null,
+     "applies_to": "all_usage",
+     "source_path": "cost.multipliers[0].factor.text",
+     "period": null,
+     "resulting_rates": [
+      {
+       "meter": "text.input",
+       "amount": 16,
+       "currency": "USD",
+       "unit": {
+        "name": "token",
+        "quantity": 1000000
+       }
+      },
+      {
+       "meter": "text.cache_read",
+       "amount": 0.4,
+       "currency": "USD",
+       "unit": {
+        "name": "token",
+        "quantity": 1000000
+       }
+      },
+      {
+       "meter": "text.output",
+       "amount": 80,
+       "currency": "USD",
+       "unit": {
+        "name": "token",
+        "quantity": 1000000
+       }
+      }
+     ]
+    },
+    {
+     "id": "cost.multipliers[1].factor.text",
+     "when": {
+      "kind": "predicate",
+      "field": "request.region",
+      "op": "eq",
+      "value": "us"
+     },
+     "meter": "text.*",
+     "operation": "multiply",
+     "amount": 1.1,
+     "currency": null,
+     "unit": null,
+     "applies_to": "all_usage",
+     "source_path": "cost.multipliers[1].factor.text",
+     "period": null,
+     "resulting_rates": [
+      {
+       "meter": "text.input",
+       "amount": 8.8,
+       "currency": "USD",
+       "unit": {
+        "name": "token",
+        "quantity": 1000000
+       }
+      },
+      {
+       "meter": "text.cache_read",
+       "amount": 0.22,
+       "currency": "USD",
+       "unit": {
+        "name": "token",
+        "quantity": 1000000
+       }
+      },
+      {
+       "meter": "text.output",
+       "amount": 44,
+       "currency": "USD",
+       "unit": {
+        "name": "token",
+        "quantity": 1000000
+       }
+      }
+     ]
+    },
+    {
+     "id": "cost.multipliers[2].factor.text",
+     "when": {
+      "kind": "unknown",
+      "raw": {
+       "batch": {
+        "equals": true
+       }
+      }
+     },
+     "meter": "text.*",
+     "operation": "multiply",
+     "amount": 0.5,
+     "currency": null,
+     "unit": null,
+     "applies_to": "all_usage",
+     "source_path": "cost.multipliers[2].factor.text",
+     "period": null,
+     "resulting_rates": [
+      {
+       "meter": "text.input",
+       "amount": 4,
+       "currency": "USD",
+       "unit": {
+        "name": "token",
+        "quantity": 1000000
+       }
+      },
+      {
+       "meter": "text.cache_read",
+       "amount": 0.1,
+       "currency": "USD",
+       "unit": {
+        "name": "token",
+        "quantity": 1000000
+       }
+      },
+      {
+       "meter": "text.output",
+       "amount": 20,
+       "currency": "USD",
+       "unit": {
+        "name": "token",
+        "quantity": 1000000
+       }
+      }
+     ]
+    }
+   ],
+   "rule_order": "listed",
+   "unparsed": [],
+   "conditions": [],
+   "introductory": null,
+   "evidence": [
+    {
+     "kind": "documented",
+     "url": "https://models.dev",
+     "date": "2026-12-01",
+     "note": "The cost models.dev records for anthropic/claude-fable-5-2: the API list price this subscription entry refers to. Rules are in the order models.dev applies them."
+    }
+   ]
+  },
+  "request_controls": {
+   "coverage": "partial",
+   "items": [
+    {
+     "id": "cache.retention",
+     "support": "supported",
+     "when": null,
+     "bindings": [
+      {
+       "location": "body",
+       "path": "/cache_control/ttl",
+       "scope": "content_block"
+      }
+     ],
+     "options": [
+      {
+       "value": "5m",
+       "attributes": {
+        "retention_s": 300,
+        "profile": "short"
+       },
+       "settings": [
+        {
+         "location": "body",
+         "path": "/cache_control/type",
+         "scope": "content_block",
+         "value": "ephemeral"
+        }
+       ],
+       "when": null
+      },
+      {
+       "value": "1h",
+       "attributes": {
+        "retention_s": 3600,
+        "profile": "long"
+       },
+       "settings": [
+        {
+         "location": "body",
+         "path": "/cache_control/type",
+         "scope": "content_block",
+         "value": "ephemeral"
+        },
+        {
+         "location": "body",
+         "path": "/cache_control/ttl",
+         "scope": "content_block",
+         "value": "1h"
+        }
+       ],
+       "when": null
+      }
+     ],
+     "default": {
+      "value": "5m"
+     },
+     "conditions": [],
+     "client_defaults": [
+      {
+       "client": "claude-code",
+       "name": "Claude Code",
+       "rules": [
+        {
+         "requests": "main_conversation",
+         "billing": "included_usage",
+         "value": "1h",
+         "retention_s": 3600
+        },
+        {
+         "requests": "main_conversation",
+         "billing": "usage_credits",
+         "value": "5m",
+         "retention_s": 300
+        },
+        {
+         "requests": "other",
+         "billing": "any",
+         "value": "5m",
+         "retention_s": 300
+        }
+       ],
+       "notes": [
+        "Within the plan's included usage, the server-controlled helper requests outside the main conversation get one hour.",
+        "The promptCacheTtl setting (or CLAUDE_CODE_PROMPT_CACHE_TTL) chooses 5m or 1h for the main conversation, and subagentPromptCacheTtl (or CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL) for everything else, from Claude Code v2.1.242."
+       ],
+       "gateways": [
+        {
+         "id": "provimux",
+         "name": "Provimux",
+         "adds": {
+          "requests": "main_conversation",
+          "value": "1h",
+          "retention_s": 3600
+         },
+         "stops_on": "usage_credits",
+         "per_account": true,
+         "from_version": null,
+         "text": "Provimux adds the one-hour lifetime on the ordinary turns of a Claude login; from from_version it stops adding it while Anthropic reports that account on usage credits, account by account. Not yet released: every released version adds the hour on credits too.",
+         "evidence": [
+          {
+           "kind": "documented",
+           "url": "https://github.com/ngvoicu/provimux/blob/v8.1.8-pmx.3/internal/runtime/executor/claude_executor_execute.go#L193-L195",
+           "date": "2026-12-01",
+           "note": "Provimux's source at its latest release, v8.1.8-pmx.3: on a Claude Code login it upgrades cache_control to ttl 1h on every request but subagents (unless they ask for 1h), probes and helpers. claude_executor_cloaking.go: 'Native gates the 1h selection on OAuth scopes, a non-overage account and an allowlisted internal query source ... the credential check is the reproducible half': no release yet stops on usage credits."
+          }
+         ]
+        }
+       ],
+       "evidence": [
+        {
+         "kind": "documented",
+         "url": "https://code.claude.com/docs/en/prompt-caching",
+         "date": "2026-11-29",
+         "note": "Table \"Request bucket | Claude subscription, within plan usage | Usage credits, API key, or cloud provider\": \"Main conversation | One hour | Five minutes\"; \"Everything else | Five minutes, except the server-controlled helper requests, which get one hour | Five minutes\". \"Once you go over your plan's usage limit and Claude Code draws on usage credits ... Claude Code drops the main conversation to the five-minute TTL\". \"Subagents fall outside the main-conversation TTL bucket, so they get five minutes even on a subscription\"."
+        }
+       ]
+      }
+     ],
+     "evidence": [
+      {
+       "kind": "documented",
+       "url": "https://code.claude.com/docs/en/prompt-caching#cache-lifetime",
+       "date": "2026-12-01",
+       "note": "'The API offers two: a five-minute TTL, and a one-hour TTL'. 'Unless you choose a TTL yourself, Claude Code requests the one-hour TTL only on a Claude subscription within your plan's included usage.' 'Each control takes 5m or 1h'. 'LLM gateway you set with ANTHROPIC_BASE_URL: part of the one-hour request travels in the anthropic-beta header, so configure the gateway to forward that header unchanged'."
+      },
+      {
+       "kind": "documented",
+       "url": "https://code.claude.com/docs/en/llm-gateway-protocol#requests-and-defaults-by-connection-method",
+       "date": "2026-12-01",
+       "note": "Row \"One-hour prompt cache TTL when a developer opts in\": Anthropic Messages format, 'Requested through the ttl field plus an extended-cache-ttl value in anthropic-beta, which you must forward'; Claude apps gateway sign-in, 'Requested through the ttl field, with no beta value'."
+      },
+      {
+       "kind": "documented",
+       "url": "https://platform.claude.com/docs/en/api/messages/create",
+       "date": "2026-12-01",
+       "note": "cache_control on a content block: 'type: \"ephemeral\"', '`ttl: optional \"5m\" or \"1h\"` [...] Defaults to `5m`.'"
+      }
+     ]
+    },
+    {
+     "id": "service_tier",
+     "support": "unknown",
+     "when": null,
+     "bindings": null,
+     "options": null,
+     "default": null,
+     "conditions": [],
+     "client_defaults": [],
+     "evidence": []
+    }
+   ]
+  },
+  "measured_input_accepted": null,
+  "measured_input_refused": null,
+  "measured_limit_count": 1,
+  "overridden_fields": [
+   "capabilities.cache.explicit.ttl",
+   "limit.output"
+  ],
+  "verified": "2026-12-01",
+  "shard": 0,
+  "pi": null
+ }
+]
