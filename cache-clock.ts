@@ -64,6 +64,8 @@ export interface CacheView {
 	goneBy?: number;
 	/** Period regime: the first evidence against the period, kept. */
 	against?: { reason: string; label: string };
+	/** Period regime: the lifetime it counts a write in the 1-hour cache with (hourCacheMs, the route's data at its start). */
+	hourMs?: number;
 }
 
 /** What the period's start reads: `cacheState` with keep-warm on, without its expiry. */
@@ -254,6 +256,7 @@ export class PeriodClock {
 			...(unknown ? { unknown } : {}),
 			...(kept.cached && floor > 0 ? { goneBy: piLatest + floor } : {}),
 			...(this.#against ? { against: this.#against } : {}),
+			...(this.#how.hourMs !== undefined ? { hourMs: this.#how.hourMs } : {}),
 		};
 	}
 }

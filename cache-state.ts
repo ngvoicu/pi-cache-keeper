@@ -214,9 +214,12 @@ export function cacheState(model: Model<Api>, entries: SessionEntry[], warmedAt?
  * the request asked for (`asked`). Where its split was not told (Pi reports a split left out as 0), on Anthropic Messages
  * R5's next source decides, the request's default, five minutes: relied on only where the tier asked is declared that
  * (nothing to confirm); a longer declared lifetime needs a write all in that cache to confirm it, as a keep-warm period's
- * does. A write never says five minutes. Every other case is Pi's.
+ * does. A write never says five minutes. Every other case is Pi's. `deadline`, a taken period's: the lifetime it counts a
+ * 1-hour write with (`hourMs`, from the route's data at its start) and the one its deadline was computed from (`ms`).
+ * Where the 1-hour write stands for another lifetime now (new data), the deadline must have been computed from that
+ * one, else compacting is Pi's (the summary is never re-timed on it).
  */
-export function expiryEvidence(model: Model<Api>, entries: SessionEntry[], asked: "short" | "long"): string | undefined {
+export function expiryEvidence(model: Model<Api>, entries: SessionEntry[], asked: "short" | "long", deadline?: { hourMs: number; ms: number | undefined }): string | undefined {
 	let latest: { own: boolean; usage: { cacheRead: number; cacheWrite: number; cacheWrite1h?: number } } | undefined;
 	for (const entry of entries) {
 		if (entry.type === "compaction") latest = undefined;
@@ -244,5 +247,6 @@ export function expiryEvidence(model: Model<Api>, entries: SessionEntry[], asked
 	if (declared === undefined) return `the model declares no lifetime for the ${asked} tier the request asked for`;
 	const ms = writtenMs(wrote, hourCacheMs(model.promptCache?.long === undefined ? undefined : model.promptCache.long * 1000)) as number;
 	if (declared * 1000 !== ms) return `the last answer wrote a 1-hour cache, and the ${asked} tier the request asked for is declared ${declared} s`;
+	if (deadline && ms !== deadline.hourMs && ms !== deadline.ms) return `the last answer's 1-hour write stands for ${ms / 1000} s now, and the summary's deadline was counted on ${deadline.ms === undefined ? "an unknown lifetime" : `${deadline.ms / 1000} s`}`;
 	return undefined;
 }

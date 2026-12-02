@@ -1438,3 +1438,33 @@ test("for 0.13: a shorter lifetime published while idle (3,600 s, then 3,300 s):
 		}
 	}
 });
+
+// Both at once, or one after the other, while Pi is idle: the account starts adding the hour, and providers.dev's 3,300 s
+// is saved for a period that started on 3,600 s (the answer's whole 1-hour write, on an account adding nothing), with
+// keep-warm limited to 30 minutes and compacting before expiry on. No refresh goes out, as in 0.12.1; the write stands for
+// 3,300 s now, the summary's deadline was counted on 3,600 s, so no summary either (at 3,580 s it would read nothing).
+test("the account adds the hour and 3,300 s is published while idle (keep-warm 30 minutes, compacting before expiry on): no refresh, no summary on the old deadline", async () => {
+	const hour = structuredClone(fableLogin);
+	for (const item of hour.cache_lifetime.lifetimes) if (item.retention_profile === "long" && item.client === "agent+cliproxyapi") item.lifetime_s = 3600;
+	for (const mode of ["one after the other", "both at once"]) {
+		const w = await replay({ ...VIA_PROVIMUX, adds: [{}], hour: true, claudeId: FABLE_ID, settings: { compactBeforeExpiry: true, keepWarmMinutes: 30 }, refreshServes: { read: PROMPT - 100, write: 100, oneHour: 0 }, summaries: [...dataset.summaries, ...FABLE_ROWS.filter((one: Any) => one.ref !== fableLogin.ref), hour] }, true);
+		try {
+			assert.match(w.statuses.at(-1), /^cache warm · 60m left · /, `${mode}: ${w.statuses.at(-1)}`);
+			await w.until(60);
+			const models = modelsOnDisk().upstreams.provimux;
+			models[FABLE_ID].accounts[0].adds = { "cache.retention": "1h" };
+			w.routes({ provider: "provimux", models });
+			if (mode === "one after the other") await w.until(91);
+			const disk = modelsOnDisk();
+			disk.providers["claude-subscription"] = disk.providers["claude-subscription"].map((one: Any) => (one.ref === fableLogin.ref ? fableLogin : one));
+			disk.datasetVersion = "with-3300";
+			writeFileSync(join(dir, "cache-keeper-models.json"), JSON.stringify(disk));
+			await w.until(100);
+			assert.match(await w.command(), /dataset with-330/, mode);
+			await w.until(7600);
+			assert.deepEqual(paid(w), [], mode);
+		} finally {
+			w.done();
+		}
+	}
+});

@@ -610,10 +610,13 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	};
 	// Why compacting before expiry may not rely on the cache's lifetime for `model` (cache-state.ts's expiryEvidence), on
 	// the route that serves it and for the tier its latest request asked for; undefined where the evidence agrees.
-	const expiryAgainst = (model: Model<Api>, entries: SessionEntry[]): string | undefined => {
+	// `view`: what the summary's deadline was read from; a taken period's says the lifetime it counts a 1-hour write with
+	// and the one its deadline was computed from, which the write's lifetime now must match where the two differ.
+	const expiryAgainst = (model: Model<Api>, entries: SessionEntry[], view: CacheView | undefined): string | undefined => {
 		const key = `${model.provider}/${model.id}`;
 		const asked = (captured && `${captured.model.provider}/${captured.model.id}` === key ? shownTier(captured) : undefined) ?? gatewayTier(routeOf(model, servedNow(model))) ?? (process.env.PI_CACHE_RETENTION === "long" ? "long" : "short");
-		return expiryEvidence(servedModel(model), entries, asked);
+		const deadline = view?.regime === "period" && view.hourMs !== undefined ? { hourMs: view.hourMs, ms: view.lifetime?.ms } : undefined;
+		return expiryEvidence(servedModel(model), entries, asked, deadline);
 	};
 	// How often a cache of this lifetime is refreshed: its lifetime less the lead the refresh leaves before expiry.
 	const refreshInterval = (lifetimeMs: number) => (lifetimeMs > 0 ? lifetimeMs - warmLeadMs(lifetimeMs, EXPIRY_LEAD_MS) : 0);
@@ -1836,6 +1839,8 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		ctx: ExtensionContext,
 		remainingMs: number,
 		expiresAt: number,
+		/** The reading `expiresAt` comes from. */
+		view: CacheView,
 		traced: Set<string>,
 		timer: TimerContext = {},
 	): "compacting" | "postponed" | "skipped" => {
@@ -1855,7 +1860,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		}
 		if (!compactionOn) return skip("automatic compaction is off in Pi's settings");
 		// Only where the model's latest answer reported its whole write in the lifetime declared for the tier asked.
-		const against = ctx.model ? expiryAgainst(ctx.model, ctx.sessionManager.getBranch()) : "no model";
+		const against = ctx.model ? expiryAgainst(ctx.model, ctx.sessionManager.getBranch(), view) : "no model";
 		if (against) return skip(`${against}: compacting is left to Pi`);
 		if (!ctx.isIdle() || ctx.hasPendingMessages()) return skip("Pi is busy or has queued messages", "postponed");
 		if (contextTokens === undefined) return skip("the context size is unknown");
@@ -2585,14 +2590,14 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 				} else if (expiresAt !== undefined && remaining <= EXPIRY_LEAD_MS && !spentFor(view.answeredAt).has(expiresAt)) {
 					// Pi's own refresh may still be in flight; its usage entry moves the expiry when it lands.
 					if (piWarmAt !== undefined && Date.now() - piWarmAt < 30_000) return;
-					if (compactBeforeExpiry(ctx, remaining, expiresAt, skipsTraced) !== "postponed") spentFor(view.answeredAt).add(expiresAt);
+					if (compactBeforeExpiry(ctx, remaining, expiresAt, view, skipsTraced) !== "postponed") spentFor(view.answeredAt).add(expiresAt);
 				}
 			} else {
 				// A taken period, whoever warms it: its refresh where the extension warms it, and compacting before the expiry
 				// its own facts give (Pi's refreshes do not move it, so nothing waits for them).
 				if (remaining <= warmLead) keepWarm(ctx, timer);
 				if (!warming && !out && expiresAt !== undefined && remaining <= EXPIRY_LEAD_MS && !spentFor(view.answeredAt).has(expiresAt)) {
-					if (compactBeforeExpiry(ctx, remaining, expiresAt, skipsTraced, timer) !== "postponed") spentFor(view.answeredAt).add(expiresAt);
+					if (compactBeforeExpiry(ctx, remaining, expiresAt, view, skipsTraced, timer) !== "postponed") spentFor(view.answeredAt).add(expiresAt);
 				}
 			}
 		};
@@ -2996,7 +3001,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			} catch {
 				view = undefined;
 			}
-			const against = expiryAgainst(request.model, ctx.sessionManager.getBranch());
+			const against = expiryAgainst(request.model, ctx.sessionManager.getBranch(), view);
 			if (!against && view?.sendBy !== undefined && Date.now() < view.sendBy) return;
 			expiredAtGate = against ? `${against}, read again before the summary request left: compacting is left to Pi` : view?.unknown ? `the prompt cache's expiry became unknown before the summary request left: ${view.unknown}` : "the prompt cache expired before the summary request left";
 			throw new Error(expiredAtGate);
