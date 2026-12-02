@@ -1169,13 +1169,23 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	const answeredBy = new Map<string, Upstream[]>();
 	const answeredFor = (model: { provider: string; id: string } | undefined): Upstream[] | undefined => (model ? answeredBy.get(`${model.provider}/${model.id}`) : undefined);
 	const entriesKey = (upstreams: Upstream[]) => upstreams.map((one) => one.entry ?? "").sort().join(" ");
+	// Whether an answering upstream is a listed one: by its entry where the listed one names an entry; else (a proxy whose
+	// routes name no entry, as pi-provimux 105) by what the listed one states: its provider, and its kind of credential and
+	// its model where it states them.
+	const isListed = (answer: Upstream, listed: Upstream): boolean =>
+		listed.entry
+			? answer.entry === listed.entry
+			: answer.provider === listed.provider && (listed.subscription === undefined || answer.subscription === listed.subscription) && (listed.model === undefined || answer.model === listed.model);
 	// What answered (`upstreams`, by default the last answer reported for any model), when it is not one of the upstreams
-	// the proxy tries first: a fallback, or an entry it did not name for the model.
+	// the proxy tries first: a fallback, an upstream it did not name for the model, or an account the gateway does not
+	// list for it (where it lists every account by its marker). Display only: the footer's warning.
 	const servedOtherwise = (model: Model<Api> | undefined, upstreams = answeredFor(model)): Upstream[] | undefined => {
 		const route = model ? data.upstreams[model.provider]?.[model.id] : undefined;
 		// An answer that named nothing is no other account: its values are unknown, and the footer says no entry was named.
 		if (!model || !upstreams || !route || upstreams.length === 0) return undefined;
-		return entriesKey(upstreams) === entriesKey(route.upstreams) ? undefined : upstreams;
+		const rows = route.accounts ?? [];
+		const unlisted = (one: Upstream) => one.account !== undefined && rows.length > 0 && rows.every((row) => row.account !== undefined && row.account !== one.account);
+		return upstreams.every((one) => !unlisted(one) && route.upstreams.some((listed) => isListed(one, listed))) ? undefined : upstreams;
 	};
 	// The model with providers.dev's values for what served it: `served` where given (a taken period's own report), else
 	// the last answer reported for it, else what may serve it. `asked`: the request, where its values depend on it.

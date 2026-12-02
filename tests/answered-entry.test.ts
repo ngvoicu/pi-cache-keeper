@@ -521,3 +521,53 @@ test("one served model: the footer, /cache-keeper and compaction read the same l
 	}
 });
 const FALLBACK_VALUES = /⚠ answered by openrouter \(API key\) · short 5m( \(in use\))? · long 1h · api \$10\/\$50 per M$/;
+
+// "⚠ answered by" means the answer came from another account than the ones the gateway tries first. The owner's case
+// (pi-provimux 105.0.12): its routes name each account's provider and kind of credential, and no entry; the answer's
+// entry comes just before its report. The Claude login answering, the account tried first, is no other route.
+const ROUTES_105 = { provider: "provimux", models: { [FABLE]: { upstreams: [{ provider: "anthropic", subscription: true }], fallbacks: [{ provider: "anthropic", subscription: false }] } } };
+
+test("routes that name no entry (pi-provimux 105.0.12): the first account answering is no other route; the listed fallback and an unlisted upstream are", async () => {
+	fresh();
+	const h = harness();
+	await started(h, ROUTES_105);
+	h.select(FABLE);
+	const login = await run(h, FABLE, { provider: "anthropic", subscription: true }, LOGIN_ENTRY, LOGIN_ACCOUNT, message(FABLE, 1000, { cacheRead: 4000 }));
+	assert.doesNotMatch(login, /⚠/, "the login tried first answered");
+	assert.match(login, /· sub, counted at \$8\/\$40 per M$/);
+	// The fallback the route lists: the API key of the same provider.
+	assert.match(await run(h, FABLE, { provider: "anthropic", subscription: false }, "anthropic/claude-fable-5-2", OPENROUTER_ACCOUNT, message(FABLE, 0, { cacheRead: 4000 })), /⚠ answered by anthropic \(API key\)/);
+	// An upstream the route does not list at all.
+	assert.match(await run(h, FABLE, { provider: "openrouter", subscription: false }, OPENROUTER, OPENROUTER_ACCOUNT, message(FABLE, 0, { cacheRead: 4000 })), /⚠ answered by openrouter \(API key\)/);
+	// The login again: the warning goes.
+	assert.doesNotMatch(await run(h, FABLE, { provider: "anthropic", subscription: true }, LOGIN_ENTRY, LOGIN_ACCOUNT, message(FABLE, 0, { cacheRead: 4000 })), /⚠/);
+	h.handlers.get("session_shutdown")!({}, h.ctx);
+});
+
+// pi-provimux 106 (Provimux's contract 2): the routes name the entries each account answered with, else the one the
+// gateway expects there, with the provider of that entry; the accounts are listed with their markers. The first
+// account's upstreams are every entry it named: one answer names one of them.
+const OLDER_LOGIN_ENTRY = "claude-subscription/claude-fable-5-2-preview";
+const accountRows = [
+	{ account: LOGIN_ACCOUNT, priority: 10, subscription: true, answered: [LOGIN_ENTRY, OLDER_LOGIN_ENTRY], expected: LOGIN_ENTRY, adds: {} },
+	{ account: OPENROUTER_ACCOUNT, priority: 0, subscription: false, answered: [OPENROUTER], expected: OPENROUTER, adds: {} },
+];
+const ROUTES_106 = {
+	provider: "provimux",
+	models: { [FABLE]: { upstreams: [LOGIN, { provider: "claude-subscription", model: "claude-fable-5-2-preview", subscription: true, entry: OLDER_LOGIN_ENTRY }], fallbacks: [OPENROUTER_KEY], accounts: accountRows } },
+};
+
+test("routes that name entries and list accounts (pi-provimux 106): the first account answering is no other route; the fallback and an unlisted account are", async () => {
+	fresh();
+	const h = harness();
+	await started(h, ROUTES_106);
+	h.select(FABLE);
+	const login = await run(h, FABLE, LOGIN, LOGIN_ENTRY, LOGIN_ACCOUNT, message(FABLE, 1000, { cacheRead: 4000 }));
+	assert.doesNotMatch(login, /⚠/, "one of the first account's entries answered");
+	assert.match(login, /· sub, counted at \$8\/\$40 per M$/);
+	assert.match(await run(h, FABLE, OPENROUTER_KEY, OPENROUTER, OPENROUTER_ACCOUNT, message(FABLE, 0, { cacheRead: 4000 })), FALLBACK_VALUES);
+	// The login's entry, from an account the gateway does not list for the model.
+	assert.match(await run(h, FABLE, LOGIN, LOGIN_ENTRY, "a.eeeeeeeeeeeeeeeeeeee", message(FABLE, 0, { cacheRead: 4000 })), /⚠ answered by claude-subscription \(login\)/);
+	assert.doesNotMatch(await run(h, FABLE, LOGIN, LOGIN_ENTRY, LOGIN_ACCOUNT, message(FABLE, 0, { cacheRead: 4000 })), /⚠/);
+	h.handlers.get("session_shutdown")!({}, h.ctx);
+});

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- **`⚠ answered by` no longer warns when the account tried first answered.** With pi-provimux 105, whose routes name each account's provider and kind of credential and no entry, every answer was compared by entry with a route that names none, so the Claude login tried first read as `⚠ answered by anthropic (login)`. The answer is now compared with what the route states: by entry where it names entries, else by provider and kind of credential. With pi-provimux 106, an account whose answers named more than one entry no longer warns when it answers under one of them. A fallback, an upstream the route does not name, or an account the gateway does not list still warns. Display only: no refresh, summary or countdown reads it.
+
 ## [0.12.1] - 2026-12-02
 
 **Reads a gateway's "unknown" (`adds: null`) as unknown: no paid action on that account.** Needed with Provimux 8.1.8-pmx.4 or later when a payload rule touches the cache.
