@@ -3231,12 +3231,15 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		const configured = readFor(model, undefined, { request: requestOf(model), ...(size !== undefined ? { tokens: size } : {}) });
 		let found = describeRead(configured);
 		const last = lastServed(ctx, model);
-		// Where the footer warns that another route answered (the same check), the last answer is said too.
-		if (last && servedOtherwise(model, last)) {
-			const answer = readFor(model, last, { request: requestOf(model), tokens: inputTokensOf(ctx.sessionManager.getBranch(), model) });
-			// The account by its marker, where the gateway named it.
-			const marker = last.length === 1 && last[0]?.account ? ` via account ${last[0].account}` : "";
-			found += `; the last answer came from ${servedText(servedView(last, NOTE_ID_COLUMNS))}${marker}: ${describeRead(answer)}. The footer shows the last answer's values`;
+		// The last answer's values wherever they differ from the route's, so nothing here is contradicted by the footer,
+		// which shows them: "came from" where the footer warns that another route answered (the same check), else plainly.
+		if (last) {
+			const answer = describeRead(readFor(model, last, { request: requestOf(model), ...(size !== undefined ? { tokens: size } : {}) }));
+			if (servedOtherwise(model, last)) {
+				// The account by its marker, where the gateway named it.
+				const marker = last.length === 1 && last[0]?.account ? ` via account ${last[0].account}` : "";
+				found += `; the last answer came from ${servedText(servedView(last, NOTE_ID_COLUMNS))}${marker}: ${answer}. The footer shows the last answer's values`;
+			} else if (answer !== found) found += `; the last answer: ${answer}. The footer shows the last answer's values`;
 		}
 		// A model Pi uses directly: which providers.dev provider it is, by providers.dev's match of Pi's providers.
 		if (configured.route.kind !== "provimux") {

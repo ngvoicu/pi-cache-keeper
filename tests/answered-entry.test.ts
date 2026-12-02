@@ -413,13 +413,17 @@ test("R8 and the answering account: two accounts naming one entry, A adding the 
 			const second = await run(h, id, up, OPUS, OPENROUTER_ACCOUNT, message(id, 1000, { cacheRead: 4000 }));
 			assert.match(second, /· short 5m \(in use\) · long 1h · sub, counted at \$4\/\$20 per M$/, `${order}: B answered`);
 			assert.doesNotMatch(second, /long 1h \(in use\)/, order);
-			// Both accounts are tried first (no priority listed, one entry): no other route, so no warning and no last answer said.
+			// Both accounts are tried first (no priority listed, one entry): no other route, no warning; /cache-keeper says the
+			// answering account's own values plainly: B's 5 minutes, at $5 a write.
 			assert.doesNotMatch(second, /⚠/, order);
-			assert.doesNotMatch(await h.note(), /the last answer came from/, order);
+			const afterB = await h.note();
+			assert.doesNotMatch(afterB, /the last answer came from/, order);
+			assert.match(afterB, /; the last answer: claude-subscription\/claude-opus-5-5: subscription, [^;]*cache 5 min, [^;]*cache write \$5[,.]/, `${order}: B's write price`);
 			// A answers: the hour A adds, at $8 a write.
 			const first = await run(h, id, up, OPUS, LOGIN_ACCOUNT, message(id, 1000, { cacheRead: 4000 }));
 			assert.match(first, /· long 1h \(in use\) · short 5m · sub, counted at \$4\/\$20 per M$/, `${order}: A answered`);
 			assert.doesNotMatch(first, /⚠/, order);
+			assert.match(await h.note(), /; the last answer: claude-subscription\/claude-opus-5-5: subscription, [^;]*cache 1 h, [^;]*cache write \$8[,.]/, `${order}: A's write price`);
 			h.handlers.get("session_shutdown")!({}, h.ctx);
 		} finally {
 			served.splice(0, served.length, ...kept);

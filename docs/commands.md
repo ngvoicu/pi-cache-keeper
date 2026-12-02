@@ -66,7 +66,7 @@ Through a proxy such as pi-provimux, after an answer from another route than the
 model data from providers.dev: claude-subscription/claude-fable-5-2 or openrouter/anthropic/claude-fable-5.2 (one of them, not known which): …; the last answer came from openrouter (API key): openrouter/anthropic/claude-fable-5.2: API, window 1,000,000, output 128,000, cache 5 min, long option 1h, $10/$50 per million in/out, cache read $0.5, cache write $12.5. The footer shows the last answer's values (dataset d1, checked 0 s ago; /cache-keeper-refresh fetches it again)
 ```
 
-That reads: before an answer, the model may be served by the Claude login or the OpenRouter key; the last answer named OpenRouter's entry, and the footer, the countdown and keep-warm follow it. [Through a proxy](proxies.md#through-a-proxy) has the details.
+That reads: before an answer, the model may be served by the Claude login or the OpenRouter key; the last answer named OpenRouter's entry, and the footer, the countdown and keep-warm follow it. Where an account tried first answered with other values than the route's (an answer that names no entry, say), the line says them without `came from`: `…; the last answer: no providers.dev entry for this model: … The footer shows the last answer's values`. [Through a proxy](proxies.md#through-a-proxy) has the details.
 
 **What it changes, and for how long.** It sends nothing, fetches nothing and compacts nothing. Like every window, it reads the shared stop record first, so a `/cache-keeper-stop` given in another window takes effect here.
 

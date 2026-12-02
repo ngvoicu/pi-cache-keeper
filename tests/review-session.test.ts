@@ -480,9 +480,12 @@ test("an answer that names no entry has unknown values: no summary at 3,580 s, n
 			assert.deepEqual(w.wires, [], "nothing sent");
 			assert.ok(!w.statuses.at(-1).includes("$4/$20"), w.statuses.at(-1));
 			assert.match(w.statuses.at(-1), /price unknown/);
-			// An answer that names no entry is no other route: the footer has no warning, and /cache-keeper names no last answer.
+			// An answer that names no entry is no other route: the footer has no warning, and /cache-keeper says the last
+			// answer's values plainly, unknown as in the footer, never the route's $4/$20 alone.
 			assert.doesNotMatch(w.statuses.at(-1), /⚠/);
-			assert.doesNotMatch(await w.command(), /the last answer came from/);
+			const shown = await w.command();
+			assert.doesNotMatch(shown, /the last answer came from/);
+			assert.match(shown, /model data from providers\.dev: claude-subscription\/claude-opus-5-5: [^;]*; the last answer: no providers\.dev entry for this model[^\n]*\. The footer shows the last answer's values/);
 		} finally {
 			w.done();
 		}
