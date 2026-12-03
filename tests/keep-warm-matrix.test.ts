@@ -20,7 +20,7 @@ const SETTINGS = { keepWarmMinutes: 120, compactBeforeExpiry: false, minContextT
 writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheKeeper: SETTINGS }));
 const tracePath = join(dir, "cache-keeper.jsonl");
 const { default: cacheKeeper } = await import("../index.ts");
-const { store, storeForModels, writeStore } = await import("./data-fixture.ts");
+const { OPENAI_RETENTION, store, storeForModels, writeStore } = await import("./data-fixture.ts");
 
 // No request ever leaves this process.
 globalThis.fetch = (async () => {
@@ -101,6 +101,18 @@ function markerTiers(payload: unknown): Set<"short" | "long"> {
 	visit(payload);
 	return tiers;
 }
+/**
+ * The request without its tools' definitions: what a provider reads as cache instructions is never inside a tool's
+ * schema, so the two readers above read this. A tool keeps its own cache marker (Pi puts one on the last tool).
+ */
+function withoutSchemas(payload: unknown): unknown {
+	if (!payload || typeof payload !== "object" || Array.isArray(payload)) return payload;
+	const out: Record<string, unknown> = { ...(payload as Record<string, unknown>) };
+	const own = (tool: unknown) => (tool && typeof tool === "object" && "cache_control" in tool ? { cache_control: (tool as Record<string, unknown>).cache_control } : {});
+	if (Array.isArray(out.tools)) out.tools = out.tools.map(own);
+	if (Array.isArray(out.input)) out.input = out.input.map((item) => (item && typeof item === "object" && (item as Record<string, unknown>).type === "additional_tools" ? { ...(item as Record<string, unknown>), tools: [] } : item));
+	return out;
+}
 // The APIs whose adapter in pi reports the 1-hour share of a cache write (cacheWrite1h).
 const REPORTS_TIER = new Set(["anthropic-messages", "bedrock-converse-stream"]);
 
@@ -156,6 +168,8 @@ interface Outcome {
 	/** How an owned period that sent no refresh ended. */
 	ended?: string;
 	violations: { rule: Rule; what: string }[];
+	/** The request as it left (kept for a run with tools of its own only). */
+	body?: unknown;
 }
 type Rule = "never uncapped" | "never late" | "owned or left alone" | "nothing throws";
 
@@ -167,7 +181,17 @@ function setRetention(retention: Retention) {
 	else delete process.env.PI_CACHE_RETENTION;
 }
 
-async function runCombo(combo: Combo): Promise<Outcome> {
+/** A run with another tool than the sweep's (`tools`), on an entry with another cache-retention control (`control`). */
+interface Variant {
+	tools?: unknown[];
+	control?: Record<string, unknown>;
+	/** The entry's lifetimes instead of the sweep's (DATA, ROUTES), in seconds. */
+	lifetimes?: { short: number; long: number };
+}
+
+async function runCombo(combo: Combo, variant: Variant = {}): Promise<Outcome> {
+	const runTranscript = variant.tools ? normalizeContext({ systemPrompt: "You are pi.", messages: [user], tools: variant.tools }).messages : transcript;
+	const runContext = variant.tools ? { messages: runTranscript } : context;
 	const violations: Outcome["violations"] = [];
 	const fail = (rule: Rule, what: string) => violations.push({ rule, what });
 	const outcome: Outcome = {
@@ -194,7 +218,7 @@ async function runCombo(combo: Combo): Promise<Outcome> {
 	const withWrite = (rates: Record<string, any>) => ({ ...rates, cacheWrite: rates.cacheWrite || rates.input });
 	const cost = (model as { cost?: Record<string, any> }).cost;
 	const published = cost ? { ...withWrite(cost), ...(Array.isArray(cost.tiers) ? { tiers: cost.tiers.map(withWrite) } : {}) } : undefined;
-	writeStore(dir, combo.data === "catalog" ? store([]) : storeForModels([{ ...model, ...(published ? { cost: published } : {}), promptCache: { short: dataOf(combo.data).short, long: dataOf(combo.data).long } } as never]));
+	writeStore(dir, combo.data === "catalog" ? store([]) : storeForModels([{ ...model, ...(published ? { cost: published } : {}), promptCache: variant.lifetimes ?? { short: dataOf(combo.data).short, long: dataOf(combo.data).long }, ...(variant.control ? { retention: variant.control } : {}) } as never]));
 
 	const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
 	const commands = new Map<string, (args: string, ctx: unknown) => unknown>();
@@ -265,10 +289,10 @@ async function runCombo(combo: Combo): Promise<Outcome> {
 	try {
 		// The request, as Pi sends it: the context reaches the extension, the adapter builds the payload, the extension's
 		// before_provider_request may replace it, and what it returns is what goes out.
-		emit("context_with_system", { type: "context_with_system", messages: transcript });
+		emit("context_with_system", { type: "context_with_system", messages: runTranscript });
 		let sent: Record<string, unknown> | undefined;
 		await adapter
-			.streamSimple(model, context, {
+			.streamSimple(model, runContext, {
 				...credentials(model),
 				sessionId: "s1",
 				maxRetries: 0,
@@ -282,11 +306,12 @@ async function runCombo(combo: Combo): Promise<Outcome> {
 			.result();
 		if (!sent) throw new Error("pi's adapter built no payload");
 		const captured = structuredClone(sent);
+		if (variant.tools) outcome.body = captured;
 
 		// The answer reports a read of the cached prompt and a small write; where pi's adapter reports the 1-hour share of
 		// a write, it is the share the request's markers ask for.
 		mock.timers.setTime(ANSWER_AT);
-		const tiers = markerTiers(sent);
+		const tiers = markerTiers(withoutSchemas(sent));
 		const write = 2_000;
 		const routeBucket = combo.data in ROUTES ? ROUTES[combo.data as keyof typeof ROUTES].bucket : undefined;
 		const write1h = REPORTS_TIER.has(model.api) ? { cacheWrite1h: routeBucket === "1h" || tiers.has("long") ? (tiers.has("short") && routeBucket !== "1h" ? write / 2 : write) : 0 } : {};
@@ -306,7 +331,7 @@ async function runCombo(combo: Combo): Promise<Outcome> {
 		const stopped = traces().find((r) => r.action === "pi-stopped");
 		const owned = JSON.stringify(onWarm) === JSON.stringify({ action: "stop" });
 		outcome.owned = owned;
-		const stated = statedLifetimes(captured, ((usage as { cacheWrite1h?: number }).cacheWrite1h ?? 0) > 0);
+		const stated = statedLifetimes(withoutSchemas(captured), ((usage as { cacheWrite1h?: number }).cacheWrite1h ?? 0) > 0);
 		const earliest = stated.length ? Math.min(...stated) : Infinity;
 
 		if (owned) {
@@ -411,6 +436,143 @@ const seconds = (performance.now() - started) / 1000;
 if (savedRetention === undefined) delete process.env.PI_CACHE_RETENTION;
 else process.env.PI_CACHE_RETENTION = savedRetention;
 console.log(`keep-warm matrix: ${models.length} models, ${all.length} combinations, ${seconds.toFixed(1)} s`);
+
+// ------------------------------------------------------------------------------------------ a tool's schema is data
+
+// A provider reads cache instructions on the request, its messages and their blocks, and a tool definition's own
+// fields; never inside a tool's schema. A tool whose JSON schema holds something named like a cache instruction (a
+// default, an example, a property of that name, at any depth) changes nothing: the decision, the lifetime, the refresh
+// and the request outside its tools are those of the same request with the sweep's tool. Each request goes through
+// Pi's adapter for its API, with providers.dev's lifetimes; the GPT entries with OpenAI's control and its published
+// lifetimes (30 minutes, 12 hours), OpenRouter's as providers.dev publishes them.
+const OPENAI_LIFETIMES = { short: 1800, long: 43200 };
+const LOOKALIKES: Record<string, unknown>[] = [
+	{ prompt_cache_retention: "24h" },
+	{ prompt_cache_retention: "in_memory" },
+	{ prompt_cache_options: { ttl: "12h" } },
+	{ prompt_cache_options: { mode: "explicit", ttl: "30m" } },
+	{ prompt_cache_breakpoint: { ttl: "30m" } },
+	{ prompt_cache_breakpoint: { mode: "explicit", ttl: "12h" } },
+	{ cache_control: { type: "ephemeral", ttl: "1h" } },
+	{ cache_control: { type: "ephemeral" } },
+	{ cache_control: "not a marker" },
+];
+const path = { path: { type: "string" } };
+const PLACES: Record<string, (lookalike: Record<string, unknown>) => Record<string, unknown>> = {
+	"a property's default": (x) => ({ type: "object", properties: { ...path, options: { type: "object", default: x } }, required: ["path"] }),
+	"a default three objects down": (x) => ({ type: "object", properties: { ...path, a: { type: "object", properties: { b: { type: "object", properties: { c: { type: "object", default: x } } } } } } }),
+	"an array's items and default": (x) => ({ type: "object", properties: { ...path, list: { type: "array", items: { type: "object", default: x }, default: [x] } } }),
+	"examples, const and enum": (x) => ({ type: "object", properties: { ...path, x: { type: "object", examples: [x], const: x }, e: { enum: [x] } } }),
+	"the schema's own fields": (x) => ({ type: "object", ...x, properties: path }),
+	"a property of that name": (x) => ({ type: "object", properties: { ...path, ...Object.fromEntries(Object.entries(x).map(([key, value]) => [key, { type: "object", default: value }])) } }),
+};
+const DECOY_MODELS: { ref: string; control?: Record<string, unknown>; lifetimes?: { short: number; long: number } }[] = [
+	{ ref: "openai/gpt-6-astra-healthcare", lifetimes: OPENAI_LIFETIMES },
+	{ ref: "openai/gpt-6.1-sol-healthcare", lifetimes: OPENAI_LIFETIMES },
+	{ ref: "openai/gpt-6.2-astra", lifetimes: OPENAI_LIFETIMES },
+	{ ref: "openai/gpt-6.2-astra-healthcare", lifetimes: OPENAI_LIFETIMES },
+	{ ref: "openrouter/openai/gpt-6.1-sol", control: OPENAI_RETENTION, lifetimes: OPENAI_LIFETIMES },
+	{ ref: "openrouter/openai/gpt-6.1-terra", control: OPENAI_RETENTION, lifetimes: OPENAI_LIFETIMES },
+	{ ref: "anthropic/claude-opus-4-5" },
+	{ ref: "moonshotai/kimi-k3" },
+];
+const toolWith = (parameters: Record<string, unknown>) => [{ name: "read", description: "Read a file", parameters }];
+/**
+ * What a run decided, and the request outside its tools' definitions and its output limit (an adapter that sizes the
+ * limit by the prompt, Kimi's, gives a larger tool a few tokens less; a refresh carries its own limit).
+ */
+const decided = (o: Outcome) => {
+	const body = { ...(withoutSchemas(o.body) as Record<string, unknown>) };
+	for (const key of LIMIT_KEYS) delete body[key];
+	return { owned: o.owned, lifetime: o.lifetime, source: o.source, reason: o.reason, refreshed: o.refreshed, ended: o.ended, violations: o.violations, body };
+};
+const lookalikeKey = (x: Record<string, unknown>) => Object.keys(x)[0] as string;
+const occurrences = (body: unknown, key: string) => JSON.stringify(body).split(`"${key}"`).length - 1;
+interface DecoyRun {
+	key: string;
+	place: string;
+	lookalike: Record<string, unknown>;
+	plain: Outcome;
+	decoy: Outcome;
+}
+const decoyRuns: DecoyRun[] = [];
+const plainRuns = new Map<string, Outcome>();
+for (const { ref, control, lifetimes } of DECOY_MODELS) {
+	const model = ALL.find((m) => `${m.provider}/${m.id}` === ref);
+	if (!model) throw new Error(`${ref} is not in pi ${PI_VERSION}'s catalog`);
+	for (const retention of ["short", "long"] as const) {
+		const combo: Combo = { model, retention, data: "providers.dev", thinking: "off" };
+		const plain = await runCombo(combo, { tools, ...(control ? { control } : {}), ...(lifetimes ? { lifetimes } : {}) });
+		plainRuns.set(comboKey(combo), plain);
+		for (const [place, schema] of Object.entries(PLACES)) {
+			for (const lookalike of LOOKALIKES) {
+				const decoy = await runCombo(combo, { tools: toolWith(schema(lookalike)), ...(control ? { control } : {}), ...(lifetimes ? { lifetimes } : {}) });
+				decoyRuns.push({ key: comboKey(combo), place, lookalike, plain, decoy });
+			}
+		}
+	}
+}
+if (savedRetention === undefined) delete process.env.PI_CACHE_RETENTION;
+else process.env.PI_CACHE_RETENTION = savedRetention;
+
+test(`a tool's schema is data: ${decoyRuns.length} requests whose tool holds a cache-instruction look-alike decide, refresh and send as with the sweep's tool`, () => {
+	assert.equal(decoyRuns.length, DECOY_MODELS.length * 2 * Object.keys(PLACES).length * LOOKALIKES.length);
+	const differ: string[] = [];
+	// Each look-alike in each place reached the request as Pi's adapter built it (inside the tool only), for most of the
+	// models: Pi's Anthropic adapter keeps only a schema's properties and required fields, so the schema's own fields
+	// reach the other APIs only.
+	const reached = new Map<string, number>();
+	for (const run of decoyRuns) {
+		const key = lookalikeKey(run.lookalike);
+		const pair = `${JSON.stringify(run.lookalike)} in ${run.place}`;
+		if (occurrences(run.decoy.body, key) > occurrences(run.plain.body, key)) reached.set(pair, (reached.get(pair) ?? 0) + 1);
+		else if (!(run.place === "the schema's own fields" && run.key.includes("(anthropic-messages)"))) differ.push(`${run.key}, ${pair}: the look-alike is not in the request`);
+	}
+	assert.equal(reached.size, Object.keys(PLACES).length * LOOKALIKES.length);
+	for (const run of decoyRuns) {
+		const what = `${run.key}, ${JSON.stringify(run.lookalike)} in ${run.place}`;
+		try {
+			assert.deepStrictEqual(decided(run.decoy), decided(run.plain));
+		} catch {
+			const a = decided(run.decoy);
+			const b = decided(run.plain);
+			differ.push(`${what}: ${JSON.stringify({ ...a, body: undefined })} instead of ${JSON.stringify({ ...b, body: undefined })}${JSON.stringify(a.body) === JSON.stringify(b.body) ? "" : " (and the request outside its tools differs)"}`);
+		}
+	}
+	assert.deepEqual(differ.slice(0, 20), [], `${differ.length} runs differ`);
+});
+
+test("a tool's schema is data: the review's two requests (OpenRouter GPT-6.1 Sol short, GPT-6.1 Terra long)", () => {
+	const run = (ref: string, retention: string, lookalike: Record<string, unknown>) => {
+		const found = decoyRuns.find((r) => r.key.startsWith(`${ref} (`) && r.key.includes(`, ${retention} retention,`) && r.place === "a property's default" && JSON.stringify(r.lookalike) === JSON.stringify(lookalike));
+		assert.ok(found, ref);
+		return found.decoy;
+	};
+	// No cache instruction on the request: kept warm on the published 30 minutes and refreshed, as 0.12.2 does; the 24
+	// hours in the tool's default asks for nothing.
+	const sol = run("openrouter/openai/gpt-6.1-sol", "short", { prompt_cache_retention: "24h" });
+	assert.equal(sol.owned, true);
+	assert.equal(sol.refreshed, true);
+	assert.equal(sol.lifetime, OPENAI_LIFETIMES.short);
+	assert.equal((sol.body as Record<string, unknown>).prompt_cache_retention, undefined);
+	// The request asks for 24 hours; the 30-minute breakpoint in the tool's default is no value of the route's control
+	// (read as one, it made the request's lifetime the published 30 minutes, and the period was kept warm on it).
+	const terra = run("openrouter/openai/gpt-6.1-terra", "long", { prompt_cache_breakpoint: { ttl: "30m" } });
+	assert.equal(terra.owned, false);
+	assert.equal(terra.reason, "the request's cache lifetime does not match the model data");
+	assert.equal((terra.body as Record<string, unknown>).prompt_cache_retention, "24h");
+});
+
+test("a tool's schema is data: with the sweep's tool, a request with no cache instruction is kept warm as 0.12.2 keeps it, and one asking for 24 hours on a short default is Pi's", () => {
+	for (const [key, o] of plainRuns) {
+		const body = o.body as Record<string, unknown>;
+		if (key.includes(", short retention,") && key.startsWith("openrouter/")) assert.ok(o.owned && o.refreshed && o.lifetime === OPENAI_LIFETIMES.short, key);
+		if (body.prompt_cache_retention === "24h" && !("prompt_cache_options" in body && body.prompt_cache_options !== undefined)) {
+			assert.equal(o.owned, false, key);
+			assert.equal(o.reason, "the request's cache lifetime does not match the model data", key);
+		}
+	}
+});
 
 // ---------------------------------------------------------------------------------------------- known failures
 

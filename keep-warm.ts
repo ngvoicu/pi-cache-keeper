@@ -1,5 +1,6 @@
 import { calculateCost, type Api, type Model, type Usage } from "@earendil-works/pi-ai";
 import { isPlainObject, type Payload } from "./cached-request.ts";
+import { cacheInstructions } from "./cache-sites.ts";
 
 const OUTPUT_LIMIT_KEYS = ["max_tokens", "max_output_tokens", "max_completion_tokens"] as const;
 
@@ -62,15 +63,10 @@ const OPENAI_FORMAT_APIS: ReadonlySet<string> = new Set(["openai-completions", "
 export function payloadTier(api: string, payload: Payload): "short" | "long" | undefined {
 	if (api === "anthropic-messages") {
 		let found: "short" | "long" | undefined;
-		const visit = (value: unknown): void => {
-			if (Array.isArray(value)) value.forEach(visit);
-			else if (isPlainObject(value)) {
-				const control = value.cache_control;
-				if (isPlainObject(control)) found = control.ttl === "1h" ? "long" : (found ?? "short");
-				for (const [key, field] of Object.entries(value)) if (key !== "cache_control") visit(field);
-			}
-		};
-		visit([payload.system, payload.messages, payload.tools]);
+		// The system blocks, the messages and their blocks, the tool definitions (cache-sites.ts), not the request itself.
+		for (const { key, value: control, scope } of cacheInstructions(payload)) {
+			if (key === "cache_control" && scope !== "request" && isPlainObject(control)) found = control.ttl === "1h" ? "long" : (found ?? "short");
+		}
 		return found;
 	}
 	const options = payload.prompt_cache_options;
@@ -105,8 +101,9 @@ export interface CacheMarker {
 }
 
 /**
- * What a request asks the provider's cache for, read from every cache marker in the payload as it was sent, wherever
- * it sits; never from a setting:
+ * What a request asks the provider's cache for, read from every cache marker in the payload as it was sent, where its
+ * provider reads one (cache-sites.ts: the request, its messages and their blocks, the tool definitions' own fields;
+ * never a tool's schema or a tool call's arguments); never from a setting:
  * - Anthropic's `cache_control` (top level, system blocks, tools, message content): without `ttl` it asks for the
  *   default cache (the route's default, providers.dev's); `ttl: "5m"` the short tier; `ttl: "1h"` the extended cache.
  * - OpenAI's `prompt_cache_retention`: `"24h"` is the extended cache (also Kimi's long option), `"in_memory"` the
@@ -126,43 +123,37 @@ export function requestCache(payload: Payload): { tier: "short" | "long"; marker
 	const markers: CacheMarker[] = [];
 	let unreadable: string | undefined;
 	const bad = (at: string, value: unknown) => (unreadable ??= `${at}: ${JSON.stringify(value)}`);
-	const visit = (value: unknown, path: string): void => {
-		if (Array.isArray(value)) value.forEach((item, i) => visit(item, `${path}[${i}]`));
-		else if (isPlainObject(value)) {
-			for (const [key, field] of Object.entries(value)) {
-				const at = path ? `${path}.${key}` : key;
-				if (key === "cache_control") {
-					if (!isPlainObject(field) || field.type !== "ephemeral") bad(at, field);
-					// No lifetime stated: the route's default (providers.dev's row 16), which this reading does not know.
-					else if (field.ttl === undefined) markers.push({ at, tier: "short", implied: true });
-					else if (field.ttl === "5m") markers.push({ at, tier: "short", ms: 300_000 });
-					else if (field.ttl === "1h") markers.push({ at, tier: "long", ms: 3_600_000 });
-					else bad(at, field);
-				} else if (key === "prompt_cache_breakpoint") {
-					if (!isPlainObject(field) || !knownMode(field.mode)) bad(at, field);
-					else if (field.ttl !== undefined) {
-						const ms = ttlMs(field.ttl);
-						if (ms === null) bad(at, field);
-						else markers.push({ at, ms });
-					}
-				} else if (key === "prompt_cache_retention") {
-					if (field === "24h") markers.push({ at, tier: "long" });
-					else if (field === "in_memory") markers.push({ at, tier: "short" });
-					else if (field !== undefined && field !== null) bad(at, field);
-				} else if (key === "prompt_cache_options") {
-					if (!isPlainObject(field)) {
-						if (field !== undefined && field !== null) bad(at, field);
-					} else if (!knownMode(field.mode)) bad(at, field);
-					else if (field.ttl !== undefined) {
-						const ms = ttlMs(field.ttl);
-						if (ms === null) bad(at, field);
-						else markers.push({ at: `${at}.ttl`, tier: field.ttl === "1h" ? "long" : "short", ms });
-					}
-				} else visit(field, at);
+	// Only where the provider reads one (cache-sites.ts): never inside a tool's schema or a tool call's arguments.
+	for (const { key, value: field, at } of cacheInstructions(payload)) {
+		if (key === "cache_control") {
+			if (!isPlainObject(field) || field.type !== "ephemeral") bad(at, field);
+			// No lifetime stated: the route's default (providers.dev's row 16), which this reading does not know.
+			else if (field.ttl === undefined) markers.push({ at, tier: "short", implied: true });
+			else if (field.ttl === "5m") markers.push({ at, tier: "short", ms: 300_000 });
+			else if (field.ttl === "1h") markers.push({ at, tier: "long", ms: 3_600_000 });
+			else bad(at, field);
+		} else if (key === "prompt_cache_breakpoint") {
+			if (!isPlainObject(field) || !knownMode(field.mode)) bad(at, field);
+			else if (field.ttl !== undefined) {
+				const ms = ttlMs(field.ttl);
+				if (ms === null) bad(at, field);
+				else markers.push({ at, ms });
+			}
+		} else if (key === "prompt_cache_retention") {
+			if (field === "24h") markers.push({ at, tier: "long" });
+			else if (field === "in_memory") markers.push({ at, tier: "short" });
+			else if (field !== undefined && field !== null) bad(at, field);
+		} else if (key === "prompt_cache_options") {
+			if (!isPlainObject(field)) {
+				if (field !== undefined && field !== null) bad(at, field);
+			} else if (!knownMode(field.mode)) bad(at, field);
+			else if (field.ttl !== undefined) {
+				const ms = ttlMs(field.ttl);
+				if (ms === null) bad(at, field);
+				else markers.push({ at: `${at}.ttl`, tier: field.ttl === "1h" ? "long" : "short", ms });
 			}
 		}
-	};
-	visit(payload, "");
+	}
 	const tiers = new Set(markers.flatMap((m) => (m.tier ? [m.tier] : [])));
 	const lifetimes = new Set(markers.flatMap((m) => (m.ms === undefined ? [] : [m.ms])));
 	const tier = tiers.has("long") && !tiers.has("short") ? "long" : "short";

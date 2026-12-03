@@ -181,20 +181,21 @@ export function writeStore(dir: string, held: Record<string, unknown>): void {
 }
 
 /**
- * The store for some Pi models: each one an entry at its own provider, by its ref, with the model's own values, and,
+ * The store for some Pi models: each one an entry at its own provider, by its ref, with the model's own values (its
+ * cache-retention control `retention` where given, else its provider's), and,
  * for Pi's subscription login of that provider, a subscription entry at `<provider>-login` with the same values,
  * counted at the API entry's price where it has one (billing reference), else with no per-token price.
  */
 export function storeForModels(
-	models: Array<{ provider: string; id: string; contextWindow?: number; maxTokens?: number; promptCache?: { short?: number; long?: number }; cost?: TieredCost }>,
+	models: Array<{ provider: string; id: string; contextWindow?: number; maxTokens?: number; promptCache?: { short?: number; long?: number }; cost?: TieredCost; retention?: Record<string, unknown> }>,
 	extra: Parameters<typeof store>[1] = {},
 ): Record<string, unknown> {
 	const summaries = models.flatMap((model) => {
 		const values = valuesOfModel(model);
 		const priced = summary(`${model.provider}/${model.id}`, values).price_in !== null;
 		return [
-			summary(`${model.provider}/${model.id}`, { ...values, retention: retentionOf(model.provider) }),
-			summary(`${model.provider}-login/${model.id}`, { ...values, retention: retentionOf(model.provider), access: "subscription", billing: priced ? "reference" : "not_applicable", priceFrom: priced ? `${model.provider}/${model.id}` : null }),
+			summary(`${model.provider}/${model.id}`, { ...values, retention: model.retention ?? retentionOf(model.provider) }),
+			summary(`${model.provider}-login/${model.id}`, { ...values, retention: model.retention ?? retentionOf(model.provider), access: "subscription", billing: priced ? "reference" : "not_applicable", priceFrom: priced ? `${model.provider}/${model.id}` : null }),
 		];
 	});
 	const piProviders = Object.fromEntries(models.map((model) => [model.provider, { apiKey: [model.provider], login: [`${model.provider}-login`] }]));

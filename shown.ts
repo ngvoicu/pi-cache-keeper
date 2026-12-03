@@ -20,6 +20,7 @@
  * (`npm run check:clients`) calls it too. Unknown is null here; where Pi's model object needs a number, 0.
  */
 import type { Api, Model } from "@earendil-works/pi-ai";
+import { cacheSites } from "./cache-sites.ts";
 import type { AccountRow, Cost, CostTier, DataStore, Upstream, Written } from "./model-data.ts";
 import { askedLifetime, read, splitRef, type Dataset, type GatewayAccount, type Route, type Situation, type Values } from "./reading.ts";
 
@@ -261,20 +262,18 @@ function at(value: unknown, path: readonly string[]): unknown {
 	}
 	return here;
 }
-/** The values at `path` below every object of a request that holds its first key (a content block's field). */
-function everywhere(value: unknown, path: readonly string[]): unknown[] {
+/**
+ * The values at `path` at every place of a request where its provider reads cache instructions and that holds its first
+ * key (a content block's field: cache-sites.ts), never inside a tool's schema or a tool call's arguments.
+ */
+function everywhere(payload: Record<string, unknown>, path: readonly string[]): unknown[] {
 	const out: unknown[] = [];
-	const visit = (node: unknown) => {
-		if (Array.isArray(node)) node.forEach(visit);
-		else if (isRecord(node)) {
-			if (path[0] !== undefined && Object.hasOwn(node, path[0])) {
-				const found = at(node, path);
-				if (found !== undefined && found !== null) out.push(found);
-			}
-			for (const child of Object.values(node)) visit(child);
+	for (const { node } of cacheSites(payload)) {
+		if (path[0] !== undefined && Object.hasOwn(node, path[0])) {
+			const found = at(node, path);
+			if (found !== undefined && found !== null) out.push(found);
 		}
-	};
-	visit(value);
+	}
 	return out;
 }
 
