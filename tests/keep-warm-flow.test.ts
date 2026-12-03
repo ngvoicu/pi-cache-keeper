@@ -1347,7 +1347,7 @@ test("R7/1: a refresh is built with the thinking level its request was sent with
 	t.after(() => (globalThis.fetch = realFetch));
 	fresh({ compactBeforeExpiry: false });
 	// Claude with budget-based thinking: with thinking on, the adapter builds 16,385 tokens for a "1-token" answer.
-	const real = MODELS.anthropic["claude-sonnet-4-5"];
+	const real = MODELS.anthropic["claude-opus-4-5"];
 	assert.equal((await adapterPayload(real, { maxTokens: 1, reasoning: "high" })).max_tokens, 16_385);
 	const sent = await adapterPayload(real, { maxTokens: 8192 });
 	const h = harness({ lifetime: 300, cost: WITH_WRITE, level: "off", model: { ...real, promptCache: { short: 300, long: 300 } }, sent, stream: viaRealAdapter(real) });
@@ -1373,9 +1373,9 @@ test("R7b/1: Shift+Tab while the request awaited credentials: the refresh is bui
 	t.after(() => mock.timers.reset());
 	noNetwork(t);
 	fresh({ compactBeforeExpiry: false });
-	// Claude Sonnet 4.5 (budget-based thinking): the request went out with thinking off, but Pi's level read "minimal"
+	// Claude Opus 4.5 (budget-based thinking): the request went out with thinking off, but Pi's level read "minimal"
 	// when the extension captured it.
-	const real = MODELS.anthropic["claude-sonnet-4-5"];
+	const real = MODELS.anthropic["claude-opus-4-5"];
 	const sent = await adapterPayload(real, { maxTokens: 64_000 });
 	assert.deepEqual(sent.thinking, { type: "disabled" });
 	const h = harness({ lifetime: 300, level: "minimal", model: { ...real, cost: WITH_WRITE, promptCache: { short: 300, long: 300 } }, sent, stream: viaRealAdapter(real) });
@@ -1391,7 +1391,7 @@ test("R7b/1: Shift+Tab while the request awaited credentials: the refresh is bui
 test("R7b/1: a limit of 1,025 or 16,385 never leaves: withheld at the door, warming ends (unable), nothing reserved", async (t) => {
 	t.after(() => mock.timers.reset());
 	noNetwork(t);
-	const real = MODELS.anthropic["claude-sonnet-4-5"];
+	const real = MODELS.anthropic["claude-opus-4-5"];
 	const cases: [string, Options][] = [
 		["the provider built 1,025", { params: { model: "rebuilt", max_tokens: 1025, messages: [] } }],
 		["the provider built 16,385", { params: { model: "rebuilt", max_tokens: 16_385, messages: [] } }],

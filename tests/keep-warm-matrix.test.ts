@@ -418,7 +418,7 @@ console.log(`keep-warm matrix: ${models.length} models, ${all.length} combinatio
  * Combinations that break a rule today, kept here (with why) so the sweep stays green while the fix is decided
  * separately. Each entry names the combination as comboKey writes it, the rule, and what broke. Each is also a todo test
  * named "KNOWN FAILURE …", and an entry that no longer fails fails "known failures still fail", so the list stays honest.
- * Empty: with pi 1.6.0's catalog no combination breaks a rule.
+ * Empty: with pi 1.8.0's catalog no combination breaks a rule.
  */
 const KNOWN_FAILURES: { key: string; rule: Rule; what: RegExp; note: string }[] = [];
 
