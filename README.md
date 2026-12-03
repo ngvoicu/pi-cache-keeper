@@ -19,7 +19,7 @@ pi install npm:pi-cache-keeper
 
 Based on Nico Bailon's [pi-cached-compaction](https://github.com/nicobailon/pi-cached-compaction): compaction from the cache and compacting before the cache expires are his work.
 
-After installing, run `/reload` in Pi (Pi loads extensions only at startup or on `/reload`). It needs Pi 1.6.0 or newer.
+After installing, run `/reload` in Pi (Pi loads extensions only at startup or on `/reload`). It needs Pi 1.8.0 or newer, and is tested on the latest Pi (1.8.0).
 
 ## What you get
 
@@ -85,7 +85,7 @@ pi-cache-keeper is based on [pi-cached-compaction](https://github.com/nicobailon
 | Proxies (Provimux, CLIProxyAPI) | no | what answered, with its price and cache lifetimes ([Through a proxy](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/proxies.md)) |
 | `cache-flag` for GPT on opencode-go | `/cached-compaction cache-flag` | removed: set the flag by hand in `models.json` ([Providers](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/providers.md)) |
 
-**When switching**, copy any settings you want from `cachedCompaction` to `cacheKeeper` in `~/.pi/agent/settings.json`: this fork doesn't read the old key, so a value you set there (`compactBeforeExpiry: false`, say) goes back to this fork's default. This fork uses Pi 1.6.0 or newer and displays its own compaction cards. Earlier cards from the original stay in the session file but no longer appear.
+**When switching**, copy any settings you want from `cachedCompaction` to `cacheKeeper` in `~/.pi/agent/settings.json`: this fork doesn't read the old key, so a value you set there (`compactBeforeExpiry: false`, say) goes back to this fork's default. This fork uses Pi 1.8.0 or newer and displays its own compaction cards. Earlier cards from the original stay in the session file but no longer appear.
 
 The [CHANGELOG](https://github.com/ngvoicu/pi-cache-keeper/blob/main/CHANGELOG.md) has each version.
 
