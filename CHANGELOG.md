@@ -2,11 +2,11 @@
 
 ## [Unreleased]
 
-**Tested on Pi 1.8.0, the latest Pi, and needs it. GPT-6 Astra Healthcare and GPT-6.1 Sol Healthcare with the longer cache are left to Pi's warming.**
+## [0.12.3] - 2026-12-03
 
-- **No refresh at the short tier's lifetime for a request asking for 24 hours.** Pi asks GPT-6 Astra Healthcare and GPT-6.1 Sol Healthcare (new in Pi 1.7.0's catalog, without OpenAI's cache options there) for its longer cache with `prompt_cache_retention: "24h"`. providers.dev sets the lifetime of OpenAI's GPT-5.6 and later at `prompt_cache_options.ttl`, so the request read as one on the 30-minute default, and keep-warm would take the idle period and refresh it before each 30-minute expiry wherever the price check let it (providers.dev publishes no cache-write price for these two entries today, which leaves them to Pi on its own). A request whose cache markers ask for the long tier while it carries no value of the route's cache-retention control, whose default is the short tier, is now left to Pi (`the request's cache lifetime does not match the model data`), as for the other GPT models with the longer cache. The same holds for OpenRouter's GPT models on Chat Completions with the longer cache (`prompt_cache_retention: "24h"`, kept warm at the 30-minute default before). The request sent is unchanged.
-- **Cache instructions are read only where the provider reads them**: `prompt_cache_retention` and `prompt_cache_options` at the top of the request, `cache_control` there, on the system prompt, on messages and their content blocks and on a tool definition itself, and `prompt_cache_breakpoint` on messages and their content blocks. Never inside a tool's schema or a tool call's arguments. Up to 0.12.2 the whole request was searched, so a tool whose schema held a default or an example named like one changed the decision. It could make a period Pi's, for example a request with no cache instruction read as asking for 24 hours. It could also keep one warm on the wrong lifetime: a request asking for 24 hours read as carrying a 30-minute value of the route's control.
-- **Pi 1.8.0 or newer** (`peerDependencies`; was 1.6.0). The tests and CI run on the pinned Pi 1.8.0; the keep-warm coverage document is written for its catalog.
+- **Requires Pi 1.8.0 or newer.** The tests run on Pi 1.8.0.
+- **Pi handles warming when the cache lifetimes disagree.** If a request asks for a 24-hour cache and providers.dev reads it as the 30-minute default, pi-cache-keeper leaves warming to Pi and sends no paid refresh of its own. This covers the GPT Healthcare models and GPT models on OpenRouter that use this cache option.
+- **Cache instructions are read only where providers read them.** A cache instruction that appears inside a tool’s schema or arguments is ignored.
 
 ## [0.12.2] - 2026-12-02
 
