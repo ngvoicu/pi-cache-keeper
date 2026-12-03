@@ -725,6 +725,10 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		// answer, its marker, and the whole price of this request at its size and lifetime. Refused, the period is Pi's.
 		const gated = quoteFor("refresh", ctx, { model: request.model, request, size: state.answerPrompt ?? 0, ...(route.upstreams ? { served: route.upstreams } : {}) });
 		if (!gated.ok) return no(refusalLabel(gated.reason), gated.reason === REFUSED.price ? PRICE_UNKNOWN_WARM : gated.reason);
+		// The request asks for the long tier by a marker the route's control does not read (Pi's `prompt_cache_retention:
+		// "24h"` where providers.dev sets OpenAI's lifetime at `prompt_cache_options.ttl`), and the data reads it on the
+		// short one: the lifetime it asked for is not the one the data gives. Never counted with the short tier's.
+		if (cache.tier === "long" && longAskedUnread(request, route.upstreams)) return no("lifetime differs from the data", "the request's cache lifetime does not match the model data");
 		const tier = shownTier(request, route.upstreams) ?? cache.tier;
 		const started = PeriodClock.start({ facts: state, api: request.model.api, cache, dataMs: lifetimeFor(routed, tier)?.ms, longMs: lifetimeFor(routed, "long")?.ms, defaultMs: defaultMsOf(request.model, route.upstreams), routeKey: route.identity });
 		if ("declined" in started) return started.declined;
@@ -1140,6 +1144,17 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		const carried = carriedLifetime(held, route, request.payload);
 		const profile = carried === undefined ? undefined : profileOf(held, route, carried);
 		return profile ?? payloadTier(request.model.api, request.payload);
+	};
+	// A request whose cache markers ask for the long tier while it carries no value of the route's cache-retention control,
+	// so the route's data reads it on its default, and that default is the short tier (row 16). Pi asks GPT models
+	// without OpenAI's explicit cache mode in its catalog (GPT-6 Astra Healthcare, GPT-6.1 Sol Healthcare) for its long
+	// retention so: `prompt_cache_retention: "24h"`, a field providers.dev's control for GPT-5.6 and later does not name;
+	// so it asks OpenRouter's GPT models on Chat Completions, whose entries set the lifetime at the same fields.
+	const longAskedUnread = (request: { model: Model<Api>; payload?: Payload }, served?: Upstream[]): boolean => {
+		if (!request.payload) return false;
+		const held = dataset();
+		const route = routeOf(request.model, served ?? servedNow(request.model));
+		return carriedLifetime(held, route, request.payload) === null && profileOf(held, route, null) === "short";
 	};
 	// The size of a request for its price tier (R3): its input tokens, cached ones included, as the model's latest answer
 	// reported them; never Pi's context total, which counts that answer's output too. Undefined before any answer.

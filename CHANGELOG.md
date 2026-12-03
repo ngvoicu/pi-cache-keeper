@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+**Tested on Pi 1.8.0, the latest Pi, and needs it. GPT-6 Astra Healthcare and GPT-6.1 Sol Healthcare with the longer cache are left to Pi's warming.**
+
+- **No refresh at the short tier's lifetime for a request asking for 24 hours.** Pi asks GPT-6 Astra Healthcare and GPT-6.1 Sol Healthcare (new in Pi 1.7.0's catalog, without OpenAI's cache options there) for its longer cache with `prompt_cache_retention: "24h"`. providers.dev sets the lifetime of OpenAI's GPT-5.6 and later at `prompt_cache_options.ttl`, so the request read as one on the 30-minute default, and keep-warm would take the idle period and refresh it before each 30-minute expiry wherever the price check let it (providers.dev publishes no cache-write price for these two entries today, which leaves them to Pi on its own). A request whose cache markers ask for the long tier while it carries no value of the route's cache-retention control, whose default is the short tier, is now left to Pi (`the request's cache lifetime does not match the model data`), as for the other GPT models with the longer cache. The same holds for OpenRouter's GPT models on Chat Completions with the longer cache (`prompt_cache_retention: "24h"`, kept warm at the 30-minute default before). The request sent is unchanged.
+- **Pi 1.8.0 or newer** (`peerDependencies`; was 1.6.0). The tests and CI run on the pinned Pi 1.8.0; the keep-warm coverage document is written for its catalog.
+
 ## [0.12.2] - 2026-12-02
 
 **Claude Fable 5.2 through Provimux: keep-warm and compacting before expiry run on providers.dev's 3,300 s, not on the hour.** Then the `⚠ answered by` warning, shown only when another account really answered.
