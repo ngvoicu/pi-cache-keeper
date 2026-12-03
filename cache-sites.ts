@@ -6,7 +6,9 @@ import { isPlainObject, type Payload } from "./cached-request.ts";
  * the route's cache-retention control the request carries (shown.ts's `carriedLifetime`):
  * - the request itself (`request`): `prompt_cache_retention`, `prompt_cache_options`, a top-level `cache_control`;
  * - each message (`message`): Anthropic's `system` blocks, `messages[i]`, the Responses API's `input[i]`;
- * - each content block of a message (`block`), and the blocks of a block's own `content` (a tool result's);
+ * - each content block of a message (`block`), and the blocks of a block's own `content` (a tool result's), and each
+ *   block of a Responses `function_call_output` item's `output` (`input[i].output[j]`, where OpenAI documents a
+ *   breakpoint);
  * - each tool definition (`tool`), its own fields only: `tools[i].cache_control` (Pi puts the marker on the last tool),
  *   Bedrock's `toolConfig.tools[i]`.
  * Never inside a tool's definition (`input_schema`, `parameters`, `function`: JSON schema, whose values and defaults
@@ -53,6 +55,7 @@ function walk(payload: Payload): { sites: CacheSite[]; instructions: CacheInstru
 				else if (key === "tools") list(value, key, "tool");
 				else if (key === "toolConfig" && isPlainObject(value)) list(value.tools, "toolConfig.tools", "tool");
 			} else if (key === "content" && scope !== "tool") list(value, path(key), "block");
+			else if (key === "output" && scope === "message" && node.type === "function_call_output") list(value, path(key), "block");
 		}
 	};
 	const list = (value: unknown, at: string, scope: CacheSiteScope) => {

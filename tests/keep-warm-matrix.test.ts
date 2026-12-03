@@ -167,6 +167,8 @@ interface Outcome {
 	refreshed: boolean;
 	/** How an owned period that sent no refresh ended. */
 	ended?: string;
+	/** When the refresh left, in seconds after the answer. */
+	refreshedAt?: number;
 	violations: { rule: Rule; what: string }[];
 	/** The request as it left (kept for a run with tools of its own only). */
 	body?: unknown;
@@ -187,6 +189,8 @@ interface Variant {
 	control?: Record<string, unknown>;
 	/** The entry's lifetimes instead of the sweep's (DATA, ROUTES), in seconds. */
 	lifetimes?: { short: number; long: number };
+	/** A change to the request as Pi's adapter built it, before the extension sees it. */
+	edit?: (payload: Record<string, unknown>) => void;
 }
 
 async function runCombo(combo: Combo, variant: Variant = {}): Promise<Outcome> {
@@ -298,6 +302,7 @@ async function runCombo(combo: Combo, variant: Variant = {}): Promise<Outcome> {
 				maxRetries: 0,
 				...(combo.thinking === "off" ? {} : { reasoning: combo.thinking }),
 				onPayload: async (payload: Record<string, unknown>) => {
+					variant.edit?.(payload);
 					const replaced = await emit("before_provider_request", { type: "before_provider_request", payload });
 					sent = (replaced as Record<string, unknown> | undefined) ?? payload;
 					throw new Error(NO_TRANSPORT);
@@ -360,6 +365,7 @@ async function runCombo(combo: Combo, variant: Variant = {}): Promise<Outcome> {
 			const refresh = refreshes[0];
 			if (refresh) {
 				outcome.refreshed = true;
+				outcome.refreshedAt = (refresh.at - ANSWER_AT) / 1000;
 				const out = refresh.payload as Record<string, unknown>;
 				const cap = API_CAPS[model.api];
 				const keys = LIMIT_KEYS.filter((key) => out && key in out);
@@ -572,6 +578,46 @@ test("a tool's schema is data: with the sweep's tool, a request with no cache in
 			assert.equal(o.reason, "the request's cache lifetime does not match the model data", key);
 		}
 	}
+});
+
+// A Responses request whose tool result carries the breakpoint, as OpenAI's multi-turn agent example places it: on an
+// `input_text` block of a `function_call_output` item's `output` (Pi sends that output as a list when a tool returns
+// text and an image). GPT-6.1 Sol on OpenAI's API with its published lifetimes, in OpenAI's explicit mode, a 2-hour
+// warm window. The 12-hour breakpoint is the request's lifetime, so nothing is sent within the window; a 30-minute one
+// is refreshed at 1,710 s, as 0.12.2 does.
+const outputRuns = new Map<string, Outcome>();
+{
+	const model = ALL.find((m) => m.provider === "openai" && m.id === "gpt-6.1-sol");
+	if (!model) throw new Error(`openai/gpt-6.1-sol is not in pi ${PI_VERSION}'s catalog`);
+	for (const ttl of ["12h", "30m"]) {
+		const edit = (payload: Record<string, unknown>) => {
+			payload.prompt_cache_options = { ...(payload.prompt_cache_options as Record<string, unknown> | undefined), mode: "explicit" };
+			(payload.input as unknown[]).push(
+				{ type: "function_call", name: "read", call_id: "call_read_1", arguments: '{"path":"file.txt"}' },
+				{ type: "function_call_output", call_id: "call_read_1", output: [{ type: "input_text", text: "A successfully read file.", prompt_cache_breakpoint: { mode: "explicit", ttl } }] },
+			);
+		};
+		outputRuns.set(ttl, await runCombo({ model, retention: "short", data: "providers.dev", thinking: "off" }, { tools, lifetimes: { short: 1800, long: 43200 }, edit }));
+	}
+	if (savedRetention === undefined) delete process.env.PI_CACHE_RETENTION;
+	else process.env.PI_CACHE_RETENTION = savedRetention;
+}
+
+test("a breakpoint on a tool result's output block (Responses function_call_output) is the request's lifetime: 12 hours sends nothing in a 2-hour window, 30 minutes is refreshed at 1,710 s", () => {
+	const long = outputRuns.get("12h") as Outcome;
+	assert.equal((long.body as { input: { type?: string; output?: unknown }[] }).input.some((item) => item.type === "function_call_output" && Array.isArray(item.output)), true);
+	assert.equal(long.owned, true, long.reason);
+	assert.equal(long.lifetime, 43_200);
+	assert.equal(long.refreshed, false);
+	// The sweep's rule counts an owned period without a refresh as a fault; here the cache outlasts the warm window,
+	// and warming ends at its time limit having sent nothing.
+	assert.equal(long.ended, "limit: the cache lasts to the end of the 2 h limit after Pi went idle");
+	const short = outputRuns.get("30m") as Outcome;
+	assert.equal(short.owned, true, short.reason);
+	assert.equal(short.lifetime, 1_800);
+	assert.equal(short.refreshed, true);
+	assert.equal(short.refreshedAt, 1_710);
+	assert.deepEqual(short.violations, []);
 });
 
 // ---------------------------------------------------------------------------------------------- known failures
