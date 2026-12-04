@@ -1,13 +1,9 @@
-// providers.dev's values in Pi's real session runtime, with settings per session: the window providers.dev publishes is
-// written into models.json in place of Pi's, and is the one a session's own compactAtPercent is taken of; once
-// providers.dev no longer publishes it, the extension's earlier write is taken back, and the session's setting applies to
-// Pi's own window again.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { summary as entry } from "./data-fixture.ts";
-import { dir, inWindow, lineOf, until, writeDefaults, type Any } from "./session-runtime.ts";
+import { dir, inWindow, lineOf, until, writeDefaults } from "./session-runtime.ts";
 
 process.env.ANTHROPIC_API_KEY = "sk-fixture";
 
@@ -27,16 +23,13 @@ const providersDev = (async (input: string) => {
 }) as typeof fetch;
 
 const modelsFile = () => (existsSync(join(dir, "models.json")) ? JSON.parse(readFileSync(join(dir, "models.json"), "utf8")) : {});
-// The refresh is taken up by Pi once it has read models.json again and the extension has selected the session's model
-// anew: then the session's model has the window. That takes real I/O, so no fixed number of turns of the event loop.
-const windowIs = (w: { runtime: Any }, tokens: number) => () => w.runtime.session.model?.contextWindow === tokens;
-
-test("a session's own compactAtPercent is taken of the window providers.dev publishes, written into models.json; once it publishes none, the extension's write is taken back and the session's setting holds on Pi's window", async () => {
+test("a first catalog supplies the compaction threshold, and a removed window takes effect after a restart", async () => {
 	writeDefaults({ modelData: true, keepWarmMinutes: 0, compactAtPercent: 90, compactAtTokens: 0, compactBeforeExpiry: false });
 	globalThis.fetch = providersDev;
 	const result = await inWindow(
 		async (w) => {
-			await until(windowIs(w, 400_000), "the session's model to carry the 400k window");
+			await until(() => modelsFile().providers?.anthropic?.modelOverrides?.[MODEL]?.contextWindow === 400_000, "the 400k override on disk");
+			assert.equal(w.runtime.session.model.contextWindow, 1_000_000);
 			assert.ok(asked.some((url) => url.includes("/entries?provider=anthropic")), `fetched: ${asked.join(", ")}`);
 			assert.deepEqual(modelsFile().providers?.anthropic?.modelOverrides?.[MODEL], { contextWindow: 400_000 }, "providers.dev's window replaces Pi's; nothing else is published");
 			await w.answer();
@@ -45,19 +38,23 @@ test("a session's own compactAtPercent is taken of the window providers.dev publ
 			await menu.close();
 			assert.match(lineOf(await w.status(), "compact when full") ?? "", /^compact when full: at 80% \(this session\) of the window: 320k of 400k tokens on anthropic\/claude-sonnet-4-6/);
 
-			// The next dataset publishes no window: the extension's own earlier value is taken out of models.json, so Pi's
-			// window is back for Pi; the extension's own compaction has no window to count from.
+			// The next catalog publishes no window. The process still calculates its threshold on the 400k window.
 			dataset = { version: "d2", window: null };
-			const runner: Any = w.runtime.session.extensionRunner;
-			await runner.getCommand("cache-keeper-refresh").handler("", runner.createCommandContext());
-			await until(windowIs(w, 1_000_000), "the session's model to carry Pi's own 1000k window again");
+			assert.match(await w.refreshData(), /Restart Pi to use them$/);
 			assert.equal(modelsFile().providers?.anthropic?.modelOverrides?.[MODEL], undefined, "no window is pinned in models.json");
 			const store = JSON.parse(readFileSync(join(dir, "cache-keeper-models.json"), "utf8"));
 			assert.equal(store.reading, 7);
 			assert.equal(store.providers.anthropic[0].safe.input_window.value, null, "the answer, held as received");
-			assert.match(lineOf(await w.status(), "compact when full") ?? "", /^compact when full: at 80% \(this session\) of the window, but providers\.dev publishes no window for the current model, so this extension compacts nothing on it/);
+			assert.match(lineOf(await w.status(), "compact when full") ?? "", /320k of 400k/);
 		},
 		{ persisted: true, noData: true },
 	);
 	assert.deepEqual(result.thrown, []);
+	const next = await inWindow(
+		async (w) => {
+			assert.match(lineOf(await w.status(), "compact when full") ?? "", /providers\.dev publishes no window for the current model, so this extension compacts nothing on it/);
+		},
+		{ keepSavedData: true },
+	);
+	assert.deepEqual(next.thrown, []);
 });

@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- **Model data stays fixed for each Pi process.** The first successful fetch can fill an empty catalog. Later fetches, including `/cache-keeper-refresh`, save the updated data for the next start. Restart Pi to use it.
+- **Proxy routes follow the same startup rule.** The first report can fill missing routes. Later route changes go to disk for the next process. Answers still identify the entry and account that served them.
+
 ## [0.12.3] - 2026-12-03
 
 - **Requires Pi 1.8.0 or newer.** The tests run on Pi 1.8.0.

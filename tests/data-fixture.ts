@@ -175,6 +175,11 @@ export function store(summaries: Array<Record<string, unknown>>, extra: { piProv
 	};
 }
 
+/** A harness that starts another Pi process leaves the previous process's catalog behind. */
+export function resetProcessModelData(): void {
+	delete (globalThis as Record<symbol, unknown>)[Symbol.for("pi-cache-keeper.start-data")];
+}
+
 /** Writes the store into the agent directory, for the extension to load when it starts. */
 export function writeStore(dir: string, held: Record<string, unknown>): void {
 	writeFileSync(join(dir, "cache-keeper-models.json"), JSON.stringify(held));

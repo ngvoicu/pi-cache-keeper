@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { mock, test } from "node:test";
 
 const dir = mkdtempSync(join(tmpdir(), "pcc-session-"));
-const { storeForModels, viaCaller, writeStore } = await import("./data-fixture.ts");
+const { resetProcessModelData, storeForModels, viaCaller, writeStore } = await import("./data-fixture.ts");
 process.env.PI_CODING_AGENT_DIR = dir;
 const cwd = join(dir, "project");
 mkdirSync(cwd);
@@ -99,6 +99,7 @@ async function inRuntime(
 	);
 	// Saved model data in the current format, showing the model's published cache-read price (keep-warm counts dollars
 	// only on that evidence); fetching it again fails here (no network), so it stays as saved.
+	resetProcessModelData();
 	delete (globalThis as Record<symbol, unknown>)[STORE];
 	const model = catalog.MODELS.anthropic["claude-sonnet-4-6"];
 	// providers.dev's values for the model: those of Pi's catalog (its 5 minutes and hour, $3/$15 with cache prices).

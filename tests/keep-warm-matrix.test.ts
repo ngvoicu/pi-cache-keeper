@@ -20,7 +20,7 @@ const SETTINGS = { keepWarmMinutes: 120, compactBeforeExpiry: false, minContextT
 writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheKeeper: SETTINGS }));
 const tracePath = join(dir, "cache-keeper.jsonl");
 const { default: cacheKeeper } = await import("../index.ts");
-const { OPENAI_RETENTION, store, storeForModels, writeStore } = await import("./data-fixture.ts");
+const { resetProcessModelData, OPENAI_RETENTION, store, storeForModels, writeStore } = await import("./data-fixture.ts");
 
 // No request ever leaves this process.
 globalThis.fetch = (async () => {
@@ -227,6 +227,7 @@ async function runCombo(combo: Combo, variant: Variant = {}): Promise<Outcome> {
 	const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
 	const commands = new Map<string, (args: string, ctx: unknown) => unknown>();
 	const notes: string[] = [];
+	resetProcessModelData();
 	cacheKeeper({
 		on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => handlers.set(event, handler),
 		registerEntryRenderer: () => {},

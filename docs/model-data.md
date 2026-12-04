@@ -27,7 +27,7 @@ before it starts. The gate reads, at that moment:
   since the answer a refresh rests on is a refusal. Through a gateway with a fallback account, at most one refresh or summary can be served by the fallback (for example a paid API key while your subscription is exhausted). It costs about one write of the whole context at that key's price, then pi-cache-keeper stops until your next message. The request's tier and lifetime are read on the
   answering account's row, what the gateway adds there included; where the gateway states that is unknown (`adds: null`),
   the lifetime and its write price are unknown, and nothing is sent;
-- **the whole price of exactly this request**: its own size (R3), its date (R4), and the lifetime it reaches the provider
+- **the whole price of exactly this request**: its own size (R3), the date the process first knew the catalog (R4), and the lifetime it reaches the provider
   with (R5: the answer's whole write in one cache, else the request's value with what the gateway adds, else the default).
   The input, output, cache-read and cache-write price for that lifetime, the window and the output limit must all be
   published, and, for a refresh, a cache lifetime longer than 0 seconds. Every option of the entry's cache-retention
@@ -119,17 +119,21 @@ left alone.
 
 ## Fetching, privacy, turning it off
 
-**When it fetches.** At the start of an interactive session, when the saved data is a day old, was saved by an earlier
-version of the extension, or Pi can use a provider there is no data for; and when a proxy names an entry of a provider
-not fetched yet. One small request asks whether the dataset changed, and one more reads providers.dev's match of Pi's
-providers; then the summaries of the providers' entries and the providers' listings are downloaded, and saved as
-received, cut to the fields the rules read. A failed fetch keeps the saved data, and [the footer](footer.md#the-footer)
-says so; another window's newer saved data is read here too. Until a first fetch works, nothing is known: no countdown,
-no keep-warm, no compaction by window. Nothing is fetched on its own in print or JSON mode or with `PI_OFFLINE` set.
-`/cache-keeper-refresh` fetches now. A provider's listing that could not be read (a 503, a timeout) is not taken for
-"none published": it is read again at the next refresh.
+**What a running Pi process reads.** The extension loads the saved catalog at startup. The footer and paid decisions
+use that catalog until Pi exits, including across `/new`, `/resume`, `/fork` and `/reload`. If there is no usable
+catalog at startup, the first successful fetch fills it once. Scheduled price changes take effect when Pi next starts.
+The first route report from a proxy can fill routes missing at startup. Each answer still identifies the entry
+and account that served it.
+
+**When it fetches.** At the start of an interactive session, the extension checks whether the saved catalog is a day old,
+was saved by an earlier version, or lacks data for a provider Pi can use. It also checks for missing data when a proxy
+names an entry. It asks for the dataset version and the match of Pi's providers, then downloads the summaries and
+listings it needs. It saves the answers and writes model overrides for the next start. Another window's saved catalog
+takes effect when Pi next starts. A failed fetch leaves the catalog in use and [the footer](footer.md#the-footer) says so.
+Automatic fetches require a UI and are disabled with `PI_OFFLINE`. `/cache-keeper-refresh` fetches again, reports changes,
+and asks you to restart Pi. A listing that could not be read is tried again at the next refresh.
 
 **What is sent.** The names of the providers.dev providers asked for, as parts of a public read-only API's addresses.
 No key, no account, nothing about your sessions or prompts.
 
-**Turning it off.** Set "Model data from providers.dev" to off in `/cache-keeper-settings` (`"modelData": false`). Model data is off, so pi-cache-keeper knows no lifetimes or prices; compaction and warming are left to Pi: no countdown, no keep-warm, no compaction of its own. Nothing is sent to the network: a fetch already on its way is aborted, and none starts after it. The values this extension wrote into `models.json` are taken out (a cleanup, with no new data); the ones you set stay, and nothing more is written while it is off. Turning it on again fetches the data and asks the proxy extensions for their routes, so a proxy's model has its values in the same session.
+**Turning it off.** Set "Model data from providers.dev" to off in `/cache-keeper-settings` (`"modelData": false`). Model data is off, so pi-cache-keeper knows no lifetimes or prices; compaction and warming are left to Pi: no countdown, no keep-warm, no compaction of its own. Nothing is sent to the network: a fetch already on its way is aborted, and none starts after it. The values this extension wrote into `models.json` are taken out (a cleanup, with no new data); the ones you set stay, and nothing more is written while it is off. Turning it on again asks the proxies for their routes, fetches data for the next start, and lets the extension read its starting catalog again.

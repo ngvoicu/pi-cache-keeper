@@ -22,7 +22,7 @@ process.on("exit", () => {
 
 
 const { SESSION_SETTINGS_TYPE } = await import("../config.ts");
-const { storeForModels, writeStore } = await import("./data-fixture.ts");
+const { resetProcessModelData, storeForModels, writeStore } = await import("./data-fixture.ts");
 
 const base = new URL("../node_modules/@earendil-works/", import.meta.url);
 export type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -116,6 +116,8 @@ interface Window {
 	decide: () => Promise<unknown>;
 	/** /cache-keeper's text. */
 	status: () => Promise<string>;
+	/** Refreshes the saved model data. */
+	refreshData: () => Promise<string>;
 	/** /cache-keeper-settings, opened. */
 	menu: () => Promise<Menu>;
 	/** The extension's footer as last set. */
@@ -131,7 +133,8 @@ interface Window {
 // Pi's real session runtime with this extension in its TUI mode, Claude Sonnet 4.6 on Anthropic's API with the 5-minute
 // cache. Each refresh the extension sends goes through the real Anthropic adapter to an in-memory provider that reads
 // the whole cache; `refreshes` counts them.
-export async function inWindow(scenario: (w: Window) => Promise<void>, o: { persisted?: boolean; mode?: "tui" | "rpc"; realCompact?: boolean; noData?: boolean } = {}) {
+export async function inWindow(scenario: (w: Window) => Promise<void>, o: { persisted?: boolean; mode?: "tui" | "rpc"; realCompact?: boolean; noData?: boolean; keepSavedData?: boolean } = {}) {
+	resetProcessModelData();
 	delete (globalThis as Record<symbol, unknown>)[STORE];
 	delete (globalThis as Record<symbol, unknown>)[STOP_SEEN];
 	rmSync(join(dir, "cache-keeper-stop.json"), { force: true });
@@ -141,7 +144,7 @@ export async function inWindow(scenario: (w: Window) => Promise<void>, o: { pers
 	// window starts (the fetch has no network here).
 	// `noData`: none saved yet, so the window's start fetches it.
 	if (o.noData) rmSync(join(dir, "cache-keeper-models.json"), { force: true });
-	else writeStore(dir, storeForModels([model], { checkedAt: 100_000_000 }));
+	else if (!o.keepSavedData) writeStore(dir, storeForModels([model], { checkedAt: 100_000_000 }));
 	const loader = {
 		additionalExtensionPaths: [new URL("../index.ts", import.meta.url).pathname],
 		noSkills: true,
@@ -253,6 +256,7 @@ export async function inWindow(scenario: (w: Window) => Promise<void>, o: { pers
 		},
 		decide: () => runner().emitCacheWarmingDecision({ type: "cache_warming_decision", action: "warm", timestamp: Date.now() }),
 		status: () => command("cache-keeper"),
+		refreshData: () => command("cache-keeper-refresh"),
 		menu: async () => {
 			shown = undefined;
 			const opened = command("cache-keeper-settings");

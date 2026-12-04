@@ -13,7 +13,7 @@ const writeSettings = (autoCompaction: boolean) =>
 	writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheKeeper: keeper, ...(autoCompaction ? {} : { compaction: { enabled: false } }) }));
 writeSettings(true);
 const { default: cacheKeeper } = await import("../index.ts");
-const { storeForModels, writeStore } = await import("./data-fixture.ts");
+const { resetProcessModelData, storeForModels, writeStore } = await import("./data-fixture.ts");
 
 const HOUR = 3_600_000;
 // The reply lands at 1 s and the model's cache lasts an hour.
@@ -33,6 +33,7 @@ function harness(promptCache = { short: 3600, long: 3600 }) {
 	const model = { provider: "provimux", id: "sub/claude", api: "anthropic-messages", promptCache, contextWindow: 1_000_000, maxTokens: 64_000, cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 } };
 	// providers.dev's values for the model: its own.
 	writeStore(dir, storeForModels([model]));
+	resetProcessModelData();
 	cacheKeeper(pi as never);
 
 	const user = { role: "user", content: [{ type: "text", text: "hi" }], timestamp: 0 };

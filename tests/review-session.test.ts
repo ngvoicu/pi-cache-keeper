@@ -11,7 +11,7 @@ const dir = mkdtempSync(join(tmpdir(), "pck-review-session-"));
 process.env.PI_CODING_AGENT_DIR = dir;
 process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
 const { default: cacheKeeper } = await import("../index.ts");
-const { store: storeOf } = await import("./data-fixture.ts");
+const { resetProcessModelData, store: storeOf } = await import("./data-fixture.ts");
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async () => {
 	throw new Error("no network in tests");
@@ -144,6 +144,7 @@ async function session(s: Setup) {
 	const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
 	const commands = new Map<string, (args: string, ctx: unknown) => unknown>();
 	const bus = new Map<string, (payload: unknown) => void>();
+	resetProcessModelData();
 	cacheKeeper({
 		on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => handlers.set(event, handler),
 		registerEntryRenderer: () => {},
@@ -1388,10 +1389,10 @@ test("Fable 5.2 through Provimux with the hour the gateway adds, an answer whose
 	}
 });
 
-// For 0.13: what the gateway adds on the account changes while Pi is idle. As in 0.12.1, the period goes on with the
+// When the gateway changes what it adds on the account while Pi is idle, the period goes on with the
 // lifetime it started on: the refreshes go out (Fable at 3,135 s and 6,270 s, on the published 3,300 s; Opus 5.5 at
 // 3,420 s and 6,840 s), each writing its 100 tokens with none in the 1-hour cache (Pi records 0 there).
-test("for 0.13: the account's addition changes while idle (adds 1h becomes nothing, or 5m under a stated hour): the refreshes go out as in 0.12.1", async () => {
+test("the account's addition changes while idle (adds 1h becomes nothing, or 5m under a stated hour): refreshes use the starting route", async () => {
 	const cases: Array<{ label: string; id: string; ret: "short" | "long"; adds: Record<string, string>; times: number[] }> = [
 		{ label: "Fable 5.2, adds 1h, then nothing", id: FABLE_ID, ret: "short", adds: {}, times: [3135, 6270] },
 		{ label: "Opus 5.5, ttl 1h and adds 1h, then adds 5m", id: "claude-opus-5-5", ret: "long", adds: { "cache.retention": "5m" }, times: [3420, 6840] },
@@ -1412,11 +1413,11 @@ test("for 0.13: the account's addition changes while idle (adds 1h becomes nothi
 	}
 });
 
-// For 0.13: a shorter lifetime published while Pi is idle (another Pi window saves providers.dev's 3,300 s for a period
-// that started on 3,600 s: the answer's whole 1-hour write, on an account that adds nothing). As in 0.12.1, keep-warm goes
+// Another Pi window saves providers.dev's 3,300 s for a period that started on 3,600 s. The answer's whole
+// 1-hour write was on an account that adds nothing. Keep-warm goes
 // on with the hour (refreshes at 3,420 s and 6,840 s); compacting before expiry sends nothing (the short tier asked is
 // 5 minutes, and the answer wrote the 1-hour cache).
-test("for 0.13: a shorter lifetime published while idle (3,600 s, then 3,300 s): keep-warm goes on with the hour, as in 0.12.1", async () => {
+test("a shorter lifetime saved while idle (3,600 s, then 3,300 s): keep-warm goes on with the hour", async () => {
 	const hour = structuredClone(fableLogin);
 	for (const item of hour.cache_lifetime.lifetimes) if (item.retention_profile === "long" && item.client === "agent+cliproxyapi") item.lifetime_s = 3600;
 	for (const warm of [true, false]) {
@@ -1430,7 +1431,7 @@ test("for 0.13: a shorter lifetime published while idle (3,600 s, then 3,300 s):
 			disk.datasetVersion = "with-3300";
 			writeFileSync(join(dir, "cache-keeper-models.json"), JSON.stringify(disk));
 			await w.until(62);
-			assert.match(await w.command(), /dataset with-330/, label);
+			assert.match(await w.command(), /dataset fixture/, label);
 			await w.until(7000);
 			assert.deepEqual(paid(w), warm ? [["refresh", 3420], ["refresh", 6840]] : [], label);
 		} finally {
@@ -1440,10 +1441,9 @@ test("for 0.13: a shorter lifetime published while idle (3,600 s, then 3,300 s):
 });
 
 // Both at once, or one after the other, while Pi is idle: the account starts adding the hour, and providers.dev's 3,300 s
-// is saved for a period that started on 3,600 s (the answer's whole 1-hour write, on an account adding nothing), with
-// keep-warm limited to 30 minutes and compacting before expiry on. No refresh goes out, as in 0.12.1; the write stands for
-// 3,300 s now, the summary's deadline was counted on 3,600 s, so no summary either (at 3,580 s it would read nothing).
-test("the account adds the hour and 3,300 s is published while idle (keep-warm 30 minutes, compacting before expiry on): no refresh, no summary on the old deadline", async () => {
+// is saved for a period that started on 3,600 s. On that starting route the answer wrote the hour, but the request
+// asked for the short tier. That leaves compaction to Pi. The 30-minute warming limit passes before a refresh is due.
+test("an account addition and a shorter lifetime saved while idle leave the starting compaction decision in place", async () => {
 	const hour = structuredClone(fableLogin);
 	for (const item of hour.cache_lifetime.lifetimes) if (item.retention_profile === "long" && item.client === "agent+cliproxyapi") item.lifetime_s = 3600;
 	for (const mode of ["one after the other", "both at once"]) {
@@ -1460,7 +1460,7 @@ test("the account adds the hour and 3,300 s is published while idle (keep-warm 3
 			disk.datasetVersion = "with-3300";
 			writeFileSync(join(dir, "cache-keeper-models.json"), JSON.stringify(disk));
 			await w.until(100);
-			assert.match(await w.command(), /dataset with-330/, mode);
+			assert.match(await w.command(), /dataset fixture/, mode);
 			await w.until(7600);
 			assert.deepEqual(paid(w), [], mode);
 		} finally {

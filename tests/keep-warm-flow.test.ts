@@ -23,7 +23,7 @@ const { clockText } = await import("../footer.ts");
 const { formatRemaining, noticeOf } = await import("../trace.ts");
 const { writeStop } = await import("../stop-record.ts");
 const { DATA_READING } = await import("../model-data.ts");
-const { sendThrough, store, storeForModels, summary, viaCaller, writeStore } = await import("./data-fixture.ts");
+const { resetProcessModelData, sendThrough, store, storeForModels, summary, viaCaller, writeStore } = await import("./data-fixture.ts");
 const STOP_FILE = join(dir, "cache-keeper-stop.json");
 
 const HOUR = 3_600_000;
@@ -71,6 +71,8 @@ interface Options {
 	ui?: boolean;
 	/** Overrides of the model (api, provider, id, compat, promptCache, …). */
 	model?: Record<string, unknown>;
+	/** Other models already in the catalog when this process starts. */
+	moreModels?: Record<string, unknown>[];
 	/** The payload of the first request, as the provider adapter built it. */
 	sent?: Record<string, unknown>;
 	/** What the provider adapter builds for a refresh (maxTokens 1), handed to the extension's payload hook. */
@@ -145,7 +147,9 @@ function harness(options: Options = {}) {
 	};
 	const harnessOwned = () => !existsSync(storeFile) || readFileSync(storeFile, "utf8") === harnessStore;
 	keep(model);
+	for (const other of options.moreModels ?? []) keep(other);
 	if (harnessOwned()) saveModels();
+	resetProcessModelData();
 	cacheKeeper(pi as never);
 	const user = { role: "user", content: [{ type: "text", text: "hi" }], timestamp: 0 };
 	const by = { provider: model.provider, model: model.id };
@@ -310,19 +314,6 @@ function harness(options: Options = {}) {
 		keep({ ...model, ...change });
 		saveModels();
 	};
-	// The session's model: one it switches to has its own values on providers.dev too.
-	let current: unknown = model;
-	Object.defineProperty(ctx, "model", {
-		enumerable: true,
-		configurable: true,
-		get: () => current,
-		set: (next: Record<string, unknown> | undefined) => {
-			current = next;
-			if (!next || harnessModels.some((one) => one.provider === next.provider && one.id === next.id)) return;
-			keep(next);
-			if (harnessOwned()) saveModels();
-		},
-	});
 	return { data, emit, idle, warms, state, sent, model, branch, statuses, notes, said, entries, transcript, renderers, handlers, commands, command, decide, run, input, usage: refreshUsage, ctx, thinkingLevel, release: () => pending?.(), signal };
 }
 
@@ -1102,44 +1093,21 @@ test("R7/1: at the last moment, a refresh whose payload would not carry the prov
 	}
 });
 
-test("R7/2: a lifetime that reads differently during a period ends warming (unable) without another refresh, and the period is Pi's", async (t) => {
+test("R7/2: another window saving a longer, shorter or unknown lifetime leaves the period on its starting lifetime", async (t) => {
 	t.after(() => mock.timers.reset());
-	const saved = process.env.PI_CACHE_RETENTION;
-	t.after(() => (saved === undefined ? delete process.env.PI_CACHE_RETENTION : (process.env.PI_CACHE_RETENTION = saved)));
+	const retention = process.env.PI_CACHE_RETENTION;
+	t.after(() => retention === undefined ? delete process.env.PI_CACHE_RETENTION : (process.env.PI_CACHE_RETENTION = retention));
 	delete process.env.PI_CACHE_RETENTION;
-	const cases: [string, (h: ReturnType<typeof harness>) => void, RegExp, Record<string, unknown>?][] = [
-		// The model's declared lifetime for the request's tier changed (new model data).
-		["model data changed", (h) => h.data({ promptCache: { short: 3600, long: 3600 } }), /^the request's cache now lasts 60 min by the route's data, the cached request was written with 5 min$/],
-		// A proxy said another upstream answered, whose lifetime is unknown. On a route whose answers report no write
-		// breakdown, nothing else gives the request a lifetime (on Anthropic Messages, a request without a marker has
-		// five minutes as its default, which still holds).
-		["lifetime unknown", (h) => h.data({ promptCache: undefined }), /^the request's cache now lasts an unknown time, the cached request was written with 5 min$/, NO_BREAKDOWN],
-		// The declared lifetime fell from 300 s to 30 s.
-		["lifetime lowered", (h) => h.data({ promptCache: { short: 30, long: 30 } }), /^the request's cache now lasts 30 s by the route's data, the cached request was written with 5 min$/],
-	];
-	for (const [label, change, reason, route] of cases) {
+	for (const seconds of [3600, undefined, 30]) {
 		clock();
 		fresh({ compactBeforeExpiry: false });
-		delete process.env.PI_CACHE_RETENTION;
-		const h = harness({ lifetime: 300, cost: WITH_WRITE, model: { promptCache: { short: 300, long: 3600 }, ...route } });
+		const h = harness({ lifetime: 300, cost: WITH_WRITE, model: NO_BREAKDOWN });
 		h.emit("agent_settled");
 		await h.idle(60_000);
-		change(h);
-		if (label === "model data changed") {
-			// Handed over at once, its five minutes counted from the answer at 1 s: until 301 s Pi's warming is not stopped.
-			await h.idle(15_000);
-			assert.equal(h.decide(), undefined, `${label}: Pi's warming decides while the cache can be alive`);
-		}
-		await h.idle(2 * HOUR);
-		assert.equal(h.state.attempts, 0, `${label}: no refresh`);
-		const stops = traces().filter((r) => r.stop);
-		assert.equal(stops.length, 1, label);
-		assert.equal(stops[0].stop, "unable");
-		assert.match(stops[0].reason, reason);
-		assert.equal(stops[0].lifetimeSeconds, 300, "logged with the period's lifetime");
-		// The extension knows it will not send: Pi's warming decides, and is stopped only once nothing seen says the cache is
-		// alive (two hours on, past the shortest lifetime read); where no lifetime can be read, never.
-		assert.deepEqual(h.decide(), label === "lifetime unknown" ? undefined : { action: "stop" }, "Pi's warming decides from then on");
+		h.data({ promptCache: seconds === undefined ? undefined : { short: seconds, long: seconds } });
+		await h.idle(217_000);
+		assert.deepEqual(h.warms.map((w) => w.at), [276_000], String(seconds));
+		assert.equal(traces().find((r) => r.event === "warm" && r.action === "warm").lifetimeSeconds, 300);
 	}
 });
 
@@ -1472,11 +1440,9 @@ test("R7b/2: an Anthropic payload shows its tier: a 1-hour cache_control is refr
 	assert.equal(h.warms[0]?.at, 3_421_000, "3 min before the 1-hour expiry");
 });
 
-test("R7b/3: upstream or keepWarmMinutes changed while the refresh was being prepared: nothing leaves, nothing is reserved, warming ends", async (t) => {
+test("R7b/3: keepWarmMinutes turned off while the refresh was being prepared: nothing leaves, nothing is reserved, warming ends", async (t) => {
 	t.after(() => mock.timers.reset());
 	const cases: [string, (h: ReturnType<typeof harness>) => void, RegExp][] = [
-		// On a route whose answers report no write breakdown: nothing else gives the request a lifetime.
-		["the proxy's upstream now has no lifetime", (h) => h.data({ promptCache: undefined }), /^the request's cache now lasts an unknown time, the cached request was written with 5 min$/],
 		["keepWarmMinutes set to 0", () => settings({ keepWarmMinutes: 0, minContextTokens: 100_000, compactBeforeExpiry: false }), /^keep-warm was turned off$/],
 	];
 	for (const [label, change, reason] of cases) {
@@ -1528,7 +1494,6 @@ test("R7b/3: the last gate is the only path: with each single condition broken, 
 		["keep-warm is off in the current settings", () => settings({ keepWarmMinutes: 0 })],
 		["the period is not the one the refresh was started for", (h) => h.emit("session_start")],
 		["the model changed", (h) => (h.ctx.model = { ...h.model, id: "another" })],
-		["the lifetime changed", (h) => h.data({ promptCache: { short: 60, long: 60 } })],
 		// An answer of the model's now reports a 1-hour write; both tiers last 5 min by the data, so it lasts otherwise.
 		["a write of another lifetime", (h) => h.branch.splice(1, 0, { type: "message", id: "x", parentId: null, timestamp: new Date(500).toISOString(), message: own(h, { input: 1, output: 1, cacheRead: 0, cacheWrite: 10, cacheWrite1h: 10 }) } as never)],
 		// Pi's refresh reports a write of another lifetime (an hour, for the five-minute request) while the refresh
@@ -2115,7 +2080,7 @@ test("R9: two misses in a row: left to Pi from the next period's start, warned o
 	clock();
 	t.after(() => mock.timers.reset());
 	fresh({ compactBeforeExpiry: false });
-	const h = harness({ lifetime: 300, cost: WITH_WRITE, ui: true, respond: () => HALF_MISS });
+	const h = harness({ lifetime: 300, cost: WITH_WRITE, ui: true, respond: () => HALF_MISS, moreModels: [{ provider: "provimux", id: "sub/other", contextWindow: 1_000_000, maxTokens: 64_000, promptCache: { short: 300, long: 300 }, cost: WITH_WRITE }] });
 	// Every notification, also those a command's output would clear from the harness's notes.
 	const said: string[] = [];
 	const notify = h.ctx.ui.notify;
@@ -2354,38 +2319,36 @@ const LOGIN_UPSTREAM = { provider: "claude-subscription", model: "claude-sonnet-
 const KEY_UPSTREAM = { provider: "anthropic", model: "claude-sonnet-5-5", subscription: false, entry: "anthropic/claude-sonnet-5-5", account: KEY_MARKER };
 const gateway = (t: { after: (fn: () => void) => void }, keyShort: number, login = 3600, cost: typeof WITH_WRITE = WITH_WRITE) => {
 	const path = join(dir, "cache-keeper-models.json");
-	// providers.dev's data saved: the login's lifetime for both tiers (null: none published).
-	const save = (loginSeconds: number | null) =>
-		writeStore(
-			dir,
-			store(
-				[
-					summary("claude-subscription/claude-sonnet-5-5", { window: 1_000_000, maxOutput: 64_000, short: loginSeconds, long: loginSeconds, cost, access: "subscription", piRef: null }),
-					summary("anthropic/claude-sonnet-5-5", { window: 1_000_000, maxOutput: 64_000, short: keyShort, long: 3600, cost, piRef: null }),
-				],
-				{
-					upstreams: {
-						provimux: {
-							"sub/claude": {
-								upstreams: [LOGIN_UPSTREAM],
-								// The gateway lists the login over the API key: the login serves, the key is its fallback.
-								accounts: [
-									{ account: LOGIN_MARKER, priority: 1, subscription: true, answered: [], expected: LOGIN_UPSTREAM.entry, adds: {} },
-									{ account: KEY_MARKER, priority: 0, subscription: false, answered: [], expected: KEY_UPSTREAM.entry, adds: {} },
-								],
-							},
+	// providers.dev's data saved: the login's lifetime for both tiers.
+	writeStore(
+		dir,
+		store(
+			[
+				summary("claude-subscription/claude-sonnet-5-5", { window: 1_000_000, maxOutput: 64_000, short: login, long: login, cost, access: "subscription", piRef: null }),
+				summary("anthropic/claude-sonnet-5-5", { window: 1_000_000, maxOutput: 64_000, short: keyShort, long: 3600, cost, piRef: null }),
+			],
+			{
+				upstreams: {
+					provimux: {
+						"sub/claude": {
+							upstreams: [LOGIN_UPSTREAM],
+							// The gateway lists the login over the API key: the login serves, the key is its fallback.
+							accounts: [
+								{ account: LOGIN_MARKER, priority: 1, subscription: true, answered: [], expected: LOGIN_UPSTREAM.entry, adds: {} },
+								{ account: KEY_MARKER, priority: 0, subscription: false, answered: [], expected: KEY_UPSTREAM.entry, adds: {} },
+							],
 						},
 					},
 				},
-			),
-		);
-	save(login);
+			},
+		),
+	);
 	t.after(() => rmSync(path, { force: true }));
 	// The period's answer comes from the login, by its marker.
 	gatewayReport = { provider: "provimux", model: "sub/claude", upstreams: [LOGIN_UPSTREAM] };
 	// What the proxy says once a request was served by the API key: the entry it named, and its account.
 	const keyRoute = (h: ReturnType<typeof harness>) => h.signal("model-upstreams:answered", { provider: "provimux", model: "sub/claude", upstreams: [KEY_UPSTREAM] });
-	return Object.assign(keyRoute, { login: save });
+	return keyRoute;
 };
 
 // The reviewer's first sequence: the period started on the login's hour; at 400 s an answer shows the API key's
@@ -2461,21 +2424,18 @@ test("the owned period never counts a longer lifetime than the one read now: a r
 	assert.deepEqual(h.warms, [], "nothing sent on the fallback's cache");
 });
 
-test("the owned period never counts a longer lifetime than the one read now: where none can be read any more, it counts as expired (no automatic summary)", async (t) => {
+test("the owned period keeps its lifetime if another window drops the lifetime from its catalog", async (t) => {
 	t.after(() => mock.timers.reset());
 	clock();
 	fresh();
 	const h = harness({ lifetime: 3600, cost: WITH_WRITE, ui: true, model: NO_BREAKDOWN });
 	h.emit("agent_settled");
 	await h.idle(100_000);
-	// The model's lifetime is gone (its data changed): nothing to count with.
 	h.data({ promptCache: undefined });
 	await h.idle(HOUR);
 	assert.equal(h.state.compacts, 0);
-	assert.deepEqual(h.warms, []);
-	assert.match(traces().find((r) => r.stop)?.reason ?? "", /^the request's cache now lasts an unknown time, the cached request was written with 60 min$/);
-	assert.match(await h.command("cache-keeper"), /cache: lifetime unknown, so no countdown/);
-	assert.match(lastFooter(h) ?? "", /^cache cold/, "counted as expired");
+	assert.deepEqual(h.warms.map((w) => w.at), [3_421_000]);
+	assert.match(lastFooter(h) ?? "", /^cache warm/);
 });
 
 // Compacting before expiry has a last gate. Pi's compaction is stood in for: the extension's session_before_compact
@@ -2850,12 +2810,11 @@ test("after a hand-over on evidence against, the countdown counts the shortest l
 	t.after(() => mock.timers.reset());
 	const cases: [string, Options, string | undefined, (h: ReturnType<typeof harness>) => void][] = [
 		[
-			"an explicit hour, the route now giving its tier five minutes, Pi's receipt recorded at 350 s",
+			"an explicit hour, Pi's receipt writing into both caches at 350 s",
 			{ model: { promptCache: { short: 300, long: 3600 } }, sent: STATED_HOUR },
 			"long",
 			(h) => {
-				h.data({ promptCache: { short: 300, long: 300 } });
-				h.ctx.sessionManager.appendUsage("cache_warm", h.model.provider, h.model.id, { input: 5, output: 1, cacheRead: 600_000, cacheWrite: 0, cacheWrite1h: 0 });
+				h.ctx.sessionManager.appendUsage("cache_warm", h.model.provider, h.model.id, { input: 5, output: 1, cacheRead: 570_000, cacheWrite: 30_000, cacheWrite1h: 1_000 });
 			},
 		],
 		[
@@ -2864,15 +2823,7 @@ test("after a hand-over on evidence against, the countdown counts the shortest l
 			undefined,
 			(h) => h.ctx.sessionManager.appendUsage("cache_warm", h.model.provider, h.model.id, { input: 5, output: 1, cacheRead: 0, cacheWrite: 180_000, cacheWrite1h: 4_096 }),
 		],
-		[
-			"the short-hour route, the route now giving the short tier nothing",
-			{ lifetime: 3600, sent: plainMarker, answer: CONFIRMING_HOUR },
-			undefined,
-			(h) => {
-				h.data({ promptCache: { long: 3600 } });
-				h.ctx.sessionManager.appendUsage("cache_warm", h.model.provider, h.model.id, { input: 5, output: 1, cacheRead: 600_000, cacheWrite: 0, cacheWrite1h: 0 });
-			},
-		],
+
 	];
 	for (const [label, options, retention, evidence] of cases) {
 		withRetention(t, retention);
@@ -3264,7 +3215,7 @@ function everyState(t: { after: (fn: () => void) => void }, o: { respond?: (n: n
 		return entry;
 	};
 	const loginRoute = () => h.signal("model-upstreams:answered", { provider: "provimux", model: "sub/claude", upstreams: [LOGIN_UPSTREAM] });
-	return { h, sent, keyRoute: () => keyRoute(h), login: (seconds: number | null) => keyRoute.login(seconds), loginRoute, release: () => release?.(), compaction: () => compaction };
+	return { h, sent, keyRoute: () => keyRoute(h), loginRoute, release: () => release?.(), compaction: () => compaction };
 }
 type Run = ReturnType<typeof everyState>;
 // Each state of the warmer, reached from a period whose answer is at 1 s; `anchor`: the period's last sure fact (its
@@ -3306,8 +3257,6 @@ const EVIDENCE: { evidence: string; own?: boolean; floor?: number; unknown?: "th
 	{ evidence: "Pi's refresh writes into the five-minute cache", floor: 300_000, apply: (r) => r.h.ctx.sessionManager.appendUsage("cache_warm", r.h.model.provider, r.h.model.id, FIVE_RECEIPT) },
 	{ evidence: "the extension's own refresh writes into the five-minute cache", own: true, floor: 300_000, apply: () => {} },
 	{ evidence: "Pi's refresh writes into both caches", floor: 300_000, apply: (r) => r.h.ctx.sessionManager.appendUsage("cache_warm", r.h.model.provider, r.h.model.id, { input: 5, output: 1, cacheRead: 0, cacheWrite: 180_000, cacheWrite1h: 4_096 }) },
-	{ evidence: "the route's data gives the tier five minutes", floor: 300_000, apply: (r) => r.login(300) },
-	{ evidence: "the route's data gives the tier nothing", unknown: "no lifetime can be read", apply: (r) => r.login(null) },
 	{ evidence: "another route is announced", unknown: "the route changed", apply: (r) => r.keyRoute() },
 	{ evidence: "another route is announced, then the first one again", unknown: "the route changed", apply: (r) => (r.keyRoute(), r.loginRoute()) },
 ];
@@ -3413,7 +3362,7 @@ test("one clock: in every state of the warmer, after every kind of later evidenc
 			mock.timers.reset();
 		}
 	}
-	assert.equal(rows, 12 * 6 + 2);
+	assert.equal(rows, 12 * 4 + 2);
 });
 
 // /tree to another branch: the countdown belongs to the branch in front of the user. A period's facts apply only while
@@ -3893,19 +3842,20 @@ test("footer: after a model switch, the new model's lifetimes and price, and not
 	fresh();
 	// Claude with the one-hour cache, kept warm by the extension.
 	const sent = { model: "claude", max_tokens: 64_000, system: [{ type: "text", text: "s", cache_control: { type: "ephemeral", ttl: "1h" } }], messages: [{ role: "user", content: "hi" }], thinking: { type: "adaptive" } };
-	const h = harness({ ui: true, cost: WITH_WRITE, sent });
+	const gemini = { provider: "google", id: "gemini-3.8-pro", api: "google-generative-ai", contextWindow: 1_000_000, maxTokens: 64_000, cost: { input: 1.25, output: 10, cacheRead: 0.125, cacheWrite: 0 } };
+	const geminiCached = { ...gemini, id: "gemini-3.8-cached", promptCache: { short: 300, long: 3600 } };
+	const h = harness({ ui: true, cost: WITH_WRITE, sent, moreModels: [gemini, geminiCached] });
 	h.emit("agent_settled");
 	// The retention in force is Pi's short default, so the request's hour is said against it.
 	// Kept warm by the extension (keep-warm 2 h): the goal, until when, and its budget.
 	assert.equal(lastFooter(h), `cache warm · 60m left · keep-warm 2h until ${clockText(Date.now() + 2 * HOUR)}, 0 of 11 refreshes · long 1h (in use) · short 1h · sent 1h (retention short) · api $3/$15 per M`);
-	const gemini = { provider: "google", id: "gemini-3.8-pro", api: "google-generative-ai", contextWindow: 1_000_000, maxTokens: 64_000, cost: { input: 1.25, output: 10, cacheRead: 0.125, cacheWrite: 0 } };
 	h.ctx.model = gemini as never;
 	h.emit("model_select");
 	// It said "long 1h (in use) · short unknown · api $1.25/$10 per M" before.
 	// Keep-warm is still on and set to 2 h: said as the setting, nothing about a period this model has not started.
 	assert.equal(lastFooter(h), "keep-warm 2h · cache lifetime unknown · api $1.25/$10 per M");
 	// A model with lifetimes of its own: both shown, neither in use.
-	h.ctx.model = { ...gemini, id: "gemini-3.8-cached", promptCache: { short: 300, long: 3600 } } as never;
+	h.ctx.model = geminiCached as never;
 	h.emit("model_select");
 	assert.equal(lastFooter(h), "keep-warm 2h · short 5m · long 1h · api $1.25/$10 per M");
 	// Back on Claude, which has answered in this session: the request was forgotten with the switch, so the extension
@@ -3918,7 +3868,7 @@ test("footer: after a model switch, the new model's lifetimes and price, and not
 
 	// A period left to Pi is said for its own model only.
 	fresh();
-	const left = harness({ ui: true, cost: WITH_WRITE, thinking: { type: "enabled", budget_tokens: 1024 } });
+	const left = harness({ ui: true, cost: WITH_WRITE, thinking: { type: "enabled", budget_tokens: 1024 }, moreModels: [gemini] });
 	left.emit("agent_settled");
 	assert.match(lastFooter(left)!, /^cache warm · 60m left · keep-warm: Pi's \(thinking on\) · /);
 	left.ctx.model = gemini as never;
@@ -3935,7 +3885,7 @@ test("footer: a countdown counted from another model's answer is said to be so, 
 		clock();
 		fresh({ keepWarmMinutes });
 		// A Claude answer at the 1-hour cache; then a switch to Kimi K3, which has made no request.
-		const h = harness({ ui: true, cost: WITH_WRITE, model: { provider: "anthropic", id: "claude-sonnet-4-6", promptCache: { short: 300, long: 3600 } } });
+		const h = harness({ ui: true, cost: WITH_WRITE, model: { provider: "anthropic", id: "claude-sonnet-4-6", promptCache: { short: 300, long: 3600 } }, moreModels: [kimi] });
 		h.emit("agent_settled");
 		assert.doesNotMatch(lastFooter(h) ?? "", /another model's/, `${keepWarmMinutes}: the same model`);
 		h.ctx.model = kimi as never;
@@ -3967,7 +3917,7 @@ test("footer: an aborted answer that read the cache is not the one the countdown
 		clock();
 		fresh({ keepWarmMinutes, compactBeforeExpiry: false });
 		// A Kimi answer at the short cache; then Claude, whose answer read the cache and was interrupted.
-		const h = harness({ ui: true, cost: WITH_WRITE, model: kimi, cached: 120_000 });
+		const h = harness({ ui: true, cost: WITH_WRITE, model: kimi, cached: 120_000, moreModels: [claude] });
 		h.emit("agent_settled");
 		mock.timers.tick(10_000);
 		h.ctx.model = claude as never;
@@ -4975,16 +4925,17 @@ test("a session left to Pi from its start is said once: not after every answer; 
 	clock();
 	fresh({ compactBeforeExpiry: false });
 	const leftSaid = (h: ReturnType<typeof harness>) => h.said.filter((n) => n.text.startsWith("Keep-warm: this session is left to Pi's own warming"));
-	const h = harness({ lifetime: 30, cost: WITH_WRITE, ui: true });
+	const thinking = { type: "enabled", budget_tokens: 1024 };
+	const h = harness({ lifetime: 300, cost: WITH_WRITE, ui: true, thinking });
 	h.emit("agent_settled");
 	for (let i = 0; i < 3; i++) {
 		mock.timers.tick(1000);
 		h.run(true);
 	}
-	assert.deepEqual(leftSaid(h), [{ level: "info", text: "Keep-warm: this session is left to Pi's own warming: the cache lifetime (30 s) is under a minute, the shortest this extension keeps warm" }], "once");
+	assert.equal(leftSaid(h).length, 1, "once");
+	assert.match(leftSaid(h)[0].text, /the request turns thinking on/);
 	// Another reason: said again; back to one the extension takes, then left again: said again.
-	const lifetime = (seconds: number) => h.data({ promptCache: { short: seconds, long: seconds } });
-	lifetime(300);
+	h.sent.thinking = { type: "adaptive" };
 	mock.timers.tick(1000);
 	h.run("uncached");
 	assert.equal(leftSaid(h).length, 2);
@@ -4992,7 +4943,7 @@ test("a session left to Pi from its start is said once: not after every answer; 
 	mock.timers.tick(1000);
 	h.run(true);
 	assert.deepEqual(h.decide(), { action: "stop" }, "taken");
-	lifetime(30);
+	h.sent.thinking = thinking;
 	mock.timers.tick(1000);
 	h.run(true);
 	assert.equal(leftSaid(h).length, 3, "said again after a period the extension took");
@@ -5050,9 +5001,10 @@ test("stop, the last gate: the one reading that sees a new stop decides; a faili
 // reviewer's probe: a period kept warm on a declared lifetime that then can't be read any more (the expiry is unknown),
 // and /compact. With the setting off (absent, so the same test runs on 0.9.0), 0.10.0 does exactly what 0.9.0 does; with
 // it on, the same, and the picked model is never asked.
-const unknownExpiryProbe = async (keeper: Record<string, unknown>) => {
+const unknownExpiryProbe = async (t: { after: (fn: () => void) => void }, keeper: Record<string, unknown>) => {
 	clock();
 	fresh({ compactAtPercent: 0, compactAtTokens: 0, compactBeforeExpiry: false, ...keeper });
+	gateway(t, 300, 1800);
 	const h = harness({ lifetime: 1800, ui: true, model: NO_BREAKDOWN, cost: WITH_WRITE });
 	const target = { ...h.model, provider: "scratch", id: "target" };
 	const requests: string[] = [];
@@ -5067,7 +5019,7 @@ const unknownExpiryProbe = async (keeper: Record<string, unknown>) => {
 	});
 	h.emit("agent_settled");
 	await h.idle(10_000);
-	h.data({ promptCache: undefined });
+	h.signal("model-upstreams:answered", { provider: "provimux", model: "sub/claude", upstreams: [] });
 	await h.idle(15_000);
 	const status = (await h.command("cache-keeper")).split("\n").filter((line) => line.startsWith("cache:") || line.startsWith("next compaction:"));
 	const result = await h.emit("session_before_compact", {
@@ -5080,9 +5032,9 @@ const unknownExpiryProbe = async (keeper: Record<string, unknown>) => {
 	mock.timers.reset();
 	return { status, result: result ?? null, requests, record };
 };
-// What 0.9.0 (v0.9.0, 4ef87ac) gives for the probe, captured by running this same test file there.
-const UNKNOWN_EXPIRY_ON_090 = {
-	status: ["cache: lifetime unknown, so no countdown; this extension neither compacts before expiry nor keeps it warm", "next compaction: Pi's own compaction, because the prompt cache's expiry is unknown: no lifetime can be read"],
+// The changed route makes the expiry unknown, and the gate cannot quote the answer without an account.
+const UNKNOWN_ANSWER_EXPIRY = {
+	status: ["cache: lifetime unknown, so no countdown; this extension neither compacts before expiry nor keeps it warm", "next compaction: Pi's own compaction, because the prompt cache's expiry is unknown: the route changed"],
 	result: null,
 	requests: [] as string[],
 	record: {
@@ -5090,22 +5042,22 @@ const UNKNOWN_EXPIRY_ON_090 = {
 		trigger: "manual",
 		model: "provimux/sub/claude",
 		outcome: "fallback",
-		reason: "the prompt cache's expiry is unknown: no lifetime can be read",
+		reason: "the latest answer named no account (no marker), so which account serves a request is not known",
 		tokensBefore: 600_007,
 		session: "s1",
 	},
 };
 
-test("review 5: an expiry that became unknown in a keep-warm period, the fallback compaction model off: exactly what 0.9.0 does", async (t) => {
+test("review 5: an unknown expiry with keep-warm on, the fallback compaction model off: no summary is sent", async (t) => {
 	t.after(() => mock.timers.reset());
-	assert.deepEqual(await unknownExpiryProbe({}), UNKNOWN_EXPIRY_ON_090);
+	assert.deepEqual(await unknownExpiryProbe(t, {}), UNKNOWN_ANSWER_EXPIRY);
 });
 
-test("review 5: the same with the fallback compaction model on: Pi's own compaction as in 0.9.0, and the picked model is never asked", async (t) => {
+test("review 5: the same with the fallback compaction model on: Pi handles compaction and the picked model is never asked", async (t) => {
 	t.after(() => mock.timers.reset());
-	const on = await unknownExpiryProbe({ fallbackCompactionModel: "scratch/target" });
+	const on = await unknownExpiryProbe(t, { fallbackCompactionModel: "scratch/target" });
 	assert.ok(!on.requests.includes("scratch"), `the picked model was asked: ${on.requests.join(", ")}`);
-	assert.deepEqual(on, UNKNOWN_EXPIRY_ON_090);
+	assert.deepEqual(on, UNKNOWN_ANSWER_EXPIRY);
 });
 
 test("the limit as the code applies it: a refresh expected to hit can report a miss; warming ends as a miss and the line says what was spent, estimated", async (t) => {

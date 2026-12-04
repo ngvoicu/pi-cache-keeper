@@ -13,7 +13,7 @@ process.env.PI_CODING_AGENT_DIR = dir;
 process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
 const { default: cacheKeeper } = await import("../index.ts");
 const { DATA_READING } = await import("../model-data.ts");
-const { store: storeOf, summary, valuesOfModel, viaCaller } = await import("./data-fixture.ts");
+const { resetProcessModelData, store: storeOf, summary, valuesOfModel, viaCaller } = await import("./data-fixture.ts");
 const { formatRemaining } = await import("../trace.ts");
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async () => {
@@ -184,6 +184,7 @@ async function session(s: Setup) {
 	const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
 	const commands = new Map<string, (args: string, ctx: unknown) => unknown>();
 	const bus = new Map<string, (payload: unknown) => void>();
+	resetProcessModelData();
 	cacheKeeper({
 		on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => handlers.set(event, handler),
 		registerEntryRenderer: () => {},

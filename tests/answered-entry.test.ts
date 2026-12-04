@@ -18,7 +18,7 @@ writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry:
 const { default: cacheKeeper } = await import("../index.ts");
 const { parseAnsweredEvent, parseEntryEvent, parseUpstreamsEvent } = await import("../model-data.ts");
 const { datasetOf, gatewayRoute, shownValues } = await import("../shown.ts");
-const { store, summary } = await import("./data-fixture.ts");
+const { resetProcessModelData, store, summary } = await import("./data-fixture.ts");
 const fixtures = join(dirname(fileURLToPath(import.meta.url)), "fixtures");
 const fireworks = JSON.parse(readFileSync(join(fixtures, "fireworks-entries.json"), "utf8")) as { entries: Array<{ ref: string; pricing: { rules: Array<{ meter: string; amount: number }> } }> };
 // openai-codex/gpt-6.2-sol and claude-subscription/claude-opus-5-5 as providers.dev gave them on 2026-12-01.
@@ -104,6 +104,7 @@ function harness(branch: unknown[] = [], sessions?: { getBranch(): unknown[]; ge
 			return true;
 		},
 	};
+	resetProcessModelData();
 	keeper(pi as never);
 	const ctx = {
 		hasUI: true,
@@ -210,9 +211,8 @@ const run = async (h: Harness, model: string, upstream: Record<string, unknown>,
 	return h.statuses.get("cache-keeper")!;
 };
 const started = async (h: Harness, routes: unknown = ROUTES, reason = "startup") => {
-	h.handlers.get("session_start")!({ reason }, h.ctx);
-	await h.settle();
 	h.emit("model-upstreams", routes);
+	h.handlers.get("session_start")!({ reason }, h.ctx);
 	await h.settle();
 };
 const SHORT = { cacheKeeper: { cacheRetention: "short", compactBeforeExpiry: false } };
@@ -372,9 +372,15 @@ test("Opus 5.5 through Provimux on the Claude login: before any answer, the expe
 		// is marked before a request is seen (Pi's own may carry the hour).
 		h.emit("model-upstreams", { provider: "provimux", models: { "claude-opus-5-5": { upstreams: [], accounts: [{ ...row, adds: {} }] } } });
 		await h.settle();
-		assert.equal(h.statuses.get("cache-keeper"), "short 5m · long 1h · sub, counted at $4/$20 per M");
-		assert.match(await h.note(), /cache write \$5, /);
+		assert.equal(h.statuses.get("cache-keeper"), "long 1h (in use) · short 5m · sub, counted at $4/$20 per M");
+		assert.match(await h.note(), /cache write \$8, /);
 		h.handlers.get("session_shutdown")!({}, h.ctx);
+		const next = harness();
+		next.handlers.get("session_start")!({ reason: "startup" }, next.ctx);
+		next.select("claude-opus-5-5");
+		assert.equal(next.statuses.get("cache-keeper"), "short 5m · long 1h · sub, counted at $4/$20 per M");
+		assert.match(await next.note(), /cache write \$5, /);
+		next.handlers.get("session_shutdown")!({}, next.ctx);
 	} finally {
 		served.splice(0, served.length, ...kept);
 		catalog.pop();
@@ -553,6 +559,8 @@ const ROUTES_105 = { provider: "provimux", models: { [FABLE]: { upstreams: [{ pr
 
 test("routes that name no entry and no account (pi-provimux 105.0.12): the first account answering is no other route; the listed fallback and an unlisted upstream are", async () => {
 	fresh();
+	// The old report names no entries to fetch. The process must have the entries its answers will name at startup.
+	writeFileSync(storePath, JSON.stringify(store(served)));
 	const h = harness();
 	await started(h, ROUTES_105);
 	h.select(FABLE);

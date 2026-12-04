@@ -17,7 +17,7 @@ const modelsPath = join(dir, "models.json");
 const storePath = join(dir, "cache-keeper-models.json");
 writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
 const { default: cacheKeeper } = await import("../index.ts");
-const { summary, OPENAI_RETENTION } = await import("./data-fixture.ts");
+const { resetProcessModelData, summary, OPENAI_RETENTION } = await import("./data-fixture.ts");
 const { DATA_READING } = await import("../model-data.ts");
 
 interface FakeModel {
@@ -34,10 +34,10 @@ const priced = { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 };
 const catalog: FakeModel[] = [
 	{ provider: "openai-codex", id: "gpt-6.1-sol", baseUrl: "https://chatgpt.com/backend-api", contextWindow: 500_000, maxTokens: 128_000, cost: priced },
 	{ provider: "anthropic", id: "claude-opus-5-5", baseUrl: "https://api.anthropic.com", contextWindow: 1_000_000, maxTokens: 128_000, promptCache: { short: 300, long: 3600 }, cost: priced },
-	{ provider: "provimux", id: "gpt-6.1-sol", baseUrl: "http://127.0.0.1:18317/backend-api/", contextWindow: 500_000, maxTokens: 128_000, cost: priced },
-	{ provider: "provimux", id: "claude-opus-5-5", baseUrl: "http://127.0.0.1:18317/backend-api/", contextWindow: 1_000_000, maxTokens: 128_000, cost: priced },
-	{ provider: "provimux", id: "devin/claude-opus-5-5", baseUrl: "http://127.0.0.1:18317/backend-api/", contextWindow: 1_000_000, maxTokens: 128_000, cost: priced },
-	{ provider: "provimux", id: "devin/swe-2", baseUrl: "http://127.0.0.1:18317/backend-api/", contextWindow: 262_000, maxTokens: 128_000, cost: priced },
+	{ provider: "provimux", id: "gpt-6.1-sol", baseUrl: "http://127.0.0.1:18517/backend-api/", contextWindow: 500_000, maxTokens: 128_000, cost: priced },
+	{ provider: "provimux", id: "claude-opus-5-5", baseUrl: "http://127.0.0.1:18517/backend-api/", contextWindow: 1_000_000, maxTokens: 128_000, cost: priced },
+	{ provider: "provimux", id: "devin/claude-opus-5-5", baseUrl: "http://127.0.0.1:18517/backend-api/", contextWindow: 1_000_000, maxTokens: 128_000, cost: priced },
+	{ provider: "provimux", id: "devin/swe-2", baseUrl: "http://127.0.0.1:18517/backend-api/", contextWindow: 262_000, maxTokens: 128_000, cost: priced },
 ];
 
 // What providers.dev publishes (the API's shape, cut to what is read): the Claude login an hour on both tiers, counted
@@ -149,6 +149,7 @@ function harness(options: { online?: boolean; extension?: typeof cacheKeeper; pi
 			return true;
 		},
 	};
+	resetProcessModelData();
 	(options.extension ?? cacheKeeper)(pi as never);
 
 	const ctx = {
@@ -203,7 +204,7 @@ test.after(() => rmSync(dir, { recursive: true }));
 
 const providersAsked = (h: ReturnType<typeof harness>) => [...new Set(h.requests.map((request) => new URL(request.url).searchParams.get("provider")).filter(Boolean))].sort();
 
-test("a session start fetches providers.dev's answers for the entries pi's models reach, writes what it publishes into models.json for Pi's own providers, reloads the models and shows providers.dev's values in the footer", async () => {
+test("a session start fetches providers.dev's answers for the entries pi's models reach, writes the overrides for the next start and shows providers.dev's values in the footer", async () => {
 	const h = harness();
 	// The proxy extension may speak before this one's session starts.
 	h.emit("model-upstreams", ROUTES);
@@ -225,7 +226,7 @@ test("a session start fetches providers.dev's answers for the entries pi's model
 		anthropic: { modelOverrides: { "claude-opus-5-5": { contextWindow: 1_000_000, maxTokens: 128_000, promptCache: { short: 3600, long: 3600 }, cost: priced } } },
 		// Nothing for the proxy's models: its extension registers them with providers.dev's values itself.
 	});
-	assert.deepEqual(h.refreshed, [["anthropic", "openai-codex"]]);
+	assert.deepEqual(h.refreshed, [], "the registry stays as it was");
 	// The session's model (the proxy's GPT-6.1 Sol) is not one written: it is not selected again.
 	assert.deepEqual(h.selected, []);
 	// Login or key, not known which answers (R8): the smaller window and short lifetime; no long tier both state; the
@@ -294,7 +295,7 @@ test("/cache-keeper-refresh fetches again, keeps a value the user set, and a fai
 	assert.ok(h.requests.some((request) => request.url.includes("/entries?provider=openai-codex")), "a forced refresh downloads again");
 	assert.equal(h.overrides()["openai-codex"].modelOverrides["gpt-6.1-sol"].contextWindow, 400_000, "the user's window stays");
 	assert.deepEqual(h.overrides().anthropic.modelOverrides["claude-opus-5-5"].promptCache, { short: 3600, long: 3600 }, "a removed value is filled again");
-	assert.match(h.notices.at(-1)!, /1 model updated in .*models\.json\nThis model: openai-codex\/gpt-6\.1-sol: subscription, window 922,000, output limit unknown, cache 5 min, counted at \$2\/\$10 per million in\/out, cache read \$0\.1, cache write \$2\.5, the API list price of openai\/gpt-6\.1-sol \(this account is not billed per token\)$/);
+	assert.match(h.notices.at(-1)!, /1 model updated in .*models\.json[\s\S]*This model:\nopenai-codex\/gpt-6\.1-sol: subscription, window 922,000, output limit unknown, cache 5 min[\s\S]*\nRestart Pi to use them$/);
 	// The footer shows providers.dev's window, not the user's: the user's is Pi's.
 	h.notices.length = 0;
 	await h.commands.get("cache-keeper")!("", h.ctx);
@@ -316,11 +317,11 @@ test("/cache-keeper-refresh fetches again, keeps a value the user set, and a fai
 	h.notices.length = 0;
 	await h.commands.get("cache-keeper-refresh")!("now", h.ctx);
 	assert.equal(h.notices[0], '/cache-keeper-refresh takes no arguments, so "now" was ignored.');
-	assert.match(h.notices.at(-1)!, /^Model data from https:\/\/providers\.dev: no model's values changed in .*models\.json\nThis model: /);
+	assert.match(h.notices.at(-1)!, /^Model data from https:\/\/providers\.dev: no model's values changed in .*models\.json\nProvider data is unchanged\.\nThis model:\n/);
 	// A model providers.dev has no entry for is said in plain words.
 	h.select("openai-codex", "no-such-model");
 	await h.commands.get("cache-keeper-refresh")!("", h.ctx);
-	assert.match(h.notices.at(-1)!, /\nThis model: no providers\.dev entry for this model: its cache lifetimes and price are unknown, and so are its window and output limit$/);
+	assert.match(h.notices.at(-1)!, /\nThis model:\nno providers\.dev entry for this model: its cache lifetimes and price are unknown, and so are its window and output limit\nRestart Pi to use them$/);
 	await h.commands.get("cache-keeper")!("", h.ctx);
 	assert.match(h.notices.at(-1)!, /\nmodel data from providers\.dev: no providers\.dev entry for this model: [^\n]*; Pi's openai-codex with a subscription login is openai-codex on providers\.dev \(dataset d1, checked \d+ s ago; \/cache-keeper-refresh fetches it again\)\n/);
 });
@@ -366,34 +367,30 @@ test("with modelData set to false, nothing is read or fetched: the values this e
 	writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
 });
 
-test("a proxy model: the values of the entries its gateway named, fetched as soon as it says; an answer names its entry, and one from elsewhere is warned about; a gateway that names none gives no values", async () => {
+test("the first proxy route fills what was unknown, route updates are saved, and answers use the entry they name", async () => {
 	rmSync(storePath);
 	writeFileSync(modelsPath, "{}");
+	const first = harness();
+	first.emit("model-upstreams", UNNAMED);
+	first.handlers.get("session_start")!({ reason: "startup" }, first.ctx);
+	await first.settle();
+	const unknown = "cache lifetime unknown · sub or api, price unknown · no data: no providers.dev entry named";
+	assert.equal(first.statuses.get("cache-keeper"), unknown);
+
+	first.requests.length = 0;
+	first.emit("model-upstreams", ROUTES);
+	await first.settle();
+	assert.ok(providersAsked(first).includes("devin") && providersAsked(first).includes("openai"), "the staged entries include the fallbacks");
+	assert.equal(first.statuses.get("cache-keeper"), unknown, "later reports and entries do not fill again");
+	assert.equal(first.overrides()?.provimux, undefined);
+	first.requests.length = 0;
+	first.emit("model-upstreams", JSON.parse(JSON.stringify(ROUTES)));
+	await first.settle();
+	assert.deepEqual(first.requests, []);
+
 	const h = harness();
 	h.handlers.get("session_start")!({ reason: "startup" }, h.ctx);
 	await h.settle();
-	// Nobody said where the proxy's models come from: read as a model of Pi's provider "provimux", which the match does
-	// not list: no entry.
-	assert.equal(h.overrides()?.provimux, undefined);
-	assert.equal(h.statuses.get("cache-keeper"), "cache lifetime unknown · sub or api, price unknown · providers.dev: no data for this model");
-
-	// A gateway that names no entry: still nothing, never an entry found by the model's name or its upstream's provider.
-	h.emit("model-upstreams", UNNAMED);
-	await h.settle();
-	assert.equal(h.statuses.get("cache-keeper"), "cache lifetime unknown · sub or api, price unknown · no data: no providers.dev entry named");
-
-	// Said during the session: what is new to look up is fetched; models.json is not written for the proxy's models.
-	h.requests.length = 0;
-	h.emit("model-upstreams", ROUTES);
-	await h.settle();
-	assert.ok(providersAsked(h).includes("devin") && providersAsked(h).includes("openai"), "the entries named, the fallbacks' too");
-	assert.equal(h.overrides()?.provimux, undefined);
-	// The same again changes nothing and asks nothing.
-	h.requests.length = 0;
-	h.emit("model-upstreams", JSON.parse(JSON.stringify(ROUTES)));
-	await h.settle();
-	assert.deepEqual(h.requests, []);
-
 	// Opus on the proxy: the Claude login's hour, at the API list price.
 	h.select("provimux", "claude-opus-5-5");
 	const LOGIN = "short 1h · long 1h · sub, counted at $2/$10 per M";
@@ -401,32 +398,38 @@ test("a proxy model: the values of the entries its gateway named, fetched as soo
 	const answered = (upstreams: unknown[], model = "claude-opus-5-5", provider = "provimux") => h.emit("model-upstreams:answered", { provider, model, upstreams });
 	answered([login("claude-subscription/claude-opus-5-5")]);
 	assert.equal(h.statuses.get("cache-keeper"), LOGIN);
-	// An answer whose entry is the API key's, of a provider not held yet: it is fetched; then its values, with a warning
-	// right at the front.
+	// The catalog did not have this answer's entry. Fetch it for a later process and keep this answer's values unknown.
 	answered([key("anthropic/claude-opus-5-5")]);
 	await h.settle();
 	assert.ok(providersAsked(h).includes("anthropic"), "the answer's entry is fetched");
-	assert.equal(h.statuses.get("cache-keeper"), "⚠ answered by anthropic (API key) · short 5m · long 1h · api $2/$10 per M");
-	h.notices.length = 0;
-	await h.commands.get("cache-keeper")!("", h.ctx);
-	assert.match(h.notices.at(-1)!, /model data from providers\.dev: claude-subscription\/claude-opus-5-5: [^;]*; the last answer came from anthropic \(API key\): anthropic\/claude-opus-5-5: API, [^;]*cache 5 min/);
+	assert.match(h.statuses.get("cache-keeper")!, /⚠ answered by anthropic \(API key\) · cache lifetime unknown · .*price unknown/);
+	// The next Pi process can use the entry, once an answer names it.
+	const next = harness();
+	next.handlers.get("session_start")!({ reason: "startup" }, next.ctx);
+	next.select("provimux", "claude-opus-5-5");
+	const answerNext = (upstreams: unknown[], model = "claude-opus-5-5", provider = "provimux") => next.emit("model-upstreams:answered", { provider, model, upstreams });
+	answerNext([key("anthropic/claude-opus-5-5")]);
+	assert.equal(next.statuses.get("cache-keeper"), "⚠ answered by anthropic (API key) · short 5m · long 1h · api $2/$10 per M");
+	next.notices.length = 0;
+	await next.commands.get("cache-keeper")!("", next.ctx);
+	assert.match(next.notices.at(-1)!, /model data from providers\.dev: claude-subscription\/claude-opus-5-5: [^;]*; the last answer came from anthropic \(API key\): anthropic\/claude-opus-5-5: API, [^;]*cache 5 min/);
 	// pi-provimux 105.0.12 says the entry just before its report, which names none: the report takes it.
-	h.emit("model-upstreams:answered-entry", { provider: "provimux", model: "claude-opus-5-5", entry: "anthropic/claude-opus-5-5" });
-	answered([{ provider: "anthropic", subscription: false }]);
-	assert.equal(h.statuses.get("cache-keeper"), "⚠ answered by anthropic (API key) · short 5m · long 1h · api $2/$10 per M");
+	next.emit("model-upstreams:answered-entry", { provider: "provimux", model: "claude-opus-5-5", entry: "anthropic/claude-opus-5-5" });
+	answerNext([{ provider: "anthropic", subscription: false }]);
+	assert.equal(next.statuses.get("cache-keeper"), "⚠ answered by anthropic (API key) · short 5m · long 1h · api $2/$10 per M");
 	// An answer naming no entry: that answer's values are unknown, never those of what the gateway expects for the model.
-	answered([]);
+	answerNext([]);
 	const UNNAMED_ANSWER = "cache lifetime unknown · sub or api, price unknown · no data: no providers.dev entry named";
-	assert.equal(h.statuses.get("cache-keeper"), UNNAMED_ANSWER);
+	assert.equal(next.statuses.get("cache-keeper"), UNNAMED_ANSWER);
 	// What answered for another model does not touch this one.
-	answered([key("anthropic/claude-opus-5-5")], "claude-opus-5-5", "anthropic");
-	assert.equal(h.statuses.get("cache-keeper"), UNNAMED_ANSWER);
+	answerNext([key("anthropic/claude-opus-5-5")], "claude-opus-5-5", "anthropic");
+	assert.equal(next.statuses.get("cache-keeper"), UNNAMED_ANSWER);
 	// The next answer that names its entry has that entry's values again.
-	answered([login("claude-subscription/claude-opus-5-5")]);
-	assert.equal(h.statuses.get("cache-keeper"), LOGIN);
+	answerNext([login("claude-subscription/claude-opus-5-5")]);
+	assert.equal(next.statuses.get("cache-keeper"), LOGIN);
 	// Devin's login: its reference price; SWE-2: no per-token price, its window only.
-	h.select("provimux", "devin/claude-opus-5-5");
-	assert.equal(h.statuses.get("cache-keeper"), "short 5m · long unknown · sub, counted at $4/$20 per M");
+	next.select("provimux", "devin/claude-opus-5-5");
+	assert.equal(next.statuses.get("cache-keeper"), "short 5m · long unknown · sub, counted at $4/$20 per M");
 });
 
 test("saved routes with hostile ids (a hand-edited store): loaded through the report parser, so /cache-keeper and the footer print none raw", async () => {
@@ -448,43 +451,22 @@ test("saved routes with hostile ids (a hand-edited store): loaded through the re
 	assert.equal(h.requests.length, 0);
 });
 
-test("a refresh that wrote models.json but did not get Pi to load it says so, and how far it got", async () => {
-	// Pi's reload of its models fails after models.json was written: the file has the new values, Pi has not loaded them.
+test("a refresh saves overrides for the next start without refreshing Pi's registry or reselecting its model", async () => {
 	rmSync(storePath, { force: true });
 	writeFileSync(modelsPath, "{}");
-	let h = harness();
+	const h = harness();
 	h.select("openai-codex", "gpt-6.1-sol");
-	const reload = h.ctx.modelRegistry.refresh;
 	h.ctx.modelRegistry.refresh = async () => {
-		throw new Error("fixture registry reload failed");
+		throw new Error("this process's registry must never be refreshed");
 	};
 	await h.commands.get("cache-keeper-refresh")!("", h.ctx);
-	assert.notEqual(readFileSync(modelsPath, "utf8"), "{}");
-	assert.match(
-		h.notices.at(-1)!,
-		/^pi-cache-keeper wrote the new model data into .*models\.json, but Pi has not loaded it: fixture registry reload failed\. Pi uses the new values when it next reloads its models \(at the latest at its next start\); the footer and \/cache-keeper use the new data now\.$/,
-	);
-	h.ctx.modelRegistry.refresh = reload;
-	await h.commands.get("cache-keeper-refresh")!("", h.ctx);
-	assert.match(h.notices.at(-1)!, /no model's values changed/);
-	assert.notEqual(h.model()!.contextWindow, 922_000);
-	h.reload();
-	assert.equal(h.ctx.modelRegistry.find("openai-codex", "gpt-6.1-sol")!.contextWindow, 922_000);
-
-	// Pi loaded them, and selecting the model in use again failed.
-	rmSync(storePath, { force: true });
-	writeFileSync(modelsPath, "{}");
-	h = harness();
-	h.select("openai-codex", "gpt-6.1-sol");
-	h.ctx.modelRegistry.find = () => {
-		throw new Error("fixture select failed");
-	};
-	await h.commands.get("cache-keeper-refresh")!("", h.ctx);
-	assert.deepEqual(h.refreshed.length, 1);
-	assert.match(
-		h.notices.at(-1)!,
-		/^pi-cache-keeper wrote the new model data into .*models\.json and Pi loaded it, but selecting the model in use again failed: fixture select failed\. It takes the new values when you select it again, or at Pi's next start; /,
-	);
+	assert.equal(h.model()!.contextWindow, 500_000);
+	assert.deepEqual(h.selected, []);
+	assert.match(h.notices.at(-1)!, /Restart Pi to use them$/);
+	assert.equal(JSON.parse(readFileSync(modelsPath, "utf8")).providers["openai-codex"].modelOverrides["gpt-6.1-sol"].contextWindow, 922_000);
+	const next = harness();
+	next.select("openai-codex", "gpt-6.1-sol");
+	assert.equal(next.model()!.contextWindow, 922_000);
 });
 
 test("routes said while a refresh runs: what they add is fetched when it ends, once", async () => {
@@ -529,7 +511,7 @@ test("nothing is fetched on its own in PI_OFFLINE mode or without a UI, and mode
 	writeFileSync(modelsPath, commented);
 	const h = harness();
 	await h.commands.get("cache-keeper-refresh")!("", h.ctx);
-	assert.match(h.notices.at(-1)!, /^pi-cache-keeper fetched and saved the model data from providers\.dev but could not put it into .*models\.json: .*models\.json is not plain JSON .* so it is left as it is\. .*models\.json keeps the values it had; the footer and \/cache-keeper use the new data\. \/cache-keeper-refresh tries again\.$/);
+	assert.match(h.notices.at(-1)!, /^pi-cache-keeper fetched and saved the model data from providers\.dev but could not update .*models\.json: .*models\.json is not plain JSON .* so it is left as it is\. \/cache-keeper-refresh tries again\.\nRestart Pi to use them$/);
 	assert.equal(readFileSync(modelsPath, "utf8"), commented);
 });
 
@@ -572,6 +554,8 @@ test("/cache-keeper names the providers.dev provider of a model on Pi's own prov
 	const saved = JSON.parse(readFileSync(storePath, "utf8"));
 	assert.deepEqual(saved.piProviders.zai, { apiKey: ["zai-coding-plan"], login: null });
 	assert.deepEqual(saved.piProviders.anthropic, { apiKey: ["anthropic"], login: ["claude-subscription"] });
+	assert.match(await line(h), /match of Pi's providers has not been read yet/, "the catalog without a match stays in use");
+	h = harness();
 	h.select("anthropic", "claude-opus-5-5");
 	assert.match(await line(h), /^claude-subscription\/claude-opus-5-5: subscription, [^;]*; Pi's anthropic with a subscription login is claude-subscription on providers\.dev \(dataset d1, checked /);
 	h.ctx.modelRegistry.isUsingOAuth = () => false;

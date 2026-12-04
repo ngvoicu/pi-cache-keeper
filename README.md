@@ -32,7 +32,7 @@ On by default, and measured above:
 Also on by default:
 
 - **Compacts at a threshold you set.** With Pi's automatic compaction on, it checks after a turn and can summarize when the chat reaches 90% of the model's input capacity (the default), or a token cap you set. One turn can carry the chat past the threshold; the check after that turn can still produce a cached summary. *See it:* `/cache-keeper`.
-- **Every value from providers.dev.** The cache lifetimes, context window, output limit and price the extension shows, counts and decides with are [providers.dev's](https://providers.dev) for the model's entry, read by providers.dev's own rules, and written into Pi's `models.json` for Pi (`modelData`). Where providers.dev publishes no value, it is unknown: nothing is taken from Pi's catalog, assumed for a model family, or worked out from another entry. The lookup sends only the names of providers, nothing about your sessions. *See it:* the footer, e.g. `long 1h (in use) · api $3/$15 per M`.
+- **Every value from providers.dev.** The cache lifetimes, context window, output limit and price the extension shows, counts and decides with are [providers.dev's](https://providers.dev) for the model's entry, read by providers.dev's own rules, and written into Pi's `models.json` for the next Pi start (`modelData`). A running Pi process keeps the catalog it started with. Where providers.dev publishes no value, it is unknown: nothing is taken from Pi's catalog, assumed for a model family, or worked out from another entry. The lookup sends only the names of providers, nothing about your sessions. *See it:* the footer, e.g. `long 1h (in use) · api $3/$15 per M`.
 - **A countdown in the footer.** Where the cache lifetime is known, the footer shows how long the cache stays warm: `cache warm · 59m left`, then `cache cold · next message full price`.
 - **Settings per session.** One session can compact earlier, or stay warm longer, than the others.
 
@@ -95,7 +95,7 @@ The [CHANGELOG](https://github.com/ngvoicu/pi-cache-keeper/blob/main/CHANGELOG.m
 |---|---|
 | `/cache-keeper` | Shows the cache's time left, whether the next compaction can read the cache, the settings, the model data and this session's latest log entries. |
 | `/cache-keeper-settings` | Opens a menu of the settings, for this session or for all sessions. |
-| `/cache-keeper-refresh` | Fetches the model data from providers.dev again, now. |
+| `/cache-keeper-refresh` | Fetches model data from providers.dev, reports the changes and saves them for the next Pi process. |
 | `/cache-keeper-stop` | Stops new idle refreshes in the Pi windows that share this agent directory and have loaded the extension. Each window resumes after your next message there. A refresh already sent can still cost. |
 | `/cache-keeper-warm` | Lets the extension warm a model again after two refreshes in a row missed the cache. |
 

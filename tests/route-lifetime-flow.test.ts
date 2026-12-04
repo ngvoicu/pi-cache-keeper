@@ -20,7 +20,7 @@ process.env.PI_CODING_AGENT_DIR = dir;
 const settings = (cacheKeeper: Record<string, unknown>) => writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheKeeper }));
 settings({ keepWarmMinutes: 0, compactBeforeExpiry: false, cacheRetention: "short" });
 const { default: cacheKeeper } = await import("../index.ts");
-const { store, summary, valuesOfModel, writeStore } = await import("./data-fixture.ts");
+const { resetProcessModelData, store, summary, valuesOfModel, writeStore } = await import("./data-fixture.ts");
 const { MODELS } = await import(new URL("../node_modules/@earendil-works/pi-ai/dist/models.generated.js", import.meta.url).href);
 const { normalizeContext } = (await import("@earendil-works/pi-ai/utils/transcript")) as { normalizeContext: (context: unknown) => { messages: unknown[] } };
 const anthropicAdapter = (await import("@earendil-works/pi-ai/api/anthropic-messages")) as { streamSimple: (model: unknown, context: unknown, options: unknown) => { result: () => Promise<Record<string, any>> } };
@@ -104,6 +104,7 @@ const clock = (now = 1_000) => {
  * lifetimes, recorded: 300 s and 3600 s, counted at the API list price; the API key's 5 minutes and hour), an empty log.
  */
 const fresh = (keepWarmMinutes = 0, login: { short: number; long: number } = recorded.promptCache) => {
+	resetProcessModelData();
 	delete (globalThis as Record<symbol, unknown>)[Symbol.for("pi-cache-keeper.warm-misses")];
 	delete (globalThis as Record<symbol, unknown>)[Symbol.for("pi-cache-keeper.stop-seen")];
 	const values = valuesOfModel(direct);

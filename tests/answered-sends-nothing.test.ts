@@ -16,7 +16,7 @@ process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
 const { default: cacheKeeper } = await import("../index.ts");
 const { default: releasedKeeper } = process.env.PCK_RELEASED ? await import(process.env.PCK_RELEASED) : { default: cacheKeeper };
 const { formatRemaining } = await import("../trace.ts");
-const { store: storeOf, summary, viaCaller } = await import("./data-fixture.ts");
+const { resetProcessModelData, store: storeOf, summary, viaCaller } = await import("./data-fixture.ts");
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async () => {
 	throw new Error("no network in tests");
@@ -139,7 +139,9 @@ async function session(s: Setup) {
 	const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
 	const commands = new Map<string, (args: string, ctx: unknown) => unknown>();
 	const bus = new Map<string, (payload: unknown) => void>();
-	(s.released ? releasedKeeper : cacheKeeper)({
+	resetProcessModelData();
+	const keeper = s.released ? releasedKeeper : cacheKeeper;
+	keeper({
 		on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => handlers.set(event, handler),
 		registerEntryRenderer: () => {},
 		events: { on: (name: string, handler: (payload: unknown) => void) => (bus.set(name, handler), () => {}), emit: () => {} },

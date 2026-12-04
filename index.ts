@@ -118,7 +118,6 @@ import {
 	UPSTREAMS_EVENT,
 	loadStore,
 	modelsPathLabel,
-	storeStamp,
 	planOverrides,
 	readModelsFile,
 	saveStore,
@@ -386,17 +385,13 @@ const GATEWAY_RULE_LABEL = "the gateway may change the cache";
 const PRICE_UNKNOWN_WARM = "providers.dev publishes no complete price for this request (input, output, cache read and cache write), so what a refresh costs and the miss it avoids are unknown; keeping the cache warm is left to Pi";
 /** The cached path's reason where a taken period's expiry is unknown: no summary of this extension's on it. */
 const EXPIRY_UNKNOWN = "the prompt cache's expiry is unknown";
-/** The model data was downloaded and is in use in this window, but could not be saved, or put into models.json. */
-/**
- * How far new model data got before a step failed: not saved in cache-keeper-models.json; saved, with models.json as it
- * was; written into models.json, with Pi's models not reloaded; reloaded, with the model in use not selected again.
- */
-type DataStage = "not saved" | "models.json unchanged" | "written, not loaded" | "loaded, not reselected";
+/** How far a refresh got when it could not save the catalog or write Pi's overrides for the next start. */
+type DataStage = "not saved" | "models.json unchanged";
 class DataNotApplied extends Error {
 	readonly stage: DataStage;
 	constructor(stage: DataStage, cause: unknown) {
 		super(cause instanceof Error ? cause.message : String(cause), { cause });
-		this.stage = cause instanceof DataNotApplied ? cause.stage : stage;
+		this.stage = stage;
 	}
 }
 const EXPIRY_LEAD_MS = 20_000;
@@ -452,6 +447,28 @@ function lineWriters(): Map<string, LineWriter> {
 	const host = globalThis as Record<symbol, unknown>;
 	if (!(host[LINE_WRITERS] instanceof Map)) host[LINE_WRITERS] = new Map<string, LineWriter>();
 	return host[LINE_WRITERS] as Map<string, LineWriter>;
+}
+
+// Pi imports extension modules again on /reload, /new, /resume and /fork. The catalog and the routes used for
+// decisions must survive those imports. Dates are fixed too, so scheduled price changes take effect at a restart.
+const START_DATA = Symbol.for("pi-cache-keeper.start-data");
+interface StartData {
+	catalog: DataStore;
+	at: string;
+	upstreams: DataStore["upstreams"];
+	reported: Map<string, { text: string; saved: boolean }>;
+	matchError?: string;
+}
+function hasCatalog(data: DataStore): boolean {
+	return data.reading === DATA_READING && (data.checkedAt !== undefined || Object.keys(data.providers).length > 0 || Object.keys(data.listings).length > 0);
+}
+function startData(): StartData {
+	const host = globalThis as Record<symbol, StartData | undefined>;
+	if (host[START_DATA] === undefined) {
+		const catalog = loadStore();
+		host[START_DATA] = { catalog, at: new Date().toISOString(), upstreams: catalog.upstreams, reported: new Map() };
+	}
+	return host[START_DATA];
 }
 
 /** A period changing hands: why, the end of its warming where it ended then, and the reason. */
@@ -1008,42 +1025,20 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		}
 	};
 
-	// Model data from providers.dev: its answers, held as received (model-data.ts), and every value read from them by
-	// providers.dev's rules (shown.ts). The footer, keep-warm and compaction read those values, never Pi's model's own;
-	// what providers.dev publishes is also written into the modelOverrides of pi's models.json, for Pi's own warming and
-	// compaction.
-	let data = loadStore();
-	// The saved answers as this window last read or saved them: where another window saved newer ones (its own refresh),
-	// they are read here too, at the next value read. This window's routes and what it wrote stay its own.
-	let dataStamp = storeStamp();
-	// The record of what this extension wrote into models.json (`written`) is shared by every window: it is read, merged
-	// and written under Pi's settings lock, and only applyData changes it. Any other save keeps the record on disk, so a
-	// window holding an older copy never erases what another window wrote.
-	const saveData = (next: DataStore) => {
-		withSettingsLock(settingsPath(), () => {
-			saveStore({ ...next, written: loadStore().written });
-			dataStamp = storeStamp();
-		});
-		data = { ...data, written: loadStore().written };
-	};
-	const followDisk = () => {
-		const stamp = storeStamp();
-		if (stamp === dataStamp) return;
-		dataStamp = stamp;
-		const disk = loadStore();
-		data = { ...disk, upstreams: data.upstreams };
-	};
+	// The footer and paid decisions read the process's catalog. Disk reads after startup are for refreshes and
+	// models.json bookkeeping only. Pi reads those overrides from disk through its own model registry.
+	const data = startData();
 	let dataRefresh: Promise<DataSummary> | undefined;
 	let dataError: string | undefined;
-	// Why providers.dev's match of Pi's providers could not be read at the last refresh, when it could not.
-	let matchError: string | undefined;
 	// The session's context, for the events other extensions send (they come without one).
 	let sessionCtx: ExtensionContext | undefined;
-	let upstreamsChanged = false;
 	interface DataSummary {
-		/** How many models' entries in models.json changed. */
 		models: number;
+		dataset: string | undefined;
 		downloaded: boolean;
+		providers: string[];
+		matchChanged: boolean;
+		current?: string;
 	}
 
 	// Whether Pi reaches a model on its own provider with a subscription login (Pi's fact: the login in use is one), else
@@ -1075,15 +1070,16 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	const NO_DATA = datasetOf({ providers: {}, listings: {} });
 	const dataset = () => {
 		if (!config.modelData) return NO_DATA;
-		followDisk();
-		return datasetOf(data);
+		return datasetOf(data.catalog);
 	};
 	// The route of a model (shown.ts): behind a proxy, `served` (an answer's upstreams, which name the answering entry
 	// alone) with what the gateway states it adds on an account naming that entry; else the accounts the gateway lists,
 	// each as it states itself (the entries its answers named, else the one it expects, and what it adds); else every
 	// upstream and fallback the proxy may try. On Pi's own provider, the provider and the way Pi signed in.
-	const routeOf = (model: Model<Api>, served?: Upstream[], subscribed: (model: Model<Api>) => boolean = subscriptionNow): Route => {
-		const routes = data.upstreams[model.provider];
+	const routeOf = (
+		model: Model<Api>, served?: Upstream[], subscribed: (model: Model<Api>) => boolean = subscriptionNow, upstreams = data.upstreams,
+	): Route => {
+		const routes = Object.hasOwn(upstreams, model.provider) ? upstreams[model.provider] : undefined;
 		const listed = routes?.[model.id]?.accounts;
 		if (served) {
 			const route = gatewayRoute(model, served);
@@ -1125,7 +1121,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	const readFor = (model: Model<Api>, served?: Upstream[], asked: Asked = {}, subscribed?: (model: Model<Api>) => boolean): { route: Route; values: ShownValues; model: Model<Api> } => {
 		const held = dataset();
 		const route = routeOf(model, served, subscribed);
-		const at = new Date().toISOString();
+		const at = data.at;
 		const request = asked.request;
 		const carried = asked.lifetime ?? (request?.payload ? carriedLifetime(held, route, request.payload) : undefined);
 		const tier = typeof request?.payload?.service_tier === "string" ? request.payload.service_tier : null;
@@ -1280,7 +1276,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			const payload = ask.request?.payload;
 			const read = payload ? carriedLifetime(held, route, payload) : null;
 			// Undefined: several values, or no entry to say where to look (then the gate finds no entry).
-			const several = read === undefined && shownValues(held, route, { input_tokens: 0, lifetime: null, service_tier: null, at: new Date().toISOString() }).entries.length > 0;
+			const several = read === undefined && shownValues(held, route, { input_tokens: 0, lifetime: null, service_tier: null, at: data.at }).entries.length > 0;
 			if (several) return { ok: false as const, reason: "the request carries more than one cache lifetime", halt: true };
 			const carried = read ?? null;
 			let branch: SessionEntry[] = [];
@@ -1302,7 +1298,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 				carried,
 				evidence: ask.evidence !== undefined ? ask.evidence : latestWrite(branch, ask.model),
 				serviceTier: typeof payload?.service_tier === "string" ? payload.service_tier : null,
-				at: new Date().toISOString(),
+				at: data.at,
 				...(ask.budget ? { budget: ask.budget } : {}),
 			};
 		}
@@ -1529,7 +1525,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		lastCtx = ctx;
 		const entries = ctx.sessionManager.getBranch();
 		const bridge = model.api === BRIDGE_API;
-		const fetched = data.checkedAt !== undefined;
+		const fetched = data.catalog.checkedAt !== undefined;
 		const request = requestOf(model);
 		const lastAnswer = lastServed(ctx, model);
 		// The same last answer as everything else reads (also after a resume).
@@ -1596,7 +1592,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		if (config.modelData) {
 			if (!fetched && dataError !== undefined) dataView.fetch = "failed";
 			else if (!fetched && process.env.PI_OFFLINE) dataView.fetch = "offline";
-			if (fetched && dataError !== undefined) dataView.staleMs = Date.now() - (data.checkedAt as number);
+			if (fetched && dataError !== undefined) dataView.staleMs = Date.now() - (data.catalog.checkedAt as number);
 			if (fetched && values.entries.length === 0) {
 				// Behind a proxy: the entries it named (none: it named none); else no entry for the model.
 				if (read.route.kind === "provimux") dataView.noData = read.route.accounts.length === 0 ? [null] : read.route.accounts.map((one) => one.answered[0] ?? null);
@@ -1632,79 +1628,47 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		renderFooter(ctx);
 	};
 
-	// Brings models.json in line with the saved data: what providers.dev publishes for Pi's own providers' models. With
-	// the setting off, only a cleanup: this extension's own earlier values are taken out, and nothing else is written.
-	const applyData = async (ctx: ExtensionContext): Promise<number> => {
-		const registry = ctx.modelRegistry;
-		const models = config.modelData ? registry.getAvailable() : [];
-		const byKey = new Map(models.map((model) => [`${model.provider}\n${model.id}`, model]));
-		let file: Record<string, unknown>;
+	type CatalogModel = { model: Model<Api>; subscribed: boolean };
+	const catalogModels = (ctx: ExtensionContext): CatalogModel[] => {
 		const subscribed = subscriptionReader(ctx);
-		const held = dataset();
-		const at = new Date().toISOString();
-		// What providers.dev publishes for each model on Pi's own provider, and nothing else; a proxy's models are
-		// registered by its extension, which reads providers.dev itself, so nothing is written for them. models.json and
-		// the record of what this extension wrote there are read, planned and written under Pi's settings lock, from the
-		// record on disk: another window's writes are this extension's too, never taken for the user's.
-		const plan = withSettingsLock(settingsPath(), () => {
-			try {
-				file = readModelsFile();
-			} catch (error) {
-				throw new Error(`${modelsPathLabel()} is not plain JSON (${error instanceof Error ? error.message : String(error)}), so it is left as it is`);
-			}
-			const disk = loadStore();
-			const planned = planOverrides(file, disk.written, models, (provider, id) => {
-				const model = byKey.get(`${provider}\n${id}`);
-				return model && !data.upstreams[provider] ? publishedOverride(held, routeOf(model, undefined, subscribed), at) : {};
-			});
-			if (planned.changed.length > 0) writeModelsFile(planned.file);
-			if (JSON.stringify(disk.written) !== JSON.stringify(planned.written)) saveStore({ ...disk, written: planned.written });
-			dataStamp = storeStamp();
-			return planned;
+		return ctx.modelRegistry.getAvailable().map((model) => ({ model, subscribed: subscribed(model) }));
+	};
+
+	// The caller holds the settings lock. Always plan against the ownership record on disk so other windows'
+	// overrides are still recognized. With model data off, take out just what this extension wrote.
+	const writeOverrides = (store: DataStore, models: CatalogModel[], at: string): number => {
+		let file: Record<string, unknown>;
+		try {
+			file = readModelsFile();
+		} catch (error) {
+			throw new Error(`${modelsPathLabel()} is not plain JSON (${error instanceof Error ? error.message : String(error)}), so it is left as it is`);
+		}
+		const byKey = new Map(models.map((one) => [`${one.model.provider}\n${one.model.id}`, one]));
+		const held = datasetOf(store);
+		const plan = planOverrides(file, store.written, models.map((one) => one.model), (provider, id) => {
+			const one = byKey.get(`${provider}\n${id}`);
+			// A proxy's own extension supplies its models' values.
+			return one && !Object.hasOwn(store.upstreams, provider) ? publishedOverride(held, piRoute(one.model, one.subscribed), at) : {};
 		});
-		// From here models.json has the new values (where any changed): a failure says how far they got.
-		const after = (stage: DataStage, step: () => Promise<void> | void) =>
-			Promise.resolve()
-				.then(step)
-				.catch((error: unknown) => {
-					throw new DataNotApplied(plan.changed.length > 0 ? stage : "models.json unchanged", error);
-				});
-		await after("written, not loaded", async () => {
-			// The record is on disk already (above); answers another window saved since are kept.
-			followDisk();
-			data = { ...data, written: plan.written };
-			if (plan.changed.length > 0) await registry.refresh({ providers: [...new Set(plan.changed.map((one) => one.provider))], allowNetwork: false });
-		});
-		if (plan.changed.length === 0) return 0;
-		// The session holds the model as it was; selecting it again picks up the new values. setModel resets the
-		// thinking level and makes the extension forget the last request, so it waits for an idle moment.
-		await after("loaded, not reselected", async () => {
-			const current = ctx.model;
-			if (current && ctx.isIdle() && plan.changed.some((one) => one.provider === current.provider && one.id === current.id)) {
-				const fresh = registry.find(current.provider, current.id);
-				const level = pi.getThinkingLevel();
-				if (fresh && (await pi.setModel(fresh))) {
-					pi.setThinkingLevel(level);
-					// After an await: the session may be gone.
-					ifSessionAlive(() => startTimer(ctx));
-				}
-			}
-		});
+		if (plan.changed.length > 0) writeModelsFile(plan.file);
+		if (JSON.stringify(store.written) !== JSON.stringify(plan.written)) saveStore({ ...store, written: plan.written });
 		return plan.changed.length;
 	};
+	const removeOverrides = () => withSettingsLock(settingsPath(), () => {
+		if (!config.modelData) writeOverrides(loadStore(), [], new Date().toISOString());
+	});
 
 	// Which providers.dev providers hold the entries of the models pi can use right now: for a model on Pi's own provider,
 	// those providers.dev's match of Pi's providers gives for it and the way Pi signed in (`match`; none read yet: none);
 	// behind a proxy, those of the entries it named, its fallbacks' included, so their values are at hand when they answer.
-	const neededProviders = (ctx: ExtensionContext, match: PiProviderMap | undefined): string[] => {
+	const neededProviders = (models: CatalogModel[], match: PiProviderMap | undefined, upstreams: DataStore["upstreams"]): string[] => {
 		const needed = new Set<string>();
-		const subscribed = subscriptionReader(ctx);
 		const add = (ref: string | null | undefined) => {
 			const slash = ref ? ref.indexOf("/") : -1;
 			if (ref && slash > 0) needed.add(ref.slice(0, slash));
 		};
-		for (const model of ctx.modelRegistry.getAvailable()) {
-			const route = data.upstreams[model.provider];
+		for (const { model, subscribed } of models) {
+			const route = Object.hasOwn(upstreams, model.provider) ? upstreams[model.provider] : undefined;
 			if (route) {
 				const own = route[model.id];
 				for (const upstream of [...(own?.upstreams ?? []), ...(own?.fallbacks ?? [])]) add(upstream.entry);
@@ -1712,7 +1676,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 				continue;
 			}
 			const way = match?.[model.provider];
-			for (const id of (subscribed(model) ? way?.login : way?.apiKey) ?? []) needed.add(id);
+			for (const id of (subscribed ? way?.login : way?.apiKey) ?? []) needed.add(id);
 		}
 		// The entry the last answer named, where a proxy said it only then.
 		for (const upstreams of answeredBy.values()) for (const upstream of upstreams) add(upstream.entry);
@@ -1730,44 +1694,91 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		}
 	};
 	const refreshData = (ctx: ExtensionContext, force: boolean): Promise<DataSummary> => {
-		if (dataRefresh) return dataRefresh;
 		const controller = new AbortController();
 		dataAbort = controller;
-		const run: Promise<DataSummary> = (async () => {
-			// No request leaves once model data is off (in this window's menu, or in another window's, read from disk).
-			const guarded: Fetch = (url, init) => (controller.signal.aborted || !dataOnNow() ? Promise.reject(new RefreshAborted()) : httpFetch(url, init));
-			let dataset: Awaited<ReturnType<typeof fetchDataset>>;
-			try {
-				dataset = await fetchDataset((match) => neededProviders(ctx, match), data, guarded, { force, signal: controller.signal });
-			} catch (error) {
-				if (controller.signal.aborted || !dataOnNow()) throw new RefreshAborted();
-				throw error;
-			}
+		const checkOn = () => {
 			if (controller.signal.aborted || !dataOnNow()) throw new RefreshAborted();
-			// providers.dev's match of Pi's providers: the one just read, else the one saved before.
-			const piProviders = dataset.piProviders ?? data.piProviders;
-			data = {
-				...data,
-				...(piProviders ? { piProviders } : {}),
-				providers: dataset.providers,
-				listings: dataset.listings,
-				datasetVersion: dataset.datasetVersion,
-				...(dataset.generatedAt ? { generatedAt: dataset.generatedAt } : {}),
-				reading: DATA_READING,
-				checkedAt: Date.now(),
-			};
-			matchError = dataset.piProvidersError;
-			// From here the new data is in use in this window: a failure says what became of it.
-			try {
-				saveData(data);
-			} catch (error) {
-				throw new DataNotApplied("not saved", error);
+		};
+		const guarded: Fetch = (url, init) => {
+			checkOn();
+			return httpFetch(url, init);
+		};
+		const run = (async (): Promise<DataSummary> => {
+			const available = catalogModels(ctx);
+			const currentModel = force ? ctx.model : undefined;
+			const currentSubscription = currentModel !== undefined && subscriptionReader(ctx)(currentModel);
+			for (let attempt = 0; attempt < 3; attempt++) {
+				const saved = loadStore();
+				const filling = !hasCatalog(data.catalog);
+				const needed = (match: PiProviderMap | undefined, staged: DataStore["upstreams"]) => {
+					const ids = neededProviders(available, match, staged);
+					// When filling for the first time, include the entries of the routes this process will use.
+					return filling ? [...new Set([...ids, ...neededProviders(available, match, data.upstreams)])].sort() : ids;
+				};
+				let fetched: Awaited<ReturnType<typeof fetchDataset>>;
+				try {
+					fetched = await fetchDataset(
+						(match) => needed(match, loadStore().upstreams),
+						filling ? data.catalog : saved, guarded, { force, signal: controller.signal },
+					);
+				} catch (error) {
+					checkOn();
+					throw error;
+				}
+				checkOn();
+
+				const summary = withSettingsLock(settingsPath(), () => {
+					const disk = loadStore();
+					// A refresh from another process that finished meanwhile can have a newer dataset. Check again
+					// before publishing a different version over it. Route and ownership writes do not trigger this.
+					if (disk.datasetVersion !== fetched.datasetVersion && (disk.checkedAt !== saved.checkedAt || disk.datasetVersion !== saved.datasetVersion)) return;
+					const piProviders = fetched.piProviders ?? (filling ? data.catalog.piProviders : disk.piProviders);
+					// A route can arrive while the entries are downloading. Include it before the first fill, and
+					// before writing the catalog for the next start. An empty entries response is already a result.
+					if (needed(piProviders, disk.upstreams).some((id) => !Object.hasOwn(fetched.providers, id))) return;
+					const at = new Date().toISOString();
+					// Windows can have different models available. Keep any other providers already read in this dataset.
+					const sameDataset = fetched.datasetVersion !== undefined && disk.datasetVersion === fetched.datasetVersion;
+					const next: DataStore = {
+						...disk,
+						piProviders,
+						providers: sameDataset ? { ...disk.providers, ...fetched.providers } : fetched.providers,
+						listings: sameDataset ? { ...disk.listings, ...fetched.listings } : fetched.listings,
+						datasetVersion: fetched.datasetVersion,
+						generatedAt: fetched.generatedAt,
+						reading: DATA_READING,
+						checkedAt: Date.now(),
+					};
+					if (!hasCatalog(data.catalog)) {
+						data.catalog = { ...next, providers: fetched.providers, listings: fetched.listings };
+						data.at = at;
+						data.matchError = fetched.piProvidersError;
+					}
+					try {
+						saveStore(next);
+					} catch (error) {
+						throw new DataNotApplied("not saved", error);
+					}
+					let models: number;
+					try {
+						models = writeOverrides(next, available, at);
+					} catch (error) {
+						throw new DataNotApplied("models.json unchanged", error);
+					}
+					const providers = [...new Set([...Object.keys(disk.providers), ...Object.keys(next.providers), ...Object.keys(disk.listings), ...Object.keys(next.listings)])]
+						.filter((id) => canonical(disk.providers[id]) !== canonical(next.providers[id]) || Object.hasOwn(disk.listings, id) !== Object.hasOwn(next.listings, id) || canonical(disk.listings[id]) !== canonical(next.listings[id]))
+						.sort();
+					let current: string | undefined;
+					if (currentModel) {
+						const before = describeSavedModel(currentModel, currentSubscription, disk, at);
+						const after = describeSavedModel(currentModel, currentSubscription, next, at);
+						current = before === after ? after : `Before: ${before}\nNext start: ${after}`;
+					}
+					return { models, dataset: fetched.datasetVersion, downloaded: fetched.downloaded, providers, matchChanged: canonical(disk.piProviders) !== canonical(piProviders), current };
+				});
+				if (summary) return summary;
 			}
-			try {
-				return { models: await applyData(ctx), downloaded: dataset.downloaded };
-			} catch (error) {
-				throw new DataNotApplied("models.json unchanged", error);
-			}
+			throw new Error("the routes or saved catalog kept changing during the refresh");
 		})().finally(() => {
 			// A refresh aborted when model data was turned off was let go then: a newer one is not this one.
 			if (dataRefresh === run) dataRefresh = undefined;
@@ -1777,33 +1788,39 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		return run;
 	};
 
-	// Runs a refresh and reports it: in the log, in the footer, and (when asked for, or when something changed) as a notice.
+	const describeSavedModel = (model: Model<Api>, subscribed: boolean, store: DataStore, at: string) => {
+		const held = datasetOf(store);
+		const route = routeOf(model, undefined, () => subscribed, store.upstreams);
+		const values = shownValues(held, route, { input_tokens: 0, lifetime: null, service_tier: null, at });
+		return describeValues(values, lowerBounds(held, route, values));
+	};
+
+	// Explicit refreshes download again, even if an automatic check was already running when the command arrived.
 	const refreshAndReport = async (ctx: ExtensionContext, force: boolean, announce: boolean) => {
 		try {
-			const summary = await refreshData(ctx, force);
+			if (force && dataRefresh) await dataRefresh.catch(() => {});
+			const summary = await (dataRefresh ?? refreshData(ctx, force));
 			dataError = undefined;
 			ifSessionAlive(() => {
-				trace(ctx, { event: "data", action: summary.models > 0 ? "updated" : "unchanged", models: summary.models, dataset: data.datasetVersion, downloaded: summary.downloaded });
+				const changed = summary.models > 0 || summary.providers.length > 0 || summary.matchChanged;
+				trace(ctx, { event: "data", action: changed ? "updated" : "unchanged", models: summary.models, dataset: summary.dataset, downloaded: summary.downloaded });
 				showData(ctx);
-				if (!ctx.hasUI || (!announce && summary.models === 0)) return;
-				const changed = summary.models > 0 ? `${summary.models} model${summary.models === 1 ? "" : "s"} updated in ${modelsPathLabel()}` : `no model's values changed in ${modelsPathLabel()}`;
-				const current = ctx.model ? `\nThis model: ${describeRead(readFor(ctx.model, lastServed(ctx, ctx.model)))}` : "";
-				ctx.ui.notify(`Model data from ${DATA_SOURCE}: ${changed}${announce ? current : ""}`, "info");
+				if (!ctx.hasUI || (!announce && !changed)) return;
+				const models = summary.models > 0 ? `${summary.models} model${summary.models === 1 ? "" : "s"} updated in ${modelsPathLabel()}` : `no model's values changed in ${modelsPathLabel()}`;
+				const providers = summary.providers.length > 0 ? `Provider data changed for ${summary.providers.join(", ")}.` : "Provider data is unchanged.";
+				const matches = summary.matchChanged ? "\nThe Pi provider match changed." : "";
+				const current = summary.current ? `\nThis model:\n${summary.current}` : "";
+				ctx.ui.notify(`Model data from ${DATA_SOURCE}: ${models}\n${providers}${matches}${current}\nRestart Pi to use them`, "info");
 			});
 		} catch (error) {
-			// Turned off while it ran (aborted): nothing failed, nothing is said, whatever the setting is now.
 			if (error instanceof RefreshAborted || !config.modelData) return;
 			dataError = error instanceof Error ? error.message : String(error);
 			const text =
 				!(error instanceof DataNotApplied)
 					? `pi-cache-keeper could not fetch the model data from providers.dev: ${dataError}. The data fetched before stays in use; /cache-keeper-refresh tries again.`
 					: error.stage === "not saved"
-						? `pi-cache-keeper fetched the model data from providers.dev but could not save it: ${dataError}. This window's footer and /cache-keeper use the new data until it ends; ${modelsPathLabel()} was not changed. /cache-keeper-refresh tries again.`
-						: error.stage === "models.json unchanged"
-							? `pi-cache-keeper fetched and saved the model data from providers.dev but could not put it into ${modelsPathLabel()}: ${dataError}. ${modelsPathLabel()} keeps the values it had; the footer and /cache-keeper use the new data. /cache-keeper-refresh tries again.`
-							: error.stage === "written, not loaded"
-								? `pi-cache-keeper wrote the new model data into ${modelsPathLabel()}, but Pi has not loaded it: ${dataError}. Pi uses the new values when it next reloads its models (at the latest at its next start); the footer and /cache-keeper use the new data now.`
-								: `pi-cache-keeper wrote the new model data into ${modelsPathLabel()} and Pi loaded it, but selecting the model in use again failed: ${dataError}. It takes the new values when you select it again, or at Pi's next start; the footer and /cache-keeper use the new data now.`;
+						? `pi-cache-keeper fetched the model data from providers.dev but could not save it: ${dataError}. /cache-keeper-refresh tries again.`
+						: `pi-cache-keeper fetched and saved the model data from providers.dev but could not update ${modelsPathLabel()}: ${dataError}. /cache-keeper-refresh tries again.\nRestart Pi to use them`;
 			ifSessionAlive(() => {
 				trace(ctx, { event: "data", action: "failed", reason: dataError });
 				showData(ctx);
@@ -1812,37 +1829,25 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		}
 	};
 
-	// Where a proxy's models come from changed: what is new to look up is fetched (when this session may fetch);
-	// otherwise models.json follows at once.
-	const followUpstreams = (ctx: ExtensionContext, afterRefresh = false) => {
-		upstreamsChanged = false;
-		if (!config.modelData) return;
-		// A refresh already running looked for what was needed before: look again when it ends (once, so a failing
-		// refresh is not tried again and again).
-		if (dataRefresh && !afterRefresh) {
-			void dataRefresh.then(
-				() => followUpstreams(ctx, true),
-				() => followUpstreams(ctx, true),
-			);
-			return;
-		}
-		ifSessionAlive(() => {
-			const missing = neededProviders(ctx, data.piProviders).some((provider) => data.providers[provider] === undefined);
-			if (missing && ctx.hasUI && !process.env.PI_OFFLINE) void refreshAndReport(ctx, false, false);
-			else if (data.checkedAt !== undefined) void applyData(ctx).then(() => ifSessionAlive(() => showData(ctx)), () => {});
-		});
+	const canRefreshData = (ctx: ExtensionContext) => config.modelData && ctx.hasUI && !process.env.PI_OFFLINE;
+	const missingProviders = (ctx: ExtensionContext, saved: DataStore) =>
+		neededProviders(catalogModels(ctx), saved.piProviders, saved.upstreams).some((provider) => !Object.hasOwn(saved.providers, provider) || !Object.hasOwn(saved.listings, provider));
+	// A new route or answer can name a provider missing from the saved copy. An in-flight refresh checks the latest
+	// routes again before it saves, and otherwise the missing data is fetched here for the next Pi process.
+	const fetchMissingProviders = (ctx: ExtensionContext) => {
+		if (!dataRefresh && canRefreshData(ctx) && missingProviders(ctx, loadStore())) void refreshAndReport(ctx, false, false);
 	};
 
-	// At the start of an interactive session: ask providers.dev again when the saved data is a day old, was read by an
-	// earlier version (DATA_READING), or when pi can now use a provider it has no data for. Never waited for, and never
-	// in PI_OFFLINE mode.
+	// At session start, check whether the saved catalog needs a refresh for the next process.
 	const refreshDataIfDue = (ctx: ExtensionContext) => {
-		// Turned off by hand in settings.json: this extension's own earlier values are taken out of models.json, as the
-		// menu does. No network, no new value.
-		if (!config.modelData && Object.keys(loadStore().written).length > 0) void applyData(ctx).then(() => ifSessionAlive(() => showData(ctx)), () => {});
-		if (!config.modelData || !ctx.hasUI || process.env.PI_OFFLINE) return;
-		const due = data.checkedAt === undefined || Date.now() - data.checkedAt > DATA_MAX_AGE_MS || data.reading !== DATA_READING || neededProviders(ctx, data.piProviders).some((provider) => data.providers[provider] === undefined || !Object.hasOwn(data.listings, provider));
-		if (due) void refreshAndReport(ctx, false, false);
+		const saved = loadStore();
+		if (!config.modelData) {
+			if (Object.keys(saved.written).length > 0) ifSessionAlive(removeOverrides);
+			return;
+		}
+		if (!canRefreshData(ctx)) return;
+		const due = !hasCatalog(data.catalog) || saved.checkedAt === undefined || Date.now() - saved.checkedAt > DATA_MAX_AGE_MS || saved.reading !== DATA_READING || missingProviders(ctx, saved);
+		if (due && !dataRefresh) void refreshAndReport(ctx, false, false);
 	};
 
 	// `timer` (the model and lifetime) is logged with keep-warm on; with it off the records are as they were.
@@ -2692,13 +2697,10 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		noteLeft(ctx);
 		applyRetention(config.cacheRetention === "long", ctx.hasUI);
 		startTimer(ctx);
-		// Another Pi window may have refreshed the data since this one loaded it.
-		data = loadStore();
-		showData(ctx);
-		if (upstreamsChanged && !dataRefresh) followUpstreams(ctx);
-		refreshDataIfDue(ctx);
 		// Proxy extensions answer with where their models come from (UPSTREAMS_EVENT).
 		if (config.modelData) pi.events.emit(REQUEST_EVENT, {});
+		showData(ctx);
+		refreshDataIfDue(ctx);
 		// The footer is fitted to the terminal's width again when it changes.
 		if (ctx.hasUI && !onResize) {
 			onResize = () => {
@@ -2803,18 +2805,30 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		decision = undefined;
 		compactionTrigger = undefined;
 	});
-	// A proxy extension says where its models come from (see docs/proxies.md): at its start, and when its list changes.
+	// The first report can name routes this process did not have at startup. Saved routes already in use stay fixed.
+	// Older proxy extensions may also report changes during a session. Save those reports for the next Pi process.
 	pi.events.on(UPSTREAMS_EVENT, (payload) => {
-		// The routes only: the entries the proxy named. Any values it sends (an older pi-provimux's figures) are not read.
 		const event = parseUpstreamsEvent(payload);
-		if (!event || JSON.stringify(data.upstreams[event.provider]) === JSON.stringify(event.models)) return;
-		// Answers another window saved since are kept: only the routes change.
-		followDisk();
-		data = { ...data, upstreams: { ...data.upstreams, [event.provider]: event.models } };
-		saveData(data);
-		if (sessionCtx) followUpstreams(sessionCtx);
-		// Before this extension's session started: done then.
-		else upstreamsChanged = true;
+		if (!event || !config.modelData) return;
+		const previous = data.reported.get(event.provider);
+		const text = canonical(event.models);
+		if (previous?.saved && previous.text === text) return;
+		if (!previous) data.upstreams = { ...data.upstreams, [event.provider]: { ...event.models, ...data.upstreams[event.provider] } };
+		const report = { text, saved: false };
+		data.reported.set(event.provider, report);
+		ifSessionAlive(() => {
+			const changed = withSettingsLock(settingsPath(), () => {
+				const disk = loadStore();
+				if (canonical(disk.upstreams[event.provider]) === text) return false;
+				saveStore({ ...disk, upstreams: { ...disk.upstreams, [event.provider]: event.models } });
+				return true;
+			});
+			report.saved = true;
+			if (sessionCtx) {
+				showData(sessionCtx);
+				if (changed) fetchMissingProviders(sessionCtx);
+			}
+		});
 	});
 	// What pi-provimux says of an answer just before its report: the providers.dev entry it named, and the account.
 	pi.events.on(ENTRY_EVENT, (payload) => {
@@ -2853,12 +2867,12 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		const p = period;
 		if (p?.clock && p.taken && p.fixed?.model === key) p.clock.served(report.identity);
 		if (ctx) ifSessionAlive(() => showData(ctx));
-		// An answer that names an entry of a provider not held yet: its answers are fetched (where this session fetches).
-		const unheld = event.upstreams.some((upstream) => {
-			const slash = upstream.entry ? upstream.entry.indexOf("/") : -1;
-			return slash > 0 && data.providers[(upstream.entry as string).slice(0, slash)] === undefined;
+		// An answer can name an entry outside this process's catalog. Check for its provider in the next-start copy.
+		const unheld = event.upstreams.some(({ entry }) => {
+			const slash = entry?.indexOf("/") ?? -1;
+			return entry && slash > 0 && !Object.hasOwn(data.catalog.providers, entry.slice(0, slash));
 		});
-		if (ctx && unheld && config.modelData) ifSessionAlive(() => followUpstreams(ctx));
+		if (ctx && unheld) ifSessionAlive(() => fetchMissingProviders(ctx));
 	});
 	pi.on("model_select", (_event, ctx) => {
 		answeredBy.clear();
@@ -3242,7 +3256,8 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	const dataNote = (ctx: ExtensionContext): string => {
 		if (!config.modelData) return "off. Model data is off, so pi-cache-keeper knows no lifetimes or prices; compaction and warming are left to Pi.";
 		const failed = dataError ? `; the last refresh failed: ${dataError}` : "";
-		const checked = data.checkedAt === undefined ? `not fetched yet${failed}; /cache-keeper-refresh fetches it` : `dataset ${data.datasetVersion?.slice(0, 8) ?? "unknown"}, checked ${formatDuration(Date.now() - data.checkedAt)} ago${failed}; /cache-keeper-refresh fetches it again`;
+		const catalog = data.catalog;
+		const checked = catalog.checkedAt === undefined ? `not fetched yet${failed}; /cache-keeper-refresh fetches it` : `dataset ${catalog.datasetVersion?.slice(0, 8) ?? "unknown"}, checked ${formatDuration(Date.now() - catalog.checkedAt)} ago${failed}; /cache-keeper-refresh fetches it again`;
 		const model = ctx.model;
 		if (!model) return `no model (${checked})`;
 		// What may serve the model, and, where another route answered, what answered.
@@ -3264,15 +3279,15 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		// A model Pi uses directly: which providers.dev provider it is, by providers.dev's match of Pi's providers.
 		if (configured.route.kind !== "provimux") {
 			const subscription = configured.route.kind === "pi_login";
-			const way = data.piProviders?.[model.provider];
+			const way = catalog.piProviders?.[model.provider];
 			const providers = way ? (subscription ? way.login : way.apiKey) : undefined;
 			const how = subscription ? "with a subscription login" : "with an API key";
-			const match = !data.piProviders
+			const match = !catalog.piProviders
 				? `providers.dev's match of Pi's providers has not been read yet, so Pi's ${model.provider} has no entry`
 				: !providers || providers.length === 0
 					? `providers.dev's match of Pi's providers has no provider for Pi's ${model.provider} ${how}`
 					: `Pi's ${model.provider} ${how} is ${providers.join(" or ")} on providers.dev${providers.length > 1 ? " (one of them, not known which: the smallest window and lifetime, the dearest whole price)" : ""}`;
-			const unread = matchError ? ` (the match could not be read at the last refresh: ${matchError}; ${data.piProviders ? "the one read before is used" : "none is used"})` : "";
+			const unread = data.matchError ? ` (the match could not be read at the last refresh: ${data.matchError}; ${catalog.piProviders ? "the one read before is used" : "none is used"})` : "";
 			found += `; ${match}${unread}`;
 		}
 		return `${found} (${checked})`;
@@ -3383,7 +3398,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			},
 		];
 		const retentionText = "long asks for the longer cache in interactive sessions (writing it can cost more: providers.dev publishes the price of each lifetime); short keeps Pi's default. Applies from the next request.";
-		const dataText = `Once a day, read each model's input window, output limit, cache lifetimes and prices from ${DATA_SOURCE} (a public API: no key, and nothing about your sessions is sent). The footer, keep-warm and compaction use these values and no other, and what is published is put into ~/.pi/agent/models.json in place of Pi's own; a value providers.dev does not publish is unknown. Values you set in models.json yourself are never touched. off: model data is off, so pi-cache-keeper knows no lifetimes or prices; compaction and warming are left to Pi. Nothing is fetched; the values this extension wrote into models.json are taken out again, and nothing more is written.`;
+		const dataText = `Read each model's input window, output limit, cache lifetimes and prices from the copy this Pi process started with. Once a day, fetch a new copy for the next start from ${DATA_SOURCE} (a public API: no key, and nothing about your sessions is sent). The footer, keep-warm and compaction use these values and no other, and what is published is put into ~/.pi/agent/models.json in place of Pi's own; a value providers.dev does not publish is unknown. Values you set in models.json yourself are never touched. off: model data is off, so pi-cache-keeper knows no lifetimes or prices; compaction and warming are left to Pi. Nothing is fetched; the values this extension wrote into models.json are taken out again, and nothing more is written.`;
 		const ALL_SESSIONS = "The same for every session (a session can't set its own): a change here changes the default.";
 		const globalItems = (marked: boolean): SettingItem[] => [
 			{
@@ -3514,13 +3529,10 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 					showData(ctx);
 				}
 				if (id === "modelData") {
-					// On: fetch and apply. Off: this extension's own earlier values are taken out of models.json (no network, no
-					// new value); every value is unknown from now on.
-					// On, the proxy extensions are asked for their routes too (UPSTREAMS_EVENT), so a gateway's model has its values
-					// in this session. Off, a refresh in flight is aborted, and no request starts after it.
+					// On: ask for routes and refresh the disk copy. Off: abort the refresh and remove our overrides.
 					if (config.modelData) {
-						void refreshAndReport(ctx, false, true);
 						pi.events.emit(REQUEST_EVENT, {});
+						void refreshAndReport(ctx, false, true);
 					} else {
 						// Aborted and let go at once: turning it on again starts a new refresh, never this one.
 						dataAbort?.abort();
@@ -3529,7 +3541,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 						dataRefresh = undefined;
 						void (aborted ?? Promise.resolve())
 							.catch(() => {})
-							.then(() => applyData(ctx))
+							.then(removeOverrides)
 							.then(() => ifSessionAlive(() => showData(ctx)))
 							.catch((error: unknown) => ifSessionAlive(() => ctx.ui.notify(`pi-cache-keeper could not update models.json: ${error instanceof Error ? error.message : String(error)}`, "error")));
 					}
@@ -3577,7 +3589,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("cache-keeper-refresh", {
-		description: "Fetch the prices, input windows and cache lifetimes of your models from providers.dev again, now",
+		description: "Fetch model data from providers.dev for the next Pi start and say what changed",
 		handler: async (args, ctx) => {
 			ignoredArgs("cache-keeper-refresh", args, ctx);
 			if (!config.modelData) return ctx.ui.notify("Nothing was fetched: model data from providers.dev is off. Turn it on in /cache-keeper-settings, on the row Model data.", "info");

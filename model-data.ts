@@ -374,16 +374,6 @@ export function writeAtomic(path: string, text: string, mode?: number): void {
 	renameSync(temporary, path);
 }
 
-/** What the saved data's file is now (its time and size), to tell when another window saved new answers; none: no file. */
-export function storeStamp(): string | undefined {
-	try {
-		const stat = statSync(storePath());
-		return `${stat.mtimeMs}:${stat.size}:${stat.ino}`;
-	} catch {
-		return undefined;
-	}
-}
-
 export function saveStore(store: DataStore): void {
 	writeAtomic(storePath(), `${JSON.stringify(store)}\n`);
 }

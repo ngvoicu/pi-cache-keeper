@@ -18,7 +18,7 @@ const ALL_OFF = { compactAtPercent: 0, compactAtTokens: 0, compactBeforeExpiry: 
 const writeSettings = (keeper: Record<string, unknown>) => writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheKeeper: { ...ALL_OFF, ...keeper } }));
 writeSettings({});
 const { default: cacheKeeper } = await import("../index.ts");
-const { sendThrough, storeForModels, writeStore } = await import("./data-fixture.ts");
+const { resetProcessModelData, sendThrough, storeForModels, writeStore } = await import("./data-fixture.ts");
 test.after(() => {
 	globalThis.fetch = realFetch;
 	delete process.env.PI_CODING_AGENT_DIR;
@@ -118,6 +118,7 @@ function harness(o: Options = {}) {
 	// providers.dev's values for every model the registry lists, and for the models a test switches to: each model's own
 	// (the fetch has no network here).
 	writeStore(dir, storeForModels([...models.map((model) => (o.noOutput ? { ...model, maxTokens: undefined } : model)), { ...opus(), id: "claude-sonnet-4-6" }, { ...opus(), id: "claude-haiku-4-5", contextWindow: 200_000 }]));
+	resetProcessModelData();
 	cacheKeeper(pi as never);
 	const user = { role: "user", content: [{ type: "text", text: "hi" }], timestamp: 0 };
 	const reply = { role: "assistant", content: [{ type: "text", text: "hello" }], timestamp: 1_000, stopReason: "stop", provider: "anthropic", model: "claude-opus-4-5", api: session.api, usage: { input: 2, output: 5, cacheRead: 600_000, cacheWrite: 0, totalTokens: 600_007, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }, ...o.answerUsage } };

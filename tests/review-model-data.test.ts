@@ -16,7 +16,7 @@ const modelsPath = join(dir, "models.json");
 const storePath = join(dir, "cache-keeper-models.json");
 writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
 const { default: cacheKeeper } = await import("../index.ts");
-const { summary, OPENAI_RETENTION } = await import("./data-fixture.ts");
+const { resetProcessModelData, summary, OPENAI_RETENTION } = await import("./data-fixture.ts");
 const { DATA_READING } = await import("../model-data.ts");
 
 interface FakeModel {
@@ -33,10 +33,10 @@ const priced = { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 };
 const catalog: FakeModel[] = [
 	{ provider: "openai-codex", id: "gpt-6.1-sol", baseUrl: "https://chatgpt.com/backend-api", contextWindow: 500_000, maxTokens: 128_000, cost: priced },
 	{ provider: "anthropic", id: "claude-opus-5-5", baseUrl: "https://api.anthropic.com", contextWindow: 1_000_000, maxTokens: 128_000, promptCache: { short: 300, long: 3600 }, cost: priced },
-	{ provider: "provimux", id: "gpt-6.1-sol", baseUrl: "http://127.0.0.1:18317/backend-api/", contextWindow: 500_000, maxTokens: 128_000, cost: priced },
-	{ provider: "provimux", id: "claude-opus-5-5", baseUrl: "http://127.0.0.1:18317/backend-api/", contextWindow: 1_000_000, maxTokens: 128_000, cost: priced },
-	{ provider: "provimux", id: "devin/claude-opus-5-5", baseUrl: "http://127.0.0.1:18317/backend-api/", contextWindow: 1_000_000, maxTokens: 128_000, cost: priced },
-	{ provider: "provimux", id: "devin/swe-2", baseUrl: "http://127.0.0.1:18317/backend-api/", contextWindow: 262_000, maxTokens: 128_000, cost: priced },
+	{ provider: "provimux", id: "gpt-6.1-sol", baseUrl: "http://127.0.0.1:18517/backend-api/", contextWindow: 500_000, maxTokens: 128_000, cost: priced },
+	{ provider: "provimux", id: "claude-opus-5-5", baseUrl: "http://127.0.0.1:18517/backend-api/", contextWindow: 1_000_000, maxTokens: 128_000, cost: priced },
+	{ provider: "provimux", id: "devin/claude-opus-5-5", baseUrl: "http://127.0.0.1:18517/backend-api/", contextWindow: 1_000_000, maxTokens: 128_000, cost: priced },
+	{ provider: "provimux", id: "devin/swe-2", baseUrl: "http://127.0.0.1:18517/backend-api/", contextWindow: 262_000, maxTokens: 128_000, cost: priced },
 ];
 
 // What providers.dev publishes (the API's shape, cut to what is read): the Claude login an hour on both tiers, counted
@@ -148,6 +148,7 @@ function harness(options: { online?: boolean; extension?: typeof cacheKeeper; pi
 			return true;
 		},
 	};
+	resetProcessModelData();
 	(options.extension ?? cacheKeeper)(pi as never);
 
 	const ctx = {
