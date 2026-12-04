@@ -21,6 +21,7 @@ process.on("exit", () => {
 
 const { SESSION_SETTINGS_TYPE } = await import("../config.ts");
 const { resetProcessModelData, storeForModels, writeStore } = await import("./data-fixture.ts");
+const { ModelRuntime } = await import("@earendil-works/pi-coding-agent");
 
 const base = new URL("../node_modules/@earendil-works/", import.meta.url);
 export type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -133,6 +134,7 @@ interface RuntimeOptions {
 	mode?: "tui" | "rpc";
 	realCompact?: boolean;
 	model?: typeof defaultModel;
+	modelsPath?: string;
 	report?: (session: Any) => void;
 }
 
@@ -154,7 +156,11 @@ export async function withSessionRuntime(agentDir: string, scenario: (w: Window)
 		systemPrompt: "Review code.",
 	};
 	const factory = async ({ sessionManager, sessionStartEvent }: Any) => {
-		const services = await servicesModule.createAgentSessionServices({ cwd, agentDir, resourceLoaderOptions: loader });
+		const modelRuntime = o.modelsPath === undefined ? undefined : await ModelRuntime.create({
+			authPath: join(agentDir, "auth.json"),
+			modelsPath: o.modelsPath,
+		});
+		const services = await servicesModule.createAgentSessionServices({ cwd, agentDir, modelRuntime, resourceLoaderOptions: loader });
 		const { session } = await servicesModule.createAgentSessionFromServices({ services, sessionManager, sessionStartEvent, model });
 		return { session, services, diagnostics: services.diagnostics };
 	};

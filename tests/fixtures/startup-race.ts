@@ -13,7 +13,7 @@ const realRead = fs.readFileSync;
 let saved = false;
 (fs as h.Any).readFileSync = (...args: h.Any[]) => {
 	const read = (realRead as h.Any)(...args);
-	if (!saved && args[0] === settingsFile && new Error().stack?.includes("at bindProfile (")) {
+	if (!saved && args[0] === settingsFile && new Error().stack?.includes("at cacheKeeper (")) {
 		saved = true;
 		saveConfig(kind === "expiry" ? { compactBeforeExpiry: false } : { compactAtTokens: 0 });
 	}

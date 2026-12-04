@@ -120,9 +120,11 @@ left alone.
 ## Fetching, privacy, turning it off
 
 **What a running Pi process reads.** The extension loads the saved catalog at startup. The footer and paid decisions
-use that catalog until Pi exits, including across `/new`, `/resume`, `/fork` and `/reload`. When Pi's SDK opens
-sessions in different agent directories in one process, each directory has its own catalog and routes. If there is
-no usable catalog at startup, the first successful fetch fills it once. Scheduled price changes take effect when Pi next starts.
+use that catalog until Pi exits, including across `/new`, `/resume`, `/fork` and `/reload`. The extension uses
+Pi's agent directory (`getAgentDir()`) at load. When embedding multiple Pi SDK sessions in one process, set
+`PI_CODING_AGENT_DIR` to each session's agent directory while loading its extensions so each has its own catalog
+and routes. If there is no usable catalog at startup, the first successful fetch fills it once. Scheduled price
+changes take effect when Pi next starts.
 The first route report from a proxy can fill routes missing at startup. Each answer still identifies the entry
 and account that served it.
 

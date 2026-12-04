@@ -217,116 +217,124 @@ async function useAgentDir<T>(agentDir: string, run: () => Promise<T>): Promise<
 	}
 }
 
-for (const { shortA, shortB, sdkOnly } of [
-	{ shortA: 300, shortB: 150, sdkOnly: false },
-	{ shortA: 150, shortB: 300, sdkOnly: false },
-	{ shortA: 300, shortB: 150, sdkOnly: true },
-]) {
-	test(`two agent directories keep their own paid gate (A ${shortA} s, B ${shortB} s${sdkOnly ? ", B selected by the SDK" : ""})`, async (t) => {
-		twoWindowClock(t, true);
-		const priceA = shortA === 300 ? 3 : 9;
-		const priceB = shortB === 300 ? 3 : 9;
-		const a = agentFolder("catalog-a", "folder-a", [row(shortA, priceA)]);
-		const b = agentFolder("catalog-b", "folder-b", [row(shortB, priceB)]);
-		const first = await useAgentDir(a, () => withSessionRuntime(a, async (firstWindow) => {
-			assert.match(await firstWindow.status(), /dataset folder-a/);
-			const startB = () => withSessionRuntime(b, async (secondWindow) => {
+for (const sharedModels of [false, true]) {
+	const suffix = sharedModels ? " with shared models" : "";
+	for (const [shortA, shortB] of [[300, 150], [150, 300]]) {
+		test(`two agent directories keep their own paid gate (A ${shortA} s, B ${shortB} s)${suffix}`, async (t) => {
+			twoWindowClock(t, true);
+			const priceA = shortA === 300 ? 3 : 9;
+			const priceB = shortB === 300 ? 3 : 9;
+			const a = agentFolder("catalog-a", "folder-a", [row(shortA, priceA)]);
+			const b = agentFolder("catalog-b", "folder-b", [row(shortB, priceB)]);
+			if (sharedModels) writeFileSync(modelsFile(a), "{}");
+			const first = await useAgentDir(a, () => withSessionRuntime(a, async (firstWindow) => {
 				assert.match(await firstWindow.status(), /dataset folder-a/);
-				assert.match(await secondWindow.status(), /dataset folder-b/);
+				const second = await useAgentDir(b, () => withSessionRuntime(b, async (secondWindow) => {
+					assert.match(await firstWindow.status(), /dataset folder-a/);
+					assert.match(await secondWindow.status(), /dataset folder-b/);
+					await secondWindow.answer();
+					assert.ok(secondWindow.footer()?.includes(`api $${priceB}/$${priceB * 5} per M`));
+					await secondWindow.ticks(274);
+					assert.equal(secondWindow.refreshCount(), 0);
+					await secondWindow.ticks(1);
+					if (shortB === 300) {
+						await until(() => secondWindow.refreshCount() === 1, "B's refresh at 275 seconds");
+						const refresh = traceOfRefresh(secondWindow.warmLog());
+						assert.equal(refresh.lifetimeSeconds, 300);
+						assert.equal(refresh.usage.cacheRead, 120_000);
+						const { input, output, cacheRead, cacheWrite, cost } = refresh.usage;
+						const expected = priceB * (input + 5 * output + cacheRead / 10 + 1.25 * cacheWrite) / 1_000_000;
+						assert.ok(Math.abs(cost - expected) < 1e-10, `B booked ${cost}, expected ${expected} at its own rates`);
+						await secondWindow.ticks(25);
+						assert.equal(secondWindow.refreshCount(), 1);
+					} else {
+						await secondWindow.ticks(25);
+						assert.equal(secondWindow.refreshCount(), 0, "B's unconfirmed 150-second lifetime stays with Pi");
+					}
+				}, { modelsPath: sharedModels ? modelsFile(a) : undefined }));
+				assert.deepEqual(second.thrown, []);
+			}));
+			assert.deepEqual(first.thrown, []);
+		});
+	}
+
+	test(`a route in another agent directory cannot authorize warming a fallback account${suffix}`, async (t) => {
+		twoWindowClock(t, true);
+		const entries = ["alpha", "beta"].map((provider) => ({ ...row(300, 3), provider, ref: `${provider}/${modelId}` }));
+		const a = agentFolder("route-a", "route-a", entries);
+		const b = agentFolder("route-b", "route-b", entries);
+		const model = { ...defaultModel, provider: "provimux", baseUrl: "http://127.0.0.1:18581" };
+		for (const agentDir of sharedModels ? [a] : [a, b]) {
+			writeFileSync(modelsFile(agentDir), JSON.stringify({ providers: { provimux: {
+				api: "anthropic-messages", apiKey: "sk-fixture", baseUrl: model.baseUrl,
+				models: [{ id: modelId, name: modelId, contextWindow: 1_000_000, maxTokens: 64_000 }],
+			} } }));
+		}
+		const upstream = (provider: string) => ({
+			provider, model: modelId, subscription: false, entry: `${provider}/${modelId}`, account: `a.${provider}`,
+		});
+		const routes = (session: Any, top: string, fallback: string) => {
+			session.resourceLoader.eventBus.emit("model-upstreams", { provider: "provimux", models: { [modelId]: {
+				upstreams: [upstream(top)], fallbacks: [upstream(fallback)],
+				accounts: [top, fallback].map((id, rank) => ({
+					account: `a.${id}`, priority: 1 - rank, expected: `${id}/${modelId}`,
+					answered: [], adds: {}, subscription: false,
+				})),
+			} } });
+		};
+		const report = (session: Any) => {
+			session.resourceLoader.eventBus.emit("model-upstreams:answered", { provider: "provimux", model: modelId, upstreams: [upstream("beta")] });
+		};
+		const first = await useAgentDir(a, () => withSessionRuntime(a, async (firstWindow) => {
+			routes(firstWindow.runtime.session, "beta", "alpha");
+			const second = await useAgentDir(b, () => withSessionRuntime(b, async (secondWindow) => {
+				routes(secondWindow.runtime.session, "alpha", "beta");
 				await secondWindow.answer();
-				assert.ok(secondWindow.footer()?.includes(`api $${priceB}/$${priceB * 5} per M`));
-				await secondWindow.ticks(274);
-				assert.equal(secondWindow.refreshCount(), 0);
-				await secondWindow.ticks(1);
-				if (shortB === 300) {
-					await until(() => secondWindow.refreshCount() === 1, "B's refresh at 275 seconds");
-					assert.equal(traceOfRefresh(secondWindow.warmLog()).lifetimeSeconds, 300);
-				} else {
-					await secondWindow.ticks(25);
-					assert.equal(secondWindow.refreshCount(), 0, "B's unconfirmed 150-second lifetime stays with Pi");
-				}
-			});
-			const second = sdkOnly ? await startB() : await useAgentDir(b, startB);
+				assert.match(secondWindow.footer() ?? "", /answered by beta/);
+				await secondWindow.ticks(300);
+				assert.equal(secondWindow.refreshCount(), 0, "beta is B's fallback");
+				await firstWindow.answer();
+				await firstWindow.ticks(275);
+				await until(() => firstWindow.refreshCount() === 1, "beta can warm A's cache as its first account");
+			}, { model, report, modelsPath: sharedModels ? modelsFile(a) : undefined }));
 			assert.deepEqual(second.thrown, []);
-		}));
+		}, { model, report }));
 		assert.deepEqual(first.thrown, []);
+	});
+
+	test(`a startup fetch survives reload and saves only in its originating agent directory${suffix}`, async (t) => {
+		twoWindowClock(t, false);
+		const a = agentFolder("save-a", "old", [row(300, 3)], 1);
+		const b = agentFolder("save-b", "old", [row(300, 3)], 1);
+		const beforeB = readFileSync(savedCatalog(b));
+		const beforeModelsB = sharedModels ? "{}" : undefined;
+		if (beforeModelsB !== undefined) writeFileSync(modelsFile(b), beforeModelsB);
+		const api = await serveCatalog({ failLaterMeta: true });
+		const countMeta = () => api.requests.filter((p) => p === "/api/v1/meta").length;
+		api.holdMeta();
+		try {
+			const first = await useAgentDir(a, () => withSessionRuntime(a, async (firstWindow) => {
+				await until(() => countMeta() === 1, "A's held startup request");
+				await firstWindow.runtime.session.reload();
+				await until(() => countMeta() === 2, "A's failed retry after reload");
+				const second = await useAgentDir(b, () => withSessionRuntime(b, async (secondWindow) => {
+					await until(() => countMeta() === 3 && !!secondWindow.footer()?.includes("refresh failed"), "B's 503");
+					api.releaseMeta();
+					await until(() => existsSync(modelsFile(a)) || !readFileSync(savedCatalog(b)).equals(beforeB), "the held startup fetch to finish saving");
+					assert.equal(JSON.parse(readFileSync(savedCatalog(a), "utf8")).datasetVersion, "second");
+					const overrides = JSON.parse(readFileSync(modelsFile(a), "utf8")).providers.anthropic.modelOverrides[modelId];
+					assert.equal(overrides.promptCache.short, 150);
+					assert.equal(overrides.cost.input, 9);
+					assert.deepEqual(readFileSync(savedCatalog(b)), beforeB);
+					assert.equal(existsSync(modelsFile(b)) ? readFileSync(modelsFile(b), "utf8") : undefined, beforeModelsB);
+					assert.match(await firstWindow.status(), /dataset old/);
+					assert.match(await secondWindow.status(), /dataset old[\s\S]*503/);
+				}));
+				assert.deepEqual(second.thrown, []);
+			}, { modelsPath: sharedModels ? modelsFile(b) : undefined }));
+			assert.deepEqual(first.thrown, []);
+		} finally {
+			await api.close();
+		}
 	});
 }
-
-test("a route in another agent directory cannot authorize warming a fallback account", async (t) => {
-	twoWindowClock(t, true);
-	const entries = ["alpha", "beta"].map((provider) => ({ ...row(300, 3), provider, ref: `${provider}/${modelId}` }));
-	const a = agentFolder("route-a", "route-a", entries);
-	const b = agentFolder("route-b", "route-b", entries);
-	const model = { ...defaultModel, provider: "provimux", baseUrl: "http://127.0.0.1:18581" };
-	for (const agentDir of [a, b]) {
-		writeFileSync(modelsFile(agentDir), JSON.stringify({ providers: { provimux: {
-			api: "anthropic-messages", apiKey: "sk-fixture", baseUrl: model.baseUrl,
-			models: [{ id: modelId, name: modelId, contextWindow: 1_000_000, maxTokens: 64_000 }],
-		} } }));
-	}
-	const upstream = (provider: string) => ({
-		provider, model: modelId, subscription: false, entry: `${provider}/${modelId}`, account: `a.${provider}`,
-	});
-	const routes = (session: Any, top: string, fallback: string) => {
-		session.resourceLoader.eventBus.emit("model-upstreams", { provider: "provimux", models: { [modelId]: {
-			upstreams: [upstream(top)], fallbacks: [upstream(fallback)],
-			accounts: [top, fallback].map((id, rank) => ({
-				account: `a.${id}`, priority: 1 - rank, expected: `${id}/${modelId}`,
-				answered: [], adds: {}, subscription: false,
-			})),
-		} } });
-	};
-	const report = (session: Any) => {
-		session.resourceLoader.eventBus.emit("model-upstreams:answered", { provider: "provimux", model: modelId, upstreams: [upstream("beta")] });
-	};
-	const first = await useAgentDir(a, () => withSessionRuntime(a, async (firstWindow) => {
-		routes(firstWindow.runtime.session, "beta", "alpha");
-		const second = await useAgentDir(b, () => withSessionRuntime(b, async (secondWindow) => {
-			routes(secondWindow.runtime.session, "alpha", "beta");
-			await secondWindow.answer();
-			assert.match(secondWindow.footer() ?? "", /answered by beta/);
-			await secondWindow.ticks(300);
-			assert.equal(secondWindow.refreshCount(), 0, "beta is B's fallback");
-			await firstWindow.answer();
-			await firstWindow.ticks(275);
-			await until(() => firstWindow.refreshCount() === 1, "beta can warm A's cache as its first account");
-		}, { model, report }));
-		assert.deepEqual(second.thrown, []);
-	}, { model, report }));
-	assert.deepEqual(first.thrown, []);
-});
-
-test("a startup fetch survives reload and saves only in its originating agent directory", async (t) => {
-	twoWindowClock(t, false);
-	const a = agentFolder("save-a", "old", [row(300, 3)], 1);
-	const b = agentFolder("save-b", "old", [row(300, 3)], 1);
-	const beforeB = readFileSync(savedCatalog(b));
-	const api = await serveCatalog({ failLaterMeta: true });
-	const countMeta = () => api.requests.filter((p) => p === "/api/v1/meta").length;
-	api.holdMeta();
-	try {
-		const first = await useAgentDir(a, () => withSessionRuntime(a, async (firstWindow) => {
-			await until(() => countMeta() === 1, "A's held startup request");
-			await firstWindow.runtime.session.reload();
-			await until(() => countMeta() === 2, "A's failed retry after reload");
-			const second = await useAgentDir(b, () => withSessionRuntime(b, async (secondWindow) => {
-				await until(() => countMeta() === 3 && !!secondWindow.footer()?.includes("refresh failed"), "B's 503");
-				api.releaseMeta();
-				await until(() => existsSync(modelsFile(a)) || existsSync(modelsFile(b)), "the held startup fetch to finish saving");
-				assert.equal(JSON.parse(readFileSync(savedCatalog(a), "utf8")).datasetVersion, "second");
-				const overrides = JSON.parse(readFileSync(modelsFile(a), "utf8")).providers.anthropic.modelOverrides[modelId];
-				assert.equal(overrides.promptCache.short, 150);
-				assert.equal(overrides.cost.input, 9);
-				assert.deepEqual(readFileSync(savedCatalog(b)), beforeB);
-				assert.equal(existsSync(modelsFile(b)), false);
-				assert.match(await firstWindow.status(), /dataset old/);
-				assert.match(await secondWindow.status(), /dataset old[\s\S]*503/);
-			}));
-			assert.deepEqual(second.thrown, []);
-		}));
-		assert.deepEqual(first.thrown, []);
-	} finally {
-		await api.close();
-	}
-});
