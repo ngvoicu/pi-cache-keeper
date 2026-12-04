@@ -1,11 +1,13 @@
 import { appendFileSync, readFileSync, renameSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { formatUsd } from "./keep-warm.ts";
 
-const TRACE_PATH = join(getAgentDir(), "cache-keeper.jsonl");
-export const TRACE_PATH_LABEL = TRACE_PATH.startsWith(homedir()) ? `~${TRACE_PATH.slice(homedir().length)}` : TRACE_PATH;
+const tracePath = (agentDir: string) => join(agentDir, "cache-keeper.jsonl");
+export function tracePathLabel(agentDir: string): string {
+	const path = tracePath(agentDir);
+	return path.startsWith(homedir()) ? `~${path.slice(homedir().length)}` : path;
+}
 const MAX_TRACE_BYTES = 5_000_000;
 
 export type Trigger = "manual" | "threshold" | "overflow" | "expiry" | "full";
@@ -169,19 +171,20 @@ export type TraceEvent = CompactTrace | ResultTrace | FailedTrace | ExpiryTrace 
 export type TraceRecord = TraceEvent & { at: string; session: string };
 const TRACE_EVENTS = new Set<string>(["compact", "result", "failed", "expiry", "full", "warm", "data"] satisfies TraceEvent["event"][]);
 
-export function appendTrace(record: TraceRecord): void {
+export function appendTrace(agentDir: string, record: TraceRecord): void {
+	const path = tracePath(agentDir);
 	try {
-		if (statSync(TRACE_PATH).size > MAX_TRACE_BYTES) renameSync(TRACE_PATH, `${TRACE_PATH}.1`);
+		if (statSync(path).size > MAX_TRACE_BYTES) renameSync(path, `${path}.1`);
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 	}
-	appendFileSync(TRACE_PATH, `${JSON.stringify(record)}\n`);
+	appendFileSync(path, `${JSON.stringify(record)}\n`);
 }
 
-export function readTraces(session: string, limit: number): TraceRecord[] {
+export function readTraces(agentDir: string, session: string, limit: number): TraceRecord[] {
 	let text: string;
 	try {
-		text = readFileSync(TRACE_PATH, "utf8");
+		text = readFileSync(tracePath(agentDir), "utf8");
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
 		throw error;

@@ -114,16 +114,12 @@ test("a model id given empty, or empty once cleaned, makes the upstream unreadab
 
 // Routes saved by an earlier version, before reports were cleaned: they go through the same parser as a report.
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "fixtures");
-function withSavedStore<T>(write: (path: string) => void, read: () => T): T {
+function withSavedStore<T>(write: (path: string) => void, read: (dir: string) => T): T {
 	const dir = mkdtempSync(join(tmpdir(), "pck-store-"));
-	const before = process.env.PI_CODING_AGENT_DIR;
-	process.env.PI_CODING_AGENT_DIR = dir;
 	try {
 		write(join(dir, "cache-keeper-models.json"));
-		return read();
+		return read(dir);
 	} finally {
-		if (before === undefined) delete process.env.PI_CODING_AGENT_DIR;
-		else process.env.PI_CODING_AGENT_DIR = before;
 		rmSync(dir, { recursive: true, force: true });
 	}
 }

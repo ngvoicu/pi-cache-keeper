@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto";
+import { realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, resolve } from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { calculateCost, contentText, type Api, type AssistantMessage, type Model, type Usage } from "@earendil-works/pi-ai";
 import {
 	convertToLlm,
 	estimateTokens,
+	getAgentDir,
 	getLastAssistantUsage,
 	getLatestCompactionEntry,
 	getSettingsListTheme,
@@ -68,7 +71,7 @@ import {
 	noticeOf,
 	readTraces,
 	SWITCHED_OFF,
-	TRACE_PATH_LABEL,
+	tracePathLabel,
 	stopLabel,
 	traceDetails,
 	type CompactTrace,
@@ -462,13 +465,33 @@ interface StartData {
 function hasCatalog(data: DataStore): boolean {
 	return data.reading === DATA_READING && (data.checkedAt !== undefined || Object.keys(data.providers).length > 0 || Object.keys(data.listings).length > 0);
 }
-function startData(): StartData {
-	const host = globalThis as Record<symbol, StartData | undefined>;
-	if (host[START_DATA] === undefined) {
-		const catalog = loadStore();
-		host[START_DATA] = { catalog, at: new Date().toISOString(), upstreams: catalog.upstreams, reported: new Map() };
+function directoryKey(agentDir: string): string {
+	try {
+		return realpathSync.native(agentDir);
+	} catch {
+		return agentDir;
 	}
-	return host[START_DATA];
+}
+
+function startData(agentDir: string): StartData {
+	const host = globalThis as Record<symbol, Map<string, StartData> | undefined>;
+	if (!(host[START_DATA] instanceof Map)) host[START_DATA] = new Map();
+	const catalogs = host[START_DATA];
+	const key = directoryKey(agentDir);
+	const started = catalogs.get(key);
+	if (started) return started;
+	const catalog = loadStore(agentDir);
+	const data = { catalog, at: new Date().toISOString(), upstreams: catalog.upstreams, reported: new Map() };
+	catalogs.set(key, data);
+	return data;
+}
+
+// Pi 1.8's SDK can supply agentDir without setting the environment. The extension API first exposes the
+// session's registry in a context, and the registry points at the SDK's models.json.
+function sessionAgentDir(ctx: ExtensionContext | undefined, fallback: string): string {
+	const registry = ctx?.modelRegistry as unknown as { runtime?: { modelsPath?: unknown } } | undefined;
+	const path = registry?.runtime?.modelsPath;
+	return typeof path === "string" && isAbsolute(path) && basename(path) === "models.json" ? dirname(path) : fallback;
 }
 
 /** A period changing hands: why, the end of its warming where it ended then, and the reason. */
@@ -479,20 +502,27 @@ const hhmm = (at: number) => new Date(at).toTimeString().slice(0, 5);
 
 
 export default function cacheKeeper(pi: ExtensionAPI) {
-	// The /cache-keeper-stop record in place when the process first loaded the extension stops nothing (stop-record.ts).
-	rememberLoad();
-	// The defaults (cacheKeeper in the global settings), and this session's own values over them (the latest settings entry
-	// on the current branch, read at session_start and after /tree; the menu changes it and saves it when it closes).
-	let config = loadConfig();
+	// Capture the CLI fallback before another session can change the environment. Bind the SDK's directory
+	// at the first event or command with a context, before reading or writing any profile files.
+	let agentDir = resolve(getAgentDir());
+	let data: StartData;
+	let config: CacheKeeperConfig;
+	let latest: CacheKeeperConfig;
 	let own: SessionSettings = {};
-	// The defaults as saved now: settings.json is read and parsed again at every decision that uses one (another window, or
-	// another session of this process, may have saved them), in the menu and in /cache-keeper. A file that can't be read
-	// or parsed leaves the last defaults that parsed. cacheRetention and modelData keep their own path (`config`): a change
-	// of them is applied where it is made.
-	let latest = config;
+	const pendingRoutes: Array<NonNullable<ReturnType<typeof parseUpstreamsEvent>>> = [];
+	const bindProfile = (ctx: ExtensionContext) => {
+		if (data) return;
+		agentDir = sessionAgentDir(ctx, agentDir);
+		config = latest = loadConfig(agentDir);
+		data = startData(agentDir);
+		rememberLoad(agentDir);
+		for (const report of pendingRoutes.splice(0)) saveRoutes(report);
+	};
+
+	// Read the current defaults from this folder, retaining the last ones that parsed when there is an error.
 	const defaultsNow = (): CacheKeeperConfig => {
 		try {
-			latest = loadConfig();
+			latest = loadConfig(agentDir);
 		} catch {
 			// The last defaults that parsed; read again at the next decision.
 		}
@@ -534,7 +564,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		if (own.keepWarmMinutes !== undefined) value = { minutes: own.keepWarmMinutes };
 		else {
 			try {
-				value = { minutes: loadConfig().keepWarmMinutes };
+				value = { minutes: loadConfig(agentDir).keepWarmMinutes };
 			} catch {
 				value = undefined;
 			}
@@ -560,7 +590,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	const stopRecord = (fresh = false): StopRead => {
 		const now = Date.now();
 		if (!fresh && stopRead?.at === now) return stopRead.value;
-		const value = readStop();
+		const value = readStop(agentDir);
 		stopRead = { at: now, value };
 		return value;
 	};
@@ -830,7 +860,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			...(why?.label ? { notOwnedLabel: why.label } : {}),
 			...(model ? { model: `${model.provider}/${model.id}` } : {}),
 			onAtStart,
-			seen: seenFor(ctx.sessionManager.getSessionId()),
+			seen: seenFor(ctx.sessionManager.getSessionId(), agentDir),
 			since: sentSeq,
 			taken: onAtStart && clock !== undefined && budget !== undefined && fixed !== undefined,
 			...(clock ? { clock } : {}),
@@ -883,11 +913,11 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		}
 		const record = { ...event, at: new Date().toISOString(), session };
 		try {
-			appendTrace(record);
+			appendTrace(agentDir, record);
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			ifSessionAlive(() => {
-				if (ctx.hasUI && message !== traceError) ctx.ui.notify(`pi-cache-keeper could not write ${TRACE_PATH_LABEL}: ${message}`, "warning");
+				if (ctx.hasUI && message !== traceError) ctx.ui.notify(`pi-cache-keeper could not write ${tracePathLabel(agentDir)}: ${message}`, "warning");
 			});
 			traceError = message;
 		}
@@ -950,7 +980,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			}
 			if (expanded && record.event === "compact") lines.push(...traceDetails(record).map((detail) => theme.fg("dim", `         ${detail}`)));
 		}
-		if (expanded) lines.push(theme.fg("dim", `log: ${TRACE_PATH_LABEL}`));
+		if (expanded) lines.push(theme.fg("dim", `log: ${tracePathLabel(agentDir)}`));
 		return new Text(lines.join("\n"), 1, 0);
 	};
 	pi.registerEntryRenderer(CARD_TYPE, renderCard);
@@ -1025,9 +1055,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		}
 	};
 
-	// The footer and paid decisions read the process's catalog. Disk reads after startup are for refreshes and
-	// models.json bookkeeping only. Pi reads those overrides from disk through its own model registry.
-	const data = startData();
+	// Each extension instance can finish its pending fetch after a reload. Its paths remain bound to its profile.
 	let dataRefresh: Promise<DataSummary> | undefined;
 	let dataError: string | undefined;
 	// The session's context, for the events other extensions send (they come without one).
@@ -1229,7 +1257,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		if (modelDataSeenOff) return false;
 		let onDisk: boolean;
 		try {
-			onDisk = loadConfig().modelData;
+			onDisk = loadConfig(agentDir).modelData;
 		} catch {
 			// Settings that can't be read: no paid action now (not latched: nothing was seen off).
 			return false;
@@ -1636,12 +1664,12 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 
 	// The caller holds the settings lock. Always plan against the ownership record on disk so other windows'
 	// overrides are still recognized. With model data off, take out just what this extension wrote.
-	const writeOverrides = (store: DataStore, models: CatalogModel[], at: string): number => {
+	const writeOverrides = (agentDir: string, store: DataStore, models: CatalogModel[], at: string): number => {
 		let file: Record<string, unknown>;
 		try {
-			file = readModelsFile();
+			file = readModelsFile(agentDir);
 		} catch (error) {
-			throw new Error(`${modelsPathLabel()} is not plain JSON (${error instanceof Error ? error.message : String(error)}), so it is left as it is`);
+			throw new Error(`${modelsPathLabel(agentDir)} is not plain JSON (${error instanceof Error ? error.message : String(error)}), so it is left as it is`);
 		}
 		const byKey = new Map(models.map((one) => [`${one.model.provider}\n${one.model.id}`, one]));
 		const held = datasetOf(store);
@@ -1650,12 +1678,12 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			// A proxy's own extension supplies its models' values.
 			return one && !Object.hasOwn(store.upstreams, provider) ? publishedOverride(held, piRoute(one.model, one.subscribed), at) : {};
 		});
-		if (plan.changed.length > 0) writeModelsFile(plan.file);
-		if (JSON.stringify(store.written) !== JSON.stringify(plan.written)) saveStore({ ...store, written: plan.written });
+		if (plan.changed.length > 0) writeModelsFile(agentDir, plan.file);
+		if (JSON.stringify(store.written) !== JSON.stringify(plan.written)) saveStore(agentDir, { ...store, written: plan.written });
 		return plan.changed.length;
 	};
-	const removeOverrides = () => withSettingsLock(settingsPath(), () => {
-		if (!config.modelData) writeOverrides(loadStore(), [], new Date().toISOString());
+	const removeOverrides = () => withSettingsLock(settingsPath(agentDir), () => {
+		if (!config.modelData) writeOverrides(agentDir, loadStore(agentDir), [], new Date().toISOString());
 	});
 
 	// Which providers.dev providers hold the entries of the models pi can use right now: for a model on Pi's own provider,
@@ -1686,18 +1714,19 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	// The refresh in flight, aborted when model data is turned off: its requests end, and none starts after.
 	let dataAbort: AbortController | undefined;
 	// Model data on, in this window and on disk now (another window may have turned it off).
-	const dataOnNow = (): boolean => {
+	const dataOnNow = (agentDir: string): boolean => {
 		try {
-			return config.modelData && loadConfig().modelData;
+			return config.modelData && loadConfig(agentDir).modelData;
 		} catch {
 			return false;
 		}
 	};
 	const refreshData = (ctx: ExtensionContext, force: boolean): Promise<DataSummary> => {
+		const refreshAgentDir = agentDir;
 		const controller = new AbortController();
 		dataAbort = controller;
 		const checkOn = () => {
-			if (controller.signal.aborted || !dataOnNow()) throw new RefreshAborted();
+			if (controller.signal.aborted || !dataOnNow(refreshAgentDir)) throw new RefreshAborted();
 		};
 		const guarded: Fetch = (url, init) => {
 			checkOn();
@@ -1708,7 +1737,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			const currentModel = force ? ctx.model : undefined;
 			const currentSubscription = currentModel !== undefined && subscriptionReader(ctx)(currentModel);
 			for (let attempt = 0; attempt < 3; attempt++) {
-				const saved = loadStore();
+				const saved = loadStore(refreshAgentDir);
 				const filling = !hasCatalog(data.catalog);
 				const needed = (match: PiProviderMap | undefined, staged: DataStore["upstreams"]) => {
 					const ids = neededProviders(available, match, staged);
@@ -1718,7 +1747,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 				let fetched: Awaited<ReturnType<typeof fetchDataset>>;
 				try {
 					fetched = await fetchDataset(
-						(match) => needed(match, loadStore().upstreams),
+						(match) => needed(match, loadStore(refreshAgentDir).upstreams),
 						filling ? data.catalog : saved, guarded, { force, signal: controller.signal },
 					);
 				} catch (error) {
@@ -1727,8 +1756,8 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 				}
 				checkOn();
 
-				const summary = withSettingsLock(settingsPath(), () => {
-					const disk = loadStore();
+				const summary = withSettingsLock(settingsPath(refreshAgentDir), () => {
+					const disk = loadStore(refreshAgentDir);
 					// A refresh from another process that finished meanwhile can have a newer dataset. Check again
 					// before publishing a different version over it. Route and ownership writes do not trigger this.
 					if (disk.datasetVersion !== fetched.datasetVersion && (disk.checkedAt !== saved.checkedAt || disk.datasetVersion !== saved.datasetVersion)) return;
@@ -1755,13 +1784,13 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 						data.matchError = fetched.piProvidersError;
 					}
 					try {
-						saveStore(next);
+						saveStore(refreshAgentDir, next);
 					} catch (error) {
 						throw new DataNotApplied("not saved", error);
 					}
 					let models: number;
 					try {
-						models = writeOverrides(next, available, at);
+						models = writeOverrides(refreshAgentDir, next, available, at);
 					} catch (error) {
 						throw new DataNotApplied("models.json unchanged", error);
 					}
@@ -1806,7 +1835,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 				trace(ctx, { event: "data", action: changed ? "updated" : "unchanged", models: summary.models, dataset: summary.dataset, downloaded: summary.downloaded });
 				showData(ctx);
 				if (!ctx.hasUI || (!announce && !changed)) return;
-				const models = summary.models > 0 ? `${summary.models} model${summary.models === 1 ? "" : "s"} updated in ${modelsPathLabel()}` : `no model's values changed in ${modelsPathLabel()}`;
+				const models = summary.models > 0 ? `${summary.models} model${summary.models === 1 ? "" : "s"} updated in ${modelsPathLabel(agentDir)}` : `no model's values changed in ${modelsPathLabel(agentDir)}`;
 				const providers = summary.providers.length > 0 ? `Provider data changed for ${summary.providers.join(", ")}.` : "Provider data is unchanged.";
 				const matches = summary.matchChanged ? "\nThe Pi provider match changed." : "";
 				const current = summary.current ? `\nThis model:\n${summary.current}` : "";
@@ -1820,7 +1849,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 					? `pi-cache-keeper could not fetch the model data from providers.dev: ${dataError}. The data fetched before stays in use; /cache-keeper-refresh tries again.`
 					: error.stage === "not saved"
 						? `pi-cache-keeper fetched the model data from providers.dev but could not save it: ${dataError}. /cache-keeper-refresh tries again.`
-						: `pi-cache-keeper fetched and saved the model data from providers.dev but could not update ${modelsPathLabel()}: ${dataError}. /cache-keeper-refresh tries again.\nRestart Pi to use them`;
+						: `pi-cache-keeper fetched and saved the model data from providers.dev but could not update ${modelsPathLabel(agentDir)}: ${dataError}. /cache-keeper-refresh tries again.\nRestart Pi to use them`;
 			ifSessionAlive(() => {
 				trace(ctx, { event: "data", action: "failed", reason: dataError });
 				showData(ctx);
@@ -1835,12 +1864,12 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	// A new route or answer can name a provider missing from the saved copy. An in-flight refresh checks the latest
 	// routes again before it saves, and otherwise the missing data is fetched here for the next Pi process.
 	const fetchMissingProviders = (ctx: ExtensionContext) => {
-		if (!dataRefresh && canRefreshData(ctx) && missingProviders(ctx, loadStore())) void refreshAndReport(ctx, false, false);
+		if (!dataRefresh && canRefreshData(ctx) && missingProviders(ctx, loadStore(agentDir))) void refreshAndReport(ctx, false, false);
 	};
 
 	// At session start, check whether the saved catalog needs a refresh for the next process.
 	const refreshDataIfDue = (ctx: ExtensionContext) => {
-		const saved = loadStore();
+		const saved = loadStore(agentDir);
 		if (!config.modelData) {
 			if (Object.keys(saved.written).length > 0) ifSessionAlive(removeOverrides);
 			return;
@@ -1874,7 +1903,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		};
 		let compactionOn: boolean;
 		try {
-			compactionOn = autoCompactionEnabled(ctx.isProjectTrusted() ? ctx.cwd : undefined);
+			compactionOn = autoCompactionEnabled(ctx.isProjectTrusted() ? ctx.cwd : undefined, agentDir);
 		} catch (error) {
 			return skip(`Pi's settings could not be read: ${error instanceof Error ? error.message : String(error)}`);
 		}
@@ -1946,7 +1975,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		if (fullStuck === mark) return skip("the last compaction left the context past the mark (raise compactAtPercent or compactAtTokens, or keep fewer recent tokens)");
 		let compactionOn: boolean;
 		try {
-			compactionOn = autoCompactionEnabled(ctx.isProjectTrusted() ? ctx.cwd : undefined);
+			compactionOn = autoCompactionEnabled(ctx.isProjectTrusted() ? ctx.cwd : undefined, agentDir);
 		} catch (error) {
 			return skip(`Pi's settings could not be read: ${error instanceof Error ? error.message : String(error)}`);
 		}
@@ -2070,7 +2099,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		renderFooter(ctx);
 		// Said once per stop and session, when the window learns of it: not again after /reload, nor for a later period that
 		// starts stopped. The window that gave the command has said it already.
-		if (ctx.hasUI && firstSaid(ctx.sessionManager.getSessionId(), record.id)) {
+		if (ctx.hasUI && firstSaid(ctx.sessionManager.getSessionId(), record.id, agentDir)) {
 			say(ctx, { level: "info", text: `Warming is stopped in this window until your next message: /cache-keeper-stop was given at ${hhmm(record.at)}.${amounts ? ` This idle period's refreshes: ${amounts}.` : ""}` });
 		}
 	};
@@ -2636,10 +2665,12 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		tick();
 	};
 
-	pi.on("context_with_system", (event) => {
+	pi.on("context_with_system", (event, ctx) => {
+		bindProfile(ctx);
 		pendingTranscript = [...event.messages];
 	});
 	pi.on("before_provider_request", (event, ctx) => {
+		bindProfile(ctx);
 		const transcript = pendingTranscript;
 		pendingTranscript = undefined;
 		if (!ctx.model || !isPlainObject(event.payload)) return;
@@ -2682,6 +2713,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		answerRequest = captured;
 	});
 	pi.on("session_start", (_event, ctx) => {
+		bindProfile(ctx);
 		sessionCtx = ctx;
 		// A session (re)started: model data seen off no longer latches, and paid actions wait for no answer of the last one.
 		modelDataSeenOff = false;
@@ -2715,6 +2747,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	// keeps the period warm itself, or kept it until its warming ended; for a period handed over to Pi, stopped only once
 	// nothing seen says its cache is alive. In any other state, and with keep-warm off, nothing: Pi's decision stands.
 	pi.on("cache_warming_decision", (event, ctx) => {
+		bindProfile(ctx);
 		const p = period;
 		// A fresh read of the saved setting: a switch-off in any window holds from this decision on.
 		keepWarmSetting(true);
@@ -2754,11 +2787,13 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	// a follow-up): the stop record in place now is the one this session has seen. An unreadable one samples nothing. The
 	// input goes on unchanged.
 	pi.on("input", (_event, ctx) => {
+		bindProfile(ctx);
 		const record = stopRecord(true);
-		if (record === null || !("unreadable" in record)) noteMessage(ctx.sessionManager.getSessionId(), record?.id ?? null);
+		if (record === null || !("unreadable" in record)) noteMessage(ctx.sessionManager.getSessionId(), record?.id ?? null, agentDir);
 		return undefined;
 	});
 	pi.on("agent_start", (_event, ctx) => {
+		bindProfile(ctx);
 		liveNamed = undefined;
 		// A run starts: the reports that come from now on are about its requests.
 		runLog = [];
@@ -2771,6 +2806,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		renderFooter(ctx);
 	});
 	pi.on("agent_settled", (_event, ctx) => {
+		bindProfile(ctx);
 		goIdle(ctx);
 		keepNamed(ctx);
 		obeyStop(ctx, true);
@@ -2780,6 +2816,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		if (!compactWhenFull(ctx)) startTimer(ctx);
 	});
 	pi.on("session_compact", (event, ctx) => {
+		bindProfile(ctx);
 		const entry = event.compactionEntry;
 		const result = trace(ctx, {
 			event: "result",
@@ -2800,6 +2837,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		showData(ctx);
 	});
 	pi.on("session_compact_failed", (event, ctx) => {
+		bindProfile(ctx);
 		const failed = trace(ctx, { event: "failed", trigger: compactionTrigger ?? event.reason, aborted: event.aborted, error: event.errorMessage });
 		if (decision) showCard(decision.outcome === "cancelled" && event.aborted ? [decision] : [decision, failed]);
 		decision = undefined;
@@ -2807,9 +2845,8 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	});
 	// The first report can name routes this process did not have at startup. Saved routes already in use stay fixed.
 	// Older proxy extensions may also report changes during a session. Save those reports for the next Pi process.
-	pi.events.on(UPSTREAMS_EVENT, (payload) => {
-		const event = parseUpstreamsEvent(payload);
-		if (!event || !config.modelData) return;
+	function saveRoutes(event: NonNullable<ReturnType<typeof parseUpstreamsEvent>>): void {
+		if (!config.modelData) return;
 		const previous = data.reported.get(event.provider);
 		const text = canonical(event.models);
 		if (previous?.saved && previous.text === text) return;
@@ -2817,10 +2854,10 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		const report = { text, saved: false };
 		data.reported.set(event.provider, report);
 		ifSessionAlive(() => {
-			const changed = withSettingsLock(settingsPath(), () => {
-				const disk = loadStore();
+			const changed = withSettingsLock(settingsPath(agentDir), () => {
+				const disk = loadStore(agentDir);
 				if (canonical(disk.upstreams[event.provider]) === text) return false;
-				saveStore({ ...disk, upstreams: { ...disk.upstreams, [event.provider]: event.models } });
+				saveStore(agentDir, { ...disk, upstreams: { ...disk.upstreams, [event.provider]: event.models } });
 				return true;
 			});
 			report.saved = true;
@@ -2829,6 +2866,12 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 				if (changed) fetchMissingProviders(sessionCtx);
 			}
 		});
+	}
+	pi.events.on(UPSTREAMS_EVENT, (payload) => {
+		const event = parseUpstreamsEvent(payload);
+		if (!event) return;
+		if (data) saveRoutes(event);
+		else pendingRoutes.push(event);
 	});
 	// What pi-provimux says of an answer just before its report: the providers.dev entry it named, and the account.
 	pi.events.on(ENTRY_EVENT, (payload) => {
@@ -2866,20 +2909,23 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 		// a report about another model never touches it.
 		const p = period;
 		if (p?.clock && p.taken && p.fixed?.model === key) p.clock.served(report.identity);
-		if (ctx) ifSessionAlive(() => showData(ctx));
+		if (!ctx) return;
+		ifSessionAlive(() => showData(ctx));
 		// An answer can name an entry outside this process's catalog. Check for its provider in the next-start copy.
 		const unheld = event.upstreams.some(({ entry }) => {
 			const slash = entry?.indexOf("/") ?? -1;
 			return entry && slash > 0 && !Object.hasOwn(data.catalog.providers, entry.slice(0, slash));
 		});
-		if (ctx && unheld) ifSessionAlive(() => fetchMissingProviders(ctx));
+		if (unheld) ifSessionAlive(() => fetchMissingProviders(ctx));
 	});
 	pi.on("model_select", (_event, ctx) => {
+		bindProfile(ctx);
 		answeredBy.clear();
 		forget(ctx);
 		showData(ctx);
 	});
 	pi.on("session_tree", (_event, ctx) => {
+		bindProfile(ctx);
 		// Shown only: the branch now selected decides what answered, not a refresh's report from before the move.
 		liveNamed = undefined;
 		// Another branch may hold other settings of the session's own: the latest entry on the branch now decides, from here
@@ -2938,6 +2984,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	};
 
 	pi.on("session_before_compact", async (event, ctx) => {
+		bindProfile(ctx);
 		// Before expiry, Pi's own compaction would pay full price for nothing urgent, so a failed cached path cancels;
 		// when full, Pi's compaction is still wanted.
 		const fromExpiry = ownTrigger === "expiry";
@@ -3189,7 +3236,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	// compaction is on, read from Pi's settings as the compactions read them.
 	const compactionBlocked = (ctx: ExtensionContext): string | undefined => {
 		try {
-			return autoCompactionEnabled(ctx.isProjectTrusted() ? ctx.cwd : undefined) ? undefined : "Pi's automatic compaction is off in its settings";
+			return autoCompactionEnabled(ctx.isProjectTrusted() ? ctx.cwd : undefined, agentDir) ? undefined : "Pi's automatic compaction is off in its settings";
 		} catch {
 			return "Pi's settings could not be read";
 		}
@@ -3242,7 +3289,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	const stopNote = (): string | undefined => {
 		const read = stopRecord(true);
 		if (read && "unreadable" in read) {
-			return `the stop record (${stopPathLabel()}) can't be read: ${read.unreadable}; the extension sends no refresh while that lasts, and /cache-keeper-stop writes it again`;
+			return `the stop record (${stopPathLabel(agentDir)}) can't be read: ${read.unreadable}; the extension sends no refresh while that lasts, and /cache-keeper-stop writes it again`;
 		}
 		const p = period;
 		if (!p?.stopped || running) return undefined;
@@ -3518,7 +3565,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 				else if (id === "modelData") patch = { modelData: value === "on" };
 				else patch = { cacheRetention: value === "long" ? "long" : "short" };
 				try {
-					config = saveConfig(patch);
+					config = saveConfig(patch, agentDir);
 					latest = config;
 				} catch (error) {
 					ctx.ui.notify(`pi-cache-keeper could not save the setting: ${error instanceof Error ? error.message : String(error)}`, "error");
@@ -3583,6 +3630,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	pi.registerCommand("cache-keeper-settings", {
 		description: "Change when sessions compact and how long the cache is kept warm, for this session or all",
 		handler: async (args, ctx) => {
+			bindProfile(ctx);
 			ignoredArgs("cache-keeper-settings", args, ctx);
 			await openSettings(ctx);
 		},
@@ -3591,6 +3639,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	pi.registerCommand("cache-keeper-refresh", {
 		description: "Fetch model data from providers.dev for the next Pi start and say what changed",
 		handler: async (args, ctx) => {
+			bindProfile(ctx);
 			ignoredArgs("cache-keeper-refresh", args, ctx);
 			if (!config.modelData) return ctx.ui.notify("Nothing was fetched: model data from providers.dev is off. Turn it on in /cache-keeper-settings, on the row Model data.", "info");
 			await refreshAndReport(ctx, true, true);
@@ -3600,6 +3649,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	pi.registerCommand("cache-keeper-stop", {
 		description: "Stop idle cache warming in every open Pi window that shares this agent folder and runs this version, before a long break; each window warms again after your next message there",
 		handler: async (args, ctx) => {
+			bindProfile(ctx);
 			ignoredArgs("cache-keeper-stop", args, ctx);
 			// The window as it was before the command.
 			const p = period;
@@ -3608,13 +3658,13 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			const keeping = p !== undefined && warmerOf(p) === "the extension";
 			let record: ReturnType<typeof writeStop>;
 			try {
-				record = writeStop(Date.now());
+				record = writeStop(Date.now(), agentDir);
 			} catch (error) {
-				say(ctx, { level: "error", text: `pi-cache-keeper could not write ${stopPathLabel()}: ${error instanceof Error ? error.message : String(error)}. Nothing was stopped.` });
+				say(ctx, { level: "error", text: `pi-cache-keeper could not write ${stopPathLabel(agentDir)}: ${error instanceof Error ? error.message : String(error)}. Nothing was stopped.` });
 				return;
 			}
 			// This window says the command's text, not the notice of a stop.
-			firstSaid(ctx.sessionManager.getSessionId(), record.id);
+			firstSaid(ctx.sessionManager.getSessionId(), record.id, agentDir);
 			obeyStop(ctx, true);
 			const here = busy
 				? "This window: a run is going on; the idle period it ends in is stopped too, unless you send it a message first."
@@ -3626,7 +3676,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			say(ctx, {
 				level: "info",
 				text: [
-					`Warming is stopped in every Pi window that uses ${agentDirLabel()}, until each window's next message.`,
+					`Warming is stopped in every Pi window that uses ${agentDirLabel(agentDir)}, until each window's next message.`,
 					here,
 					'Other windows: each reads the stop before it sends a cache refresh, and its footer says "warming stopped" within about a second where it shows a countdown. How many there are can\'t be known from here, and a window that has not loaded this version (no /reload since the update) doesn\'t read it.',
 					"A refresh already on its way is not called back. A stop can't be taken back: a window warms again as usual after the answer to the next message you send it.",
@@ -3639,6 +3689,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	pi.registerCommand("cache-keeper-warm", {
 		description: "Let pi-cache-keeper warm a model's cache again after it left the model to Pi, when two refreshes in a row did not hit the cache",
 		handler: async (args, ctx) => {
+			bindProfile(ctx);
 			ignoredArgs("cache-keeper-warm", args, ctx);
 			obeyStop(ctx, true);
 			const fellBack = [...misses.fallback.keys()].sort();
@@ -3664,6 +3715,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 	pi.registerCommand("cache-keeper", {
 		description: "See how long the prompt cache has left where that is known, whether the next compaction can read it, the settings and model data in use, and this session's latest log entries",
 		handler: async (args, ctx) => {
+			bindProfile(ctx);
 			ignoredArgs("cache-keeper", args, ctx);
 			obeyStop(ctx, true);
 			const entries = ctx.sessionManager.getBranch();
@@ -3705,7 +3757,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 			const stopped = stopNote();
 			let log: string[];
 			try {
-				const records = readTraces(ctx.sessionManager.getSessionId(), 12);
+				const records = readTraces(agentDir, ctx.sessionManager.getSessionId(), 12);
 				const lines = records.flatMap((record) => {
 					const versus = record.event === "compact" ? comparison(record) : undefined;
 					return versus ? [describeTrace(record), `         ${versus.text}`] : [describeTrace(record)];
@@ -3726,7 +3778,7 @@ export default function cacheKeeper(pi: ExtensionAPI) {
 					`cache retention: ${retentionNote(model)}`,
 					`model data from providers.dev: ${dataNote(ctx)}`,
 					`settings: ${ownKeys().length > 0 ? `this session's own: ${describeOwn(own, true)}; every other follows the defaults` : "the defaults (this session has none of its own)"} · change them with /cache-keeper-settings`,
-					`log file: ${TRACE_PATH_LABEL}`,
+					`log file: ${tracePathLabel(agentDir)}`,
 					"",
 					...log,
 				].join("\n"),

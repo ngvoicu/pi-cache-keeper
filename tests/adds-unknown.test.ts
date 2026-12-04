@@ -83,13 +83,13 @@ test("model data: an account's adds as told: null stays null (unknown), {} and a
 test("the stored routes: an account's null adds is saved and loaded as null, never as {}", () => {
 	const routes = parseUpstreamsEvent({ provider: "provimux", models: { a: { upstreams: [], accounts: [listed(CODEX, null), listed(LOGIN, {}, "b.bbbbbbbbbbbbbbbbbbbb", 1)] } } });
 	assert.ok(routes);
-	saveStore({ ...emptyStore(), upstreams: { provimux: routes.models } });
+	saveStore(dir, { ...emptyStore(), upstreams: { provimux: routes.models } });
 	assert.deepEqual(
-		loadStore().upstreams.provimux?.a?.accounts?.map((one) => one.adds),
+		loadStore(dir).upstreams.provimux?.a?.accounts?.map((one) => one.adds),
 		[null, {}],
 	);
 	// The route the reader is given keeps it.
-	const route = accountsRoute({ id: "a" }, loadStore().upstreams.provimux?.a?.accounts ?? []);
+	const route = accountsRoute({ id: "a" }, loadStore(dir).upstreams.provimux?.a?.accounts ?? []);
 	assert.deepEqual(route.kind === "provimux" && route.accounts.map((one) => one.adds), [null, {}]);
 });
 

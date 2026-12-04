@@ -24,23 +24,23 @@ export interface StopRecord {
 export type StopRead = StopRecord | null | { readonly unreadable: string };
 
 const FILE = "cache-keeper-stop.json";
-const stopPath = () => join(getAgentDir(), FILE);
+const stopPath = (agentDir: string) => join(agentDir, FILE);
 const label = (path: string) => (path.startsWith(homedir()) ? `~${path.slice(homedir().length)}` : path);
 
 /** `cache-keeper-stop.json` in Pi's agent directory, with `~` for the home directory. */
-export function stopPathLabel(): string {
-	return label(stopPath());
+export function stopPathLabel(agentDir = getAgentDir()): string {
+	return label(stopPath(agentDir));
 }
 /** The agent directory, written the same way: what the command names as its reach. */
-export function agentDirLabel(): string {
-	return label(getAgentDir());
+export function agentDirLabel(agentDir = getAgentDir()): string {
+	return label(agentDir);
 }
 
 /** Reads the record. Never throws. */
-export function readStop(): StopRead {
+export function readStop(agentDir = getAgentDir()): StopRead {
 	let text: string;
 	try {
-		text = readFileSync(stopPath(), "utf8");
+		text = readFileSync(stopPath(agentDir), "utf8");
 	} catch (error) {
 		const code = (error as NodeJS.ErrnoException).code;
 		if (code === "ENOENT" || code === "ENOTDIR") return null;
@@ -60,9 +60,9 @@ export function readStop(): StopRead {
 }
 
 /** Writes a new record (a new random `id`, `at` as given), whole: a temporary file, then a rename. Throws where it can't. */
-export function writeStop(at: number): StopRecord {
+export function writeStop(at: number, agentDir = getAgentDir()): StopRecord {
 	const record = { id: randomUUID(), at };
-	writeAtomic(stopPath(), `${JSON.stringify({ version: 1, ...record })}\n`);
+	writeAtomic(stopPath(agentDir), `${JSON.stringify({ version: 1, ...record })}\n`);
 	return record;
 }
 
@@ -87,39 +87,36 @@ interface StopSeen {
 	/** Per session, the stops said there. */
 	said: Map<string, Set<string>>;
 }
-function store(): StopSeen | undefined {
-	return (globalThis as Record<symbol, unknown>)[STOP_SEEN] as StopSeen | undefined;
-}
-
-/** Called once per load of the extension, first thing: on the first call in a process, samples the record in place. */
-export function rememberLoad(): void {
-	const found = store();
-	if (found?.sessions instanceof Map && found.said instanceof Map) return;
-	const read = readStop();
-	const atLoad = read !== null && "id" in read ? read.id : null;
-	(globalThis as Record<symbol, unknown>)[STOP_SEEN] = { atLoad, sessions: new Map(), said: new Map() } satisfies StopSeen;
+/** Sample the record on the first load for this agent directory in the process. */
+export function rememberLoad(agentDir = getAgentDir()): StopSeen {
+	const host = globalThis as Record<symbol, Map<string, StopSeen> | undefined>;
+	if (!(host[STOP_SEEN] instanceof Map)) host[STOP_SEEN] = new Map();
+	const profiles = host[STOP_SEEN];
+	const found = profiles.get(agentDir);
+	if (found) return found;
+	const read = readStop(agentDir);
+	const seen = { atLoad: read !== null && "id" in read ? read.id : null, sessions: new Map(), said: new Map() };
+	profiles.set(agentDir, seen);
+	return seen;
 }
 
 /** The user's message reached the session with `id` in place (null: no record). */
-export function noteMessage(session: string, id: string | null): void {
-	rememberLoad();
-	const seen = store() as StopSeen;
+export function noteMessage(session: string, id: string | null, agentDir = getAgentDir()): void {
+	const seen = rememberLoad(agentDir);
 	seen.sessions.set(session, id);
 	seen.latest = { id };
 }
 
 /** What the session had seen at the user's last message; else what any session of the process had at the latest one; else at load. */
-export function seenFor(session: string): string | null {
-	rememberLoad();
-	const seen = store() as StopSeen;
+export function seenFor(session: string, agentDir = getAgentDir()): string | null {
+	const seen = rememberLoad(agentDir);
 	if (seen.sessions.has(session)) return seen.sessions.get(session) ?? null;
 	return seen.latest ? seen.latest.id : seen.atLoad;
 }
 
 /** Whether the stop `id` is said in this session for the first time; true once per session and id, and it remembers. */
-export function firstSaid(session: string, id: string): boolean {
-	rememberLoad();
-	const said = (store() as StopSeen).said;
+export function firstSaid(session: string, id: string, agentDir = getAgentDir()): boolean {
+	const { said } = rememberLoad(agentDir);
 	const ids = said.get(session) ?? new Set<string>();
 	said.set(session, ids);
 	if (ids.has(id)) return false;

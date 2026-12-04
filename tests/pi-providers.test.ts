@@ -149,12 +149,12 @@ test("the match is saved with the data and loaded again; one saved wrong is read
 	process.env.PI_CODING_AGENT_DIR = dir;
 	try {
 		const match = await read();
-		saveStore({ ...emptyStore(), piProviders: match });
-		assert.deepEqual(loadStore().piProviders, match);
-		saveStore({ ...emptyStore(), piProviders: { zai: { apiKey: ["zai-coding-plan"], login: null }, bad: { apiKey: "zai", login: null }, "Bad Id": { apiKey: [], login: null } } as never });
-		assert.deepEqual(loadStore().piProviders, { zai: { apiKey: ["zai-coding-plan"], login: null } });
-		saveStore(emptyStore());
-		assert.equal(loadStore().piProviders, undefined);
+		saveStore(dir, { ...emptyStore(), piProviders: match });
+		assert.deepEqual(loadStore(dir).piProviders, match);
+		saveStore(dir, { ...emptyStore(), piProviders: { zai: { apiKey: ["zai-coding-plan"], login: null }, bad: { apiKey: "zai", login: null }, "Bad Id": { apiKey: [], login: null } } as never });
+		assert.deepEqual(loadStore(dir).piProviders, { zai: { apiKey: ["zai-coding-plan"], login: null } });
+		saveStore(dir, emptyStore());
+		assert.equal(loadStore(dir).piProviders, undefined);
 	} finally {
 		delete process.env.PI_CODING_AGENT_DIR;
 		rmSync(dir, { recursive: true });

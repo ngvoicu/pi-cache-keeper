@@ -89,36 +89,36 @@ test("the saved data and models.json are read and written in pi's folder, and mo
 	const dir = mkdtempSync(join(tmpdir(), "pck-data-"));
 	process.env.PI_CODING_AGENT_DIR = dir;
 	try {
-		assert.deepEqual(loadStore(), emptyStore());
+		assert.deepEqual(loadStore(dir), emptyStore());
 		const one = summary("openai/m", { window: 1 });
 		const saved: DataStore = { ...emptyStore(), checkedAt: 5, datasetVersion: "v1", generatedAt: "2027-01-01T00:00:00.000Z", reading: DATA_READING, providers: { openai: [one] }, listings: { openai: null }, written: { p: { m: { maxTokens: 2 } } } };
-		saveStore(saved);
-		assert.deepEqual(loadStore(), saved);
+		saveStore(dir, saved);
+		assert.deepEqual(loadStore(dir), saved);
 		// A store saved by 0.11.5 or earlier holds values worked out from the answers (`reading` 5 or none): they are not
 		// read; what this extension wrote into models.json and the routes are kept, and the answers are fetched again.
 		const earlier = { ...saved, reading: 5, providers: { openai: { m: { window: 1 } } } };
 		writeFileSync(join(dir, "cache-keeper-models.json"), JSON.stringify(earlier));
-		const loaded = loadStore();
+		const loaded = loadStore(dir);
 		assert.equal(loaded.reading, undefined);
 		assert.deepEqual(loaded.providers, {});
 		assert.deepEqual(loaded.listings, {});
 		assert.deepEqual(loaded.written, saved.written);
 		// A summary the rules can't read is not loaded.
 		writeFileSync(join(dir, "cache-keeper-models.json"), JSON.stringify({ ...saved, providers: { openai: [one, { ref: "openai/x" }] } }));
-		assert.deepEqual(loadStore().providers, { openai: [one] });
+		assert.deepEqual(loadStore(dir).providers, { openai: [one] });
 		writeFileSync(join(dir, "cache-keeper-models.json"), "{ cut short");
-		assert.deepEqual(loadStore(), emptyStore());
+		assert.deepEqual(loadStore(dir), emptyStore());
 		writeFileSync(join(dir, "cache-keeper-models.json"), JSON.stringify({ version: 2, providers: { a: {} } }));
-		assert.deepEqual(loadStore(), emptyStore(), "another version's file is not read");
+		assert.deepEqual(loadStore(dir), emptyStore(), "another version's file is not read");
 
-		assert.deepEqual(readModelsFile(), {});
+		assert.deepEqual(readModelsFile(dir), {});
 		writeFileSync(join(dir, "models.json"), '{ "providers": {} }');
 		chmodSync(join(dir, "models.json"), 0o600);
-		writeModelsFile({ providers: { p: { apiKey: "secret" } } });
+		writeModelsFile(dir, { providers: { p: { apiKey: "secret" } } });
 		assert.equal(statSync(join(dir, "models.json")).mode & 0o777, 0o600);
-		assert.deepEqual(readModelsFile(), { providers: { p: { apiKey: "secret" } } });
+		assert.deepEqual(readModelsFile(dir), { providers: { p: { apiKey: "secret" } } });
 		writeFileSync(join(dir, "models.json"), '{ // a comment\n "providers": {} }');
-		assert.throws(readModelsFile);
+		assert.throws(() => readModelsFile(dir));
 	} finally {
 		delete process.env.PI_CODING_AGENT_DIR;
 		rmSync(dir, { recursive: true });

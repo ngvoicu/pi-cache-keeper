@@ -1,6 +1,5 @@
 // Run by tests/session-settings.test.ts in a process of its own, so the extension loads with the hook below in place:
-// another window's save lands right after this window read the defaults at its start (as the extension's startup read
-// of settings.json returns). Then one turn, and for compactBeforeExpiry the countdown to 20 s before the cache expires.
+// another window's save lands as the first read of the bound agent directory's settings.json returns. Then one turn, and for compactBeforeExpiry the countdown to 20 s before the cache expires.
 // Prints what /cache-keeper said and how many compactions the extension started.
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -14,7 +13,7 @@ const realRead = fs.readFileSync;
 let saved = false;
 (fs as h.Any).readFileSync = (...args: h.Any[]) => {
 	const read = (realRead as h.Any)(...args);
-	if (!saved && args[0] === settingsFile && new Error().stack?.includes("at cacheKeeper (")) {
+	if (!saved && args[0] === settingsFile && new Error().stack?.includes("at bindProfile (")) {
 		saved = true;
 		saveConfig(kind === "expiry" ? { compactBeforeExpiry: false } : { compactAtTokens: 0 });
 	}

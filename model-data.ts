@@ -1,7 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { isPlainObject } from "./cached-request.ts";
 
 /**
@@ -26,10 +25,10 @@ const REQUEST_TIMEOUT_MS = 20_000;
  */
 export const DATA_READING = 7;
 
-const storePath = () => join(getAgentDir(), "cache-keeper-models.json");
-const modelsPath = () => join(getAgentDir(), "models.json");
+const storePath = (agentDir: string) => join(agentDir, "cache-keeper-models.json");
+const modelsPath = (agentDir: string) => join(agentDir, "models.json");
 const label = (path: string) => (path.startsWith(homedir()) ? `~${path.slice(homedir().length)}` : path);
-export const modelsPathLabel = () => label(modelsPath());
+export const modelsPathLabel = (agentDir: string) => label(modelsPath(agentDir));
 
 /** Prices in USD per million tokens, in the shape of pi's `cost`. */
 export interface CostTier {
@@ -339,9 +338,9 @@ export function planOverrides(
 	return { file: next, written: nextWritten, changed };
 }
 
-export function loadStore(): DataStore {
+export function loadStore(agentDir: string): DataStore {
 	try {
-		const parsed: unknown = JSON.parse(readFileSync(storePath(), "utf8"));
+		const parsed: unknown = JSON.parse(readFileSync(storePath(agentDir), "utf8"));
 		if (!isPlainObject(parsed) || parsed.version !== 1) return emptyStore();
 		const part = (key: string) => (isPlainObject(parsed[key]) ? parsed[key] : {});
 		// Answers held by another reading (an earlier version's values, worked out from the answers) are not read: the
@@ -374,13 +373,13 @@ export function writeAtomic(path: string, text: string, mode?: number): void {
 	renameSync(temporary, path);
 }
 
-export function saveStore(store: DataStore): void {
-	writeAtomic(storePath(), `${JSON.stringify(store)}\n`);
+export function saveStore(agentDir: string, store: DataStore): void {
+	writeAtomic(storePath(agentDir), `${JSON.stringify(store)}\n`);
 }
 
 /** models.json as an object; `{}` when there is none. Throws when it is not plain JSON (pi allows comments in it). */
-export function readModelsFile(): Json {
-	const path = modelsPath();
+export function readModelsFile(agentDir: string): Json {
+	const path = modelsPath(agentDir);
 	if (!existsSync(path)) return {};
 	const text = readFileSync(path, "utf8");
 	const parsed: unknown = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
@@ -389,8 +388,8 @@ export function readModelsFile(): Json {
 }
 
 /** Keeps the file's permissions: models.json can hold API keys. */
-export function writeModelsFile(file: Json): void {
-	const path = modelsPath();
+export function writeModelsFile(agentDir: string, file: Json): void {
+	const path = modelsPath(agentDir);
 	const mode = existsSync(path) ? statSync(path).mode & 0o777 : undefined;
 	writeAtomic(path, `${JSON.stringify(file, null, 2)}\n`, mode);
 }

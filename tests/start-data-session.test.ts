@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, get } from "node:http";
 import { join } from "node:path";
-import test from "node:test";
+import test, { mock, type TestContext } from "node:test";
 import { summary, store, writeStore } from "./data-fixture.ts";
-import { dir, inWindow, until, writeDefaults } from "./session-runtime.ts";
+import { defaultModel, dir, inWindow, until, withSessionRuntime, writeDefaults, type Any } from "./session-runtime.ts";
 
 process.env.ANTHROPIC_API_KEY = "sk-fixture";
 const model = "anthropic/claude-sonnet-4-6";
@@ -17,7 +17,7 @@ const row = (short: number, input: number) => summary(model, {
 	cost: { input, output: 5 * input, cacheRead: input / 10, cacheWrite: 1.25 * input },
 });
 
-const serveCatalog = async () => {
+const serveCatalog = async ({ failLaterMeta = false } = {}) => {
 	const requests: string[] = [];
 	const catalog = { version: "second", lifetime: 150, price: 9 };
 	let unblock: () => void = () => {};
@@ -25,7 +25,14 @@ const serveCatalog = async () => {
 	const server = createServer(async (req, res) => {
 		const url = new URL(req.url ?? "/", "http://localhost");
 		requests.push(url.pathname);
-		if (url.pathname === "/api/v1/meta") await hold;
+		if (url.pathname === "/api/v1/meta") {
+			if (requests.filter((path) => path === url.pathname).length === 1) await hold;
+			else if (failLaterMeta) {
+				res.statusCode = 503;
+				res.end("{}");
+				return;
+			}
+		}
 		const meta = { dataset_version: catalog.version };
 		res.setHeader("content-type", "application/json");
 		if (url.pathname === "/api/v1/meta") res.end(JSON.stringify({ meta, data: {} }));
@@ -127,7 +134,7 @@ test("a startup refresh stages a shorter lifetime and higher price, while paid d
 		// Start a different OS process with the catalog the previous one saved.
 		execFileSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", String.raw`
 			import assert from "node:assert/strict";
-			import { existsSync, readFileSync } from "node:fs";
+			import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 			import { dir, inWindow, writeDefaults } from "./tests/session-runtime.ts";
 			import { writeStore } from "./tests/data-fixture.ts";
 			writeDefaults({ keepWarmMinutes: 120, compactBeforeExpiry: false });
@@ -169,6 +176,156 @@ test("with no saved catalog, the first refresh fills it once and a manual refres
 			assert.equal(traceOfRefresh(w.warmLog()).lifetimeSeconds, 300);
 		}, { noData: true });
 		assert.deepEqual(thrown, []);
+	} finally {
+		await api.close();
+	}
+});
+
+const modelId = "claude-sonnet-4-6";
+const savedCatalog = (agentDir: string) => join(agentDir, "cache-keeper-models.json");
+const modelsFile = (agentDir: string) => join(agentDir, "models.json");
+const agentFolder = (name: string, version: string, entries: ReturnType<typeof row>[], checkedAt = 100_000_000) => {
+	const folder = mkdtempSync(join(dir, `${name}-`));
+	writeFileSync(join(folder, "settings.json"), JSON.stringify({
+		cacheKeeper: { cacheRetention: "short", keepWarmMinutes: 120, compactAtPercent: 0, compactBeforeExpiry: false },
+		cacheWarming: "idle", packages: [],
+	}));
+	writeStore(folder, { ...store(entries, { piProviders: match, checkedAt }), datasetVersion: version });
+	return folder;
+};
+
+const twoWindowClock = (t: TestContext, offline: boolean) => {
+	mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"], now: 100_000_000 });
+	const savedOffline = process.env.PI_OFFLINE;
+	if (offline) process.env.PI_OFFLINE = "1";
+	else delete process.env.PI_OFFLINE;
+	t.after(() => {
+		mock.timers.reset();
+		if (savedOffline === undefined) delete process.env.PI_OFFLINE;
+		else process.env.PI_OFFLINE = savedOffline;
+	});
+};
+
+async function useAgentDir<T>(agentDir: string, run: () => Promise<T>): Promise<T> {
+	const previous = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = agentDir;
+	try {
+		return await run();
+	} finally {
+		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = previous;
+	}
+}
+
+for (const { shortA, shortB, sdkOnly } of [
+	{ shortA: 300, shortB: 150, sdkOnly: false },
+	{ shortA: 150, shortB: 300, sdkOnly: false },
+	{ shortA: 300, shortB: 150, sdkOnly: true },
+]) {
+	test(`two agent directories keep their own paid gate (A ${shortA} s, B ${shortB} s${sdkOnly ? ", B selected by the SDK" : ""})`, async (t) => {
+		twoWindowClock(t, true);
+		const priceA = shortA === 300 ? 3 : 9;
+		const priceB = shortB === 300 ? 3 : 9;
+		const a = agentFolder("catalog-a", "folder-a", [row(shortA, priceA)]);
+		const b = agentFolder("catalog-b", "folder-b", [row(shortB, priceB)]);
+		const first = await useAgentDir(a, () => withSessionRuntime(a, async (firstWindow) => {
+			assert.match(await firstWindow.status(), /dataset folder-a/);
+			const startB = () => withSessionRuntime(b, async (secondWindow) => {
+				assert.match(await firstWindow.status(), /dataset folder-a/);
+				assert.match(await secondWindow.status(), /dataset folder-b/);
+				await secondWindow.answer();
+				assert.ok(secondWindow.footer()?.includes(`api $${priceB}/$${priceB * 5} per M`));
+				await secondWindow.ticks(274);
+				assert.equal(secondWindow.refreshCount(), 0);
+				await secondWindow.ticks(1);
+				if (shortB === 300) {
+					await until(() => secondWindow.refreshCount() === 1, "B's refresh at 275 seconds");
+					assert.equal(traceOfRefresh(secondWindow.warmLog()).lifetimeSeconds, 300);
+				} else {
+					await secondWindow.ticks(25);
+					assert.equal(secondWindow.refreshCount(), 0, "B's unconfirmed 150-second lifetime stays with Pi");
+				}
+			});
+			const second = sdkOnly ? await startB() : await useAgentDir(b, startB);
+			assert.deepEqual(second.thrown, []);
+		}));
+		assert.deepEqual(first.thrown, []);
+	});
+}
+
+test("a route in another agent directory cannot authorize warming a fallback account", async (t) => {
+	twoWindowClock(t, true);
+	const entries = ["alpha", "beta"].map((provider) => ({ ...row(300, 3), provider, ref: `${provider}/${modelId}` }));
+	const a = agentFolder("route-a", "route-a", entries);
+	const b = agentFolder("route-b", "route-b", entries);
+	const model = { ...defaultModel, provider: "provimux", baseUrl: "http://127.0.0.1:18581" };
+	for (const agentDir of [a, b]) {
+		writeFileSync(modelsFile(agentDir), JSON.stringify({ providers: { provimux: {
+			api: "anthropic-messages", apiKey: "sk-fixture", baseUrl: model.baseUrl,
+			models: [{ id: modelId, name: modelId, contextWindow: 1_000_000, maxTokens: 64_000 }],
+		} } }));
+	}
+	const upstream = (provider: string) => ({
+		provider, model: modelId, subscription: false, entry: `${provider}/${modelId}`, account: `a.${provider}`,
+	});
+	const routes = (session: Any, top: string, fallback: string) => {
+		session.resourceLoader.eventBus.emit("model-upstreams", { provider: "provimux", models: { [modelId]: {
+			upstreams: [upstream(top)], fallbacks: [upstream(fallback)],
+			accounts: [top, fallback].map((id, rank) => ({
+				account: `a.${id}`, priority: 1 - rank, expected: `${id}/${modelId}`,
+				answered: [], adds: {}, subscription: false,
+			})),
+		} } });
+	};
+	const report = (session: Any) => {
+		session.resourceLoader.eventBus.emit("model-upstreams:answered", { provider: "provimux", model: modelId, upstreams: [upstream("beta")] });
+	};
+	const first = await useAgentDir(a, () => withSessionRuntime(a, async (firstWindow) => {
+		routes(firstWindow.runtime.session, "beta", "alpha");
+		const second = await useAgentDir(b, () => withSessionRuntime(b, async (secondWindow) => {
+			routes(secondWindow.runtime.session, "alpha", "beta");
+			await secondWindow.answer();
+			assert.match(secondWindow.footer() ?? "", /answered by beta/);
+			await secondWindow.ticks(300);
+			assert.equal(secondWindow.refreshCount(), 0, "beta is B's fallback");
+			await firstWindow.answer();
+			await firstWindow.ticks(275);
+			await until(() => firstWindow.refreshCount() === 1, "beta can warm A's cache as its first account");
+		}, { model, report }));
+		assert.deepEqual(second.thrown, []);
+	}, { model, report }));
+	assert.deepEqual(first.thrown, []);
+});
+
+test("a startup fetch survives reload and saves only in its originating agent directory", async (t) => {
+	twoWindowClock(t, false);
+	const a = agentFolder("save-a", "old", [row(300, 3)], 1);
+	const b = agentFolder("save-b", "old", [row(300, 3)], 1);
+	const beforeB = readFileSync(savedCatalog(b));
+	const api = await serveCatalog({ failLaterMeta: true });
+	const countMeta = () => api.requests.filter((p) => p === "/api/v1/meta").length;
+	api.holdMeta();
+	try {
+		const first = await useAgentDir(a, () => withSessionRuntime(a, async (firstWindow) => {
+			await until(() => countMeta() === 1, "A's held startup request");
+			await firstWindow.runtime.session.reload();
+			await until(() => countMeta() === 2, "A's failed retry after reload");
+			const second = await useAgentDir(b, () => withSessionRuntime(b, async (secondWindow) => {
+				await until(() => countMeta() === 3 && !!secondWindow.footer()?.includes("refresh failed"), "B's 503");
+				api.releaseMeta();
+				await until(() => existsSync(modelsFile(a)) || existsSync(modelsFile(b)), "the held startup fetch to finish saving");
+				assert.equal(JSON.parse(readFileSync(savedCatalog(a), "utf8")).datasetVersion, "second");
+				const overrides = JSON.parse(readFileSync(modelsFile(a), "utf8")).providers.anthropic.modelOverrides[modelId];
+				assert.equal(overrides.promptCache.short, 150);
+				assert.equal(overrides.cost.input, 9);
+				assert.deepEqual(readFileSync(savedCatalog(b)), beforeB);
+				assert.equal(existsSync(modelsFile(b)), false);
+				assert.match(await firstWindow.status(), /dataset old/);
+				assert.match(await secondWindow.status(), /dataset old[\s\S]*503/);
+			}));
+			assert.deepEqual(second.thrown, []);
+		}));
+		assert.deepEqual(first.thrown, []);
 	} finally {
 		await api.close();
 	}

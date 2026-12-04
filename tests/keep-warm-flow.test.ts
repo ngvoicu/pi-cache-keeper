@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { mock } from "node:test";
@@ -4606,18 +4606,18 @@ test("stop, the command: the record on disk, the same effects at once, the secon
 	await busy.idle(HOUR);
 	assert.equal(busy.warms.length, 0, "the period the run ended in is stopped");
 
-	// The directory can't be written: nothing is stopped, this window included.
+	// The temporary file can't be written: this window keeps warming.
 	clock();
 	fresh({ compactBeforeExpiry: false });
 	const failing = harness({ lifetime: 300, cost: WITH_WRITE, ui: true });
 	failing.emit("agent_settled");
-	const saved = process.env.PI_CODING_AGENT_DIR;
-	process.env.PI_CODING_AGENT_DIR = join(dir, "settings.json", "agent");
+	const temporary = `${STOP_FILE}.${process.pid}.tmp`;
+	mkdirSync(temporary);
 	let failed: string;
 	try {
 		failed = await commandText(failing);
 	} finally {
-		process.env.PI_CODING_AGENT_DIR = saved;
+		rmdirSync(temporary);
 	}
 	assert.match(failed, /^pi-cache-keeper could not write .*cache-keeper-stop\.json: .+\. Nothing was stopped\.$/);
 	assert.equal(failing.said.at(-1)?.level, "error");

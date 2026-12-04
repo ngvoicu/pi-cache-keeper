@@ -46,7 +46,7 @@ export const MIN_SUMMARY_TOKENS = 16_000;
 /** Room kept free for the summary instruction and token-count drift between Pi's estimate and the provider's count. */
 const PROMPT_MARGIN_TOKENS = 4_000;
 
-export const settingsPath = () => join(getAgentDir(), "settings.json");
+export const settingsPath = (agentDir = getAgentDir()) => join(agentDir, "settings.json");
 
 function readSettings(path: string): Record<string, unknown> {
 	if (!existsSync(path)) return {};
@@ -57,8 +57,8 @@ function readSettings(path: string): Record<string, unknown> {
 /** The key in pi's settings.json this extension reads and writes. */
 export const SETTINGS_KEY = "cacheKeeper";
 
-export function loadConfig(): CacheKeeperConfig {
-	const path = settingsPath();
+export function loadConfig(agentDir = getAgentDir()): CacheKeeperConfig {
+	const path = settingsPath(agentDir);
 	const settings = readSettings(path);
 	const saved: unknown = settings[SETTINGS_KEY];
 	if (saved === undefined) return DEFAULTS;
@@ -240,8 +240,8 @@ export function withSettingsLock<T>(path: string, fn: () => T): T {
  * `patch` (the ones this window changed) are written over what is on disk then: a save in another window in between
  * keeps its keys.
  */
-export function saveConfig(patch: Partial<CacheKeeperConfig>): CacheKeeperConfig {
-	const path = settingsPath();
+export function saveConfig(patch: Partial<CacheKeeperConfig>, agentDir = getAgentDir()): CacheKeeperConfig {
+	const path = settingsPath(agentDir);
 	withSettingsLock(path, () => {
 		const settings = readSettings(path);
 		const source = settings[SETTINGS_KEY];
@@ -249,13 +249,13 @@ export function saveConfig(patch: Partial<CacheKeeperConfig>): CacheKeeperConfig
 		settings[SETTINGS_KEY] = { ...current, ...patch };
 		writeFileSync(path, `${JSON.stringify(settings, null, 2)}\n`);
 	});
-	return loadConfig();
+	return loadConfig(agentDir);
 }
 
-export function autoCompactionEnabled(trustedProjectDir: string | undefined): boolean {
+export function autoCompactionEnabled(trustedProjectDir: string | undefined, agentDir = getAgentDir()): boolean {
 	const enabled = (path: string) => (readSettings(path).compaction as { enabled?: unknown } | undefined)?.enabled;
 	const project = trustedProjectDir === undefined ? undefined : enabled(join(trustedProjectDir, CONFIG_DIR_NAME, "settings.json"));
-	return (project ?? enabled(settingsPath())) !== false;
+	return (project ?? enabled(settingsPath(agentDir))) !== false;
 }
 
 interface WindowedModel {

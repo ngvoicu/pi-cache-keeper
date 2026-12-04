@@ -208,6 +208,8 @@ test("a session start fetches providers.dev's answers for the entries pi's model
 	const h = harness();
 	// The proxy extension may speak before this one's session starts.
 	h.emit("model-upstreams", ROUTES);
+	h.emit("model-upstreams:answered", { provider: "provimux", model: "devin/swe-2", upstreams: [login("devin/swe-2")] });
+	assert.equal(h.requests.length, 0);
 	h.handlers.get("session_start")!({ reason: "startup" }, h.ctx);
 	assert.equal(h.statuses.get("cache-keeper"), "cache lifetime unknown · sub or api, price unknown", "before any data was fetched: nothing known, Pi's own values are not shown");
 	assert.equal(h.emitted.at(-1), "model-upstreams:request", "proxy extensions are asked where their models come from");

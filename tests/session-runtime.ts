@@ -9,8 +9,6 @@ import { mock } from "node:test";
 
 const dir = mkdtempSync(join(tmpdir(), "pcc-session-settings-"));
 process.env.PI_CODING_AGENT_DIR = dir;
-const cwd = join(dir, "project");
-mkdirSync(cwd);
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async () => {
 	throw new Error("no network in tests");
@@ -130,21 +128,22 @@ interface Window {
 	refreshCount: () => number;
 }
 
-// Pi's real session runtime with this extension in its TUI mode, Claude Sonnet 4.6 on Anthropic's API with the 5-minute
-// cache. Each refresh the extension sends goes through the real Anthropic adapter to an in-memory provider that reads
-// the whole cache; `refreshes` counts them.
-export async function inWindow(scenario: (w: Window) => Promise<void>, o: { persisted?: boolean; mode?: "tui" | "rpc"; realCompact?: boolean; noData?: boolean; keepSavedData?: boolean } = {}) {
-	resetProcessModelData();
-	delete (globalThis as Record<symbol, unknown>)[STORE];
-	delete (globalThis as Record<symbol, unknown>)[STOP_SEEN];
-	rmSync(join(dir, "cache-keeper-stop.json"), { force: true });
-	rmSync(join(dir, "cache-keeper.jsonl"), { force: true });
-	const model = catalog.MODELS.anthropic["claude-sonnet-4-6"];
-	// providers.dev's values for the model, saved as the extension saves them: those of Pi's catalog, read the day the
-	// window starts (the fetch has no network here).
-	// `noData`: none saved yet, so the window's start fetches it.
-	if (o.noData) rmSync(join(dir, "cache-keeper-models.json"), { force: true });
-	else if (!o.keepSavedData) writeStore(dir, storeForModels([model], { checkedAt: 100_000_000 }));
+interface RuntimeOptions {
+	persisted?: boolean;
+	mode?: "tui" | "rpc";
+	realCompact?: boolean;
+	model?: typeof defaultModel;
+	report?: (session: Any) => void;
+}
+
+export const defaultModel = catalog.MODELS.anthropic["claude-sonnet-4-6"];
+
+// Each refresh goes through Pi's real Anthropic adapter into an in-memory transport. Multiple runtimes can share
+// one process and clock. The caller owns the catalog files and environment for each agent directory.
+export async function withSessionRuntime(agentDir: string, scenario: (w: Window) => Promise<void>, o: RuntimeOptions = {}) {
+	const cwd = join(agentDir, "project");
+	mkdirSync(cwd, { recursive: true });
+	const model = o.model ?? defaultModel;
 	const loader = {
 		additionalExtensionPaths: [new URL("../index.ts", import.meta.url).pathname],
 		noSkills: true,
@@ -155,16 +154,14 @@ export async function inWindow(scenario: (w: Window) => Promise<void>, o: { pers
 		systemPrompt: "Review code.",
 	};
 	const factory = async ({ sessionManager, sessionStartEvent }: Any) => {
-		const services = await servicesModule.createAgentSessionServices({ cwd, agentDir: dir, resourceLoaderOptions: loader });
+		const services = await servicesModule.createAgentSessionServices({ cwd, agentDir, resourceLoaderOptions: loader });
 		const { session } = await servicesModule.createAgentSessionFromServices({ services, sessionManager, sessionStartEvent, model });
 		return { session, services, diagnostics: services.diagnostics };
 	};
-	mock.timers.reset();
-	mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"], now: 100_000_000 });
 	const runtime = await runtimeModule.createAgentSessionRuntime(factory, {
 		cwd,
-		agentDir: dir,
-		sessionManager: o.persisted ? sessionModule.SessionManager.create(cwd, join(dir, "sessions")) : sessionModule.SessionManager.inMemory(cwd),
+		agentDir,
+		sessionManager: o.persisted ? sessionModule.SessionManager.create(cwd, join(agentDir, "sessions")) : sessionModule.SessionManager.inMemory(cwd),
 	});
 	const thrown: unknown[] = [];
 	const onThrow = (error: unknown) => thrown.push(error);
@@ -244,6 +241,7 @@ export async function inWindow(scenario: (w: Window) => Promise<void>, o: { pers
 				})
 				.result();
 			assert.equal(answer.stopReason, "stop");
+			o.report?.(runtime.session);
 			await r.emitMessageEnd({ type: "message_end", message: answer });
 			sessions.appendMessage(answer);
 			await r.emit({ type: "agent_settled", aborted: false });
@@ -295,7 +293,7 @@ export async function inWindow(scenario: (w: Window) => Promise<void>, o: { pers
 		},
 		footer: () => lastStatus,
 		warmLog: () =>
-			readFileSync(join(dir, "cache-keeper.jsonl"), "utf8")
+			readFileSync(join(agentDir, "cache-keeper.jsonl"), "utf8")
 				.split("\n")
 				.filter(Boolean)
 				.map((line) => JSON.parse(line))
@@ -304,12 +302,31 @@ export async function inWindow(scenario: (w: Window) => Promise<void>, o: { pers
 	try {
 		await scenario(window);
 	} finally {
-		mock.timers.reset();
 		await runtime.dispose();
 		process.off("uncaughtException", onThrow);
 		process.off("unhandledRejection", onThrow);
 	}
 	return { thrown, refreshes };
+}
+
+/** Run a single window as a fresh Pi process for the other runtime tests. */
+export async function inWindow(
+	scenario: (w: Window) => Promise<void>, o: RuntimeOptions & { noData?: boolean; keepSavedData?: boolean } = {},
+) {
+	resetProcessModelData();
+	delete (globalThis as Record<symbol, unknown>)[STORE];
+	delete (globalThis as Record<symbol, unknown>)[STOP_SEEN];
+	rmSync(join(dir, "cache-keeper-stop.json"), { force: true });
+	rmSync(join(dir, "cache-keeper.jsonl"), { force: true });
+	if (o.noData) rmSync(join(dir, "cache-keeper-models.json"), { force: true });
+	else if (!o.keepSavedData) writeStore(dir, storeForModels([defaultModel], { checkedAt: 100_000_000 }));
+	mock.timers.reset();
+	mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"], now: 100_000_000 });
+	try {
+		return await withSessionRuntime(dir, scenario, o);
+	} finally {
+		mock.timers.reset();
+	}
 }
 
 export const ownEntries = (manager: Any) => manager.getBranch().filter((e: Any) => e.type === "custom" && e.customType === SESSION_SETTINGS_TYPE);
