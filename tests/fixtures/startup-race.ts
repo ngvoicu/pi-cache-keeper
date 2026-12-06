@@ -9,11 +9,16 @@ const h = await import("../session-runtime.ts");
 const { saveConfig } = await import("../../config.ts");
 h.writeDefaults({ compactAtTokens: kind === "full" ? 100_000 : 0, compactBeforeExpiry: kind === "expiry", keepWarmMinutes: 0, minContextTokens: 100_000 });
 const settingsFile = `${h.dir}/settings.json`;
+const canonicalSettingsFile = `${fs.realpathSync.native(h.dir)}/settings.json`;
 const realRead = fs.readFileSync;
 let saved = false;
 (fs as h.Any).readFileSync = (...args: h.Any[]) => {
 	const read = (realRead as h.Any)(...args);
-	if (!saved && args[0] === settingsFile && new Error().stack?.includes("at cacheKeeper (")) {
+	if (
+		!saved &&
+		(args[0] === settingsFile || args[0] === canonicalSettingsFile) &&
+		(new Error().stack?.includes("at cacheKeeper (") || new Error().stack?.includes("new KeeperState ("))
+	) {
 		saved = true;
 		saveConfig(kind === "expiry" ? { compactBeforeExpiry: false } : { compactAtTokens: 0 });
 	}

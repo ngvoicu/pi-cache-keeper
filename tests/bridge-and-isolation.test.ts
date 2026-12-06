@@ -1,0 +1,913 @@
+// Milestone B coverage (PCKC-02 / PCKC-03 / PCKC-04):
+// - readings/cache.ts activeRound / roundUsers cold-coalescing (1 meta, 1 shard/provider, 1 disk write)
+// - provimux:bridge:v3 order-independent handshake (provimux-first & keeper-first) with real loopback server
+// - shared-first shard coalescing (providers-dev-readings-v2.json only; zero cache-keeper-readings-v2.json)
+// - standalone mode writes cache-keeper-readings-v2.json with mode 0600
+// - strict (canonicalAgentDir, instanceScope) filtering including symlink realpath resolution
+// - rebindPending / rebind_pending gating + settlement
+// - onConfirmedTurnOutcome: attributed (ordinary), unattributed_ordinary (clears without advancing clock), builtin_warm (isolated)
+// - registerKeeperFetch passthrough for Milestone C (keeper-pin.ts)
+// - conditional pricing & cache regimes against real pinned tests/fixtures/examples.json readings
+// - concurrent same-process multi-folder isolation with shared EventBus, identical copied sessionId,
+//   and zero process.env.PI_CACHE_RETENTION mutation
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import type { Api, Model } from "@earendil-works/pi-ai";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { ProvimuxBridgeClient, type ModelRouteView } from "../bridge-client.ts";
+import { mayDispatch, REFUSED } from "../dispatch.ts";
+import { createCacheKeeperExtension, resetProfileRuntime } from "../index.ts";
+import { KeeperState } from "../profile-state.ts";
+import * as R from "../readings/index.ts";
+import { bindRuntimeRetention, resolveEffectiveRetention, streamRetentionOverride } from "../retention.ts";
+import { RouteReader } from "../route-reader.ts";
+import { getProfileRuntime } from "../runtime.ts";
+import { accountsRoute, claudeBlockFromPayload, piRoute, savingsPrice, shownValues } from "../shown.ts";
+import { readStop, writeStop } from "../stop-record.ts";
+import { createFakeProvimuxBridge, store, summary } from "./data-fixture.ts";
+
+const here = dirname(fileURLToPath(import.meta.url));
+
+function makeBus() {
+	const handlers = new Map<string, Set<(data: unknown) => void>>();
+	return {
+		on(channel: string, fn: (data: unknown) => void) {
+			let set = handlers.get(channel);
+			if (!set) {
+				set = new Set();
+				handlers.set(channel, set);
+			}
+			set.add(fn);
+			return () => {
+				set?.delete(fn);
+			};
+		},
+		emit(channel: string, data: unknown) {
+			for (const fn of [...(handlers.get(channel) ?? [])]) fn(data);
+		},
+	};
+}
+
+function makeFakePi(events: ReturnType<typeof makeBus>, extra: { agentDir?: string } = {}) {
+	const listeners = new Map<string, Array<(...args: any[]) => any>>();
+	const commands = new Map<string, { description?: string; handler: (...args: any[]) => any }>();
+	const pi = {
+		...(extra.agentDir ? { agentDir: extra.agentDir } : {}),
+		events,
+		on(event: string, fn: (...args: any[]) => any) {
+			const list = listeners.get(event) ?? [];
+			list.push(fn);
+			listeners.set(event, list);
+		},
+		registerCommand(name: string, def: { description?: string; handler: (...args: any[]) => any }) {
+			commands.set(name, def);
+		},
+		registerEntryRenderer() {},
+		registerMessageRenderer() {},
+		sendMessage() {},
+		appendEntry() {},
+		async fire(event: string, payload: unknown, ctx: unknown) {
+			let out: unknown;
+			for (const fn of listeners.get(event) ?? []) {
+				const res = await fn(payload, ctx);
+				if (res !== undefined) out = res;
+			}
+			return out;
+		},
+		commands,
+	};
+	return pi as unknown as ExtensionAPI & {
+		fire: (event: string, payload: unknown, ctx: unknown) => Promise<unknown>;
+		commands: Map<string, { description?: string; handler: (...args: any[]) => any }>;
+	};
+}
+
+function makeModel(overrides: Partial<Model<Api>> = {}): Model<Api> {
+	return {
+		id: "claude-fable-5-2",
+		name: "Claude Fable 5.2",
+		api: "anthropic-messages",
+		provider: "provimux",
+		baseUrl: "http://127.0.0.1:8787",
+		reasoning: false,
+		input: ["text"],
+		cost: { input: 8, output: 40, cacheRead: 0.2, cacheWrite: 10 },
+		contextWindow: 200_000,
+		maxTokens: 16_384,
+		...overrides,
+	};
+}
+
+function makeCtx(opts: {
+	sessionId: string;
+	model: Model<Api>;
+	cwd: string;
+	hasUI?: boolean;
+	runtime?: { streamSimple: (...args: any[]) => any };
+	branch?: any[];
+}) {
+	const statuses: Array<string | undefined> = [];
+	const notices: Array<{ text: string; level: string }> = [];
+	const branch = opts.branch ?? [];
+	const ctx = {
+		hasUI: opts.hasUI ?? true,
+		cwd: opts.cwd,
+		model: opts.model,
+		isIdle: () => true,
+		ui: {
+			theme: { fg: (_tone: string, text: string) => text },
+			setStatus(_key: string, text: string | undefined) {
+				statuses.push(text);
+			},
+			notify(text: string, level = "info") {
+				notices.push({ text, level });
+			},
+		},
+		modelRegistry: {
+			...(opts.runtime ? { runtime: opts.runtime } : {}),
+			getAll: () => [opts.model],
+			getAvailable: () => [opts.model],
+			isUsingOAuth: () => false,
+		},
+		sessionManager: {
+			getSessionId: () => opts.sessionId,
+			getSessionFile: () => join(opts.cwd, `${opts.sessionId}.jsonl`),
+			getBranch: () => branch,
+			getEntries: () => branch,
+		},
+		getContextUsage: () => ({ tokens: 50_000, contextWindow: opts.model.contextWindow, percent: 25 }),
+		compact() {},
+	};
+	return { ctx: ctx as unknown as ExtensionContext, statuses, notices, branch };
+}
+
+function loadPinnedExamples() {
+	const raw = JSON.parse(readFileSync(resolve(here, "fixtures/examples.json"), "utf8")) as {
+		contract_version: 2;
+		dataset_version: string;
+		generated_at: string;
+		directory: R.Meta["directory"];
+		providers: Array<R.ProviderReadings | R.One<R.ProviderReadings>>;
+	};
+	const meta: R.Meta = {
+		contract_version: raw.contract_version,
+		dataset_version: raw.dataset_version,
+		generated_at: raw.generated_at,
+		directory: raw.directory,
+	};
+	const shards: R.ProviderReadings[] = raw.providers.map((item) => ("data" in item ? item.data : item));
+	const catalog = R.createReadingsCatalog(meta, shards, true);
+	return { meta, shards, catalog };
+}
+
+async function startReadingsServer(
+	disk: R.ReadingsDiskCache,
+	hooks: { onShard?: (provider: string) => Promise<void> } = {},
+) {
+	const hits: string[] = [];
+	const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+		const url = req.url ?? "/";
+		hits.push(url);
+		if (url === "/api/v2/meta") {
+			res.writeHead(200, { "content-type": "application/json", etag: '"meta-v1"' });
+			res.end(JSON.stringify(disk.meta.body));
+			return;
+		}
+		const m = /^\/api\/v2\/readings\/([^/?#]+)$/.exec(url);
+		if (m) {
+			const provider = decodeURIComponent(m[1]!);
+			if (hooks.onShard) await hooks.onShard(provider);
+			const entry = disk.providers[provider];
+			if (!entry) {
+				res.writeHead(404);
+				res.end();
+				return;
+			}
+			res.writeHead(200, { "content-type": "application/json", etag: `"${provider}-v1"` });
+			res.end(JSON.stringify(entry.body));
+			return;
+		}
+		res.writeHead(404);
+		res.end();
+	});
+	await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+	const { port } = server.address() as AddressInfo;
+	return {
+		baseUrl: `http://127.0.0.1:${port}/api/v2`,
+		hits,
+		close: () => {
+			server.closeAllConnections();
+			return new Promise<void>((r, j) => server.close((e) => (e ? j(e) : r())));
+		},
+	};
+}
+
+test("ReadingsClient activeRound / roundUsers coalesces staggered callers after /meta resolves", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "pck-round-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+	const nowIso = new Date().toISOString();
+	const disk = store(
+		[
+			summary("anthropic/claude-fable-5-2", { short: 300, long: 3600 }),
+			summary("openai/gpt-6-astra", { short: 1800, long: 43200 }),
+		],
+		{ generatedAt: nowIso },
+	);
+
+	let shardStarted!: () => void;
+	const shardStartedP = new Promise<void>((r) => {
+		shardStarted = r;
+	});
+	let releaseShard!: () => void;
+	const releaseShardP = new Promise<void>((r) => {
+		releaseShard = r;
+	});
+
+	const srv = await startReadingsServer(disk, {
+		onShard: async (provider) => {
+			if (provider === "anthropic") {
+				shardStarted();
+				await releaseShardP;
+			}
+		},
+	});
+	t.after(() => srv.close());
+
+	const cachePath = join(dir, "tmp", "providers-dev-readings-v2.json");
+	const client = new R.ReadingsClient({ cachePath, baseUrl: srv.baseUrl });
+
+	// Caller 1 finishes /api/v2/meta and blocks inside /api/v2/readings/anthropic.
+	const p1 = client.ensureProviders(["anthropic"]);
+	await shardStartedP;
+	// Caller 2 arrives AFTER /api/v2/meta settled, while caller 1's shard request is still in flight.
+	const p2 = client.ensureProviders(["anthropic", "openai"]);
+	// Caller 2's openai shard finishes immediately; wait a tick so caller 2 is definitively joined to the same round.
+	await new Promise((r) => setTimeout(r, 20));
+	releaseShard();
+
+	const [c1, c2] = await Promise.all([p1, p2]);
+	assert.equal(c1.hasProvider("anthropic"), true);
+	assert.equal(c2.hasProvider("anthropic"), true);
+	assert.equal(c2.hasProvider("openai"), true);
+
+	assert.equal(
+		srv.hits.filter((h) => h === "/api/v2/meta").length,
+		1,
+		`expected 1 /api/v2/meta fetch, saw ${JSON.stringify(srv.hits)}`,
+	);
+	assert.equal(srv.hits.filter((h) => h === "/api/v2/readings/anthropic").length, 1);
+	assert.equal(srv.hits.filter((h) => h === "/api/v2/readings/openai").length, 1);
+	assert.equal(existsSync(cachePath), true);
+	const saved = JSON.parse(readFileSync(cachePath, "utf8")) as R.ReadingsDiskCache;
+	assert.deepEqual(Object.keys(saved.providers).sort(), ["anthropic", "openai"]);
+});
+
+for (const order of ["provimux-first", "keeper-first"] as const) {
+	test(`paired provimux:bridge:v3 handshake (${order}) shares 1 meta, 1 shard/provider, 1 disk write & zero keeper cache`, async (t) => {
+		const dir = mkdtempSync(join(tmpdir(), `pck-pair-${order}-`));
+		t.after(() => {
+			resetProfileRuntime(dir);
+			rmSync(dir, { recursive: true, force: true });
+		});
+
+		const nowIso = new Date().toISOString();
+		const disk = store(
+			[
+				summary("claude-subscription/claude-fable-5-2", { short: 300, long: 3600, access: "subscription", billing: "reference", priceFrom: "anthropic/claude-fable-5-2" }),
+				summary("anthropic/claude-fable-5-2", { short: 300, long: 3600 }),
+			],
+			{
+				generatedAt: nowIso,
+				piProviders: { anthropic: { apiKey: ["anthropic"], login: ["claude-subscription"] } },
+			},
+		);
+
+		const srv = await startReadingsServer(disk);
+		t.after(() => srv.close());
+
+		const sharedPath = join(R.canonicalDir(dir), "tmp", "providers-dev-readings-v2.json");
+		const keeperPath = R.readingsCachePath(dir);
+		const sharedClient = new R.ReadingsClient({ cachePath: sharedPath, baseUrl: srv.baseUrl });
+
+		const bus = makeBus();
+		const pi = makeFakePi(bus, { agentDir: dir });
+		const profile = getProfileRuntime(dir);
+		const client = new ProvimuxBridgeClient({ pi, profile });
+		t.after(() => client.dispose());
+
+		const routes: Record<string, ModelRouteView> = {
+			"claude-fable-5-2": {
+				modelId: "claude-fable-5-2",
+				ownedBy: "anthropic",
+				registeredApi: "anthropic-messages",
+				accounts: [
+					{
+						provider: "claude",
+						kind: "oauth",
+						priority: 100,
+						host: "api.anthropic.com",
+						forecast: {
+							gateway_protocol: 3,
+							account: "acct-sub",
+							model: "claude-fable-5-2",
+							answered: ["claude-subscription/claude-fable-5-2"],
+							expected: "claude-subscription/claude-fable-5-2",
+							adds: {},
+							billing_mode: "included",
+						},
+					},
+				],
+			},
+		};
+
+		let host: ReturnType<typeof createFakeProvimuxBridge>;
+		if (order === "provimux-first") {
+			host = createFakeProvimuxBridge(bus, { agentDir: dir, client: sharedClient, routes });
+			client.register();
+		} else {
+			client.register();
+			assert.equal(client.isConnected(), false);
+			host = createFakeProvimuxBridge(bus, { agentDir: dir, client: sharedClient, routes });
+			host.emitReady();
+		}
+		t.after(() => host.dispose());
+
+		assert.equal(client.isConnected(), true);
+		assert.deepEqual(host.keeperActiveHistory, [true]);
+
+		// Issue concurrent provimux + keeper ensures for both paired subscription and direct Pi anthropic shard.
+		const [cProv, cKeep] = await Promise.all([
+			sharedClient.ensureProviders(["claude-subscription"]),
+			client.ensureReadingsProviders(["claude-subscription", "anthropic"]),
+		]);
+		assert.equal(cProv.hasProvider("claude-subscription"), true);
+		assert.equal(cKeep.hasProvider("claude-subscription"), true);
+		assert.equal(cKeep.hasProvider("anthropic"), true);
+
+		// Direct non-Provimux anthropic reading resolves cleanly from the shared catalog.
+		const directVals = shownValues(client.getReadingsCatalog(), piRoute({ provider: "anthropic", id: "claude-fable-5-2" }, false), {
+			input_tokens: 10_000,
+			lifetime: "1h",
+			service_tier: null,
+			at: nowIso,
+			api: "anthropic-messages",
+		});
+		assert.deepEqual(directVals.entries, ["anthropic/claude-fable-5-2"]);
+		assert.equal(directVals.lifetime_s, 3600);
+
+		// Exactly 1 /meta, 1 fetch per shard, shared file exists, keeper standalone cache NEVER created.
+		assert.equal(srv.hits.filter((h) => h === "/api/v2/meta").length, 1);
+		assert.equal(srv.hits.filter((h) => h === "/api/v2/readings/claude-subscription").length, 1);
+		assert.equal(srv.hits.filter((h) => h === "/api/v2/readings/anthropic").length, 1);
+		assert.equal(existsSync(sharedPath), true);
+		assert.equal(existsSync(keeperPath), false, "standalone cache-keeper-readings-v2.json must not be written when paired");
+		assert.equal(profile.start.standaloneClient, undefined, "standalone ReadingsClient must never be created while paired");
+	});
+}
+
+test("standalone mode writes cache-keeper-readings-v2.json with mode 0600", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "pck-standalone-"));
+	t.after(() => {
+		resetProfileRuntime(dir);
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	const nowIso = new Date().toISOString();
+	const disk = store([summary("anthropic/claude-fable-5-2", { short: 300, long: 3600 })], { generatedAt: nowIso });
+	const srv = await startReadingsServer(disk);
+	t.after(() => srv.close());
+
+	const bus = makeBus();
+	const pi = makeFakePi(bus, { agentDir: dir });
+	const profile = getProfileRuntime(dir);
+	// Redirect providers.dev base URL to our ephemeral loopback server via custom fetch.
+	const routedFetch: typeof fetch = (input, init) => {
+		const raw = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+		return globalThis.fetch(raw.replace(R.PROVIDERS_DEV_V2_API, srv.baseUrl), init);
+	};
+	const client = new ProvimuxBridgeClient({ pi, profile, standaloneFetch: routedFetch });
+	client.register();
+	t.after(() => client.dispose());
+
+	assert.equal(client.isConnected(), false);
+	const cat = await client.ensureReadingsProviders(["anthropic"]);
+	assert.equal(cat.hasProvider("anthropic"), true);
+	const keeperPath = R.readingsCachePath(dir);
+	assert.equal(existsSync(keeperPath), true);
+	assert.equal(statSync(keeperPath).mode & 0o777, 0o600);
+});
+
+test("strict (canonicalAgentDir, instanceScope) filtering, rebindPending gating, and registerKeeperFetch", async (t) => {
+	const base = mkdtempSync(join(tmpdir(), "pck-scope-"));
+	const realDir = join(base, "real-agent");
+	const linkDir = join(base, "link-agent");
+	const otherDir = join(base, "other-agent");
+	mkdirSync(realDir, { recursive: true });
+	mkdirSync(otherDir, { recursive: true });
+	symlinkSync(realDir, linkDir);
+	t.after(() => {
+		resetProfileRuntime(realDir);
+		resetProfileRuntime(realDir, "scope-a");
+		resetProfileRuntime(realDir, "scope-b");
+		resetProfileRuntime(otherDir);
+		rmSync(base, { recursive: true, force: true });
+	});
+
+	const bus = makeBus();
+	const route: ModelRouteView = {
+		modelId: "claude-fable-5-2",
+		ownedBy: "anthropic",
+		registeredApi: "anthropic-messages",
+		accounts: [
+			{
+				provider: "claude",
+				kind: "oauth",
+				priority: 10,
+				host: "api.anthropic.com",
+				forecast: {
+					gateway_protocol: 3,
+					account: "acct-1",
+					model: "claude-fable-5-2",
+					answered: ["claude-subscription/claude-fable-5-2"],
+					expected: null,
+					adds: {},
+					billing_mode: "included",
+				},
+			},
+		],
+	};
+
+	// Different agentDir and different instanceScope must be ignored; symlinked realDir + matching scope connects.
+	const wrongDirHost = createFakeProvimuxBridge(bus, { agentDir: otherDir, instanceScope: "scope-a", routes: { "claude-fable-5-2": route } });
+	const wrongScopeHost = createFakeProvimuxBridge(bus, { agentDir: realDir, instanceScope: "scope-b", routes: { "claude-fable-5-2": route } });
+	t.after(() => {
+		wrongDirHost.dispose();
+		wrongScopeHost.dispose();
+	});
+
+	const client = new ProvimuxBridgeClient({
+		pi: makeFakePi(bus, { agentDir: linkDir }),
+		profile: getProfileRuntime(linkDir, "scope-a"),
+	});
+	client.register();
+	t.after(() => client.dispose());
+	assert.equal(client.isConnected(), false);
+
+	// Standalone registerKeeperFetch is a safe no-op.
+	const noop = client.registerKeeperFetch(globalThis.fetch, "guarded_messages");
+	noop();
+
+	// Host starts in rebindPending=true on realDir (matched via symlink linkDir) with scope-a.
+	const rightHost = createFakeProvimuxBridge(bus, {
+		agentDir: realDir,
+		instanceScope: "scope-a",
+		routes: { "claude-fable-5-2": route },
+		rebindPending: true,
+		authHeader: "Bearer pre-rebind-secret",
+	});
+	t.after(() => rightHost.dispose());
+	rightHost.emitReady();
+
+	assert.equal(client.isConnected(), true);
+	assert.equal(client.isRebindPending(), true);
+	assert.equal(client.getModelRoute("claude-fable-5-2"), undefined);
+	assert.equal(client.getAllModelRoutes().size, 0);
+	assert.equal(client.getAuthHeaders(), null);
+	assert.equal(client.getCapabilities()?.keeperPinSupported, false);
+	assert.equal(client.getCapabilities()?.sessionRouteSupported, false);
+
+	const seenOutcomes: string[] = [];
+	client.onConfirmedTurnOutcome((ev) => seenOutcomes.push(`${ev.kind}:${ev.operation}`));
+	rightHost.emitAttributed({ modelId: "claude-fable-5-2", account: "acct-1", entry: "claude-subscription/claude-fable-5-2" });
+	assert.deepEqual(seenOutcomes, [], "turn outcomes while rebindPending must be dropped");
+
+	// Settle rebind with fresh key & startup update.
+	let startupUpdates = 0;
+	client.onStartupUpdate(() => startupUpdates++);
+	rightHost.setAuthHeader("Bearer rebound-key");
+	rightHost.setRebindPending(false);
+	rightHost.emitStartupUpdate();
+
+	assert.equal(startupUpdates, 1);
+	assert.equal(client.isRebindPending(), false);
+	assert.equal(client.getModelRoute("claude-fable-5-2")?.modelId, "claude-fable-5-2");
+	assert.deepEqual(client.getAuthHeaders(), { Authorization: "Bearer rebound-key" });
+	assert.equal(client.getCapabilities()?.keeperPinSupported, true);
+
+	rightHost.emitAttributed({ modelId: "claude-fable-5-2", account: "acct-1", entry: "claude-subscription/claude-fable-5-2" });
+	assert.deepEqual(seenOutcomes, ["attributed:ordinary"]);
+
+	// registerKeeperFetch passthrough + unregister.
+	const fakeFetch: typeof fetch = async () => new Response("ok");
+	const unregister = client.registerKeeperFetch(fakeFetch, "guarded_messages");
+	assert.equal(rightHost.registeredFetches.length, 1);
+	assert.equal(rightHost.registeredFetches[0]?.fetchFn, fakeFetch);
+	assert.equal(rightHost.registeredFetches[0]?.mode, "guarded_messages");
+	assert.equal(rightHost.registeredFetches[0]?.active, true);
+	unregister();
+	assert.equal(rightHost.registeredFetches[0]?.active, false);
+});
+
+test("onConfirmedTurnOutcome: attributed sets proven account, unattributed_ordinary clears without advancing clock, builtin_warm isolated", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "pck-outcomes-"));
+	t.after(() => {
+		resetProfileRuntime(dir);
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	const { catalog } = loadPinnedExamples();
+	const bus = makeBus();
+	const pi = makeFakePi(bus, { agentDir: dir });
+	const profile = getProfileRuntime(dir);
+	const state = new KeeperState(pi, profile);
+	const bridge = new ProvimuxBridgeClient({ pi, profile });
+	const routes = new RouteReader(state, bridge);
+	t.after(() => bridge.dispose());
+
+	const host = createFakeProvimuxBridge(bus, {
+		agentDir: dir,
+		catalog,
+		routes: {
+			"claude-fable-5-2": {
+				modelId: "claude-fable-5-2",
+				ownedBy: "anthropic",
+				registeredApi: "anthropic-messages",
+				accounts: [
+					{
+						provider: "claude",
+						kind: "oauth",
+						priority: 10,
+						host: "api.anthropic.com",
+						forecast: {
+							gateway_protocol: 3,
+							account: "acct-a",
+							model: "claude-fable-5-2",
+							answered: ["claude-subscription/claude-fable-5-2"],
+							expected: "claude-subscription/claude-fable-5-2",
+							adds: {},
+							billing_mode: "included",
+						},
+					},
+					{
+						provider: "claude",
+						kind: "oauth",
+						priority: 5,
+						host: "api.anthropic.com",
+						forecast: {
+							gateway_protocol: 3,
+							account: "acct-b",
+							model: "claude-fable-5-2",
+							answered: ["claude-subscription/claude-fable-5-2"],
+							expected: "claude-subscription/claude-fable-5-2",
+							adds: {},
+							billing_mode: "usage_credits",
+						},
+					},
+				],
+			},
+		},
+	});
+	t.after(() => host.dispose());
+	bridge.register();
+	bridge.onConfirmedTurnOutcome((event) => {
+		routes.applyConfirmedOutcome(event);
+	});
+
+	const model = makeModel();
+	const originalAnswerAt = 1_700_000_000_000;
+	state.answerRequest = {
+		transcript: [],
+		payload: {},
+		model,
+		at: originalAnswerAt,
+		answeredAt: originalAnswerAt,
+		tier: "long",
+		sentSeq: 1,
+		answeredSeq: 2,
+	};
+
+	// 1. Ordinary attributed outcome establishes proven account & billing mode.
+	host.emitAttributed({
+		modelId: "claude-fable-5-2",
+		account: "acct-a",
+		entry: "claude-subscription/claude-fable-5-2",
+		billingMode: "included",
+		operation: "ordinary",
+		completedAt: "2026-12-06T12:00:00.000Z",
+	});
+	const proven = routes.provenAnswerOf(model);
+	assert.equal(proven?.account, "acct-a");
+	assert.equal(proven?.entry, "claude-subscription/claude-fable-5-2");
+	assert.equal(proven?.billingMode, "included");
+	assert.equal(routes.answeredFor(model)?.[0]?.account, "acct-a");
+
+	// 2. builtin_warm outcome for another account stays isolated — does NOT overwrite user-turn attribution.
+	host.emitAttributed({
+		modelId: "claude-fable-5-2",
+		account: "acct-b",
+		entry: "claude-subscription/claude-fable-5-2",
+		billingMode: "usage_credits",
+		operation: "builtin_warm",
+		completedAt: "2026-12-06T12:04:00.000Z",
+	});
+	assert.equal(routes.provenAnswerOf(model)?.account, "acct-a");
+	assert.equal(routes.provenAnswerOf(model)?.billingMode, "included");
+	assert.equal(routes.answeredFor(model)?.[0]?.account, "acct-a");
+
+	// 3. unattributed_ordinary clears prior proven account & pin eligibility WITHOUT advancing answeredAt clock.
+	host.emitUnattributed({
+		modelId: "claude-fable-5-2",
+		reason: "no_receipt",
+		completedAt: "2026-12-06T12:05:00.000Z",
+	});
+	assert.equal(routes.provenAnswerOf(model), undefined);
+	assert.equal(routes.answeredFor(model), undefined);
+	assert.equal(state.answerRequest.answeredAt, originalAnswerAt, "unattributed_ordinary must not advance cache clock");
+});
+
+test("conditional regimes against real pinned examples.json readings", () => {
+	const { catalog, meta, shards } = loadPinnedExamples();
+	const at = "2026-12-06T12:00:00.000Z";
+
+	// 1. Claude subscription included (1h -> 3300s through agent+cliproxyapi, reference billing)
+	//    vs usage_credits (5m -> 300s, per_use billing).
+	const includedRoute = accountsRoute({ id: "claude-fable-5-2" }, [
+		{
+			account: "sub-1",
+			priority: 10,
+			subscription: true,
+			answered: ["claude-subscription/claude-fable-5-2"],
+			expected: "claude-subscription/claude-fable-5-2",
+			adds: { "cache.retention": "claude:plan-default" },
+			billingMode: "included",
+		},
+	]);
+	const creditsRoute = accountsRoute({ id: "claude-fable-5-2" }, [
+		{
+			account: "sub-1",
+			priority: 10,
+			subscription: true,
+			answered: ["claude-subscription/claude-fable-5-2"],
+			expected: "claude-subscription/claude-fable-5-2",
+			adds: { "cache.retention": "claude:plan-default" },
+			billingMode: "usage_credits",
+		},
+	]);
+	const incVals = shownValues(catalog, includedRoute, {
+		input_tokens: 50_000,
+		lifetime: null,
+		service_tier: null,
+		at,
+		api: "anthropic-messages",
+		billing_mode: "included",
+	});
+	assert.equal(incVals.lifetime_s, 3300);
+	assert.equal(incVals.raw_billing, "included");
+	assert.equal(incVals.billing, "reference");
+	assert.equal(incVals.price_from, "anthropic/claude-fable-5-2");
+	assert.equal(incVals.price.cache_write, 16);
+
+	const credVals = shownValues(catalog, creditsRoute, {
+		input_tokens: 50_000,
+		lifetime: null,
+		service_tier: null,
+		at,
+		api: "anthropic-messages",
+		billing_mode: "usage_credits",
+	});
+	assert.equal(credVals.lifetime_s, 300);
+	assert.equal(credVals.raw_billing, "per_use");
+	assert.equal(credVals.billing, "per_use");
+	assert.equal(credVals.price.cache_write, 10);
+
+	// 2. Preserved explicit Claude 5m under adds: null approves via forecastClaudeBlock; implicit ttl: null refuses.
+	const unknownAddsRow = {
+		account: "sub-1",
+		priority: 10,
+		subscription: true,
+		answered: ["claude-subscription/claude-fable-5-2"],
+		expected: "claude-subscription/claude-fable-5-2",
+		adds: null,
+		billingMode: "included",
+	};
+	const unknownAddsRoute = accountsRoute({ id: "claude-fable-5-2" }, [unknownAddsRow]);
+	const implicitVerdict = mayDispatch({
+		kind: "refresh",
+		modelDataOn: true,
+		data: catalog,
+		route: unknownAddsRoute,
+		marker: "sub-1",
+		gateway: { model: "claude-fable-5-2", rows: [unknownAddsRow], answer: { marker: "sub-1", entry: "claude-subscription/claude-fable-5-2", billingMode: "included" } },
+		size: 50_000,
+		carried: null,
+		evidence: undefined,
+		serviceTier: null,
+		at,
+		api: "anthropic-messages",
+		billingMode: "included",
+		claudeBlock: claudeBlockFromPayload("anthropic-messages", { system: [{ type: "text", text: "hi", cache_control: { type: "ephemeral" } }] }),
+	});
+	assert.equal(implicitVerdict.ok, false);
+	if (!implicitVerdict.ok) assert.equal(implicitVerdict.reason, REFUSED.addsUnknown);
+
+	const explicitVerdict = mayDispatch({
+		kind: "refresh",
+		modelDataOn: true,
+		data: catalog,
+		route: unknownAddsRoute,
+		marker: "sub-1",
+		gateway: { model: "claude-fable-5-2", rows: [unknownAddsRow], answer: { marker: "sub-1", entry: "claude-subscription/claude-fable-5-2", billingMode: "included" } },
+		size: 50_000,
+		carried: "5m",
+		evidence: undefined,
+		serviceTier: null,
+		at,
+		api: "anthropic-messages",
+		billingMode: "included",
+		claudeBlock: claudeBlockFromPayload("anthropic-messages", { system: [{ type: "text", text: "hi", cache_control: { type: "ephemeral", ttl: "5m" } }] }),
+	});
+	assert.equal(explicitVerdict.ok, true, explicitVerdict.ok ? "" : explicitVerdict.reason);
+	if (explicitVerdict.ok) {
+		assert.equal(explicitVerdict.quote.lifetime.seconds, 300);
+		assert.equal(explicitVerdict.quote.price.cache_write, 10);
+	}
+
+	// 3. OpenAI <=272K vs >272K input context tiers & service tiers (standard / priority / flex).
+	const openaiRoute = piRoute({ provider: "openai", id: "gpt-6-astra" }, false);
+	const oaSmall = shownValues(catalog, openaiRoute, { input_tokens: 272_000, lifetime: null, service_tier: null, at, api: "openai-responses" });
+	const oaLarge = shownValues(catalog, openaiRoute, { input_tokens: 272_001, lifetime: null, service_tier: null, at, api: "openai-responses" });
+	const oaPrio = shownValues(catalog, openaiRoute, { input_tokens: 272_001, lifetime: null, service_tier: "priority", at, api: "openai-responses" });
+	const oaFlex = shownValues(catalog, openaiRoute, { input_tokens: 100_000, lifetime: null, service_tier: "flex", at, api: "openai-responses" });
+	assert.equal(oaSmall.price.input, 10);
+	assert.equal(oaSmall.price.output, 50);
+	assert.equal(oaSmall.price.cache_read, 1);
+	assert.equal(oaLarge.price.input, 20);
+	assert.equal(oaLarge.price.output, 75);
+	assert.equal(oaLarge.price.cache_read, 2);
+	assert.equal(oaPrio.price.input, 40);
+	assert.equal(oaPrio.price.output, 150);
+	assert.equal(oaFlex.price.input, 5);
+	assert.equal(oaFlex.price.output, 25);
+
+	// 4. Devin per_use with through["agent+cliproxyapi"] = 300s.
+	const devinRoute = accountsRoute({ id: "claude-fable-5-2" }, [
+		{ account: "devin-1", priority: 10, subscription: true, answered: ["devin/claude-fable-5-2"], expected: null, adds: {} },
+	]);
+	const devinVals = shownValues(catalog, devinRoute, { input_tokens: 50_000, lifetime: null, service_tier: null, at, api: "anthropic-messages" });
+	assert.equal(devinVals.billing, "per_use");
+	assert.equal(devinVals.lifetime_s, 300);
+	assert.equal(devinVals.price.input, 8);
+	assert.equal(devinVals.price.cache_write, 10);
+
+	// 5. Inherited subscription reference pricing fallback when own pricing.rates.text is empty.
+	const strippedShards: R.ProviderReadings[] = shards.map((s) =>
+		s.provider !== "claude-subscription"
+			? s
+			: {
+					...s,
+					readings: s.readings.map((r) =>
+						r.model !== "claude-fable-5-2"
+							? r
+							: { ...r, pricing: { ...r.pricing, rates: { ...r.pricing.rates, text: [] } } },
+					),
+				},
+	);
+	const strippedCatalog = R.createReadingsCatalog(meta, strippedShards, true);
+	const inheritedVals = shownValues(strippedCatalog, includedRoute, {
+		input_tokens: 50_000,
+		lifetime: null,
+		service_tier: null,
+		at,
+		api: "anthropic-messages",
+		billing_mode: "included",
+	});
+	assert.equal(inheritedVals.billing, "reference");
+	assert.equal(inheritedVals.price_from, "anthropic/claude-fable-5-2");
+	assert.equal(inheritedVals.reference_price?.input, 8);
+	assert.equal(inheritedVals.reference_price?.cache_write, 16);
+	assert.equal(savingsPrice(inheritedVals).input, 8);
+	assert.equal(savingsPrice(inheritedVals).cache_write, 16);
+});
+
+test("same-process multi-folder isolation (shared EventBus, identical copied sessionId) & zero PI_CACHE_RETENTION mutation", async (t) => {
+	const base = mkdtempSync(join(tmpdir(), "pck-multi-"));
+	const dirA = join(base, "folder-a");
+	const dirB = join(base, "folder-b");
+	const envDir = join(base, "ambient-env");
+	mkdirSync(dirA, { recursive: true });
+	mkdirSync(dirB, { recursive: true });
+	mkdirSync(envDir, { recursive: true });
+
+	writeFileSync(join(dirA, "settings.json"), JSON.stringify({ cacheKeeper: { cacheRetention: "long", modelData: false } }));
+	writeFileSync(join(dirB, "settings.json"), JSON.stringify({ cacheKeeper: { cacheRetention: "short", modelData: false } }));
+
+	const prevAgentDir = process.env.PI_CODING_AGENT_DIR;
+	const prevRetention = process.env.PI_CACHE_RETENTION;
+	process.env.PI_CODING_AGENT_DIR = envDir;
+	t.after(() => {
+		if (prevAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = prevAgentDir;
+		if (prevRetention === undefined) delete process.env.PI_CACHE_RETENTION;
+		else process.env.PI_CACHE_RETENTION = prevRetention;
+		resetProfileRuntime(dirA);
+		resetProfileRuntime(dirB);
+		resetProfileRuntime(envDir);
+		rmSync(base, { recursive: true, force: true });
+	});
+
+	const sharedSessionId = "copied-session-123";
+	const bus = makeBus();
+	const model = makeModel();
+
+	for (const initialEnv of [undefined, "long", "short"] as const) {
+		if (initialEnv === undefined) delete process.env.PI_CACHE_RETENTION;
+		else process.env.PI_CACHE_RETENTION = initialEnv;
+
+		const seenOptsA: Array<Record<string, unknown> | undefined> = [];
+		const seenOptsB: Array<Record<string, unknown> | undefined> = [];
+		const origA = (_m: unknown, _c: unknown, o?: Record<string, unknown>) => {
+			seenOptsA.push(o);
+			return "ok-a";
+		};
+		const origB = (_m: unknown, _c: unknown, o?: Record<string, unknown>) => {
+			seenOptsB.push(o);
+			return "ok-b";
+		};
+		const runtimeA = { streamSimple: origA };
+		const runtimeB = { streamSimple: origB };
+
+		const piA = makeFakePi(bus);
+		const piB = makeFakePi(bus);
+		createCacheKeeperExtension({ agentDir: dirA })(piA);
+		createCacheKeeperExtension({ agentDir: dirB })(piB);
+
+		const ctxA = makeCtx({ sessionId: sharedSessionId, model, cwd: dirA, hasUI: true, runtime: runtimeA });
+		const ctxB = makeCtx({ sessionId: sharedSessionId, model, cwd: dirB, hasUI: true, runtime: runtimeB });
+		await piA.fire("session_start", {}, ctxA.ctx);
+		await piB.fire("session_start", {}, ctxB.ctx);
+
+		// process.env.PI_CACHE_RETENTION is NEVER mutated or deleted.
+		assert.equal(process.env.PI_CACHE_RETENTION, initialEnv);
+
+		// Per-runtime injection applies independently despite identical copied sessionId.
+		runtimeA.streamSimple(model, {}, { sessionId: sharedSessionId });
+		runtimeB.streamSimple(model, {}, { sessionId: sharedSessionId });
+		// Explicit options.cacheRetention: "none" (e.g. Pi compaction) is untouched.
+		runtimeA.streamSimple(model, {}, { sessionId: sharedSessionId, cacheRetention: "none" });
+		runtimeB.streamSimple(model, {}, { sessionId: sharedSessionId, cacheRetention: "none" });
+
+		assert.equal(seenOptsA[0]?.cacheRetention, "long");
+		assert.equal(seenOptsB[0]?.cacheRetention, initialEnv === "long" ? "short" : undefined);
+		assert.equal(seenOptsA[1]?.cacheRetention, "none");
+		assert.equal(seenOptsB[1]?.cacheRetention, "none");
+
+		// streamRetentionOverride preserves byte-identical unchanged bodies when env !== "long" and effective === "short".
+		assert.equal(streamRetentionOverride("short"), initialEnv === "long" ? "short" : undefined);
+		assert.equal(streamRetentionOverride("long"), "long");
+
+		// Read-only fallback when folder settings omit cacheRetention.
+		assert.equal(
+			resolveEffectiveRetention({ cacheRetention: "long" }, false, true),
+			initialEnv === "short" ? "short" : "long",
+		);
+
+		// Stop record, warmMisses, and lineWriters are strictly isolated per folder even with identical sessionId.
+		const profA = getProfileRuntime(dirA);
+		const profB = getProfileRuntime(dirB);
+		assert.notEqual(profA, profB);
+		profA.warmMisses.counts.set("provimux/claude-fable-5-2", 2);
+		assert.equal(profB.warmMisses.counts.get("provimux/claude-fable-5-2"), undefined);
+		assert.notEqual(profA.lineWriters.get(sharedSessionId), profB.lineWriters.get(sharedSessionId));
+
+		writeStop(Date.now(), dirA);
+		assert.ok(readStop(dirA));
+		assert.equal(readStop(dirB), null);
+		unlinkSync(join(dirA, "cache-keeper-stop.json"));
+
+		// Shutdown restores original streamSimple cleanly on both runtimes.
+		await piA.fire("session_shutdown", {}, ctxA.ctx);
+		await piB.fire("session_shutdown", {}, ctxB.ctx);
+		assert.equal(runtimeA.streamSimple, origA);
+		assert.equal(runtimeB.streamSimple, origB);
+		assert.equal(process.env.PI_CACHE_RETENTION, initialEnv);
+
+		// Re-check direct bindRuntimeRetention reference counting on a shared runtime object.
+		const origShared = (_m: unknown, _c: unknown, o?: Record<string, unknown>) => o?.cacheRetention;
+		const sharedRuntime = { streamSimple: origShared };
+		const d1 = bindRuntimeRetention({ runtime: sharedRuntime }, "i1", () => "s1", () => "long");
+		const d2 = bindRuntimeRetention({ runtime: sharedRuntime }, "i2", () => "s2", () => "short");
+		assert.equal(sharedRuntime.streamSimple(model, {}, { sessionId: "s1" }), "long");
+		assert.equal(sharedRuntime.streamSimple(model, {}, { sessionId: "s2" }), initialEnv === "long" ? "short" : undefined);
+		d1();
+		assert.notEqual(sharedRuntime.streamSimple, origShared);
+		d2();
+		assert.equal(sharedRuntime.streamSimple, origShared);
+	}
+});

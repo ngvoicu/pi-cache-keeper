@@ -22,8 +22,9 @@ const { default: cacheKeeper } = await import("../index.ts");
 const { clockText } = await import("../footer.ts");
 const { formatRemaining, noticeOf } = await import("../trace.ts");
 const { writeStop } = await import("../stop-record.ts");
-const { DATA_READING } = await import("../model-data.ts");
-const { resetProcessModelData, sendThrough, store, storeForModels, summary, viaCaller, writeStore } = await import("./data-fixture.ts");
+const { getProfileRuntime, resetProfileRuntime } = await import("../runtime.ts");
+const { canonicalDir, createReadingsCatalog, readingsCachePath } = await import("../readings/index.ts");
+const { createFakeProvimuxBridge, resetProcessModelData, sendThrough, store, storeForModels, summary, viaCaller, writeStore } = await import("./data-fixture.ts");
 const STOP_FILE = join(dir, "cache-keeper-stop.json");
 
 const HOUR = 3_600_000;
@@ -106,12 +107,23 @@ function harness(options: Options = {}) {
 	// What the transcript shows, in order: notices and saved entries.
 	const transcript: { via: "notice" | "entry"; level: string; text: string }[] = [];
 	const commands = new Map<string, (args: string, ctx: unknown) => unknown>();
-	// Events between extensions (a proxy saying what served a request): `signal` delivers one.
-	const bus = new Map<string, (payload: unknown) => void>();
+	// Events between extensions (provimux:bridge:v3 for gateway routes).
+	const listeners = new Map<string, Array<(payload: unknown) => void>>();
+	const events = {
+		on: (name: string, handler: (payload: unknown) => void) => {
+			listeners.set(name, [...(listeners.get(name) ?? []), handler]);
+			return () => {
+				listeners.set(name, (listeners.get(name) ?? []).filter((fn) => fn !== handler));
+			};
+		},
+		emit: (name: string, payload: unknown) => {
+			for (const fn of [...(listeners.get(name) ?? [])]) fn(payload);
+		},
+	};
 	const pi = {
 		on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => handlers.set(event, handler),
 		registerEntryRenderer: (type: string, render: unknown) => renderers.set(type, render),
-		events: { on: (name: string, handler: (payload: unknown) => void) => (bus.set(name, handler), () => {}), emit: () => {} },
+		events,
 		registerCommand: (name: string, command: { handler: (args: string, ctx: unknown) => unknown }) => commands.set(name, command.handler),
 		// Saved entries: on the branch, as Pi appends them, and in the order they came.
 		appendEntry: (customType: string, data: unknown) => {
@@ -140,7 +152,7 @@ function harness(options: Options = {}) {
 	} as Record<string, unknown> & { provider: string; id: string; api: string };
 	// providers.dev's values for the model are the model's own (its entry, by its ref), unless the test saved others; so
 	// are those of each model the session switches to.
-	const storeFile = join(dir, "cache-keeper-models.json");
+	const storeFile = readingsCachePath(dir);
 	const saveModels = () => {
 		writeStore(dir, storeForModels(harnessModels as never));
 		harnessStore = readFileSync(storeFile, "utf8");
@@ -150,6 +162,7 @@ function harness(options: Options = {}) {
 	for (const other of options.moreModels ?? []) keep(other);
 	if (harnessOwned()) saveModels();
 	resetProcessModelData();
+	const bridge = gatewayBridgeSetup ? gatewayBridgeSetup(events) : undefined;
 	cacheKeeper(pi as never);
 	const user = { role: "user", content: [{ type: "text", text: "hi" }], timestamp: 0 };
 	const by = { provider: model.provider, model: model.id };
@@ -263,7 +276,7 @@ function harness(options: Options = {}) {
 		if (options.bridge) emit("message_start", { message: answer });
 		else emit("before_provider_request", { payload });
 		const report = options.report ?? gatewayReport;
-		if (first && report) bus.get("model-upstreams:answered")?.(report);
+		if (first && report) deliverGatewayReport(bridge, report);
 		first = false;
 		emit("message_end", { message: answer });
 	};
@@ -306,7 +319,13 @@ function harness(options: Options = {}) {
 		await commands.get(name)?.("", ctx);
 		return notes.join("\n");
 	};
-	const signal = (name: string, payload: unknown) => bus.get(name)?.(payload);
+	const signal = (name: string, payload: unknown) => {
+		if (name === "model-upstreams:answered") {
+			deliverGatewayReport(bridge, payload);
+			return;
+		}
+		events.emit(name, payload);
+	};
 	// The user's message (Pi's `input`), from a source, idle or into a run.
 	const input = (source = "interactive", streamingBehavior?: string) => emit("input", { type: "input", text: "more", source, streamingBehavior });
 	// providers.dev's values for the model change (new data saved): the model's own, with these over them.
@@ -326,8 +345,7 @@ const allTraces = () =>
 const traces = () => allTraces().filter((record) => record.event === "warm" || record.event === "expiry");
 // The models a missed refresh left to Pi belong to the Pi process (R9); each test starts as a new process.
 const newProcess = () => {
-	delete (globalThis as Record<symbol, unknown>)[Symbol.for("pi-cache-keeper.warm-misses")];
-	delete (globalThis as Record<symbol, unknown>)[Symbol.for("pi-cache-keeper.stop-seen")];
+	resetProfileRuntime();
 };
 // The footer as it reads without PI_OFFLINE (with it, it adds that no model data was fetched).
 const online = (t: { after: (fn: () => void) => void }) => {
@@ -346,12 +364,25 @@ const fresh = (keepWarm: Record<string, unknown> = {}) => {
 	rmSync(STOP_FILE, { force: true, recursive: true });
 	settings({ keepWarmMinutes: 120, minContextTokens: 100_000, ...keepWarm });
 	writeFileSync(join(dir, "cache-keeper.jsonl"), "");
-	rmSync(join(dir, "cache-keeper-models.json"), { force: true });
+	rmSync(readingsCachePath(dir), { force: true });
 	harnessModels = [];
 	gatewayReport = undefined;
+	gatewayBridgeSetup = undefined;
 };
 // What pi-provimux tells of the period's answer through the gateway (set by `gateway`): the login, by its marker.
 let gatewayReport: unknown;
+let gatewayBridgeSetup: ((events: { on: (ch: string, fn: (d: unknown) => void) => () => void; emit: (ch: string, d: unknown) => void }) => ReturnType<typeof createFakeProvimuxBridge>) | undefined;
+const deliverGatewayReport = (bridge: ReturnType<typeof createFakeProvimuxBridge> | undefined, report: unknown) => {
+	if (!bridge || !report || typeof report !== "object") return;
+	const r = report as { model: string; upstreams?: Array<{ account?: string; entry?: string | null }> };
+	const list = r.upstreams ?? [];
+	if (list.length === 0) {
+		bridge.emitUnattributed({ modelId: r.model, reason: "no_receipt" });
+		return;
+	}
+	const first = list[0]!;
+	bridge.emitAttributed({ modelId: r.model, account: first.account ?? "a.unknown", entry: (first.entry ?? null) as `${string}/${string}` | null });
+};
 const clock = (now = 1_000) => {
 	mock.timers.reset();
 	mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"], now });
@@ -2021,7 +2052,7 @@ test("the reason for thinking names what the request carries, for any provider: 
 const MODEL_KEY = "provimux/sub/claude";
 // Half the prompt read from the cache: a miss that stays within the budget, so it ends the period as "missed".
 const HALF_MISS = { usage: { input: 0, cacheRead: 300_000, cacheWrite: 300_000 } };
-const misses = () => (globalThis as Record<symbol, { counts: Map<string, number>; fallback: Map<string, number>; inFlight: Map<string, Map<number, number>> } | undefined>)[Symbol.for("pi-cache-keeper.warm-misses")];
+const misses = () => getProfileRuntime(dir).warmMisses;
 const countOf = (model = MODEL_KEY) => misses()?.counts.get(model) ?? 0;
 const warningFor = (kinds: string) => `Two refreshes in a row without a hit for ${MODEL_KEY} (${kinds}), so pi-cache-keeper stopped keeping it warm; Pi's own warming takes over. /cache-keeper-warm starts it again.`;
 const WARNING = warningFor("both missed the cache");
@@ -2318,35 +2349,46 @@ const KEY_MARKER = "a.kkkkkkkkkkkkkkkkkkkk";
 const LOGIN_UPSTREAM = { provider: "claude-subscription", model: "claude-sonnet-5-5", subscription: true, entry: "claude-subscription/claude-sonnet-5-5", account: LOGIN_MARKER };
 const KEY_UPSTREAM = { provider: "anthropic", model: "claude-sonnet-5-5", subscription: false, entry: "anthropic/claude-sonnet-5-5", account: KEY_MARKER };
 const gateway = (t: { after: (fn: () => void) => void }, keyShort: number, login = 3600, cost: typeof WITH_WRITE = WITH_WRITE) => {
-	const path = join(dir, "cache-keeper-models.json");
-	// providers.dev's data saved: the login's lifetime for both tiers.
-	writeStore(
-		dir,
-		store(
-			[
-				summary("claude-subscription/claude-sonnet-5-5", { window: 1_000_000, maxOutput: 64_000, short: login, long: login, cost, access: "subscription", piRef: null }),
-				summary("anthropic/claude-sonnet-5-5", { window: 1_000_000, maxOutput: 64_000, short: keyShort, long: 3600, cost, piRef: null }),
-			],
-			{
-				upstreams: {
-					provimux: {
-						"sub/claude": {
-							upstreams: [LOGIN_UPSTREAM],
-							// The gateway lists the login over the API key: the login serves, the key is its fallback.
-							accounts: [
-								{ account: LOGIN_MARKER, priority: 1, subscription: true, answered: [], expected: LOGIN_UPSTREAM.entry, adds: {} },
-								{ account: KEY_MARKER, priority: 0, subscription: false, answered: [], expected: KEY_UPSTREAM.entry, adds: {} },
-							],
+	const path = readingsCachePath(dir);
+	const readings = [
+		summary("claude-subscription/claude-sonnet-5-5", { window: 1_000_000, maxOutput: 64_000, short: login, long: login, cost, access: "subscription", billing: "reference", priceFrom: "anthropic/claude-sonnet-5-5", piRef: null }),
+		summary("anthropic/claude-sonnet-5-5", { window: 1_000_000, maxOutput: 64_000, short: keyShort, long: 3600, cost, piRef: null }),
+	];
+	const disk = store(readings);
+	writeStore(dir, disk);
+	gatewayBridgeSetup = (events) =>
+		createFakeProvimuxBridge(events, {
+			agentDir: dir,
+			catalog: createReadingsCatalog(disk.meta.body, Object.values(disk.providers).map((p) => p.body.data), true),
+			routes: {
+				"sub/claude": {
+					modelId: "sub/claude",
+					ownedBy: "anthropic",
+					registeredApi: "anthropic-messages",
+					accounts: [
+						{
+							provider: "claude-subscription",
+							kind: "oauth",
+							priority: 1,
+							host: null,
+							forecast: { gateway_protocol: 3, account: LOGIN_MARKER, model: "sub/claude", answered: [], expected: "claude-subscription/claude-sonnet-5-5", adds: {}, billing_mode: null },
 						},
-					},
+						{
+							provider: "anthropic",
+							kind: "apikey",
+							priority: 0,
+							host: null,
+							forecast: { gateway_protocol: 3, account: KEY_MARKER, model: "sub/claude", answered: [], expected: "anthropic/claude-sonnet-5-5", adds: {}, billing_mode: null },
+						},
+					],
 				},
 			},
-		),
-	);
-	t.after(() => rmSync(path, { force: true }));
-	// The period's answer comes from the login, by its marker.
+		});
+	t.after(() => {
+		rmSync(path, { force: true });
+		gatewayBridgeSetup = undefined;
+	});
 	gatewayReport = { provider: "provimux", model: "sub/claude", upstreams: [LOGIN_UPSTREAM] };
-	// What the proxy says once a request was served by the API key: the entry it named, and its account.
 	const keyRoute = (h: ReturnType<typeof harness>) => h.signal("model-upstreams:answered", { provider: "provimux", model: "sub/claude", upstreams: [KEY_UPSTREAM] });
 	return keyRoute;
 };
@@ -4560,7 +4602,8 @@ const THEN = [
 const EXPIRY_LINE = "Compacting before the cache expires still runs where it is on (compactBeforeExpiry); it starts no warming again.";
 
 test("stop, the command: the record on disk, the same effects at once, the second line by the window's state, the last line only with compactBeforeExpiry on", async (t) => {
-	const label = dir.startsWith(homedir()) ? `~${dir.slice(homedir().length)}` : dir;
+	const canonDir = canonicalDir(dir);
+	const label = canonDir.startsWith(homedir()) ? `~${canonDir.slice(homedir().length)}` : canonDir;
 	const first = `Warming is stopped in every Pi window that uses ${label}, until each window's next message.`;
 	// Idle, the extension keeping the period warm, after one refresh.
 	clock();
@@ -4606,18 +4649,17 @@ test("stop, the command: the record on disk, the same effects at once, the secon
 	await busy.idle(HOUR);
 	assert.equal(busy.warms.length, 0, "the period the run ended in is stopped");
 
-	// The temporary file can't be written: this window keeps warming.
+	// The stop file can't be replaced (a directory sits in its place): this window keeps warming.
 	clock();
 	fresh({ compactBeforeExpiry: false });
 	const failing = harness({ lifetime: 300, cost: WITH_WRITE, ui: true });
 	failing.emit("agent_settled");
-	const temporary = `${STOP_FILE}.${process.pid}.tmp`;
-	mkdirSync(temporary);
+	mkdirSync(STOP_FILE);
 	let failed: string;
 	try {
 		failed = await commandText(failing);
 	} finally {
-		rmdirSync(temporary);
+		rmdirSync(STOP_FILE);
 	}
 	assert.match(failed, /^pi-cache-keeper could not write .*cache-keeper-stop\.json: .+\. Nothing was stopped\.$/);
 	assert.equal(failing.said.at(-1)?.level, "error");
@@ -5101,22 +5143,26 @@ test("with Pi's automatic compaction off, /cache-keeper says this extension's co
 // refreshes, with no dollar figure. Data saved by an earlier version is not read at all: no lifetime, nothing kept warm.
 test("keep-warm without a published cache-read price: the entry as published gets no refresh of the extension's (what a refresh costs is unknown), Pi's warming decides; data saved by an earlier version is not read", async (t) => {
 	t.after(() => mock.timers.reset());
-	const entry = JSON.parse(readFileSync(new URL("./fixtures/groq-qwen3.8-27b-no-read-price.json", import.meta.url), "utf8"));
-	const path = join(dir, "cache-keeper-models.json");
+	const modelId = "qwen/qwen3.8-27b";
+	const path = readingsCachePath(dir);
 	t.after(() => rmSync(path, { force: true }));
-	// The entry as providers.dev publishes it, with a 5-minute lifetime for the test's clock.
-	const published = { ...entry, safe: { ...entry.safe, cache_short: { value: 300 }, cache_long: { value: 300 } }, pi: { ref: `groq/${entry.model}` } };
+	const published = summary(`groq/${modelId}`, {
+		window: 131_072,
+		maxOutput: 8192,
+		short: 300,
+		long: 300,
+		textRates: [{ when: {}, value: { input: 0.8, output: 4, cache_read: null, cache_write: {} } }],
+	});
 	const cases: [string, unknown][] = [
 		["the entry as published, its cache-read rate missing", store([published])],
-		["0.11.4's saved data (reading 3), the refresh unavailable", { version: 1, reading: 3, checkedAt: 1, providers: { groq: { [entry.model]: { short: 300, long: 300, cost: { input: 0.8, output: 4, cacheRead: 0, cacheWrite: 0 } } } }, upstreams: {}, written: {} }],
+		["0.11.4's saved data (reading 3), the refresh unavailable", { version: 1, reading: 3, checkedAt: 1, providers: { groq: { [modelId]: { short: 300, long: 300, cost: { input: 0.8, output: 4, cacheRead: 0, cacheWrite: 0 } } } }, upstreams: {}, written: {} }],
 	];
 	for (const [label, saved] of cases) {
 		clock();
 		fresh({ keepWarmMinutes: 120, compactBeforeExpiry: false });
+		mkdirSync(join(dir, "tmp"), { recursive: true });
 		writeFileSync(path, JSON.stringify(saved));
-		// The fetch never answers (the file's stub): a refresh of the data is unavailable.
-		// A context inside 90% of the entry's 131,072-token window, so compacting when full stays out of it.
-		const h = harness({ ui: true, cached: 100_000, lifetime: 300, model: { ...NO_BREAKDOWN, provider: "groq", id: entry.model }, cost: { input: 0.8, output: 4, cacheRead: 0, cacheWrite: 0 } });
+		const h = harness({ ui: true, cached: 100_000, lifetime: 300, model: { ...NO_BREAKDOWN, provider: "groq", id: modelId }, cost: { input: 0.8, output: 4, cacheRead: 0, cacheWrite: 0 } });
 		h.emit("agent_settled");
 		await h.idle(2 * HOUR);
 		const records = traces().filter((r) => r.event === "warm" && r.action === "warm");

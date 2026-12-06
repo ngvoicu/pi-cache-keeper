@@ -287,15 +287,16 @@ export function cacheView(
 	entries: SessionEntry[],
 	period?: { clock: PeriodClock; on: boolean; served?: Model<Api>; routeKey: string; dataMs: number | undefined; requested: "short" | "long" },
 	asked?: "short" | "long",
+	defaultRetention?: "short" | "long",
 ): CacheView {
-	const plain = cacheState(served, entries, undefined, false, asked);
+	const plain = cacheState(served, entries, undefined, false, asked, defaultRetention);
 	if (!period || plain.answeredAt === undefined || plain.answeredAt !== answerOf(period.clock)) return plainView(plain);
 	if (!period.on) {
 		const hit = hitOf(period.clock);
-		return plainView(hit === undefined ? plain : cacheState(served, entries, hit, false, asked));
+		return plainView(hit === undefined ? plain : cacheState(served, entries, hit, false, asked, defaultRetention));
 	}
 	// The period's own reading: the model with the lifetimes of what served the period (its own route), where given.
-	const kept = cacheState(period.served ?? served, entries, undefined, true, period.requested);
+	const kept = cacheState(period.served ?? served, entries, undefined, true, period.requested, defaultRetention);
 	if (kept.answeredAt !== plain.answeredAt) return plainView(plain);
 	return readClock(period.clock, kept, period.routeKey, period.dataMs);
 }

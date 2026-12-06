@@ -12,8 +12,8 @@ const dir = mkdtempSync(join(tmpdir(), "pck-route-clock-"));
 process.env.PI_CODING_AGENT_DIR = dir;
 process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
 const { default: cacheKeeper } = await import("../index.ts");
-const { DATA_READING } = await import("../model-data.ts");
-const { resetProcessModelData, store: storeOf, summary, valuesOfModel, viaCaller } = await import("./data-fixture.ts");
+const { createReadingsCatalog } = await import("../readings/index.ts");
+const { createFakeProvimuxBridge, resetProcessModelData, store: storeOf, summary, valuesOfModel, viaCaller, writeStore } = await import("./data-fixture.ts");
 const { formatRemaining } = await import("../trace.ts");
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async () => {
@@ -121,22 +121,18 @@ const named = (upstream: Any, modelId: string) =>
  * entries a configured route names that the case gives no values for publish the model's own (what models.json held for
  * the configured route); and the model, on its own provider, its own.
  */
-function storeFor(old: Any, model: Any): Record<string, unknown> {
+function storeFor(old: Any, model: Any): { disk: ReturnType<typeof storeOf>; upstreams: Record<string, Record<string, Any>> } {
 	const upstreams: Record<string, Record<string, Any>> = {};
 	const logins = new Set<string>();
 	const configured = new Set<string>();
 	for (const [provider, models] of Object.entries((old.upstreams ?? {}) as Record<string, Record<string, Any>>)) {
 		for (const [id, route] of Object.entries(models)) {
 			const all = (list: Any[] | undefined) => (list ?? []).map((one) => named(one, id));
-			// The gateway's account rows: the upstreams tried first at the top priority, the fallbacks below (pi-provimux's
-			// model-upstreams with Provimux's priorities).
-			const row = (one: Any, priority: number) => ({ account: one.account, priority, subscription: one.subscription === true, answered: [], expected: one.entry ?? null, adds: {} });
+			const row = (one: Any, priority: number) => ({ provider: one.provider, account: one.account, priority, subscription: one.subscription === true, answered: [], expected: one.entry ?? null, adds: {} });
 			const fixed = {
 				...route,
 				upstreams: all(route.upstreams),
 				...(route.fallbacks ? { fallbacks: all(route.fallbacks) } : {}),
-				// Given as [upstream, priority] pairs, or by default: the upstreams at the top, the fallbacks and every other
-				// provider the case gives values for (a login and a key of each) below.
 				accounts: route.accounts
 					? (route.accounts as Array<[Any, number]>).map(([one, priority]) => row(named(one, id), priority))
 					: [
@@ -154,7 +150,7 @@ function storeFor(old: Any, model: Any): Record<string, unknown> {
 			for (const one of fixed.upstreams) if (one.entry) configured.add(one.entry);
 		}
 	}
-	const summaries = new Map<string, Record<string, unknown>>();
+	const summaries = new Map<string, ReturnType<typeof summary>>();
 	const add = (ref: string, values: Any) => {
 		const login = logins.has(ref);
 		const priced = values.cost && (values.cost.input > 0 || values.cost.output > 0);
@@ -168,27 +164,70 @@ function storeFor(old: Any, model: Any): Record<string, unknown> {
 	const ownRef = `${model.provider}/${model.id}`;
 	if (!summaries.has(ownRef)) summaries.set(ownRef, summary(ownRef, own));
 	else summaries.set(ownRef, { ...summaries.get(ownRef)!, ...summary(ownRef, { ...own, ...(old.providers?.[model.provider]?.[model.id] ?? {}) }) });
-	return storeOf([...summaries.values()], { upstreams, piProviders: { [model.provider]: { apiKey: [model.provider], login: [model.provider] } } });
+	const disk = storeOf([...summaries.values()], { piProviders: { [model.provider]: { apiKey: [model.provider], login: [model.provider] } } });
+	return { disk, upstreams };
 }
 
-// One session: the period's request built by Pi's real adapter and answered at 0 s (Pi idle from then), the extension's
-// refreshes and summaries through the same adapter, Pi's own warmer (when started) through it too.
 async function session(s: Setup) {
 	writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheKeeper: { cacheRetention: "short", compactAtPercent: 0, minContextTokens: 140_000, ...s.settings } }));
-	writeFileSync(join(dir, "cache-keeper-models.json"), JSON.stringify(storeFor(s.store, s.model)));
+	const built = storeFor(s.store, s.model);
+	writeStore(dir, built.disk);
 	writeFileSync(join(dir, "cache-keeper.jsonl"), "");
-	delete (globalThis as Record<symbol, unknown>)[Symbol.for("pi-cache-keeper.warm-misses")];
 	delete process.env.PI_CACHE_RETENTION;
 	mock.timers.reset();
 	mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"], now: START - 100 });
 	const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
 	const commands = new Map<string, (args: string, ctx: unknown) => unknown>();
-	const bus = new Map<string, (payload: unknown) => void>();
+	const listeners = new Map<string, Array<(payload: unknown) => void>>();
+	const events = {
+		on: (name: string, handler: (payload: unknown) => void) => {
+			listeners.set(name, [...(listeners.get(name) ?? []), handler]);
+			return () => {
+				listeners.set(name, (listeners.get(name) ?? []).filter((fn) => fn !== handler));
+			};
+		},
+		emit: (name: string, payload: unknown) => {
+			for (const fn of [...(listeners.get(name) ?? [])]) fn(payload);
+		},
+	};
 	resetProcessModelData();
+	const provRoutes = built.upstreams[s.model.provider];
+	const bridge = provRoutes
+		? createFakeProvimuxBridge(events, {
+				agentDir: dir,
+				providerId: s.model.provider,
+				catalog: createReadingsCatalog(built.disk.meta.body, Object.values(built.disk.providers).map((p) => p.body.data), true),
+				routes: Object.fromEntries(
+					Object.entries(provRoutes).map(([id, r]) => [
+						id,
+						{
+							modelId: id,
+							ownedBy: null,
+							registeredApi: s.model.api,
+							accounts: (r.accounts as Any[]).map((a) => ({
+								provider: a.provider ?? "provimux",
+								kind: a.subscription ? ("oauth" as const) : ("apikey" as const),
+								priority: a.priority,
+								host: null,
+								forecast: {
+									gateway_protocol: 3 as const,
+									account: a.account,
+									model: id,
+									answered: a.answered ?? [],
+									expected: a.expected ?? null,
+									adds: a.adds ?? {},
+									billing_mode: null,
+								},
+							})),
+						},
+					]),
+				),
+			})
+		: undefined;
 	cacheKeeper({
 		on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => handlers.set(event, handler),
 		registerEntryRenderer: () => {},
-		events: { on: (name: string, handler: (payload: unknown) => void) => (bus.set(name, handler), () => {}), emit: () => {} },
+		events,
 		registerCommand: (name: string, command: { handler: (args: string, ctx: unknown) => unknown }) => commands.set(name, command.handler),
 		appendEntry: () => {},
 		getThinkingLevel: () => "off",
@@ -276,7 +315,16 @@ async function session(s: Setup) {
 	};
 	const emit = (event: string, payload: unknown = {}) => handlers.get(event)?.(payload, ctx);
 	// What a proxy says served a request of a model (by default the period's).
-	const announceFor = (model: string, upstreams: readonly unknown[]) => bus.get("model-upstreams:answered")?.({ provider: s.model.provider, model, upstreams: upstreams.map((one) => named(one, model)) });
+	const announceFor = (model: string, upstreams: readonly unknown[]) => {
+		if (!bridge) return;
+		const mapped = upstreams.map((one) => named(one, model));
+		if (mapped.length === 0) {
+			bridge.emitUnattributed({ modelId: model, reason: "no_receipt" });
+			return;
+		}
+		const head = mapped[0]!;
+		bridge.emitAttributed({ modelId: model, account: head.account ?? "a.unknown", entry: head.entry ?? null });
+	};
 	const announce = (upstreams: readonly unknown[]) => announceFor(s.model.id, upstreams);
 	// pi-provimux names the account of every answer (its marker): by default the one the gateway tries first.
 	const first = (s.store.upstreams as Any)?.[s.model.provider]?.[s.model.id]?.upstreams?.[0];
@@ -412,7 +460,7 @@ for (const on of [11, 1]) {
 		const s = await session({
 			model: claudeGateway(),
 			// Current-format model data showing the route's published cache-read price: the budget is in dollars.
-			store: { reading: DATA_READING, providers: { "gateway-fixture": { [CLAUDE_ID]: { cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 } } } }, upstreams: {} },
+			store: { providers: { "gateway-fixture": { [CLAUDE_ID]: { cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 } } } }, upstreams: {} },
 			settings: { keepWarmMinutes: 720, compactBeforeExpiry: true, modelData: true },
 			prompt: N,
 			answered: { read: 0, write: N, oneHour: N },
@@ -597,7 +645,7 @@ test("another route with the same hour announced at 100 s, the first again at 13
 	const stops = s.traces().filter((r: Any) => r.stop);
 	assert.deepEqual(stops.map((r: Any) => r.stop), ["unable"]);
 	// The two reports, whole, as the proxy sent them.
-	assert.match(stops[0].reason, /^the period's answer was served by \{.*"provider":"account-a","subscription":true\}\]\}( account [^ ,]+)?, and a request of the model was served by \{.*"provider":"account-b","subscription":false\}\]\}( account [^ ]+)? since: a cache on one route says nothing about the other's$/);
+	assert.match(stops[0].reason, /^the period's answer was served by \{.*"account":"a\.account-a\.claude-sonnet-4-6\.login".*"entry":"account-a\/claude-sonnet-4-6".*\}( account [^ ,]+)?, and a request of the model was served by \{.*"account":"a\.account-b\.claude-sonnet-4-6\.key".*"entry":"account-b\/claude-sonnet-4-6".*\}( account [^ ]+)? since: a cache on one route says nothing about the other's$/);
 	assert.match(s.statuses.at(-1) ?? "", /^cache cold · next message full price · keep-warm: Pi's \(the route changed\)/);
 	assert.match(await s.command(), /\ncache: expiry not known \(lifetime 60 min, providers.dev\): the route changed \(the proxy's report of what answered differs from its report for the answer that wrote this cache, so the next request may not read this cache\); this extension counts it as expired and sends no refresh or summary on it\n/);
 });

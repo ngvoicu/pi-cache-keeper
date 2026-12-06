@@ -1,0 +1,241 @@
+/**
+ * The single dispatch gate wrapper & display-only ledger layer.
+ * Every paid `streamSimple` and `ctx.compact` call in the entire extension goes strictly through
+ * `dispatchStream` and `dispatchCompact`, both requiring an `Approved` quote produced only by `mayDispatch`.
+ */
+import type { Api, Model, Usage } from "@earendil-works/pi-ai";
+import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
+import { latestWrite } from "./cache-state.ts";
+import type { Payload } from "./cached-request.ts";
+import {
+	bodyLifetime,
+	estimate,
+	mayDispatch,
+	REFUSED,
+	registeredHandlerServes,
+	samePriceAt,
+	type Approved,
+	type DispatchInput,
+	type Estimate,
+	type GatewayServing,
+	type PaidKind,
+	type Quote,
+	type Verdict,
+} from "./dispatch.ts";
+import { written } from "./lifetime-evidence.ts";
+import type { KeeperState, QuoteAsk } from "./profile-state.ts";
+import type { RouteReader } from "./route-reader.ts";
+import { carriedLifetime, claudeBlockFromPayload, shownValues } from "./shown.ts";
+
+/** The ONLY `registry.streamSimple` call site in `pi-cache-keeper` (requires an `Approved` quote). */
+export const dispatchStream = (
+	_approved: Approved,
+	registry: ExtensionContext["modelRegistry"],
+	...args: Parameters<ExtensionContext["modelRegistry"]["streamSimple"]>
+) => registry.streamSimple(...args);
+
+/** The ONLY `ctx.compact` call site in `pi-cache-keeper` (requires an `Approved` quote). */
+export const dispatchCompact = (
+	_approved: Approved,
+	ctx: ExtensionContext,
+	options: Parameters<ExtensionContext["compact"]>[0],
+) => ctx.compact(options);
+
+/** Checked transport wrapper: re-evaluates `check()` synchronously before calling `fetch`. */
+export const sendChecked =
+	(check: () => string | undefined, sent: () => void, own?: typeof fetch) =>
+	(input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+		let why: string | undefined;
+		try {
+			why = check();
+		} catch (error) {
+			why = error instanceof Error ? error.message : String(error);
+		}
+		if (why) return Promise.reject(new Error(why));
+		sent();
+		return (own ?? globalThis.fetch)(input, init);
+	};
+
+/** Attach display-only ledger estimate onto Pi's stored compaction usage object. */
+export const withEstimate = (usage: Usage, cost: Estimate | null): Usage =>
+	cost ? { ...usage, cost: { ...cost, totalFromProvider: false } as Usage["cost"] } : usage;
+
+export class PaidGate {
+	private readonly state: KeeperState;
+	private readonly routes: RouteReader;
+
+	constructor(state: KeeperState, routes: RouteReader) {
+		this.state = state;
+		this.routes = routes;
+	}
+
+	registeredHandlerOf = (ctx: ExtensionContext | undefined, model: Model<Api>): boolean => {
+		try {
+			const registry = (ctx ?? this.state.sessionCtx ?? this.state.lastCtx)?.modelRegistry as
+				| { getRegisteredProviderConfig?: (provider: string) => { api?: string; streamSimple?: unknown } | undefined }
+				| undefined;
+			return registeredHandlerServes(registry?.getRegisteredProviderConfig?.(model.provider), model.api);
+		} catch {
+			return true;
+		}
+	};
+
+	dispatchInput = (
+		kind: PaidKind,
+		ctx: ExtensionContext | undefined,
+		ask: QuoteAsk,
+	): DispatchInput | Extract<Verdict, { ok: false }> => {
+		const held = this.routes.catalog();
+		const served = ask.served ?? this.routes.servedNow(ask.model);
+		const route = this.routes.routeOf(ask.model, served);
+		const marker = served && served.length === 1 ? (served[0]?.account ?? null) : null;
+		const billingMode = served && served.length === 1 ? (served[0]?.billingMode ?? null) : undefined;
+		const isGateway = this.routes.isGatewayProvider(ask.model.provider);
+		const modelRoute = isGateway ? this.routes.gatewayModelRoute(ask.model.provider, ask.model.id) : undefined;
+		const gateway: GatewayServing | undefined = isGateway
+			? {
+					model: ask.model.id,
+					rows: modelRoute?.accounts,
+					answer:
+						served && served.length === 1
+							? {
+									marker,
+									entry: served[0]?.entry ?? null,
+									...(billingMode !== undefined ? { billingMode } : {}),
+								}
+							: undefined,
+				}
+			: undefined;
+		const payload = ask.request?.payload;
+		const read = payload ? carriedLifetime(held, route, payload, ask.model.api) : null;
+		const several =
+			read === undefined &&
+			shownValues(held, route, {
+				input_tokens: 0,
+				lifetime: null,
+				service_tier: null,
+				at: this.state.profile.start.at,
+				api: ask.model.api,
+			}).entries.length > 0;
+		if (several) return { ok: false as const, reason: "the request carries more than one cache lifetime", halt: true };
+		const carried = read ?? null;
+		const claudeBlock = claudeBlockFromPayload(ask.model.api, payload);
+		let branch: SessionEntry[] = [];
+		try {
+			branch = (ctx ?? this.state.sessionCtx ?? this.state.lastCtx)?.sessionManager.getBranch() ?? [];
+		} catch {}
+		const receipt = ask.receipt ?? this.routes.provenAnswerOf(ask.model)?.receipt;
+		return {
+			kind,
+			modelDataOn: this.state.modelDataOn(),
+			data: held,
+			route,
+			marker,
+			...(gateway ? { gateway } : {}),
+			...(ask.expected ? { expected: ask.expected } : {}),
+			size: ask.size,
+			...(this.registeredHandlerOf(ctx, ask.model) ? { registeredHandler: true } : {}),
+			carried,
+			evidence: ask.evidence !== undefined ? ask.evidence : latestWrite(branch, ask.model),
+			serviceTier: typeof payload?.service_tier === "string" ? payload.service_tier : null,
+			at: this.state.profile.start.at,
+			api: ask.model.api,
+			...(billingMode !== undefined ? { billingMode } : {}),
+			...(claudeBlock ? { claudeBlock } : {}),
+			...(receipt ? { receipt } : {}),
+			...(ask.budget ? { budget: ask.budget } : {}),
+		};
+	};
+
+	quoteFor = (kind: PaidKind, ctx: ExtensionContext | undefined, ask: QuoteAsk): Verdict => {
+		if (this.state.paidHalted) return { ok: false, reason: this.state.paidHalted, halt: false };
+		const input = this.dispatchInput(kind, ctx, ask);
+		const verdict = "ok" in input ? input : mayDispatch(input);
+		if (!verdict.ok && verdict.halt) this.state.paidHalted = verdict.reason;
+		return verdict;
+	};
+
+	lifetimeAsBuilt = (
+		kind: PaidKind,
+		ctx: ExtensionContext | undefined,
+		ask: QuoteAsk,
+		payload: Payload | undefined,
+		entry: string,
+	): string | null | undefined => {
+		if (!payload) return undefined;
+		try {
+			const input = this.dispatchInput(kind, ctx, { ...ask, request: { ...ask.request, payload } });
+			return "ok" in input ? undefined : bodyLifetime(input, entry);
+		} catch {
+			return undefined;
+		}
+	};
+
+	sentLifetimeDiffers = (
+		kind: PaidKind,
+		ctx: ExtensionContext | undefined,
+		ask: QuoteAsk,
+		quoted: Payload | undefined,
+		outgoing: Payload | undefined,
+		entry: string,
+	): string | undefined => {
+		const was = this.lifetimeAsBuilt(kind, ctx, ask, quoted, entry);
+		const now = this.lifetimeAsBuilt(kind, ctx, ask, outgoing, entry);
+		return was === undefined || now === undefined || was !== now
+			? `${REFUSED.sentLifetime}: quoted on ${was ?? "an unknown lifetime"}, sent with ${now ?? "an unknown lifetime"}`
+			: undefined;
+	};
+
+	fellToFallback = (kind: PaidKind, quote: Quote, model: Model<Api>): { reason: string } | undefined => {
+		const answer = this.routes.answeredFor(model);
+		const now = answer && answer.length === 1 ? answer[0] : undefined;
+		if (!now || quote.marker === null || (now.account ?? null) === quote.marker) return undefined;
+		const reason = `the ${kind} was answered by another account (${now.account ?? "not named"}) than ${quote.marker}; ${REFUSED.fallback}`;
+		this.state.paidHalted = reason;
+		return { reason };
+	};
+
+	ledger = (
+		kind: PaidKind,
+		ctx: ExtensionContext | undefined,
+		model: Model<Api>,
+		usage: Usage | undefined,
+		request?: QuoteAsk["request"],
+	): Estimate | null => {
+		if (!usage) return null;
+		const answer = this.routes.answeredFor(model);
+		let input: ReturnType<PaidGate["dispatchInput"]>;
+		try {
+			input = this.dispatchInput(kind, ctx, {
+				model,
+				...(request ? { request } : {}),
+				size: usage.input + usage.cacheRead + usage.cacheWrite,
+				...(answer ? { served: answer } : {}),
+				evidence: written(usage),
+			});
+		} catch {
+			return null;
+		}
+		return "ok" in input ? null : estimate(input, usage);
+	};
+
+	priceHoldsAt = (
+		ctx: ExtensionContext | undefined,
+		request: QuoteAsk["request"] & { model: Model<Api> },
+		quote: Quote,
+		size: number,
+	): boolean => {
+		try {
+			const answer = this.routes.answeredFor(request.model);
+			const input = this.dispatchInput(quote.kind, ctx, {
+				model: request.model,
+				request,
+				size,
+				...(answer ? { served: answer } : {}),
+			});
+			return "ok" in input ? false : samePriceAt(input, quote, size);
+		} catch {
+			return false;
+		}
+	};
+}

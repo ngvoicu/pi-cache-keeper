@@ -57,6 +57,16 @@ function readSettings(path: string): Record<string, unknown> {
 /** The key in pi's settings.json this extension reads and writes. */
 export const SETTINGS_KEY = "cacheKeeper";
 
+/** Whether `cacheKeeper.cacheRetention` is explicitly set in `agentDir/settings.json`. */
+export function hasExplicitCacheRetention(agentDir = getAgentDir()): boolean {
+	try {
+		const saved = readSettings(settingsPath(agentDir))[SETTINGS_KEY];
+		return isPlainObject(saved) && Object.hasOwn(saved, "cacheRetention") && saved.cacheRetention !== undefined;
+	} catch {
+		return false;
+	}
+}
+
 export function loadConfig(agentDir = getAgentDir()): CacheKeeperConfig {
 	const path = settingsPath(agentDir);
 	const settings = readSettings(path);
@@ -105,8 +115,9 @@ function valueProblem(name: keyof CacheKeeperConfig, value: unknown): string | u
 
 /**
  * The settings a session can set for itself, over the defaults: its own value wins for each key it set, every other key
- * follows the defaults. cacheRetention (the process-wide PI_CACHE_RETENTION) and modelData (Pi's models.json) are the
- * same for every session.
+ * follows the defaults. cacheRetention (applied per folder/session via request stream options without mutating
+ * process-wide PI_CACHE_RETENTION) and modelData (Pi's models.json) are folder-level defaults shared by every session
+ * in that agent folder.
  */
 export const SESSION_KEYS = ["compactAtPercent", "compactAtTokens", "compactBeforeExpiry", "minContextTokens", "keepWarmMinutes"] as const;
 export type SessionKey = (typeof SESSION_KEYS)[number];

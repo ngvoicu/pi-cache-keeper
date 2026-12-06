@@ -90,7 +90,7 @@ function plainLifetime(model: Model<Api>, latest: Written | undefined, asked: "s
  * The cache tier in use: the one the latest cache write reported (Anthropic says which it wrote), else `requested` (the
  * tier a request was sent with), else the one Pi asks for now. A compaction starts over.
  */
-export function cacheTier(entries: SessionEntry[], model?: { provider: string; id: string }, requested?: "short" | "long"): "short" | "long" {
+export function cacheTier(entries: SessionEntry[], model?: { provider: string; id: string }, requested?: "short" | "long", defaultRetention?: "short" | "long"): "short" | "long" {
 	let reported: "short" | "long" | undefined;
 	for (const entry of entries) {
 		if (entry.type === "compaction") reported = undefined;
@@ -102,7 +102,7 @@ export function cacheTier(entries: SessionEntry[], model?: { provider: string; i
 			if (cacheWrite > 0) reported = cacheWrite1h !== undefined && cacheWrite1h > 0 ? "long" : undefined;
 		}
 	}
-	return reported ?? requested ?? (process.env.PI_CACHE_RETENTION === "long" ? "long" : "short");
+	return reported ?? requested ?? defaultRetention ?? (process.env.PI_CACHE_RETENTION === "long" ? "long" : "short");
 }
 
 /**
@@ -145,7 +145,7 @@ export function latestWrite(entries: SessionEntry[], model: { provider: string; 
 // the answer on the branch (Pi appends an answer when it has finished, stamped with its start).
 const after = (refreshes: { at: number; written: Written }[], answeredAt: number) => refreshes.filter((w) => w.at > answeredAt);
 
-export function cacheState(model: Model<Api>, entries: SessionEntry[], warmedAt?: number, keepWarmOn = false, requested?: "short" | "long"): CacheState {
+export function cacheState(model: Model<Api>, entries: SessionEntry[], warmedAt?: number, keepWarmOn = false, requested?: "short" | "long", defaultRetention?: "short" | "long"): CacheState {
 	let refreshedAt: number | undefined;
 	let latestWarm: number | undefined;
 	let answer: { at: number; prompt: number; written: Written } | undefined;
@@ -185,7 +185,7 @@ export function cacheState(model: Model<Api>, entries: SessionEntry[], warmedAt?
 	if (keepWarmOn && refreshedAt !== undefined && latestWarm !== undefined) refreshedAt = Math.max(refreshedAt, latestWarm);
 	// A refresh before the latest real request (or before a compaction, which leaves refreshedAt unset) is stale.
 	if (refreshedAt !== undefined && warmedAt !== undefined) refreshedAt = Math.max(refreshedAt, warmedAt);
-	const asked = requested ?? (process.env.PI_CACHE_RETENTION === "long" ? "long" : "short");
+	const asked = requested ?? defaultRetention ?? (process.env.PI_CACHE_RETENTION === "long" ? "long" : "short");
 	const lifetime = keepWarmOn ? evidencedLifetime(model, asked, latest) : plainLifetime(model, latest, asked);
 	const expiresAt = lifetime && refreshedAt !== undefined ? refreshedAt + lifetime.ms : undefined;
 	return {

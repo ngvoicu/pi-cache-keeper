@@ -34,8 +34,8 @@ const transcript = await load("pi-ai/dist/utils/transcript.js");
 const warmerModule = await load("pi-coding-agent/dist/core/cache-warmer.js");
 
 const tools = [{ name: "read", description: "Read a file", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } }];
-const STORE = Symbol.for("pi-cache-keeper.warm-misses");
-const store = () => (globalThis as Record<symbol, { counts: Map<string, number>; fallback: Map<string, number> } | undefined>)[STORE];
+const { getProfileRuntime, resetProfileRuntime } = await import("../runtime.ts");
+const store = () => getProfileRuntime(dir).warmMisses;
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 const encoder = new TextEncoder();
 const packet = (event: { type: string }) => encoder.encode(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
@@ -99,8 +99,7 @@ async function inRuntime(
 	);
 	// Saved model data in the current format, showing the model's published cache-read price (keep-warm counts dollars
 	// only on that evidence); fetching it again fails here (no network), so it stays as saved.
-	resetProcessModelData();
-	delete (globalThis as Record<symbol, unknown>)[STORE];
+	resetProfileRuntime(dir);
 	const model = catalog.MODELS.anthropic["claude-sonnet-4-6"];
 	// providers.dev's values for the model: those of Pi's catalog (its 5 minutes and hour, $3/$15 with cache prices).
 	writeStore(dir, storeForModels([model]));
@@ -408,13 +407,12 @@ for (const tier of ["short", "long"] as const) {
 // ------------------------------------------------------------------------------------------------- /cache-keeper-stop
 
 const { writeStop } = await import("../stop-record.ts");
-const STOP_SEEN = Symbol.for("pi-cache-keeper.stop-seen");
 
 // What the stop relies on in Pi: its `input` event is raised for the user's messages from every source, idle and into a
 // run, reaches the extension's handler and goes on unchanged; a decision of Pi's warming is asked of the extension; a
 // reload keeps what the process remembers. With keep-warm off, so the only warming is Pi's own.
 test("a stop through Pi's real runtime: Pi's warming is told to stop; an input from any source, idle or into a run, reaches the handler, goes on unchanged and lifts it; a real /reload keeps it", async () => {
-	delete (globalThis as Record<symbol, unknown>)[STOP_SEEN];
+	resetProfileRuntime();
 	rmSync(join(dir, "cache-keeper-stop.json"), { force: true });
 	const result = await inRuntime(
 		() => closed([messageStart(120_000, 0), ...end]),
@@ -466,7 +464,7 @@ test("Pi starts its own warming in one place, for a request that carries the ses
 // context stale is written through the instance that runs the session now.
 for (const reloadFirst of [false, true]) {
 	test(`a refresh that settles ${reloadFirst ? "after" : "before"} a real /reload keeps its one line in the session file`, async () => {
-		delete (globalThis as Record<symbol, unknown>)[STOP_SEEN];
+		resetProfileRuntime();
 		rmSync(join(dir, "cache-keeper-stop.json"), { force: true });
 		let release: (() => void) | undefined;
 		let sent: AbortSignal | undefined;

@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { isPlainObject } from "./cached-request.ts";
-import { writeAtomic } from "./model-data.ts";
+import { getProfileRuntime, writeAtomic, type StopSeen } from "./runtime.ts";
 
 /**
  * `/cache-keeper-stop`'s record, and what a window remembers of it (see docs/stop-warming.md, section 3). The only file
@@ -72,51 +72,38 @@ export function covers(record: StopRecord, seen: string | null): boolean {
 }
 
 /**
- * What the Pi process remembers, for each of its sessions: the record's id in place at the user's latest message to it.
- * Pi loads the extension again (a new instance, its modules imported afresh) on /new, /resume, /fork and /reload, so it
- * is kept on `globalThis` under a registered symbol: every instance in the process finds it, and it ends with the process.
+ * What the Pi process remembers, per `(canonicalAgentDir, instanceScope)` and session id:
+ * the record's id in place at the user's latest message to it. Stored inside `runtime.ts`'s
+ * single `Symbol.for("pi-cache-keeper.runtime.v2")` host container so reloads share it within
+ * a profile without leaking across concurrent same-process folders or copied session ids.
  */
-const STOP_SEEN = Symbol.for("pi-cache-keeper.stop-seen");
-interface StopSeen {
-	/** The record in place when the process first loaded the extension (none where there was none, or it was unreadable). */
-	atLoad: string | null;
-	/** Per session, at the user's latest message to it. */
-	sessions: Map<string, string | null>;
-	/** At the latest message to any session of the process; absent before the first. */
-	latest?: { id: string | null };
-	/** Per session, the stops said there. */
-	said: Map<string, Set<string>>;
-}
-/** Sample the record on the first load for this agent directory in the process. */
-export function rememberLoad(agentDir = getAgentDir()): StopSeen {
-	const host = globalThis as Record<symbol, Map<string, StopSeen> | undefined>;
-	if (!(host[STOP_SEEN] instanceof Map)) host[STOP_SEEN] = new Map();
-	const profiles = host[STOP_SEEN];
-	const found = profiles.get(agentDir);
-	if (found) return found;
-	const read = readStop(agentDir);
-	const seen = { atLoad: read !== null && "id" in read ? read.id : null, sessions: new Map(), said: new Map() };
-	profiles.set(agentDir, seen);
+/** Sample the record on the first load for this `(agentDir, instanceScope)` in the process. */
+export function rememberLoad(agentDir = getAgentDir(), instanceScope?: string): StopSeen {
+	const profile = getProfileRuntime(agentDir, instanceScope);
+	if (profile.stopSeen) return profile.stopSeen;
+	const read = readStop(profile.agentDir);
+	const seen: StopSeen = { atLoad: read !== null && "id" in read ? read.id : null, sessions: new Map(), said: new Map() };
+	profile.stopSeen = seen;
 	return seen;
 }
 
 /** The user's message reached the session with `id` in place (null: no record). */
-export function noteMessage(session: string, id: string | null, agentDir = getAgentDir()): void {
-	const seen = rememberLoad(agentDir);
+export function noteMessage(session: string, id: string | null, agentDir = getAgentDir(), instanceScope?: string): void {
+	const seen = rememberLoad(agentDir, instanceScope);
 	seen.sessions.set(session, id);
 	seen.latest = { id };
 }
 
-/** What the session had seen at the user's last message; else what any session of the process had at the latest one; else at load. */
-export function seenFor(session: string, agentDir = getAgentDir()): string | null {
-	const seen = rememberLoad(agentDir);
+/** What the session had seen at the user's last message; else what any session of this profile had at the latest one; else at load. */
+export function seenFor(session: string, agentDir = getAgentDir(), instanceScope?: string): string | null {
+	const seen = rememberLoad(agentDir, instanceScope);
 	if (seen.sessions.has(session)) return seen.sessions.get(session) ?? null;
 	return seen.latest ? seen.latest.id : seen.atLoad;
 }
 
-/** Whether the stop `id` is said in this session for the first time; true once per session and id, and it remembers. */
-export function firstSaid(session: string, id: string, agentDir = getAgentDir()): boolean {
-	const { said } = rememberLoad(agentDir);
+/** Whether the stop `id` is said in this session for the first time; true once per `(profile, session, id)`. */
+export function firstSaid(session: string, id: string, agentDir = getAgentDir(), instanceScope?: string): boolean {
+	const { said } = rememberLoad(agentDir, instanceScope);
 	const ids = said.get(session) ?? new Set<string>();
 	said.set(session, ids);
 	if (ids.has(id)) return false;

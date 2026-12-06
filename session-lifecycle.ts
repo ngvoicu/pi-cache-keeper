@@ -1,0 +1,314 @@
+/**
+ * Pi session event handlers and `provimux:bridge:v3` event subscriptions.
+ */
+import { randomUUID } from "node:crypto";
+import { calculateCost } from "@earendil-works/pi-ai";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ProvimuxBridgeClient } from "./bridge-client.ts";
+import { isPlainObject, withLongSettings, withSharedPrefixCache } from "./cached-request.ts";
+import type { CatalogSync } from "./catalog-sync.ts";
+import type { ClockView } from "./clock-view.ts";
+import type { Compactor } from "./compact.ts";
+import { requestCache } from "./keep-warm.ts";
+import {
+	BRIDGE_API,
+	hhmm,
+	ifSessionAlive,
+	lastAnswerOf,
+	RESENT_DIAGNOSTICS,
+	STATUS_KEY,
+	traceUsage,
+	type KeeperState,
+} from "./profile-state.ts";
+import { bindRuntimeRetention } from "./retention.ts";
+import type { RouteReader } from "./route-reader.ts";
+import { savingsPrice } from "./shown.ts";
+import { noteMessage } from "./stop-record.ts";
+import { answerToPi } from "./warm-period.ts";
+import type { WarmRunner } from "./warm-runner.ts";
+
+export interface LifecycleDeps {
+	readonly pi: ExtensionAPI;
+	readonly state: KeeperState;
+	readonly bridge: ProvimuxBridgeClient;
+	readonly routes: RouteReader;
+	readonly catalogSync: CatalogSync;
+	readonly clock: ClockView;
+	readonly warmRunner: WarmRunner;
+	readonly compactor: Compactor;
+	readonly startTimer: (ctx: ExtensionContext, triedFor?: number) => void;
+}
+
+export function registerSessionLifecycle(deps: LifecycleDeps): void {
+	const { pi, state, bridge, routes, catalogSync, clock, warmRunner, compactor, startTimer } = deps;
+	const instanceId = `keeper-${randomUUID()}`;
+	let unbindRetention: (() => void) | undefined;
+
+	const unsubStartup = bridge.onStartupUpdate(() => {
+		const ctx = state.sessionCtx;
+		if (!ctx || bridge.isRebindPending()) return;
+		ifSessionAlive(() => {
+			clock.showData(ctx);
+			catalogSync.fetchMissingProviders(ctx);
+		});
+	});
+
+	const unsubOutcome = bridge.onConfirmedTurnOutcome((event) => {
+		const { unheldProviders } = routes.applyConfirmedOutcome(event);
+		const ctx = state.sessionCtx;
+		if (!ctx) return;
+		if (event.kind === "attributed" && event.operation === "ordinary" && routes.liveNamed?.key === `${event.providerId}/${event.modelId}`) {
+			ifSessionAlive(() => {
+				const last = lastAnswerOf(ctx.sessionManager.getBranch(), { provider: event.providerId, id: event.modelId });
+				if (last && routes.liveNamed) {
+					routes.namedAnswers.set(`${event.providerId}/${event.modelId} ${last.at}`, routes.liveNamed.named);
+				}
+			});
+		}
+		ifSessionAlive(() => clock.showData(ctx));
+		if (unheldProviders.length > 0) ifSessionAlive(() => catalogSync.fetchMissingProviders(ctx));
+	});
+
+	pi.on("context_with_system", (event) => {
+		state.pendingTranscript = [...event.messages];
+	});
+
+	pi.on("before_provider_request", (event, ctx) => {
+		const transcript = state.pendingTranscript;
+		state.pendingTranscript = undefined;
+		if (!ctx.model || !isPlainObject(event.payload)) return;
+		const retention = state.effectiveRetention();
+		const shared = routes.sharedFor(ctx.model, ctx.cwd, retention);
+		let payload = shared ? withSharedPrefixCache(event.payload, shared.key, shared.ttl) : event.payload;
+		const sharedPrefix = payload !== event.payload;
+		const long = retention === "long" ? routes.longFor(ctx.model) : null;
+		if (long) payload = withLongSettings(payload, long.settings);
+		if (transcript) {
+			const tier = routes.shownTier({ model: ctx.model, payload }) ?? retention;
+			state.captured = {
+				transcript,
+				payload,
+				model: ctx.model,
+				at: Date.now(),
+				tier,
+				cache: requestCache(payload),
+				sharedPrefix,
+				sentSeq: ++routes.order,
+			};
+		}
+		return payload === event.payload ? undefined : payload;
+	});
+
+	pi.on("message_start", (event, ctx) => {
+		const transcript = state.pendingTranscript;
+		state.pendingTranscript = undefined;
+		if (transcript && event.message.role === "assistant" && ctx.model?.api === BRIDGE_API) {
+			state.captured = {
+				transcript,
+				model: ctx.model,
+				at: Date.now(),
+				tier: state.effectiveRetention(),
+				sentSeq: ++routes.order,
+			};
+		}
+	});
+
+	pi.on("message_end", (event) => {
+		const message = event.message;
+		if (message.role === "assistant" && message.stopReason !== "error" && message.stopReason !== "aborted") {
+			const key = `${message.provider}/${message.model}`;
+			const since = routes.answerEnds.get(key) ?? -1;
+			routes.answerEnds.set(key, routes.order);
+			if (routes.liveNamed && routes.liveNamed.key === key && routes.liveNamed.seq > since) {
+				routes.namedAnswers.set(`${key} ${message.timestamp}`, routes.liveNamed.named);
+			}
+		}
+		if (message.role !== "assistant" || !state.captured || state.captured.answeredAt !== undefined) return;
+		if (message.usage.cacheRead + message.usage.cacheWrite <= 0) return;
+		state.captured.answeredAt = message.timestamp;
+		state.captured.answeredSeq = ++routes.order;
+		if (message.diagnostics?.some((d) => RESENT_DIAGNOSTICS.has(d.type))) state.captured.resent = true;
+		state.answerRequest = state.captured;
+	});
+
+	pi.on("session_start", (_event, ctx) => {
+		state.sessionCtx = ctx;
+		state.interactive = ctx.hasUI;
+		state.modelDataSeenOff = false;
+		state.paidHalted = undefined;
+		state.sessionId = ctx.sessionManager.getSessionId();
+		state.readOwn(ctx);
+		state.ownWriter.hasUI = ctx.hasUI;
+		state.lineWriters.set(state.sessionId, state.ownWriter);
+		unbindRetention?.();
+		unbindRetention = bindRuntimeRetention(
+			ctx.modelRegistry,
+			instanceId,
+			() => state.sessionId,
+			() => state.effectiveRetention(state.interactive),
+		);
+		warmRunner.goIdle(ctx, true);
+		clock.obeyStop(ctx, true);
+		clock.noteLeft(ctx);
+		startTimer(ctx);
+		if (state.config.modelData) bridge.rediscover();
+		clock.showData(ctx);
+		catalogSync.refreshDataIfDue(ctx);
+		if (ctx.hasUI && !state.onResize) {
+			state.onResize = () => {
+				const current = state.sessionCtx;
+				if (current) ifSessionAlive(() => clock.renderFooter(current));
+			};
+			process.stdout.on("resize", state.onResize);
+		}
+	});
+
+	pi.on("cache_warming_decision", (event, ctx) => {
+		const p = state.period;
+		state.keepWarmSetting(true);
+		clock.obeyStop(ctx, true);
+		const idle = !state.running && ctx.isIdle();
+		const view = idle && p?.taken ? clock.look(ctx) : undefined;
+		const who = clock.warmerOf(state.period);
+		const action = answerToPi({ warmer: who, idle, goneBy: view?.goneBy, now: Date.now() });
+		if (action && p) {
+			const given = p.stopped && `/cache-keeper-stop (given at ${hhmm(p.stopped.at)}) holds until your next message`;
+			state.trace(ctx, {
+				...clock.warmBase(ctx, p, view?.sendBy ?? Date.now(), {
+					model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined,
+					lifetimeSeconds: view?.lifetime && view.lifetime.ms / 1000,
+					lifetimeSource: view?.lifetime?.source,
+				}),
+				action: "pi-stopped",
+				reason: `${
+					who === "nobody, stopped" && given
+						? given
+						: who === "Pi, handed over"
+							? "this idle period's cache is gone by everything seen, Pi's own refreshes included, so a refresh would write it again"
+							: "this extension keeps this idle period's cache warm"
+				} (Pi would have ${event.action === "warm" ? "refreshed" : "stopped"})`,
+				...(p.taken && p.budget ? { budget: clock.budgetRecord({ ...p, budget: p.budget }) } : {}),
+			});
+			return { action };
+		}
+		if (event.action === "warm") state.piWarmAt = Date.now();
+		return undefined;
+	});
+
+	pi.on("input", (_event, ctx) => {
+		const record = state.stopRecord(true);
+		if (record === null || !("unreadable" in record)) {
+			noteMessage(ctx.sessionManager.getSessionId(), record?.id ?? null, state.agentDir, state.instanceScope);
+		}
+		return undefined;
+	});
+
+	pi.on("agent_start", (_event, ctx) => {
+		routes.liveNamed = undefined;
+		routes.runLog = [];
+		state.abortWarm();
+		state.running = true;
+		clock.stopTimer(ctx, false);
+		if (ctx.hasUI && ctx.model && clock.look(ctx).lifetime) state.countdown = { state: "running" };
+		clock.renderFooter(ctx);
+	});
+
+	pi.on("agent_settled", (_event, ctx) => {
+		warmRunner.goIdle(ctx);
+		routes.keepNamed(ctx);
+		clock.obeyStop(ctx, true);
+		clock.noteLeft(ctx);
+		clock.showData(ctx);
+		if (!compactor.compactWhenFull(ctx)) startTimer(ctx);
+	});
+
+	pi.on("session_before_compact", (event, ctx) => compactor.handleBeforeCompact(event, ctx));
+
+	pi.on("session_compact", (event, ctx) => {
+		const entry = event.compactionEntry;
+		const piCost = () => {
+			if (!ctx.model || !entry.usage) return 0;
+			const read = routes.readFor(ctx.model, routes.servedNow(ctx.model), { request: routes.requestOf(ctx.model) });
+			const card = savingsPrice(read.values);
+			return calculateCost(
+				{
+					...read.model,
+					cost: {
+						input: card.input ?? 0,
+						output: card.output ?? 0,
+						cacheRead: card.cache_read ?? 0,
+						cacheWrite: card.cache_write ?? 0,
+					},
+				},
+				{ ...entry.usage, cost: { ...entry.usage.cost } },
+			).total;
+		};
+		const result = state.trace(ctx, {
+			event: "result",
+			trigger: state.compactionTrigger ?? event.reason,
+			by: event.fromExtension ? "extension" : "pi",
+			entryId: entry.id,
+			tokensBefore: entry.tokensBefore,
+			usage: entry.usage
+				? traceUsage(entry.usage, event.fromExtension && state.lastBooked !== undefined ? state.lastBooked : piCost())
+				: undefined,
+			summaryChars: entry.summary.length,
+		});
+		const records = state.decision ? [state.decision, result] : [result];
+		setTimeout(() => ifSessionAlive(() => state.showCard(records)), 0);
+		state.decision = undefined;
+		state.compactionTrigger = undefined;
+		clock.forget(ctx);
+		clock.showData(ctx);
+	});
+
+	pi.on("session_compact_failed", (event, ctx) => {
+		const failed = state.trace(ctx, {
+			event: "failed",
+			trigger: state.compactionTrigger ?? event.reason,
+			aborted: event.aborted,
+			error: event.errorMessage,
+		});
+		if (state.decision) {
+			state.showCard(state.decision.outcome === "cancelled" && event.aborted ? [state.decision] : [state.decision, failed]);
+		}
+		state.decision = undefined;
+		state.compactionTrigger = undefined;
+	});
+
+	pi.on("model_select", (_event, ctx) => {
+		routes.answeredBy.clear();
+		routes.unattributedKeys.clear();
+		routes.provenAnswers.clear();
+		clock.forget(ctx);
+		clock.showData(ctx);
+	});
+
+	pi.on("session_tree", (_event, ctx) => {
+		routes.liveNamed = undefined;
+		state.readOwn(ctx);
+		clock.forget(ctx);
+		startTimer(ctx);
+		clock.showData(ctx);
+	});
+
+	pi.on("session_shutdown", (_event, ctx) => {
+		state.sessionCtx = undefined;
+		if (state.sessionId !== undefined && state.lineWriters.get(state.sessionId) === state.ownWriter) {
+			state.lineWriters.delete(state.sessionId);
+		}
+		unbindRetention?.();
+		unbindRetention = undefined;
+		unsubStartup();
+		unsubOutcome();
+		bridge.dispose();
+		if (!state.config.modelData) state.dataAbort?.abort();
+		state.dataAbort = undefined;
+		if (state.onResize) process.stdout.off("resize", state.onResize);
+		state.onResize = undefined;
+		state.abortWarm();
+		clock.stopTimer(ctx, false);
+		state.footerText = undefined;
+		if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, undefined);
+	});
+}

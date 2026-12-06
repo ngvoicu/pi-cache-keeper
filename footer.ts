@@ -1,8 +1,8 @@
 import { visibleWidth } from "@earendil-works/pi-tui";
 import type { CacheMarker } from "./keep-warm.ts";
 import { hourCacheMs } from "./lifetime-evidence.ts";
-import { accessVia, tokenCount, type Upstream, type Via } from "./model-data.ts";
-import type { Values } from "./reading.ts";
+import { accessVia, tokenCount, type Upstream, type Via } from "./models-overrides.ts";
+import type { ShownBilling } from "./shown.ts";
 import { formatCacheStatus, formatRemaining, stopLabel, type WarmStop } from "./trace.ts";
 
 /**
@@ -195,7 +195,7 @@ export interface SentView {
  */
 export interface PriceView {
 	via?: Via;
-	billing?: Values["billing"];
+	billing?: ShownBilling;
 	priceFrom?: string;
 	rates?: { input: number; output: number; above?: number };
 }

@@ -40,8 +40,6 @@ themeModule.initTheme("dark", false);
 const plain = (line: string) => line.replace(/\x1b\[[0-9;]*m/g, "").trimEnd();
 
 const tools = [{ name: "read", description: "Read a file", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } }];
-const STORE = Symbol.for("pi-cache-keeper.warm-misses");
-const STOP_SEEN = Symbol.for("pi-cache-keeper.stop-seen");
 export const flush = () => new Promise((resolve) => setImmediate(resolve));
 /**
  * Waits until `done()` holds, turning the event loop, for at most `ms` of real time (Date and the timers are mocked;
@@ -320,11 +318,10 @@ export async function inWindow(
 	scenario: (w: Window) => Promise<void>, o: RuntimeOptions & { noData?: boolean; keepSavedData?: boolean } = {},
 ) {
 	resetProcessModelData();
-	delete (globalThis as Record<symbol, unknown>)[STORE];
-	delete (globalThis as Record<symbol, unknown>)[STOP_SEEN];
 	rmSync(join(dir, "cache-keeper-stop.json"), { force: true });
 	rmSync(join(dir, "cache-keeper.jsonl"), { force: true });
-	if (o.noData) rmSync(join(dir, "cache-keeper-models.json"), { force: true });
+	rmSync(join(dir, "cache-keeper-overrides.json"), { force: true });
+	if (o.noData) rmSync(join(dir, "tmp", "cache-keeper-readings-v2.json"), { force: true });
 	else if (!o.keepSavedData) writeStore(dir, storeForModels([defaultModel], { checkedAt: 100_000_000 }));
 	mock.timers.reset();
 	mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"], now: 100_000_000 });

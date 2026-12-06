@@ -11,7 +11,8 @@ const dir = mkdtempSync(join(tmpdir(), "pck-review-session-"));
 process.env.PI_CODING_AGENT_DIR = dir;
 process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
 const { default: cacheKeeper } = await import("../index.ts");
-const { resetProcessModelData, store: storeOf } = await import("./data-fixture.ts");
+const R = await import("../readings/index.ts");
+const { ANTHROPIC_RETENTION, createFakeProvimuxBridge, OPENAI_RETENTION, resetProcessModelData, store: storeOf, summary: v2Summary, writeStore } = await import("./data-fixture.ts");
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async () => {
 	throw new Error("no network in tests");
@@ -125,6 +126,8 @@ interface Setup {
 	login?: boolean;
 	/** What happens while the period's request is out, after it was sent and before its answer ends (a proxy's report). */
 	whileOut?: (announce: (upstreams: readonly unknown[]) => void) => void;
+	/** Optional initial protocol-3 gateway routes for the session's fake bridge. */
+	gatewayRoutes?: Record<string, Any>;
 	/** At the session's start, before the period's run: what a proxy extension tells (its routes, say). */
 	atStart?: (routes: (payload: unknown) => void) => void;
 	/** What happens in the period's run after its answer, before Pi goes idle (a proxy's reports, say). */
@@ -135,26 +138,76 @@ interface Setup {
 // refreshes and summaries through the same adapter, Pi's own warmer (when started) through it too.
 async function session(s: Setup) {
 	writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheKeeper: { cacheRetention: s.ret ?? "short", compactAtPercent: 0, minContextTokens: 140_000, ...s.settings } }));
-	writeFileSync(join(dir, "cache-keeper-models.json"), JSON.stringify(s.store));
+	const disk = s.store as unknown as ReturnType<typeof storeOf>;
+	writeStore(dir, disk);
 	writeFileSync(join(dir, "cache-keeper.jsonl"), "");
-	delete (globalThis as Record<symbol, unknown>)[Symbol.for("pi-cache-keeper.warm-misses")];
 	delete process.env.PI_CACHE_RETENTION;
 	mock.timers.reset();
 	mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"], now: START - 100 });
 	const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
 	const commands = new Map<string, (args: string, ctx: unknown) => unknown>();
-	const bus = new Map<string, (payload: unknown) => void>();
+	const listeners = new Map<string, Array<(payload: unknown) => void>>();
+	const events = {
+		on: (name: string, handler: (payload: unknown) => void) => {
+			listeners.set(name, [...(listeners.get(name) ?? []), handler]);
+			return () => {
+				listeners.set(name, (listeners.get(name) ?? []).filter((fn) => fn !== handler));
+			};
+		},
+		emit: (name: string, payload: unknown) => {
+			for (const fn of [...(listeners.get(name) ?? [])]) fn(payload);
+		},
+	};
+	const toRouteViews = (models: Record<string, Any> | undefined) =>
+		Object.fromEntries(
+			Object.entries(models ?? {}).map(([id, r]) => [
+				id,
+				{
+					modelId: id,
+					ownedBy: null,
+					registeredApi: s.model.api,
+					accounts: ((r.accounts ?? []) as Any[]).map((a) => ({
+						provider: (a.expected ?? a.answered?.[0] ?? r.upstreams?.[0]?.provider ?? "provimux").split("/")[0],
+						kind: a.subscription ? ("oauth" as const) : ("apikey" as const),
+						priority: a.priority,
+						host: null,
+						forecast: {
+							gateway_protocol: 3 as const,
+							account: a.account,
+							model: id,
+							answered: a.answered ?? [],
+							expected: a.expected ?? null,
+							adds: a.adds === undefined ? {} : a.adds,
+							billing_mode: null,
+						},
+					})),
+				},
+			]),
+		);
 	resetProcessModelData();
+	const isGw = s.model.provider === "provimux" || s.gatewayRoutes !== undefined;
+	const bridge = isGw
+		? createFakeProvimuxBridge(events, {
+				agentDir: dir,
+				providerId: s.model.provider,
+				catalog: R.createReadingsCatalog(disk.meta.body, Object.values(disk.providers).map((p) => p.body.data), true),
+				routes: toRouteViews(s.gatewayRoutes),
+			})
+		: undefined;
+	let pendingEntry: { model: string; entry: string | null; account?: string } | undefined;
 	cacheKeeper({
 		on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => handlers.set(event, handler),
 		registerEntryRenderer: () => {},
-		events: { on: (name: string, handler: (payload: unknown) => void) => (bus.set(name, handler), () => {}), emit: () => {} },
+		events,
 		registerCommand: (name: string, command: { handler: (args: string, ctx: unknown) => unknown }) => commands.set(name, command.handler),
 		appendEntry: () => {},
 		getThinkingLevel: () => "off",
 	} as never);
-	// What pi-provimux tells before an answer (its entry and account) reaches the extension's own handler.
-	entryEvent = (payload) => bus.get("model-upstreams:answered-entry")?.(payload);
+	entryEvent = (payload: Any) => {
+		if (payload && typeof payload === "object") {
+			pendingEntry = { model: payload.model, entry: payload.entry ?? null, account: payload.account };
+		}
+	};
 	const { streamSimple } = await adapter(s.model.api);
 	const wires: Wire[] = [];
 	const statuses: Any[] = [];
@@ -241,7 +294,32 @@ async function session(s: Setup) {
 	};
 	const emit = (event: string, payload: unknown = {}) => handlers.get(event)?.(payload, ctx);
 	// What a proxy says served a request of a model (by default the period's).
-	const announceFor = (model: string, upstreams: readonly unknown[]) => bus.get("model-upstreams:answered")?.({ provider: s.model.provider, model, upstreams });
+	const updateRoutes = (payload: Any) => {
+		if (!bridge || !payload?.models) return;
+		bridge.setRoutes(toRouteViews(payload.models));
+		bridge.emitStartupUpdate();
+	};
+	const announceFor = (model: string, upstreams: readonly Any[]) => {
+		if (!bridge) return;
+		const pe = pendingEntry?.model === model ? pendingEntry : undefined;
+		pendingEntry = undefined;
+		if (upstreams.length === 0) {
+			if (pe?.account) {
+				bridge.emitAttributed({ modelId: model, account: pe.account, entry: pe.entry as `${string}/${string}` | null });
+			} else {
+				bridge.emitUnattributed({ modelId: model, reason: "no_receipt" });
+			}
+			return;
+		}
+		const head = upstreams[0];
+		const account = pe?.account ?? head?.account;
+		if (!account) {
+			bridge.emitUnattributed({ modelId: model, reason: "no_receipt" });
+			return;
+		}
+		const entry = (pe ? pe.entry : head?.entry ?? null) as `${string}/${string}` | null;
+		bridge.emitAttributed({ modelId: model, account, entry });
+	};
 	const announce = (upstreams: readonly unknown[]) => announceFor(s.model.id, upstreams);
 	const until = async (at: number, each?: () => void | Promise<void>) => {
 		while (sec() < at) {
@@ -253,7 +331,7 @@ async function session(s: Setup) {
 		if (compaction) await compaction;
 	};
 	emit("session_start");
-	s.atStart?.((payload) => bus.get("model-upstreams")?.(payload));
+	s.atStart?.((payload) => updateRoutes(payload));
 	// Pi's own warmer: its refreshes through the same adapter and provider; its questions to the extension, recorded.
 	const decisions: { at: number; answer: string | undefined }[] = [];
 	const warmer =
@@ -343,7 +421,7 @@ async function session(s: Setup) {
 		await until(at);
 		return streamSimple(s.model, { messages: sent }, { apiKey: keyFor(s.model), ...codexOptions(s.model), sessionId, maxTokens: 8192, cacheRetention: s.ret ?? "short", maxRetries: 0, fetch: transport("answer") }).result();
 	};
-	return { notes, routes: (payload: unknown) => bus.get("model-upstreams")?.(payload), ctx, emit, wires, decisions, announceFor, switchOffInMenu, statuses, compactions, branch, until, decide, command, announce, traces, streamSimple, continueAt, compaction: () => compaction, done: () => (warmer?.cancel(), emit("session_shutdown"), mock.timers.reset()) };
+	return { notes, routes: (payload: unknown) => updateRoutes(payload), ctx, emit, wires, decisions, announceFor, switchOffInMenu, statuses, compactions, branch, until, decide, command, announce, traces, streamSimple, continueAt, compaction: () => compaction, done: () => (warmer?.cancel(), emit("session_shutdown"), bridge?.dispose(), mock.timers.reset()) };
 }
 
 let entryEvent: ((payload: unknown) => void) | undefined;
@@ -400,6 +478,89 @@ interface Case {
 	/** What each of the run's answers reads and writes (the n-th answer), where it is not the default. */
 	answerServes?: (n: number) => { read: number; write: number; oneHour: number };
 }
+function toV2Reading(one: Any): ReturnType<typeof v2Summary> {
+	const ref: string = one.ref ?? `${one.provider}/${one.model}`;
+	const provider: string = one.provider;
+	const ctrl = (one.request_controls?.items ?? []).find((item: Any) => item.id === "cache.retention");
+	const baseOpts: Any[] = ctrl?.options ?? [];
+	const isOpenAi = provider === "openai" || baseOpts.some((o: Any) => o.value === "12h" || o.value === "30m");
+	let retention: typeof ANTHROPIC_RETENTION | null = null;
+	if (baseOpts.length > 0) {
+		const template = isOpenAi ? OPENAI_RETENTION : ANTHROPIC_RETENTION;
+		const wantedProfiles = new Set(baseOpts.map((o: Any) => o.attributes?.profile));
+		retention = { ...template, options: (template.options ?? []).filter((o) => o.profile && wantedProfiles.has(o.profile)) };
+	}
+	const ratesList: Any[] = one.price_at_publication?.rates ?? [];
+	const findRate = (meter: string) => ratesList.find((r: Any) => r.meter === meter)?.amount ?? null;
+	const writeRates = ratesList.filter((r: Any) => r.meter === "text.cache_write");
+	const shortSec = isOpenAi ? 1800 : 300;
+	const longSec = isOpenAi ? 43_200 : 3600;
+	const cardOf = (input: number | null, output: number | null, cacheRead: number | null, cw: Record<string, number | null>) => ({
+		input,
+		output,
+		cache_read: cacheRead,
+		cache_write: cw,
+	});
+	const baseWrite: Record<string, number | null> = {};
+	if (writeRates.length > 0) {
+		const ws = writeRates.find((r: Any) => r.lifetime_s === shortSec)?.amount ?? writeRates.find((r: Any) => r.lifetime_s == null)?.amount ?? null;
+		const wl = writeRates.find((r: Any) => r.lifetime_s === longSec)?.amount ?? writeRates.find((r: Any) => r.lifetime_s == null)?.amount ?? null;
+		if (ws !== null || wl !== null) {
+			baseWrite.short = ws;
+			baseWrite.long = wl;
+		}
+	}
+	const textRates: Array<{ when: Record<string, unknown>; value: ReturnType<typeof cardOf> }> = [];
+	const tiers: Any[] = [...(one.price_at_publication?.tiers ?? [])].sort((a, b) => b.input_tokens_above - a.input_tokens_above);
+	for (const t of tiers) {
+		const cwl: Any[] = t.cache_write_lifetimes ?? [];
+		const tw: Record<string, number | null> =
+			cwl.length > 0
+				? {
+						short: cwl.find((x: Any) => x.lifetime_s === shortSec)?.price ?? null,
+						long: cwl.find((x: Any) => x.lifetime_s === longSec)?.price ?? null,
+					}
+				: t.cache_write != null
+					? { "*": t.cache_write }
+					: {};
+		textRates.push({ when: { context_tokens_gt: t.input_tokens_above }, value: cardOf(t.input ?? null, t.output ?? null, t.cache_read ?? null, tw) });
+	}
+	const baseIn = findRate("text.input");
+	const baseOut = findRate("text.output");
+	const baseRead = findRate("text.cache_read");
+	if (baseIn !== null || baseOut !== null || baseRead !== null || Object.keys(baseWrite).length > 0) {
+		textRates.push({ when: {}, value: cardOf(baseIn, baseOut, baseRead, baseWrite) });
+	}
+	const byThrough = new Map<string, number>();
+	for (const l of (one.cache_lifetime?.lifetimes ?? []) as Any[]) {
+		if (l.client === "agent+cliproxyapi" && (l.retention_profile === "short" || l.retention_profile === "long") && typeof l.lifetime_s === "number") {
+			const prev = byThrough.get(l.retention_profile);
+			byThrough.set(l.retention_profile, prev === undefined ? l.lifetime_s : Math.min(prev, l.lifetime_s));
+		}
+	}
+	const lifetimes = [...byThrough.entries()].map(([retention_profile, lifetime_s]) => ({
+		retention_profile: retention_profile as "short" | "long",
+		client: "agent+cliproxyapi",
+		lifetime_s,
+	}));
+	const billing = one.pricing?.billing === "reference" ? "reference" : one.pricing?.billing === "not_applicable" ? "not_applicable" : "per_use";
+	const priceFrom = one.price_from ?? one.pricing?.reference_ref ?? (billing === "reference" ? ref : null);
+	return v2Summary(ref, {
+		window: one.safe?.input_window?.value ?? null,
+		maxOutput: one.safe?.max_output?.value ?? null,
+		short: one.safe?.cache_short?.value ?? null,
+		long: one.safe?.cache_long?.value ?? null,
+		access: one.access ?? "api",
+		billing,
+		priceFrom,
+		retention,
+		textRates,
+		lifetimes,
+		piRef: null,
+		...(isOpenAi ? { recommendedApi: "responses" } : {}),
+	});
+}
+
 async function replay(c: Case, warm: boolean) {
 	let answers = 0;
 	const claude = c.claude ?? true;
@@ -410,12 +571,14 @@ async function replay(c: Case, warm: boolean) {
 	const upstream = c.listed106 ? { provider: ref.split("/")[0], model: id, subscription: !!c.login, entry: ref } : { provider, entry: ref, subscription: !!c.login };
 	const accounts = (c.markers ?? ["a.aaaaaaaaaaaaaaaaaaaa"]).map((account, i) => ({ account, priority: c.priorities?.[i] ?? 1, subscription: !!c.login, answered: c.listed106 ? [c.entries?.[i] ?? ref] : [], expected: c.entries?.[i] ?? ref, adds: c.adds !== undefined && i < c.adds.length ? (c.adds[i] as Record<string, string> | null) : c.login && claude ? { "cache.retention": "1h" } : {} }));
 	const prompt = c.prompt ?? PROMPT;
-	const upstreams = c.gateway && !c.unlisted ? { provimux: { [id]: { upstreams: [upstream], accounts } } } : {};
-	const store = storeOf(c.summaries ?? dataset.summaries, { piProviders: dataset.piProviders, upstreams, checkedAt: 1 });
+	const gatewayRoutes = c.gateway && !c.unlisted ? { [id]: { upstreams: [upstream], accounts } } : undefined;
+	const v2Readings = (c.summaries ?? dataset.summaries).map(toV2Reading);
+	const store = storeOf(v2Readings, { piProviders: dataset.piProviders, checkedAt: 1 });
 	const named = c.named === undefined ? ref : c.named;
 	const w = await session({
 		model,
 		store,
+		gatewayRoutes,
 		login: c.login,
 		ret: c.ret ?? "short",
 		settings: { keepWarmMinutes: warm ? 120 : 0, compactBeforeExpiry: !warm, ...c.settings },
@@ -822,7 +985,20 @@ test("a gateway's answer before its account listing: no refresh and no summary, 
 				await w.until(300);
 				const label = `${noMarker ? "no marker" : "a marker"}, ${warm ? "keep-warm" : "compact before expiry"}`;
 				assert.deepEqual(w.wires.filter((one: Wire) => one.kind !== "answer"), [], `${label}: nothing sent`);
-				assert.ok(w.traces().some((r: Any) => r.reason === REFUSED.noRows || r.notOwned === REFUSED.noRows || (typeof r.reason === "string" && r.reason.includes(REFUSED.noRows))), `${label}: ${JSON.stringify(w.traces())}`);
+				if (noMarker && !warm) {
+					// Protocol 3 clears unattributed_ordinary answers; with no account listing either, lifetime is unknown so no expiry summary timer arms.
+					assert.match(await w.command(), /cache: lifetime unknown/);
+				} else {
+					assert.ok(
+						w.traces().some(
+							(r: Any) =>
+								r.reason === REFUSED.noRows ||
+								r.notOwned === REFUSED.noRows ||
+								(typeof r.reason === "string" && (r.reason.includes(REFUSED.noRows) || (noMarker && r.reason.includes("did not name the route")))),
+						),
+						`${label}: ${JSON.stringify(w.traces())}`,
+					);
+				}
 			} finally {
 				w.done();
 			}
@@ -1330,7 +1506,7 @@ test("Fable 5.2 on the Claude login through Provimux (106's list, adds 1h): the 
 // The cases 0.12.2 leaves exactly as 0.12.1 has them, for 0.13: these tests pin today's behaviour, so that 0.13 changes
 // them knowingly. Through Provimux, pi-provimux 105.0.13's list: the Claude login's account row adds the hour.
 const VIA_PROVIMUX: Case = { gateway: true, login: true, listed106: true, adds: [{ "cache.retention": "1h" }] };
-const modelsOnDisk = () => JSON.parse(readFileSync(join(dir, "cache-keeper-models.json"), "utf8"));
+const modelsOnDisk = () => JSON.parse(readFileSync(R.readingsCachePath(dir), "utf8"));
 const fableNoLong = (() => {
 	const one = structuredClone(fableLogin);
 	one.safe.cache_long = { value: null, source: null, date: null, unknown_reason: "not measured" };
@@ -1349,7 +1525,9 @@ test("for 0.13: Fable 5.2 with the request asking the hour (ttl 1h) is as in 0.1
 		["Provimux", { ...VIA_PROVIMUX, summaries: withFable }, { minutes: 55, warm: [], summary: [["summary", 3280]] }],
 		["direct, no long lifetime published", { login: true, summaries: [...dataset.summaries, fableNoLong] }, { minutes: 60, warm: [["refresh", 3420]], summary: [] }],
 		["Provimux, no long lifetime published", { ...VIA_PROVIMUX, summaries: [...dataset.summaries, fableNoLong] }, { minutes: 60, warm: [["refresh", 3420]], summary: [] }],
-		["Provimux, adds unknown", { ...VIA_PROVIMUX, adds: [null], summaries: withFable }, { minutes: 0, warm: [], summary: [] }],
+		// In v2 protocol 3 (`forecastClaudeBlock`), an explicit preserved `ttl: "1h"` on Anthropic Messages survives `adds: null`
+		// and resolves to the route's published 3,300 s (55 m) measured lifetime through `agent+cliproxyapi`.
+		["Provimux, adds unknown", { ...VIA_PROVIMUX, adds: [null], summaries: withFable }, { minutes: 55, warm: [], summary: [["summary", 3280]] }],
 	];
 	for (const [via, route, k] of cases) {
 		for (const warm of [true, false]) {
@@ -1402,9 +1580,14 @@ test("the account's addition changes while idle (adds 1h becomes nothing, or 5m 
 		try {
 			assert.match(w.statuses.at(-1), /keep-warm 2h until/, `${k.label}: ${w.statuses.at(-1)}`);
 			await w.until(100);
-			const models = modelsOnDisk().upstreams.provimux;
-			models[k.id].accounts[0].adds = k.adds;
-			w.routes({ provider: "provimux", models });
+			w.routes({
+				provider: "provimux",
+				models: {
+					[k.id]: {
+						accounts: [{ account: "a.aaaaaaaaaaaaaaaaaaaa", priority: 1, subscription: true, answered: [`claude-subscription/${k.id}`], expected: `claude-subscription/${k.id}`, adds: k.adds }],
+					},
+				},
+			});
 			await w.until(7000);
 			assert.deepEqual(paid(w), k.times.map((at) => ["refresh", at]), k.label);
 		} finally {
@@ -1427,9 +1610,9 @@ test("a shorter lifetime saved while idle (3,600 s, then 3,300 s): keep-warm goe
 			assert.match(w.statuses.at(-1), /^cache warm · 60m left · /, `${label}: ${w.statuses.at(-1)}`);
 			await w.until(60);
 			const disk = modelsOnDisk();
-			disk.providers["claude-subscription"] = disk.providers["claude-subscription"].map((one: Any) => (one.ref === fableLogin.ref ? fableLogin : one));
-			disk.datasetVersion = "with-3300";
-			writeFileSync(join(dir, "cache-keeper-models.json"), JSON.stringify(disk));
+			disk.providers["claude-subscription"].body.data.readings = disk.providers["claude-subscription"].body.data.readings.map((one: Any) => (one.model === FABLE_ID ? toV2Reading(fableLogin) : one));
+			disk.snapshot.dataset_version = "with-3300";
+			writeFileSync(R.readingsCachePath(dir), JSON.stringify(disk));
 			await w.until(62);
 			assert.match(await w.command(), /dataset fixture/, label);
 			await w.until(7000);
@@ -1451,14 +1634,19 @@ test("an account addition and a shorter lifetime saved while idle leave the star
 		try {
 			assert.match(w.statuses.at(-1), /^cache warm · 60m left · /, `${mode}: ${w.statuses.at(-1)}`);
 			await w.until(60);
-			const models = modelsOnDisk().upstreams.provimux;
-			models[FABLE_ID].accounts[0].adds = { "cache.retention": "1h" };
-			w.routes({ provider: "provimux", models });
+			w.routes({
+				provider: "provimux",
+				models: {
+					[FABLE_ID]: {
+						accounts: [{ account: "a.aaaaaaaaaaaaaaaaaaaa", priority: 1, subscription: true, answered: [`claude-subscription/${FABLE_ID}`], expected: `claude-subscription/${FABLE_ID}`, adds: { "cache.retention": "1h" } }],
+					},
+				},
+			});
 			if (mode === "one after the other") await w.until(91);
 			const disk = modelsOnDisk();
-			disk.providers["claude-subscription"] = disk.providers["claude-subscription"].map((one: Any) => (one.ref === fableLogin.ref ? fableLogin : one));
-			disk.datasetVersion = "with-3300";
-			writeFileSync(join(dir, "cache-keeper-models.json"), JSON.stringify(disk));
+			disk.providers["claude-subscription"].body.data.readings = disk.providers["claude-subscription"].body.data.readings.map((one: Any) => (one.model === FABLE_ID ? toV2Reading(fableLogin) : one));
+			disk.snapshot.dataset_version = "with-3300";
+			writeFileSync(R.readingsCachePath(dir), JSON.stringify(disk));
 			await w.until(100);
 			assert.match(await w.command(), /dataset fixture/, mode);
 			await w.until(7600);

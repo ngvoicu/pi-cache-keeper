@@ -10,9 +10,9 @@ process.env.PI_CODING_AGENT_DIR = dir;
 const stop = await import("../stop-record.ts");
 const { covers, firstSaid, noteMessage, readStop, rememberLoad, seenFor, stopPathLabel, writeStop } = stop;
 
+const { resetProfileRuntime } = await import("../runtime.ts");
 const path = join(dir, "cache-keeper-stop.json");
-const SEEN = Symbol.for("pi-cache-keeper.stop-seen");
-const newProcess = () => delete (globalThis as Record<symbol, unknown>)[SEEN];
+const newProcess = () => resetProfileRuntime();
 const clear = () => rmSync(path, { force: true });
 
 test("written and read back; two writes have different ids; no temporary file is left, and a leftover one is not read", () => {

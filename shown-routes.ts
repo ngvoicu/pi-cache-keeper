@@ -1,0 +1,323 @@
+/**
+ * Route descriptors, Pi API/endpoint mapping, Claude cache-block inspection, and reading lookups
+ * against `providers.dev` v2 `ReadingsCatalog`. Pure: zero side effects.
+ */
+import { cacheSites } from "./cache-sites.ts";
+import type { AccountRow, Upstream } from "./models-overrides.ts";
+import * as R from "./readings/index.ts";
+
+/** Proxy client identifier used for measured lifetimes through Pi + `pi-provimux` + Provimux. */
+export const CLIENT_PATH = "agent+cliproxyapi" as const;
+
+export type ShownBilling = "per_use" | "reference" | "not_applicable" | "unknown" | null;
+
+export interface PriceCard {
+	input: number | null;
+	output: number | null;
+	cache_read: number | null;
+	cache_write: number | null;
+}
+
+export interface LongRetentionOption {
+	value: string;
+	settings: Array<{ path: string; scope: string; value: unknown }>;
+}
+
+export interface GatewayRouteAccount {
+	access: "login" | "key" | "unknown";
+	account?: string;
+	answered: string[];
+	expected: string | null;
+	adds: Record<string, string> | null;
+	billing_mode?: string | null;
+}
+
+export type Route =
+	| { kind: "pi_key" | "pi_login"; pi_provider: string; pi_model: string }
+	| { kind: "provimux"; model: string; accounts: GatewayRouteAccount[] };
+
+export interface Situation {
+	input_tokens: number;
+	lifetime: string | null;
+	service_tier: string | null;
+	at: string;
+	api?: string;
+	billing_mode?: string | null;
+	region?: string;
+	request_option?: R.RequestOption;
+	claude_block?: R.ClaudeBlock;
+}
+
+export interface ShownValues {
+	entries: string[];
+	access: R.Access;
+	billing: ShownBilling;
+	raw_billing: R.Billing;
+	reference: R.Reference | null;
+	price_from: string | null;
+	price: PriceCard;
+	/** Inherited API reference price on a subscription entry (for compaction/warming savings display). */
+	reference_price: PriceCard | null;
+	window: number | null;
+	max_output: number | null;
+	lifetime_s: number | null;
+	long_retention: LongRetentionOption | null;
+	from_listing: Array<"window" | "max_output">;
+}
+
+export interface TierLifetimes {
+	short: number | null;
+	long: number | null;
+}
+
+export interface LowerBounds {
+	window?: boolean;
+	max_output?: boolean;
+}
+
+export interface RouteMember {
+	reading: R.Reading;
+	adds: Record<string, string> | null;
+	billing_mode: string | null;
+}
+
+export const EMPTY_CATALOG: R.ReadingsCatalog = R.createReadingsCatalog(null, [], true);
+
+/** Map a Pi adapter API id or HTTP endpoint suffix to its providers.dev v2 reading API name. */
+export function piApiToReadingsApi(api: string | undefined): string | undefined {
+	if (!api) return undefined;
+	if (api === "anthropic-messages" || api === "messages" || api.endsWith("/messages")) return "messages";
+	if (
+		api === "openai-responses" ||
+		api === "provimux-codex-responses" ||
+		api === "openai-codex-responses" ||
+		api === "azure-openai-responses" ||
+		api === "responses" ||
+		api.endsWith("/responses")
+	) {
+		return "responses";
+	}
+	if (api === "openai-completions" || api === "chat-completions" || api.endsWith("/chat/completions")) {
+		return "chat-completions";
+	}
+	if (api === "openai-decisions" || api === "decisions") return "decisions";
+	return api;
+}
+
+const ENDPOINTS: Record<string, string> = {
+	"anthropic-messages": "/messages",
+	"openai-completions": "/chat/completions",
+	"openai-responses": "/responses",
+	"azure-openai-responses": "/responses",
+	"openai-codex-responses": "/responses",
+	"provimux-codex-responses": "/responses",
+};
+
+/** The request's endpoint path, if derivable from `{ api, baseUrl }`. */
+export function endpointOf(model: { api: string; baseUrl?: string }): string | undefined {
+	const suffix = ENDPOINTS[model.api];
+	if (!suffix) return undefined;
+	if (!model.baseUrl) return suffix;
+	try {
+		const base = new URL(model.baseUrl).pathname.replace(/\/+$/, "");
+		return model.api === "anthropic-messages" && !/\/v\d+$/.test(base) ? `${base}/v1${suffix}` : `${base}${suffix}`;
+	} catch {
+		return suffix;
+	}
+}
+
+/**
+ * Derive a `ClaudeBlock` from an outgoing Anthropic Messages payload so `readings/select.ts`'s
+ * `forecastClaudeBlock` preserves explicit `5m`/`1h` TTLs even when gateway `adds` is `null`.
+ * Blocks without an explicit `ttl` yield `ttl: null` (so `adds: null` remains unknown).
+ */
+export function claudeBlockFromPayload(
+	api: string | undefined,
+	payload: Record<string, unknown> | undefined,
+	preserved = true,
+): R.ClaudeBlock | undefined {
+	if (piApiToReadingsApi(api) !== "messages" || !payload) return undefined;
+	const explicit = new Set<R.ClaudeTtl>();
+	let sawImplicit = false;
+	let sawUnreadable = false;
+	for (const { node } of cacheSites(payload)) {
+		if (!Object.hasOwn(node, "cache_control")) continue;
+		const cc = node.cache_control;
+		if (!R.isObj(cc) || cc.type !== "ephemeral") {
+			sawUnreadable = true;
+			continue;
+		}
+		if (!Object.hasOwn(cc, "ttl") || cc.ttl === undefined) sawImplicit = true;
+		else if (R.isClaudeTtl(cc.ttl)) explicit.add(cc.ttl);
+		else sawUnreadable = true;
+	}
+	if (sawUnreadable) return { ttl: null, preserved: false, eligible: null, client_default: null };
+	if (explicit.size === 1 && !sawImplicit) {
+		const [ttl] = explicit;
+		return { ttl: ttl ?? null, preserved, eligible: true, client_default: null };
+	}
+	if (explicit.size === 0 && sawImplicit) {
+		return { ttl: null, preserved, eligible: true, client_default: null };
+	}
+	return undefined;
+}
+
+/** A model on one of Pi's own direct providers: subscription login or API key. */
+export function piRoute(model: { provider: string; id: string }, subscription: boolean): Route {
+	return { kind: subscription ? "pi_login" : "pi_key", pi_provider: model.provider, pi_model: model.id };
+}
+
+/** A gateway model described by its upstreams (e.g. a confirmed receipt or top-priority upstream list). */
+export function gatewayRoute(model: { id: string }, upstreams: readonly Upstream[]): Route {
+	return {
+		kind: "provimux",
+		model: model.id,
+		accounts: upstreams.map(
+			(upstream): GatewayRouteAccount => ({
+				access: upstream.subscription === true ? "login" : upstream.subscription === false ? "key" : "unknown",
+				...(upstream.account ? { account: upstream.account } : {}),
+				answered: upstream.entry ? [upstream.entry] : [],
+				expected: null,
+				adds: {},
+				...(upstream.billingMode !== undefined ? { billing_mode: upstream.billingMode } : {}),
+			}),
+		),
+	};
+}
+
+/** A gateway model described by its listed protocol-3 accounts. */
+export function accountsRoute(model: { id: string }, rows: readonly AccountRow[]): Route {
+	return {
+		kind: "provimux",
+		model: model.id,
+		accounts: rows.map(
+			(row): GatewayRouteAccount => ({
+				access: row.subscription === false ? "key" : row.subscription === true ? "login" : "unknown",
+				...(row.account ? { account: row.account } : {}),
+				answered: [...row.answered],
+				expected: row.expected,
+				adds: row.adds === null ? null : { ...row.adds },
+				...(row.billingMode !== undefined ? { billing_mode: row.billingMode } : {}),
+			}),
+		),
+	};
+}
+
+/**
+ * Whether any account on a gateway route has `adds: null` (unknown payload rewrite) that is NOT
+ * bypassed by an explicitly preserved Claude Messages TTL (`forecastClaudeBlock`).
+ */
+export function addsUnknown(route: Route, claudeBlock?: R.ClaudeBlock): boolean {
+	if (route.kind !== "provimux") return false;
+	if (claudeBlock?.ttl && claudeBlock.preserved) return false;
+	return route.accounts.some((one) => one.adds === null);
+}
+
+/** The same route with nothing added by the gateway. */
+export function withoutAdds(route: Route): Route {
+	return route.kind === "provimux"
+		? { ...route, accounts: route.accounts.map((one) => ({ ...one, adds: {} })) }
+		: route;
+}
+
+/** The entries an account names: its answered entries, else its expected entry. */
+export const namesOf = (account: Pick<GatewayRouteAccount, "answered" | "expected">): string[] =>
+	account.answered.length > 0 ? account.answered : account.expected ? [account.expected] : [];
+
+/** Providers configured for a direct Pi route in `catalog.meta.directory.pi_routes`. */
+export function piRouteProviders(
+	catalog: R.ReadingsCatalog,
+	piProvider: string,
+	subscription: boolean,
+): readonly string[] | null | undefined {
+	const way = catalog.meta?.directory.pi_routes.find((w) => w.pi_provider === piProvider);
+	if (!way) return undefined;
+	return subscription ? way.login : way.api_key;
+}
+
+export function resolvePiReadings(catalog: R.ReadingsCatalog, route: Extract<Route, { kind: "pi_key" | "pi_login" }>): {
+	entries: R.Reading[];
+	listingOnly: R.Reading[];
+	incomplete: boolean;
+} {
+	const signIn = route.kind === "pi_login" ? "login" : "api_key";
+	const allowed = piRouteProviders(catalog, route.pi_provider, signIn === "login");
+	if (!allowed || allowed.length === 0) return { entries: [], listingOnly: [], incomplete: false };
+	const allowedSet = new Set(allowed);
+	const indexed = catalog.piLookup(route.pi_provider, signIn, route.pi_model).filter((r) => allowedSet.has(r.provider));
+	const byProvider = new Map<string, R.Reading[]>();
+	for (const r of indexed) {
+		const list = byProvider.get(r.provider) ?? [];
+		list.push(r);
+		byProvider.set(r.provider, list);
+	}
+	const entries: R.Reading[] = [];
+	const listingOnly: R.Reading[] = [];
+	let incomplete = false;
+	for (const prov of allowed) {
+		if (!catalog.hasProvider(prov)) {
+			incomplete = true;
+			continue;
+		}
+		const hits = byProvider.get(prov);
+		if (hits && hits.length > 0) {
+			for (const r of hits) (r.entry ? entries : listingOnly).push(r);
+			continue;
+		}
+		const direct = R.isRef(`${prov}/${route.pi_model}`) ? catalog.lookup(`${prov}/${route.pi_model}` as R.Ref) : undefined;
+		if (direct) {
+			if (!direct.entry) listingOnly.push(direct);
+			else if (direct.pi.length === 0) entries.push(direct);
+		}
+	}
+	return { entries, listingOnly, incomplete };
+}
+
+export function members(catalog: R.ReadingsCatalog, route: Route): RouteMember[] {
+	if (route.kind !== "provimux") {
+		const resolved = resolvePiReadings(catalog, route);
+		return resolved.incomplete ? [] : resolved.entries.map((reading) => ({ reading, adds: {}, billing_mode: null }));
+	}
+	const out: RouteMember[] = [];
+	for (const account of route.accounts) {
+		const refs = namesOf(account);
+		if (refs.length === 0) return [];
+		for (const ref of refs) {
+			if (!R.isRef(ref)) return [];
+			const reading = catalog.lookup(ref);
+			if (!reading || !reading.entry) return [];
+			out.push({ reading, adds: account.adds, billing_mode: account.billing_mode ?? null });
+		}
+	}
+	return out;
+}
+
+export function reached(catalog: R.ReadingsCatalog, route: Route): R.Reading[] {
+	return [...new Set(members(catalog, route).map((m) => m.reading))];
+}
+
+export function defaultApiFor(readings: readonly R.Reading[], explicitApi?: string): string | undefined {
+	const mapped = piApiToReadingsApi(explicitApi);
+	if (mapped) return mapped;
+	const recs = readings.map((r) => r.recommended_api ?? Object.keys(r.apis)[0] ?? null);
+	const first = recs[0];
+	return first && recs.every((x) => x === first) ? first : undefined;
+}
+
+export function profileBucket(reading: R.Reading, profileId: string | null): "short" | "long" | null {
+	if (profileId === null) return null;
+	if (reading.cache.long_profile !== null && profileId === reading.cache.long_profile) return "long";
+	if (reading.cache.short_profile !== null && profileId === reading.cache.short_profile) return "short";
+	if (profileId === "long" || profileId === "short") return profileId;
+	return null;
+}
+
+/** Distinct `providers.dev` provider ids extracted from `provider/model` refs. */
+export function providersOfRefs(refs: Iterable<string | null | undefined>): string[] {
+	const out = new Set<string>();
+	for (const ref of refs) {
+		const split = ref ? R.splitRef(ref) : null;
+		if (split) out.add(split.provider);
+	}
+	return [...out];
+}

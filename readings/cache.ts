@@ -174,6 +174,8 @@ export class ReadingsClient {
 	private catalog: T.ReadingsCatalog = createReadingsCatalog(null, [], true);
 	private persistedSig = "";
 	private metaFlight: Promise<MetaRound> | null = null;
+	private activeRound: MetaRound | null = null;
+	private roundUsers = 0;
 	private readonly shardFlights = new Map<string, Promise<ShardFetch>>();
 	private writeChain: Promise<void> = Promise.resolve();
 
@@ -219,6 +221,11 @@ export class ReadingsClient {
 	getCatalog(): T.ReadingsCatalog {
 		this.loadOnce();
 		return this.catalog;
+	}
+	getCheckedAtMs(): number | undefined {
+		this.loadOnce();
+		const t = this.cache ? Date.parse(this.cache.checked_at) : Number.NaN;
+		return Number.isFinite(t) ? t : undefined;
 	}
 	loadOffline = (): T.ReadingsCatalog => this.getCatalog();
 
@@ -266,8 +273,9 @@ export class ReadingsClient {
 		return { status: 200, etag: resEtag, body: JSON.parse(Buffer.concat(chunks, total).toString("utf8")) };
 	}
 
-	private fetchMeta(uncond: boolean): Promise<MetaRound> {
+	private fetchMeta(uncond: boolean, force = false): Promise<MetaRound> {
 		if (!uncond && this.metaFlight) return this.metaFlight;
+		if (!uncond && !force && this.activeRound && this.roundUsers > 0) return Promise.resolve(this.activeRound);
 		const run = (async (): Promise<MetaRound> => {
 			const held = this.cache,
 				nowMs = this.o.now(),
@@ -365,6 +373,7 @@ export class ReadingsClient {
 		const pfx = `${genKey(snap)}\0`;
 		for (const k of this.shardFlights.keys()) if (k.startsWith(pfx)) this.shardFlights.delete(k);
 		this.metaFlight = null;
+		this.activeRound = null;
 	}
 
 	async ensureProviders(providers: readonly string[], opts: EnsureProvidersOptions = {}): Promise<T.ReadingsCatalog> {
@@ -400,8 +409,10 @@ export class ReadingsClient {
 		let newer = false;
 		for (let attempt = 0; attempt < 2; attempt++) {
 			let round: MetaRound | undefined;
+			this.roundUsers++;
 			try {
-				round = await raceAbort(this.fetchMeta(attempt > 0 || uncond), opts.signal);
+				round = await raceAbort(this.fetchMeta(attempt > 0 || uncond, opts.force === true), opts.signal);
+				if (this.activeRound === null || attempt > 0 || uncond || opts.force) this.activeRound = round;
 				if (round.newGen) newer = true;
 				const listed = new Set(round.meta.directory.providers),
 					needed = req.filter((p) => listed.has(p));
@@ -424,6 +435,8 @@ export class ReadingsClient {
 				this.warn("providers.dev refresh failed", err, opts.signal);
 				if (newer) this.catalog = this.rebuild(this.cache, false);
 				return this.catalog;
+			} finally {
+				if (--this.roundUsers === 0) this.activeRound = null;
 			}
 		}
 		return this.catalog;
