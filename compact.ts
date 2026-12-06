@@ -29,7 +29,8 @@ import {
 } from "./cached-request.ts";
 import type { ClockView } from "./clock-view.ts";
 import { autoCompactionEnabled, fullThreshold, MIN_SUMMARY_TOKENS, summaryBudget } from "./config.ts";
-import { FETCH_APIS, unsentApi, type Verdict } from "./dispatch.ts";
+import { FETCH_APIS, unsentApi, type Quote, type Verdict } from "./dispatch.ts";
+import { describeGuardedFailure, KeeperPinError, summaryAttemptKey, type GuardedDispatchHandle, type KeeperPinController } from "./keeper-pin.ts";
 import { dispatchCompact, dispatchStream, sendChecked, withEstimate, type PaidGate } from "./paid-gate.ts";
 import {
 	BYPASSED_SEND,
@@ -53,12 +54,14 @@ export class Compactor {
 	private readonly routes: RouteReader;
 	private readonly gate: PaidGate;
 	private readonly clock: ClockView;
+	private readonly keeperPin?: KeeperPinController;
 
-	constructor(state: KeeperState, routes: RouteReader, gate: PaidGate, clock: ClockView) {
+	constructor(state: KeeperState, routes: RouteReader, gate: PaidGate, clock: ClockView, keeperPin?: KeeperPinController) {
 		this.state = state;
 		this.routes = routes;
 		this.gate = gate;
 		this.clock = clock;
+		this.keeperPin = keeperPin;
 	}
 
 	compactBeforeExpiry = (
@@ -242,9 +245,10 @@ export class Compactor {
 
 		const kept = keptStart(event.branchEntries, preparation.firstKeptEntryId, [...request.transcript, ...trailing]);
 		if (!kept) return fallBack("no kept message in the request has text to mark where the summary ends");
+		const instructionText = summaryInstruction(kept, event.customInstructions);
 		const instruction: AgentMessage = {
 			role: "user",
-			content: [{ type: "text", text: summaryInstruction(kept, event.customInstructions) }],
+			content: [{ type: "text", text: instructionText }],
 			timestamp: Date.now(),
 		};
 
@@ -282,9 +286,51 @@ export class Compactor {
 		const approved = ask();
 		if (!approved.ok) return refused(approved.reason);
 		const retentionOverride = streamRetentionOverride(retention);
+		const originSessionId = this.state.sessionId;
+		const sessionId = ctx.sessionManager.getSessionId();
 		let outgoing: Payload | undefined;
 		let refusedAtSend: string | undefined;
 		let leftThroughSend = false;
+		let sentQuote: Quote = approved.quote;
+		const checkAtSend = () => {
+			gate();
+			const again = ask();
+			if (!again.ok) {
+				refusedAtSend = again.reason;
+				return again.reason;
+			}
+			const differs = this.gate.sentLifetimeDiffers("summary", ctx, asked, request.payload, outgoing, again.quote.entry);
+			if (differs) refusedAtSend = differs;
+			else sentQuote = again.quote;
+			return differs;
+		};
+		const elig = this.keeperPin?.eligibility(request.model);
+		let guarded: GuardedDispatchHandle | undefined;
+		let respGuard: { readonly fetch: typeof fetch; release(): void } | undefined;
+		const checkedFetch = sendChecked(checkAtSend, () => { leftThroughSend = true; });
+		if (elig?.mode === "guarded_messages") {
+			if (!elig.ok) return refused(elig.reason);
+			const key = summaryAttemptKey({ sessionId, branchEntries: event.branchEntries, preparation, instruction: instructionText, customInstructions: event.customInstructions });
+			const reserved = this.keeperPin!.acquireSummary(key);
+			if (!reserved.ok) return refused("a guarded summary was already attempted for these messages in this session");
+			guarded = this.keeperPin!.prepareGuarded({
+				model: request.model,
+				sessionId,
+				reservation: reserved.reservation,
+				baseFetch: sendChecked(() => refusedAtSend, () => { leftThroughSend = true; }),
+				beforeSend: () => {
+					const why = checkAtSend();
+					return why ? { ok: false, reason: why } : { ok: true, quote: sentQuote };
+				},
+			});
+		} else if (elig?.mode === "unpinned_responses") {
+			respGuard = this.keeperPin!.prepareResponses(checkedFetch);
+		}
+		const sendFetch = guarded?.fetch ?? respGuard?.fetch ?? checkedFetch;
+		const exitPinFail = (f: NonNullable<ReturnType<typeof describeGuardedFailure>>) => {
+			if (f.kind === "redirect" && this.state.sessionId === originSessionId) this.state.paidHalted = f.reason;
+			return f.kind === "zero_cost" ? refused(f.reason) : fallBack(f.reason);
+		};
 		const started = Date.now();
 		const sent = [...request.transcript, ...trailing, instruction];
 		let response: AssistantMessage;
@@ -292,44 +338,35 @@ export class Compactor {
 			response = await dispatchStream(approved.quote, ctx.modelRegistry, request.model, { messages: convertToLlm(sent) }, {
 				reasoning: thinkingLevel === "off" ? undefined : thinkingLevel,
 				maxTokens,
-				sessionId: ctx.sessionManager.getSessionId(),
+				...(guarded ? { maxRetries: 0, ...({ disableContinuation: true } as object), onProviderStreamEvent: guarded.onProviderStreamEvent } : {}),
+				sessionId,
 				signal: AbortSignal.any([event.signal, controller.signal]),
 				...(retentionOverride ? { cacheRetention: retentionOverride } : {}),
 				...(disableTools ? { toolChoice: "none" as const } : {}),
 				onPayload: (params: unknown) => {
+					if (guarded && leftThroughSend) throw new KeeperPinError("permit_reused", "guarded keeper summary already sent");
 					gate();
 					const built = summaryPayload(params, prefix, shared, cacheNeutral);
 					requestInfo.sharedPrefix = built.sharedPrefix;
-					if ("reason" in built) {
-						mismatch = built;
-						throw new Error(PREFIX_MISMATCH);
-					}
+					if ("reason" in built) { mismatch = built; throw new Error(PREFIX_MISMATCH); }
 					outgoing = built.payload as Payload;
 					return built.payload;
 				},
-				fetch: sendChecked(
-					() => {
-						gate();
-						const again = ask();
-						if (!again.ok) {
-							refusedAtSend = again.reason;
-							return again.reason;
-						}
-						const differs = this.gate.sentLifetimeDiffers("summary", ctx, asked, request.payload, outgoing, again.quote.entry);
-						if (differs) refusedAtSend = differs;
-						return differs;
-					},
-					() => {
-						leftThroughSend = true;
-					},
-				),
+				fetch: sendFetch,
 			}).result();
 		} catch (error) {
 			if (expiredAtGate) return fallBack(expiredAtGate);
 			if (refusedAtSend) return refused(refusedAtSend);
+			const f = describeGuardedFailure(guarded?.outcome(), "summary");
+			if (f) return exitPinFail(f);
 			return fallBack(`the summary request failed: ${error instanceof Error ? error.message : String(error)}`);
+		} finally {
+			guarded?.release();
+			respGuard?.release();
 		}
+		const pinFail = describeGuardedFailure(guarded?.outcome(), "summary");
 		if (refusedAtSend) return refused(refusedAtSend);
+		if (pinFail && pinFail.kind !== "refusal") return exitPinFail(pinFail);
 		const summary = contentText(response.content).trim();
 		const reported =
 			response.usage &&
@@ -352,7 +389,15 @@ export class Compactor {
 			return { cancel: true };
 		}
 		if (mismatch) return fallBack(mismatch.reason, mismatch);
+		if (pinFail) return exitPinFail(pinFail);
 		if (response.stopReason === "error") return fallBack(response.errorMessage ?? "the summary request failed");
+		if (guarded) {
+			const receipt = guarded.verifyReceipt(response, false);
+			if (!receipt.ok) {
+				if (this.state.sessionId === originSessionId) this.state.paidHalted = receipt.reason;
+				return fallBack(receipt.reason);
+			}
+		}
 		if (response.stopReason === "length") return fallBack("the summary hit the output limit");
 		if (response.stopReason === "toolUse") return fallBack("the model called a tool instead of writing the summary");
 		if (!summary) return fallBack("the model returned no summary text");

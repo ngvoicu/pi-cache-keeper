@@ -1,6 +1,15 @@
 /**
  * Idle keep-warm period ownership decision (`whyNotOwned`) and period initialization (`goIdle`),
  * holding the single `startFacts` call site in the extension.
+ *
+ * Ownership alongside Pi's default idle warmer (`cache_warming_decision` -> `warm-period.ts:answerToPi`):
+ * - Taken period (`taken === true`, including guarded `keeper-pin` Claude Messages periods on equal-priority
+ *   accounts `A`/`B`/`K`): Pi's idle warmer is told to stop while this extension warms, and stays stopped
+ *   (`warmer === "nobody"`) if a guarded refresh ends (`412` refusal, failure, or budget) so Pi never sends
+ *   an unpinned fallback POST `/v1/messages`.
+ * - Declined period (`taken === false`, e.g. pooled/multi-model alias, `unattributed_ordinary`, `rebindPending`,
+ *   unpriced route, or `keepWarmMinutes: 0`): `answerToPi` returns `undefined`, leaving idle warming to Pi
+ *   (unless `/cache-keeper-stop` holds, in which case Pi is told to stop).
  */
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";

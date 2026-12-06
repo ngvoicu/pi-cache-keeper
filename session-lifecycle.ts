@@ -10,6 +10,7 @@ import type { CatalogSync } from "./catalog-sync.ts";
 import type { ClockView } from "./clock-view.ts";
 import type { Compactor } from "./compact.ts";
 import { requestCache } from "./keep-warm.ts";
+import type { KeeperPinController } from "./keeper-pin.ts";
 import {
 	BRIDGE_API,
 	hhmm,
@@ -36,11 +37,12 @@ export interface LifecycleDeps {
 	readonly clock: ClockView;
 	readonly warmRunner: WarmRunner;
 	readonly compactor: Compactor;
+	readonly keeperPin?: KeeperPinController;
 	readonly startTimer: (ctx: ExtensionContext, triedFor?: number) => void;
 }
 
 export function registerSessionLifecycle(deps: LifecycleDeps): void {
-	const { pi, state, bridge, routes, catalogSync, clock, warmRunner, compactor, startTimer } = deps;
+	const { pi, state, bridge, routes, catalogSync, clock, warmRunner, compactor, keeperPin, startTimer } = deps;
 	const instanceId = `keeper-${randomUUID()}`;
 	let unbindRetention: (() => void) | undefined;
 
@@ -136,7 +138,9 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 		state.interactive = ctx.hasUI;
 		state.modelDataSeenOff = false;
 		state.paidHalted = undefined;
-		state.sessionId = ctx.sessionManager.getSessionId();
+		const nextSessionId = ctx.sessionManager.getSessionId();
+		if (state.sessionId !== undefined && state.sessionId !== nextSessionId) routes.provenAnswers.clear();
+		state.sessionId = nextSessionId;
 		state.readOwn(ctx);
 		state.ownWriter.hasUI = ctx.hasUI;
 		state.lineWriters.set(state.sessionId, state.ownWriter);
@@ -286,6 +290,7 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 
 	pi.on("session_tree", (_event, ctx) => {
 		routes.liveNamed = undefined;
+		routes.provenAnswers.clear();
 		state.readOwn(ctx);
 		clock.forget(ctx);
 		startTimer(ctx);
@@ -301,6 +306,7 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 		unbindRetention = undefined;
 		unsubStartup();
 		unsubOutcome();
+		keeperPin?.disposeAll();
 		bridge.dispose();
 		if (!state.config.modelData) state.dataAbort?.abort();
 		state.dataAbort = undefined;

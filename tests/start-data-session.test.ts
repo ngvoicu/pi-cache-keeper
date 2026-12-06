@@ -342,6 +342,7 @@ for (const sharedModels of [false, true]) {
 		const mountBridge = (session: Any, agentDir: string, top: string, fallback: string) => {
 			const ctrl = createFakeProvimuxBridge(session.resourceLoader.eventBus, {
 				agentDir,
+				keeperPinSupported: false,
 				catalog: cat,
 				routes: {
 					[modelId]: {

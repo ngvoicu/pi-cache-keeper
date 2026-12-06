@@ -263,7 +263,7 @@ export function latestAnswerIsOthers(entries: SessionEntry[], key: string): bool
 export const refusalLabel = (reason: string): string =>
 	reason === REFUSED.modelDataOff
 		? "model data off"
-		: reason === REFUSED.severalAccounts || reason === REFUSED.severalEntries || reason === REFUSED.pool
+		: reason === REFUSED.severalAccounts || reason === REFUSED.severalEntries || reason === REFUSED.pool || reason.includes("multi-model alias")
 			? "several accounts"
 			: reason.startsWith(REFUSED.routeChanged)
 				? "route changed"
@@ -271,7 +271,7 @@ export const refusalLabel = (reason: string): string =>
 					? "budget"
 					: reason.endsWith(REFUSED.fallback)
 						? "fallback account"
-						: reason === REFUSED.noMarker || reason === REFUSED.unlisted || reason === REFUSED.noRows || reason === REFUSED.priority
+						: reason === REFUSED.noMarker || reason === REFUSED.unlisted || reason === REFUSED.noRows || reason === REFUSED.priority || reason.includes("keeper pin") || reason.includes("keeper-pin") || reason.includes("rebind pending")
 							? "account unknown"
 							: reason === REFUSED.noEntry
 								? "no entry"

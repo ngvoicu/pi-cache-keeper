@@ -494,4 +494,61 @@ describe("ReadingsClient HTTP/ETag/skew/coalescing/disk-cache lifecycle", () => 
 		const codexHits = piCat.piLookup("openai-codex", "login", "gpt-6-astra");
 		assert.ok(codexHits.map((r) => `${r.provider}/${r.model}`).includes("openai-codex/gpt-6-astra"));
 	});
+
+	it("raceAbort attaches .catch() on abandoned rejecting shard/meta fetches for pre-aborted AbortSignal (zero unhandledRejection)", async () => {
+		const agentDir = makeTempDir();
+		const clock = Date.parse("2026-12-05T12:00:00.000Z");
+		const meta1 = makeMeta("gen-abort", "2026-12-05T00:00:00.000Z");
+		const unhandled: unknown[] = [];
+		const onUnhandled = (reason: unknown) => unhandled.push(reason);
+		process.on("unhandledRejection", onUnhandled);
+		try {
+			// Seed fresh disk meta with openai loaded so requesting anthropic enters loadShards -> raceAbort(Promise.all(...), signal).
+			const seedClient = new ReadingsClient({
+				agentDir,
+				fetch: async (input) =>
+					String(input).endsWith("/meta")
+						? jsonResponse(meta1, 200, { etag: '"m-a"' })
+						: jsonResponse(makeEnvelope(meta1, openaiShard), 200, { etag: '"o-a"' }),
+				now: () => clock,
+				offline: () => false,
+			});
+			await seedClient.ensureProviders(["openai"]);
+
+			// Pre-aborted signal + rejecting shard fetch must never emit unhandledRejection.
+			const rejectingShardClient = new ReadingsClient({
+				agentDir,
+				fetch: async () => {
+					await new Promise((r) => setTimeout(r, 10));
+					throw new Error("boom shard rejected after pre-abort");
+				},
+				now: () => clock,
+				offline: () => false,
+			});
+			const preAborted = new AbortController();
+			preAborted.abort(new Error("already aborted"));
+			const resShard = await rejectingShardClient.ensureProviders(["anthropic"], { signal: preAborted.signal });
+			assert.equal(resShard.hasProvider("openai"), true);
+			assert.equal(resShard.hasProvider("anthropic"), false);
+
+			// Pre-aborted signal + rejecting cold /meta fetch must also never emit unhandledRejection.
+			const rejectingMetaClient = new ReadingsClient({
+				agentDir: makeTempDir(),
+				fetch: async () => {
+					await new Promise((r) => setTimeout(r, 10));
+					throw new Error("boom meta rejected after pre-abort");
+				},
+				now: () => clock,
+				offline: () => false,
+			});
+			const resMeta = await rejectingMetaClient.ensureProviders(["openai"], { signal: preAborted.signal });
+			assert.equal(resMeta.snapshot, null);
+
+			// Allow abandoned async rejections to settle through event loop ticks.
+			await new Promise((r) => setTimeout(r, 40));
+			assert.deepEqual(unhandled, [], `unexpected unhandledRejection(s): ${unhandled.map(String).join("; ")}`);
+		} finally {
+			process.off("unhandledRejection", onUnhandled);
+		}
+	});
 });

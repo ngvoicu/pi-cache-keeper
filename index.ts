@@ -9,6 +9,7 @@ import { CatalogSync } from "./catalog-sync.ts";
 import { ClockView } from "./clock-view.ts";
 import { registerCommands } from "./commands.ts";
 import { Compactor } from "./compact.ts";
+import { KeeperPinController } from "./keeper-pin.ts";
 import { PaidGate } from "./paid-gate.ts";
 import { KeeperState } from "./profile-state.ts";
 import { RouteReader } from "./route-reader.ts";
@@ -28,6 +29,15 @@ export type {
 	ProvimuxBridgeV3,
 } from "./bridge-client.ts";
 export { PROVIMUX_BRIDGE_CHANNEL, PROVIMUX_BRIDGE_VERSION, ProvimuxBridgeClient } from "./bridge-client.ts";
+export {
+	KEEPER_MARKER_RE,
+	KEEPER_PIN_HEADER,
+	KEEPER_PIN_PATH,
+	KEEPER_PIN_REFUSAL_TYPE,
+	KEEPER_RECEIPT_FIELD,
+	KeeperPinController,
+	KeeperPinError,
+} from "./keeper-pin.ts";
 export { resetProfileRuntime, resolveCanonicalAgentDir, RUNTIME_KEY } from "./runtime.ts";
 
 export interface CacheKeeperExtensionOptions {
@@ -54,11 +64,12 @@ export function createCacheKeeperExtension(options?: CacheKeeperExtensionOptions
 		bridge.register();
 
 		const routes = new RouteReader(state, bridge);
-		const gate = new PaidGate(state, routes);
+		const keeperPin = new KeeperPinController(bridge, routes.provenAnswerOf, profile.summaryAttempts);
+		const gate = new PaidGate(state, routes, keeperPin);
 		const clock = new ClockView(state, routes);
 		const catalogSync = new CatalogSync(state, bridge, routes, clock.showData);
-		const warmRunner = new WarmRunner(state, routes, gate, clock);
-		const compactor = new Compactor(state, routes, gate, clock);
+		const warmRunner = new WarmRunner(state, routes, gate, clock, undefined, keeperPin);
+		const compactor = new Compactor(state, routes, gate, clock, keeperPin);
 		const startTimer = createTimerStarter(state, clock, warmRunner, compactor);
 		state.restartTimer = startTimer;
 
@@ -71,6 +82,7 @@ export function createCacheKeeperExtension(options?: CacheKeeperExtensionOptions
 			clock,
 			warmRunner,
 			compactor,
+			keeperPin,
 			startTimer,
 		});
 		registerCommands({

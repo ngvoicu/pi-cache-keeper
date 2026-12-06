@@ -156,7 +156,10 @@ export function writeDiskCacheAtomic(path: string, cache: T.ReadingsDiskCache): 
 
 function raceAbort<X>(p: Promise<X>, signal?: AbortSignal): Promise<X> {
 	if (!signal) return p;
-	if (signal.aborted) return Promise.reject(signal.reason ?? new Error("Aborted"));
+	if (signal.aborted) {
+		p.catch(() => {});
+		return Promise.reject(signal.reason ?? new Error("Aborted"));
+	}
 	return new Promise<X>((res, rej) => {
 		const onAbort = () => rej(signal.reason ?? new Error("Aborted"));
 		signal.addEventListener("abort", onAbort, { once: true });

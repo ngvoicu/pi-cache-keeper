@@ -2360,6 +2360,7 @@ const gateway = (t: { after: (fn: () => void) => void }, keyShort: number, login
 	gatewayBridgeSetup = (events) =>
 		createFakeProvimuxBridge(events, {
 			agentDir: dir,
+			keeperPinSupported: false,
 			catalog: createReadingsCatalog(disk.meta.body, Object.values(disk.providers).map((p) => p.body.data), true),
 			routes: {
 				"sub/claude": {

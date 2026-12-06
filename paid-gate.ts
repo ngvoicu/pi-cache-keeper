@@ -22,6 +22,7 @@ import {
 	type Quote,
 	type Verdict,
 } from "./dispatch.ts";
+import type { KeeperPinController } from "./keeper-pin.ts";
 import { written } from "./lifetime-evidence.ts";
 import type { KeeperState, QuoteAsk } from "./profile-state.ts";
 import type { RouteReader } from "./route-reader.ts";
@@ -63,10 +64,12 @@ export const withEstimate = (usage: Usage, cost: Estimate | null): Usage =>
 export class PaidGate {
 	private readonly state: KeeperState;
 	private readonly routes: RouteReader;
+	private readonly keeperPin?: KeeperPinController;
 
-	constructor(state: KeeperState, routes: RouteReader) {
+	constructor(state: KeeperState, routes: RouteReader, keeperPin?: KeeperPinController) {
 		this.state = state;
 		this.routes = routes;
+		this.keeperPin = keeperPin;
 	}
 
 	registeredHandlerOf = (ctx: ExtensionContext | undefined, model: Model<Api>): boolean => {
@@ -84,20 +87,39 @@ export class PaidGate {
 		kind: PaidKind,
 		ctx: ExtensionContext | undefined,
 		ask: QuoteAsk,
+		forLedger = false,
 	): DispatchInput | Extract<Verdict, { ok: false }> => {
 		const held = this.routes.catalog();
-		const served = ask.served ?? this.routes.servedNow(ask.model);
-		const route = this.routes.routeOf(ask.model, served);
-		const marker = served && served.length === 1 ? (served[0]?.account ?? null) : null;
-		const billingMode = served && served.length === 1 ? (served[0]?.billingMode ?? null) : undefined;
 		const isGateway = this.routes.isGatewayProvider(ask.model.provider);
+		const elig = isGateway && !forLedger ? this.keeperPin?.eligibility(ask.model) : undefined;
+		if (elig?.mode === "guarded_messages" && !elig.ok) {
+			const transient = elig.reason.includes("rebind pending") || elig.reason.includes("no confirmed ordinary");
+			return { ok: false as const, reason: elig.reason, halt: !transient };
+		}
+		const pinnedProven = elig?.mode === "guarded_messages" && elig.ok ? elig.proven : undefined;
+		if (pinnedProven && ask.served) {
+			const s = ask.served.length === 1 ? ask.served[0] : undefined;
+			if (!s || s.account !== pinnedProven.account || (s.entry !== null && s.entry !== undefined && s.entry !== pinnedProven.entry)) {
+				return { ok: false as const, reason: REFUSED.routeChanged, halt: false };
+			}
+		}
+		const served = pinnedProven ? pinnedProven.upstreams : (ask.served ?? this.routes.servedNow(ask.model));
+		const route = this.routes.routeOf(ask.model, served);
+		const marker = pinnedProven ? pinnedProven.account : served && served.length === 1 ? (served[0]?.account ?? null) : null;
+		const billingMode = pinnedProven
+			? pinnedProven.billingMode
+			: served && served.length === 1
+				? (served[0]?.billingMode ?? null)
+				: undefined;
 		const modelRoute = isGateway ? this.routes.gatewayModelRoute(ask.model.provider, ask.model.id) : undefined;
 		const gateway: GatewayServing | undefined = isGateway
 			? {
 					model: ask.model.id,
 					rows: modelRoute?.accounts,
-					answer:
-						served && served.length === 1
+					...(pinnedProven ? { pinned: true } : {}),
+					answer: pinnedProven
+						? { marker: pinnedProven.account, entry: pinnedProven.entry, billingMode: pinnedProven.billingMode }
+						: served && served.length === 1
 							? {
 									marker,
 									entry: served[0]?.entry ?? null,
@@ -206,13 +228,18 @@ export class PaidGate {
 		const answer = this.routes.answeredFor(model);
 		let input: ReturnType<PaidGate["dispatchInput"]>;
 		try {
-			input = this.dispatchInput(kind, ctx, {
-				model,
-				...(request ? { request } : {}),
-				size: usage.input + usage.cacheRead + usage.cacheWrite,
-				...(answer ? { served: answer } : {}),
-				evidence: written(usage),
-			});
+			input = this.dispatchInput(
+				kind,
+				ctx,
+				{
+					model,
+					...(request ? { request } : {}),
+					size: usage.input + usage.cacheRead + usage.cacheWrite,
+					...(answer ? { served: answer } : {}),
+					evidence: written(usage),
+				},
+				true,
+			);
 		} catch {
 			return null;
 		}
@@ -227,12 +254,17 @@ export class PaidGate {
 	): boolean => {
 		try {
 			const answer = this.routes.answeredFor(request.model);
-			const input = this.dispatchInput(quote.kind, ctx, {
-				model: request.model,
-				request,
-				size,
-				...(answer ? { served: answer } : {}),
-			});
+			const input = this.dispatchInput(
+				quote.kind,
+				ctx,
+				{
+					model: request.model,
+					request,
+					size,
+					...(answer ? { served: answer } : {}),
+				},
+				true,
+			);
 			return "ok" in input ? false : samePriceAt(input, quote, size);
 		} catch {
 			return false;

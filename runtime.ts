@@ -76,6 +76,8 @@ export interface ProfileRuntime {
 	readonly start: StartState;
 	readonly warmMisses: WarmMisses;
 	readonly lineWriters: Map<string, LineWriter>;
+	/** Per-session guarded compaction summary deduplication reservations surviving `/reload`. */
+	readonly summaryAttempts: Map<string, "in_flight" | "sent">;
 	stopSeen?: StopSeen;
 	nextRefreshId: number;
 }
@@ -139,6 +141,7 @@ export function getProfileRuntime(agentDir: string, instanceScope?: string): Pro
 				inFlight: new Map(),
 			},
 			lineWriters: new Map(),
+			summaryAttempts: new Map(),
 			nextRefreshId: 0,
 		};
 		profiles.set(key, profile);

@@ -33,6 +33,8 @@ export interface GatewayServing {
 	model: string;
 	rows: readonly ListedAccount[] | undefined;
 	answer: { marker: string | null; entry: string | null; billingMode?: string | null } | undefined;
+	/** True when Provimux guarded Claude Messages (`keeper-pin`) enforces single-account admission at the gateway. */
+	pinned?: boolean;
 }
 
 export interface DispatchInput {
@@ -130,6 +132,7 @@ function topAccount(serving: GatewayServing): { reason: string } | { row: Listed
 	if (!marker) return { reason: REFUSED.noMarker };
 	const own = rows.filter((row) => row.account === marker);
 	if (own.length !== 1) return { reason: REFUSED.unlisted };
+	if (serving.pinned) return { row: own[0] as ListedAccount };
 	const top = Math.max(...rows.map((row) => row.priority as number));
 	const atTop = rows.filter((row) => row.priority === top);
 	if (atTop.length > 1) return { reason: REFUSED.pool };

@@ -342,7 +342,8 @@ test("every send path re-quotes at fetch, or is not used for a paid action", () 
 	assert.match(source("warm-ownership.ts"), /if \(!REPLAYABLE_APIS\.has\(request\.model\.api\) \|\| !FETCH_APIS\.has\(request\.model\.api\)\)/);
 
 	assert.match(compactText, /const ask = \(\): Verdict => this\.gate\.quoteFor\("summary"/);
-	assert.match(compactText, /fetch: sendChecked\(/, "summary dispatchStream passes sendChecked fetch");
+	assert.match(compactText, /const checkedFetch = sendChecked\(checkAtSend,/, "summary checks quote/lifetime via sendChecked");
+	assert.match(compactText, /fetch: sendFetch/, "summary dispatchStream passes checked fetch");
 	assert.match(compactText, /if \(!prefix \|\| !FETCH_APIS\.has\(request\.model\.api\)\) return fallBack\(unsentApi\(request\.model\.api\)\);/);
 
 	assert.match(
