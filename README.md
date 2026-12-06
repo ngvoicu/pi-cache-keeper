@@ -15,7 +15,7 @@ Based on Nico Bailon's [pi-cached-compaction](https://github.com/nicobailon/pi-c
 
 - **Pi** `>= 1.8.0` (`@earendil-works/pi-*` peer dependencies)
 - **Node.js** `>= 22.19.0` (zero runtime dependencies)
-- **Optional — Provimux gateway:** paired [pi-provimux](https://github.com/ngvoicu/pi-provimux) speaking `provimux:bridge:v3` and **Provimux `>= 8.1.15-pmx.2`** for guarded Claude Messages warming and compaction (`keeper-pin`)
+- **Optional — Provimux gateway:** paired [pi-provimux](https://github.com/ngvoicu/pi-provimux) `>= 105.1.2` speaking `provimux:bridge:v3` and **Provimux `>= 8.1.15-pmx.2`** for guarded Claude Messages warming and compaction (`keeper-pin`)
 
 ## Install & quick start
 

@@ -1,8 +1,8 @@
 # Changelog
 
-## [Unreleased]
+## [0.13.0] - 2026-12-06
 
-**Breaking — clean-architecture cutover.** Requires **Pi `>= 1.8.0`**, **Node `>= 22.19.0`**, and (when used behind Provimux) the paired **`pi-provimux`** release implementing **`provimux:bridge:v3`** with **Provimux `>= 8.1.15-pmx.2`** for guarded Claude Messages warming and compaction. Earlier `pi-provimux` releases using the retired `model-upstreams` event bus are no longer supported.
+**Breaking — clean-architecture cutover.** Requires **Pi `>= 1.8.0`**, **Node `>= 22.19.0`**, and (when used behind Provimux) **`pi-provimux >= 105.1.2`** implementing **`provimux:bridge:v3`** with **Provimux `>= 8.1.15-pmx.2`** for guarded Claude Messages warming and compaction. Earlier `pi-provimux` releases using the retired `model-upstreams` event bus are no longer supported.
 
 - **`providers.dev` API v2 readings & shared coalescing.** Switched from the legacy v1 endpoints to `/api/v2/meta` and per-provider `/api/v2/readings/{provider}` shards (`readings/`) with ETag revalidation, conditional pricing and cache regimes (e.g. Claude quota `1h` vs usage credits `5m`, OpenAI `<= 272K` vs `> 272K`, scheduled changes, service tiers), and inherited subscription reference prices. When paired with `pi-provimux`, reads and cache (`providers-dev-readings-v2.json`) are shared with zero duplicate `cache-keeper-readings-v2.json`; standalone sessions cache lazily to `<agentDir>/tmp/cache-keeper-readings-v2.json` (`0600`). Managed `models.json` overrides are tracked in `<agentDir>/cache-keeper-overrides.json` (`0600`) under Pi's settings lock.
 - **`provimux:bridge:v3` replacing `model-upstreams`.** Route discovery, `confirmed_turn_outcome` provenance (`provenAnswerOf`), auth headers, capabilities, and keeper `fetch` registration now run over the typed, scoped `provimux:bridge:v3` contract. `unattributed_ordinary` outcomes clear provenance immediately and stay isolated from `builtin_warm`.
@@ -11,6 +11,8 @@
 - **Per-folder/per-session `cacheRetention` without env mutation.** Stopped writing or deleting `process.env.PI_CACHE_RETENTION`; `cacheRetention` is now injected through Pi's per-folder `ModelRuntime` stream options (reading external `PI_CACHE_RETENTION` only as a read-only fallback when unset in `settings.json`).
 - **Pre-aborted fetch safety.** Attached `.catch(() => {})` on abandoned shard/meta promises in `readings/cache.ts` (`raceAbort`) so pre-aborted `AbortSignal` rejections cannot raise `unhandledRejection`.
 - **Consolidated documentation.** Rewrote `README.md` with SDK embedding, `keeper-pin`, v2 readings, and troubleshooting guides; merged 13 overlapping pages under `docs/` into `docs/keep-warm.md`, `docs/reference.md`, and `docs/maintainers.md` (preserving `docs/keep-warm-coverage.md` and the historical `docs/working-day-2026-12-01/` records).
+
+**Update** with `pi update --extension npm:pi-cache-keeper` (and `pi update --extension npm:pi-provimux` to `>= 105.1.2` when used behind Provimux), then restart Pi.
 
 ## [0.12.4] - 2026-12-04
 
