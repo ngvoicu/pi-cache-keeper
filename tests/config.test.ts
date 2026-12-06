@@ -3,7 +3,22 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { autoCompactionEnabled, fullThreshold, loadConfig, saveConfig, summaryBudget } from "../config.ts";
+import {
+	autoCompactionEnabled as autoCompactionEnabledAt,
+	fullThreshold,
+	loadConfig as loadConfigAt,
+	saveConfig as saveConfigAt,
+	summaryBudget,
+	type CacheKeeperConfig,
+} from "../config.ts";
+const currentDir = () => {
+	const d = process.env.PI_CODING_AGENT_DIR;
+	if (!d) throw new Error("test missing PI_CODING_AGENT_DIR");
+	return d;
+};
+const loadConfig = (d = currentDir()) => loadConfigAt(d);
+const saveConfig = (patch: Partial<CacheKeeperConfig>, d = currentDir()) => saveConfigAt(patch, d);
+const autoCompactionEnabled = (project: string | undefined, d = currentDir()) => autoCompactionEnabledAt(project, d);
 
 test("settings: compacting before expiry is on by default, a byte-order mark is allowed, unknown keys fail, and Pi's compaction switch is read project over global", () => {
 	const dir = mkdtempSync(join(tmpdir(), "pcc-config-"));
@@ -197,7 +212,7 @@ test("settings saves in two windows: one made while another is between its read 
 	const dir = mkdtempSync(join(tmpdir(), "pcc-race-"));
 	const settings = join(dir, "settings.json");
 	const other = join(dir, "window-b.mjs");
-	writeFileSync(other, `import { saveConfig } from ${JSON.stringify(new URL("../config.ts", import.meta.url).href)};\nsaveConfig({ keepWarmMinutes: 0 });\n`);
+	writeFileSync(other, `import { saveConfig } from ${JSON.stringify(new URL("../config.ts", import.meta.url).href)};\nsaveConfig({ keepWarmMinutes: 0 }, ${JSON.stringify(dir)});\n`);
 	writeFileSync(settings, JSON.stringify({ theme: "dark", cacheKeeper: { keepWarmMinutes: 120, compactAtPercent: 90 } }));
 	process.env.PI_CODING_AGENT_DIR = dir;
 	const read = fs.readFileSync;

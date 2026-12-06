@@ -8,7 +8,15 @@ import test from "node:test";
 const dir = mkdtempSync(join(tmpdir(), "pcc-stop-"));
 process.env.PI_CODING_AGENT_DIR = dir;
 const stop = await import("../stop-record.ts");
-const { covers, firstSaid, noteMessage, readStop, rememberLoad, seenFor, stopPathLabel, writeStop } = stop;
+const { covers } = stop;
+const activeDir = () => process.env.PI_CODING_AGENT_DIR ?? dir;
+const firstSaid = (s: string, id: string, d = activeDir(), scope?: string) => stop.firstSaid(s, id, d, scope);
+const noteMessage = (s: string, id: string | null, d = activeDir(), scope?: string) => stop.noteMessage(s, id, d, scope);
+const readStop = (d = activeDir()) => stop.readStop(d);
+const rememberLoad = (d = activeDir(), scope?: string) => stop.rememberLoad(d, scope);
+const seenFor = (s: string, d = activeDir(), scope?: string) => stop.seenFor(s, d, scope);
+const stopPathLabel = (d = activeDir()) => stop.stopPathLabel(d);
+const writeStop = (at: number, d = activeDir()) => stop.writeStop(at, d);
 
 const { resetProfileRuntime } = await import("../runtime.ts");
 const path = join(dir, "cache-keeper-stop.json");
@@ -110,9 +118,9 @@ test("the memory is the process's: a second copy of the module finds it", async 
 	rememberLoad();
 	noteMessage("s9", record.id);
 	const again = await import(`../stop-record.ts?copy=${Date.now()}`);
-	assert.equal(again.seenFor("s9"), record.id);
-	again.rememberLoad();
-	assert.equal(again.seenFor("s9"), record.id, "a later load samples nothing");
+	assert.equal(again.seenFor("s9", dir), record.id);
+	again.rememberLoad(dir);
+	assert.equal(again.seenFor("s9", dir), record.id, "a later load samples nothing");
 });
 
 test("firstSaid: once per session and stop", () => {

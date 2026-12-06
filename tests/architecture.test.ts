@@ -119,3 +119,17 @@ test("legacy reading.ts and model-data.ts are deleted", () => {
 	assert.equal(files.has("reading.ts"), false, "reading.ts must be deleted");
 	assert.equal(files.has("model-data.ts"), false, "model-data.ts must be deleted");
 });
+
+test("zero getAgentDir() references outside index.ts and erasable-only TypeScript syntax", () => {
+	for (const rel of listProdFiles()) {
+		const stripped = readProd(rel).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+		if (rel !== "index.ts") {
+			assert.equal(stripped.includes("getAgentDir"), false, `${rel} must accept explicit agentDir instead of calling getAgentDir()`);
+		}
+		assert.doesNotMatch(
+			stripped,
+			/\bconstructor\s*\([^)]*\b(?:public|private|protected|readonly)\b/,
+			`${rel} uses non-erasable constructor parameter property`,
+		);
+	}
+});

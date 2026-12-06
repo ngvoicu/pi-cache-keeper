@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
 import { isPlainObject } from "./cached-request.ts";
 
 export interface CacheKeeperConfig {
@@ -46,7 +46,7 @@ export const MIN_SUMMARY_TOKENS = 16_000;
 /** Room kept free for the summary instruction and token-count drift between Pi's estimate and the provider's count. */
 const PROMPT_MARGIN_TOKENS = 4_000;
 
-export const settingsPath = (agentDir = getAgentDir()) => join(agentDir, "settings.json");
+export const settingsPath = (agentDir: string) => join(agentDir, "settings.json");
 
 function readSettings(path: string): Record<string, unknown> {
 	if (!existsSync(path)) return {};
@@ -58,7 +58,7 @@ function readSettings(path: string): Record<string, unknown> {
 export const SETTINGS_KEY = "cacheKeeper";
 
 /** Whether `cacheKeeper.cacheRetention` is explicitly set in `agentDir/settings.json`. */
-export function hasExplicitCacheRetention(agentDir = getAgentDir()): boolean {
+export function hasExplicitCacheRetention(agentDir: string): boolean {
 	try {
 		const saved = readSettings(settingsPath(agentDir))[SETTINGS_KEY];
 		return isPlainObject(saved) && Object.hasOwn(saved, "cacheRetention") && saved.cacheRetention !== undefined;
@@ -67,7 +67,7 @@ export function hasExplicitCacheRetention(agentDir = getAgentDir()): boolean {
 	}
 }
 
-export function loadConfig(agentDir = getAgentDir()): CacheKeeperConfig {
+export function loadConfig(agentDir: string): CacheKeeperConfig {
 	const path = settingsPath(agentDir);
 	const settings = readSettings(path);
 	const saved: unknown = settings[SETTINGS_KEY];
@@ -251,7 +251,7 @@ export function withSettingsLock<T>(path: string, fn: () => T): T {
  * `patch` (the ones this window changed) are written over what is on disk then: a save in another window in between
  * keeps its keys.
  */
-export function saveConfig(patch: Partial<CacheKeeperConfig>, agentDir = getAgentDir()): CacheKeeperConfig {
+export function saveConfig(patch: Partial<CacheKeeperConfig>, agentDir: string): CacheKeeperConfig {
 	const path = settingsPath(agentDir);
 	withSettingsLock(path, () => {
 		const settings = readSettings(path);
@@ -263,7 +263,7 @@ export function saveConfig(patch: Partial<CacheKeeperConfig>, agentDir = getAgen
 	return loadConfig(agentDir);
 }
 
-export function autoCompactionEnabled(trustedProjectDir: string | undefined, agentDir = getAgentDir()): boolean {
+export function autoCompactionEnabled(trustedProjectDir: string | undefined, agentDir: string): boolean {
 	const enabled = (path: string) => (readSettings(path).compaction as { enabled?: unknown } | undefined)?.enabled;
 	const project = trustedProjectDir === undefined ? undefined : enabled(join(trustedProjectDir, CONFIG_DIR_NAME, "settings.json"));
 	return (project ?? enabled(settingsPath(agentDir))) !== false;

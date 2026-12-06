@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { isPlainObject } from "./cached-request.ts";
 import { getProfileRuntime, writeAtomic, type StopSeen } from "./runtime.ts";
 
@@ -28,16 +27,16 @@ const stopPath = (agentDir: string) => join(agentDir, FILE);
 const label = (path: string) => (path.startsWith(homedir()) ? `~${path.slice(homedir().length)}` : path);
 
 /** `cache-keeper-stop.json` in Pi's agent directory, with `~` for the home directory. */
-export function stopPathLabel(agentDir = getAgentDir()): string {
+export function stopPathLabel(agentDir: string): string {
 	return label(stopPath(agentDir));
 }
 /** The agent directory, written the same way: what the command names as its reach. */
-export function agentDirLabel(agentDir = getAgentDir()): string {
+export function agentDirLabel(agentDir: string): string {
 	return label(agentDir);
 }
 
 /** Reads the record. Never throws. */
-export function readStop(agentDir = getAgentDir()): StopRead {
+export function readStop(agentDir: string): StopRead {
 	let text: string;
 	try {
 		text = readFileSync(stopPath(agentDir), "utf8");
@@ -60,7 +59,7 @@ export function readStop(agentDir = getAgentDir()): StopRead {
 }
 
 /** Writes a new record (a new random `id`, `at` as given), whole: a temporary file, then a rename. Throws where it can't. */
-export function writeStop(at: number, agentDir = getAgentDir()): StopRecord {
+export function writeStop(at: number, agentDir: string): StopRecord {
 	const record = { id: randomUUID(), at };
 	writeAtomic(stopPath(agentDir), `${JSON.stringify({ version: 1, ...record })}\n`);
 	return record;
@@ -78,7 +77,7 @@ export function covers(record: StopRecord, seen: string | null): boolean {
  * a profile without leaking across concurrent same-process folders or copied session ids.
  */
 /** Sample the record on the first load for this `(agentDir, instanceScope)` in the process. */
-export function rememberLoad(agentDir = getAgentDir(), instanceScope?: string): StopSeen {
+export function rememberLoad(agentDir: string, instanceScope?: string): StopSeen {
 	const profile = getProfileRuntime(agentDir, instanceScope);
 	if (profile.stopSeen) return profile.stopSeen;
 	const read = readStop(profile.agentDir);
@@ -88,21 +87,21 @@ export function rememberLoad(agentDir = getAgentDir(), instanceScope?: string): 
 }
 
 /** The user's message reached the session with `id` in place (null: no record). */
-export function noteMessage(session: string, id: string | null, agentDir = getAgentDir(), instanceScope?: string): void {
+export function noteMessage(session: string, id: string | null, agentDir: string, instanceScope?: string): void {
 	const seen = rememberLoad(agentDir, instanceScope);
 	seen.sessions.set(session, id);
 	seen.latest = { id };
 }
 
 /** What the session had seen at the user's last message; else what any session of this profile had at the latest one; else at load. */
-export function seenFor(session: string, agentDir = getAgentDir(), instanceScope?: string): string | null {
+export function seenFor(session: string, agentDir: string, instanceScope?: string): string | null {
 	const seen = rememberLoad(agentDir, instanceScope);
 	if (seen.sessions.has(session)) return seen.sessions.get(session) ?? null;
 	return seen.latest ? seen.latest.id : seen.atLoad;
 }
 
 /** Whether the stop `id` is said in this session for the first time; true once per `(profile, session, id)`. */
-export function firstSaid(session: string, id: string, agentDir = getAgentDir(), instanceScope?: string): boolean {
+export function firstSaid(session: string, id: string, agentDir: string, instanceScope?: string): boolean {
 	const { said } = rememberLoad(agentDir, instanceScope);
 	const ids = said.get(session) ?? new Set<string>();
 	said.set(session, ids);

@@ -406,7 +406,8 @@ for (const tier of ["short", "long"] as const) {
 
 // ------------------------------------------------------------------------------------------------- /cache-keeper-stop
 
-const { writeStop } = await import("../stop-record.ts");
+const { writeStop: writeStopAt } = await import("../stop-record.ts");
+const writeStop = (at: number, target = dir) => writeStopAt(at, target);
 
 // What the stop relies on in Pi: its `input` event is raised for the user's messages from every source, idle and into a
 // run, reaches the extension's handler and goes on unchanged; a decision of Pi's warming is asked of the extension; a

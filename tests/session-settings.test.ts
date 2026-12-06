@@ -17,9 +17,10 @@ const {
 	SESSION_SETTINGS_TYPE,
 	sessionSettingsOn,
 	settingsInEffect,
-	saveConfig,
+	saveConfig: saveConfigAt,
 	withSessionValue,
 } = await import("../config.ts");
+const saveConfig = (patch: Parameters<typeof saveConfigAt>[0], target = dir) => saveConfigAt(patch, target);
 // ------------------------------------------------------------------------------------------------- the two layers
 
 const DEFAULTS = { cacheRetention: "long", compactBeforeExpiry: true, minContextTokens: 140_000, compactAtPercent: 90, compactAtTokens: 0, keepWarmMinutes: 0, modelData: true } as const;

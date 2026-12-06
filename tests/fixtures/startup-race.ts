@@ -20,7 +20,7 @@ let saved = false;
 		(new Error().stack?.includes("at cacheKeeper (") || new Error().stack?.includes("new KeeperState ("))
 	) {
 		saved = true;
-		saveConfig(kind === "expiry" ? { compactBeforeExpiry: false } : { compactAtTokens: 0 });
+		saveConfig(kind === "expiry" ? { compactBeforeExpiry: false } : { compactAtTokens: 0 }, h.dir);
 	}
 	return read;
 };

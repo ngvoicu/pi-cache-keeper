@@ -734,7 +734,7 @@ test("model data turned off in another window (on disk): no refresh at 275 s and
 	for (const warm of [true, false]) {
 		const w = await replay({}, warm);
 		try {
-			saveConfig({ modelData: false });
+			saveConfig({ modelData: false }, dir);
 			await w.until(300);
 			assert.deepEqual(w.wires, [], warm ? "no refresh" : "no summary");
 		} finally {
@@ -916,7 +916,7 @@ test("a compaction the extension started and the gate refuses is cancelled, not 
 	try {
 		const compact = w.ctx.compact;
 		w.ctx.compact = (...args: Any[]) => {
-			saveConfig({ modelData: false });
+			saveConfig({ modelData: false }, dir);
 			return compact(...args);
 		};
 		await w.until(300);
@@ -1010,7 +1010,7 @@ test("a gateway's answer before its account listing: no refresh and no summary, 
 // adapter's credential lookup): the gate reads again at the send (`fetch`), so it does not leave, and the compaction the
 // extension started is cancelled. Before: sent at 280 s with model data off.
 test("the cached summary is quoted again at its send: model data off after its payload was built, it does not leave", async () => {
-	const w = await replay({ beforeHook: (kind) => kind === "summary" && saveConfig({ modelData: false }) }, false);
+	const w = await replay({ beforeHook: (kind) => kind === "summary" && saveConfig({ modelData: false }, dir) }, false);
 	try {
 		await w.until(300);
 		assert.deepEqual(w.wires.filter((one: Wire) => one.kind === "summary"), [], "nothing sent");

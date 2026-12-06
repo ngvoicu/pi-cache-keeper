@@ -447,10 +447,23 @@ test("strict (canonicalAgentDir, instanceScope) filtering, rebindPending gating,
 	// Different agentDir and different instanceScope must be ignored; symlinked realDir + matching scope connects.
 	const wrongDirHost = createFakeProvimuxBridge(bus, { agentDir: otherDir, instanceScope: "scope-a", routes: { "claude-fable-5-2": route } });
 	const wrongScopeHost = createFakeProvimuxBridge(bus, { agentDir: realDir, instanceScope: "scope-b", routes: { "claude-fable-5-2": route } });
+	const emptyScopeHost = createFakeProvimuxBridge(bus, { agentDir: realDir, instanceScope: "", routes: { "claude-fable-5-2": route } });
 	t.after(() => {
 		wrongDirHost.dispose();
 		wrongScopeHost.dispose();
+		emptyScopeHost.dispose();
 	});
+
+	// An unscoped client (`instanceScope: undefined`) must strictly match only `undefined` — rejecting `""` and named scopes.
+	const unscopedClient = new ProvimuxBridgeClient({
+		pi: makeFakePi(bus, { agentDir: realDir }),
+		profile: getProfileRuntime(realDir),
+	});
+	unscopedClient.register();
+	t.after(() => unscopedClient.dispose());
+	assert.equal(unscopedClient.isConnected(), false);
+	emptyScopeHost.emitReady();
+	assert.equal(unscopedClient.isConnected(), false);
 
 	const client = new ProvimuxBridgeClient({
 		pi: makeFakePi(bus, { agentDir: linkDir }),
