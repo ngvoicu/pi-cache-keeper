@@ -42,6 +42,7 @@
   },
   "files": [
     "*.ts",
+    "readings/*.ts",
     "README.md",
     "CHANGELOG.md",
     "LICENSE"
