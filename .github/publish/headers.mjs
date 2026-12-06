@@ -1,4 +1,4 @@
-// A strict pre-scan of the tested archive's tar headers (docs/publishing.md), before npm's node-tar extracts it
+// A strict pre-scan of the tested archive's tar headers (docs/maintainers.md), before npm's node-tar extracts it
 // (nodetar.mjs). It reads the headers only to classify them, never to take a file's bytes. It refuses anything that
 // two versions of node-tar could read differently, whatever node-tar is on PATH. Different node-tar versions do
 // read some headers differently: npm 10's node-tar 6 and npm 11's node-tar 7 give a global PAX size and a per-file

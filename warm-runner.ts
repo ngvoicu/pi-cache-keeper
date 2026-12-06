@@ -1,7 +1,7 @@
 /**
  * Idle keep-warm last gate (`lastGate`, `sendCheck`) and checked replay dispatch (`keepWarm`).
  *
- * Exposes `FetchDecorator` so Milestone C (`keeper-pin.ts`) can plug guarded
+ * Exposes `FetchDecorator` so `keeper-pin.ts` can plug guarded
  * `POST /v1/provimux/keeper/messages` routing directly in via `bridge.registerKeeperFetch`
  * without modifying `index.ts` or rewriting `bridge-client.ts`.
  */

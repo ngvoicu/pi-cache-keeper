@@ -1,4 +1,4 @@
-// npm's own tar reader, for tarball.mjs and load.mjs (docs/publishing.md). No tar format is parsed here: a
+// npm's own tar reader, for tarball.mjs and load.mjs (docs/maintainers.md). No tar format is parsed here: a
 // package is read by the node-tar bundled with the npm on PATH, with the options npm's pacote uses when it extracts
 // a package on install, into a fresh folder. What the checks see is what npm installs, by construction.
 import { execFileSync } from "node:child_process";

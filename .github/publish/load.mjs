@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The delivered package, loaded as pi loads it (docs/publishing.md). Run in the test container only, after
+// The delivered package, loaded as pi loads it (docs/maintainers.md). Run in the test container only, after
 // npm ci, on the tarball npm pack made there:
 //
 //   load.mjs TGZ NODE_MODULES   extracts TGZ as npm installs it (npm's own node-tar, pacote's options) into a

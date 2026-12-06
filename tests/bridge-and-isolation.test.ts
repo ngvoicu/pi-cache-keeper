@@ -372,6 +372,110 @@ for (const order of ["provimux-first", "keeper-first"] as const) {
 	});
 }
 
+test("paired forced refresh forwards force and shouldCommit to bridge host within 24h cache window", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "pck-pair-force-"));
+	t.after(() => {
+		resetProfileRuntime(dir);
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	const nowMs = Date.now();
+	const v1Iso = new Date(nowMs - 60_000).toISOString();
+	const v2Iso = new Date(nowMs).toISOString();
+	const disk = store([summary("anthropic/claude-fable-5-2", { short: 300, long: 3600 })], {
+		generatedAt: v1Iso,
+		datasetVersion: "v1",
+	});
+	const diskV2 = store([summary("anthropic/claude-fable-5-2", { short: 300, long: 3600 })], {
+		generatedAt: v2Iso,
+		datasetVersion: "v2",
+	});
+
+	const srv = await startReadingsServer(disk);
+	t.after(() => srv.close());
+
+	const sharedPath = join(R.canonicalDir(dir), "tmp", "providers-dev-readings-v2.json");
+	const keeperPath = R.readingsCachePath(dir);
+	const sharedClient = new R.ReadingsClient({ cachePath: sharedPath, baseUrl: srv.baseUrl });
+
+	const bus = makeBus();
+	const pi = makeFakePi(bus, { agentDir: dir });
+	const profile = getProfileRuntime(dir);
+	const client = new ProvimuxBridgeClient({ pi, profile });
+	t.after(() => client.dispose());
+
+	const host = createFakeProvimuxBridge(bus, { agentDir: dir, client: sharedClient });
+	t.after(() => host.dispose());
+
+	const seenOpts: Array<Readonly<R.EnsureProvidersOptions> | undefined> = [];
+	const origEnsure = host.bridge.ensureReadingsProviders;
+	host.bridge.ensureReadingsProviders = (providers, options) => {
+		seenOpts.push(options);
+		return origEnsure(providers, options);
+	};
+
+	client.register();
+	assert.equal(client.isConnected(), true);
+
+	// Warm initial cache (checked < 24h ago).
+	await client.ensureReadingsProviders(["anthropic"]);
+	assert.equal(seenOpts[0], undefined);
+	assert.equal(srv.hits.filter((h) => h === "/api/v2/meta").length, 1);
+	assert.equal(srv.hits.filter((h) => h === "/api/v2/readings/anthropic").length, 1);
+	assert.equal((JSON.parse(readFileSync(sharedPath, "utf8")) as R.ReadingsDiskCache).snapshot.dataset_version, "v1");
+
+	// Unforced call inside the 24h window serves from cache without hitting the server.
+	await client.ensureReadingsProviders(["anthropic"]);
+	assert.equal(srv.hits.filter((h) => h === "/api/v2/meta").length, 1);
+	assert.equal(srv.hits.filter((h) => h === "/api/v2/readings/anthropic").length, 1);
+
+	// Publish v2 on the server, then force-refresh with shouldCommit returning false.
+	disk.meta = diskV2.meta;
+	disk.providers = diskV2.providers;
+	const ac = new AbortController();
+	let denyCalls = 0;
+	const denyCommit = () => {
+		denyCalls++;
+		return false;
+	};
+	const deniedCat = await client.ensureReadingsProviders(["anthropic"], {
+		force: true,
+		signal: ac.signal,
+		shouldCommit: denyCommit,
+	});
+	assert.equal(deniedCat.snapshot?.dataset_version, "v2");
+	assert.equal(seenOpts[2]?.force, true);
+	assert.equal(seenOpts[2]?.signal, ac.signal);
+	assert.equal(seenOpts[2]?.shouldCommit, denyCommit);
+	assert.equal(denyCalls, 1);
+	assert.equal(srv.hits.filter((h) => h === "/api/v2/meta").length, 2);
+	assert.equal(srv.hits.filter((h) => h === "/api/v2/readings/anthropic").length, 2);
+	assert.equal(
+		(JSON.parse(readFileSync(sharedPath, "utf8")) as R.ReadingsDiskCache).snapshot.dataset_version,
+		"v1",
+		"shouldCommit returning false must suppress disk commit",
+	);
+
+	// Force-refresh again with shouldCommit returning true (and no signal) commits v2 to shared disk cache.
+	let allowCalls = 0;
+	const allowCommit = () => {
+		allowCalls++;
+		return true;
+	};
+	await client.ensureReadingsProviders(["anthropic"], {
+		force: true,
+		shouldCommit: allowCommit,
+	});
+	assert.equal(seenOpts[3]?.force, true);
+	assert.equal(Object.hasOwn(seenOpts[3] ?? {}, "signal"), false);
+	assert.equal(seenOpts[3]?.shouldCommit, allowCommit);
+	assert.equal(allowCalls, 1);
+	assert.equal(srv.hits.filter((h) => h === "/api/v2/meta").length, 3);
+	assert.equal(srv.hits.filter((h) => h === "/api/v2/readings/anthropic").length, 3);
+	assert.equal((JSON.parse(readFileSync(sharedPath, "utf8")) as R.ReadingsDiskCache).snapshot.dataset_version, "v2");
+	assert.equal(existsSync(keeperPath), false);
+});
+
 test("standalone mode writes cache-keeper-readings-v2.json with mode 0600", async (t) => {
 	const dir = mkdtempSync(join(tmpdir(), "pck-standalone-"));
 	t.after(() => {

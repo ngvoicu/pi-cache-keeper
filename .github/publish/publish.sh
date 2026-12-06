@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2016 # jq programs and Markdown in single quotes: their $ and ` are not the shell's
-# Publishing pi-cache-keeper to npm (docs/publishing.md). What publish.yml runs; the owner's Mac can run plan.
+# Publishing pi-cache-keeper to npm (docs/maintainers.md). What publish.yml runs; the owner's Mac can run plan.
 # Bash 3.2 (macOS) and later; needs git, jq, node and npm 11.5.1 or later; gh for the commands that read or write
 # GitHub.
 #
@@ -28,7 +28,7 @@ LABEL=${PUBLISH_LABEL:-publish-bot}
 BOT_LOGINS=${PUBLISH_BOT_LOGINS:-github-actions[bot]}
 # A plain version: at most six digits a part, so that every number stays far inside Bash's and npm's range.
 PLAIN_RE='^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$'
-# What the tarball may hold: these four files and the extension's own modules, top-level .ts files.
+# What the tarball may hold: these four files and the extension's own modules, top-level .ts and readings/*.ts files.
 PACK_FILES='CHANGELOG.md LICENSE README.md package.json'
 LIFECYCLE='preinstall install postinstall prepublish prepare prepublishOnly prepack postpack publish postpublish'
 
@@ -263,7 +263,7 @@ cmd_plan() {
 		while IFS= read -r p; do
 			grep -Fxq -- "$p" "$TMP/tracked" || refuse "tarball: \`$(qpath "$p")\` is not a tracked file"
 			case " $PACK_FILES " in *" $p "*) continue ;; esac
-			[[ $p =~ ^[A-Za-z0-9._-]+\.ts$ ]] || refuse "tarball: \`$(qpath "$p")\` is neither a top-level .ts module nor one of the four files"
+			[[ $p =~ ^(readings/)?[A-Za-z0-9._-]+\.ts$ ]] || refuse "tarball: \`$(qpath "$p")\` is neither a top-level .ts / readings/*.ts module nor one of the four files"
 		done <"$TMP/packed"
 		# What pi loads is checked by loading it, in the test job (load.mjs); here only that each registered entry
 		# point is in the tarball.
@@ -383,7 +383,7 @@ cmd_tag() {
 			if is_release_of "$have" "$v"; then
 				commit=$have
 			else
-				die "npm has $v but no commit of main that names $v, and no $t at one: make the tag by hand (docs/publishing.md)"
+				die "npm has $v but no commit of main that names $v, and no $t at one: make the tag by hand (docs/maintainers.md)"
 			fi
 		fi
 	fi
@@ -503,7 +503,7 @@ cmd_report_publish() {
 		echo
 		echo "Jobs: $(printf '%s' "$result" | LC_ALL=C tr -cd 'A-Za-z0-9 ,.:_-' | cut -c1-300)"
 		echo
-		echo "After the cause is fixed: \`gh workflow run publish.yml -R $REPO -f dry_run=no\` (docs/publishing.md)."
+		echo "After the cause is fixed: \`gh workflow run publish.yml -R $REPO -f dry_run=no\` (docs/maintainers.md)."
 	} >"$TMP/pub.md"
 	upsert "$key" "publish: $v — failed" failed "$TMP/pub.md" || say "the issue could not be written"
 	return 1

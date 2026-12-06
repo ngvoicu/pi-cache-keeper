@@ -1,4 +1,4 @@
-# Publishes the version main names, if npm does not have it (docs/publishing.md). It reads state, not events, so a
+# Publishes the version main names, if npm does not have it (docs/maintainers.md). It reads state, not events, so a
 # rerun is always safe. The only workflow npm trusts: the trusted publisher of pi-cache-keeper names this file and
 # the environment npm. There is no token and no secret anywhere.
 #
@@ -8,7 +8,7 @@
 # can choose 'yes', a dry run: every check runs, "publish" runs npm publish --dry-run on the tested archive with the
 # OIDC request variables removed (no token exchange, nothing uploaded), "tag" only says what it would do, and no
 # issue is closed. To make pushes dry runs again, change 'no' to 'yes' in both places marked "the switch"
-# (docs/publishing.md).
+# (docs/maintainers.md).
 #
 # Every job runs on GitHub only and from refs/heads/main only, checked exactly by the shell before anything else;
 # every job that can write or holds the OIDC token is in an environment GitHub admits from the branch main alone:

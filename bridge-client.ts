@@ -5,7 +5,7 @@
  * (`provimux-first` via `discover` and `keeper-first` via `ready`), coalesces v2 readings shards
  * through `pi-provimux` while paired (zero `cache-keeper-readings-v2.json` written), gates routes /
  * capabilities / auth headers / outcomes while `rebindPending` is true, and exposes
- * `registerKeeperFetch` passthrough cleanly for Milestone C (`keeper-pin.ts`).
+ * `registerKeeperFetch` passthrough for guarded Claude Messages (`keeper-pin.ts`).
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { cleanEntryId, cleanReportedId, type AccountRow, type GatewayRouteSnapshot, type Upstream } from "./models-overrides.ts";
@@ -116,7 +116,7 @@ export interface ProvimuxBridgeV3 {
 	readonly agentDir: string;
 	readonly instanceScope?: string;
 	getReadingsCatalog(): R.ReadingsCatalog;
-	ensureReadingsProviders(providers: readonly string[], options?: { readonly signal?: AbortSignal }): Promise<R.ReadingsCatalog>;
+	ensureReadingsProviders(providers: readonly string[], options?: Readonly<R.EnsureProvidersOptions>): Promise<R.ReadingsCatalog>;
 	getCapabilities(): GatewayCapabilities;
 	getModelRoute(modelId: string): ModelRouteView | undefined;
 	getAllModelRoutes(): ReadonlyMap<string, ModelRouteView>;
@@ -322,15 +322,20 @@ export class ProvimuxBridgeClient {
 		return getStandaloneClient(this.opts.profile, this.opts.standaloneFetch).getCheckedAtMs();
 	}
 
-	async ensureReadingsProviders(providers: readonly string[], options?: R.EnsureProvidersOptions): Promise<R.ReadingsCatalog> {
+	async ensureReadingsProviders(providers: readonly string[], options?: Readonly<R.EnsureProvidersOptions>): Promise<R.ReadingsCatalog> {
 		if (this.bridge) {
-			return this.bridge.ensureReadingsProviders(providers, options?.signal ? { signal: options.signal } : undefined);
+			const forwarded: R.EnsureProvidersOptions = {
+				...(options?.force !== undefined ? { force: options.force } : {}),
+				...(options?.signal !== undefined ? { signal: options.signal } : {}),
+				...(options?.shouldCommit !== undefined ? { shouldCommit: options.shouldCommit } : {}),
+			};
+			return this.bridge.ensureReadingsProviders(providers, Object.keys(forwarded).length > 0 ? forwarded : undefined);
 		}
 		this.opts.profile.start.lastWarning = undefined;
 		return getStandaloneClient(this.opts.profile, this.opts.standaloneFetch).ensureProviders(providers, options);
 	}
 
-	/** Passthrough for Milestone C (`keeper-pin.ts`) guarded Keeper fetch registration. */
+	/** Passthrough for guarded Keeper fetch registration (`keeper-pin.ts`). */
 	registerKeeperFetch(fetchFn: typeof fetch, mode: KeeperFetchMode): () => void {
 		return this.disposed || !this.bridge ? () => {} : this.bridge.registerKeeperFetch(fetchFn, mode);
 	}

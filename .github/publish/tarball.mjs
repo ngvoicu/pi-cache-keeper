@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// What an npm release ships, checked against git (docs/publishing.md). Node's own modules, git, and the
+// What an npm release ships, checked against git (docs/maintainers.md). Node's own modules, git, and the
 // tar reader bundled with the npm on PATH (nodetar.mjs): the tarball is extracted as npm extracts it on install, into
 // a fresh temporary folder, and nothing in it is run.
 //

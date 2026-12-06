@@ -141,7 +141,7 @@ When paired with `pi-provimux` (`provimux:bridge:v3`) and **Provimux `>= 8.1.15-
   ```http
   X-Provimux-Keeper-Pin: <marker>; entry="<entry>"; cache="<ttl>"
   ```
-  `cache="<ttl>"` matches the effective wire TTL (`block_ttls` from the answered attempt, including cloaking-injected `1h` breakpoints; omitted only for implicit `5m` with plain `cache_control`). Matching auth and session identity headers (`X-Session-Id` / affinity) are preserved.
+  `cache="<ttl>"` matches the effective wire TTL (`block_ttls` from the answered attempt, including cloaking-injected `1h` breakpoints and explicit `cache="5m"` when the receipt reports `5m`; omitted only for plain `cache_control` when the receipt reports no TTL — the gateway admits both). Matching auth and session identity headers (`X-Session-Id` / affinity) are preserved.
 - **Equal-priority pools supported safely:** pinning by answering `account` marker lets a model served by equal-priority Claude logins (`A`, `B`) with a fallback API key (`K`) warm and compact strictly on whichever login holds the cache — never silently failing over to `K`.
 - **Fail-closed one-shot permit & no redirects:** every guarded send registers its wrapped `fetch` via `bridge.registerKeeperFetch(fn, "guarded_messages")` with a single-use permit, unregistered in `finally` and on `session_shutdown`. Reused or unregistered guarded sends are blocked locally (`0` upstream hits). Redirects are forbidden (`redirect: "error"` plus explicit 3xx blocking) so pin headers never leak.
 - **Clean `412` / `400` refusal:** HTTP `412` (`provimux_keeper_pin_refused` — marker/entry/cache/route mismatch or gateway restart) and HTTP `400` (malformed pin) are handled as clean non-fatal refusals; `pi-cache-keeper` never downgrades to unpinned `POST /v1/messages`. On `412` during keep-warm, Pi's own idle warmer is kept stopped for that period so Pi does not fall back to `K` either.
@@ -176,7 +176,7 @@ const extB = createCacheKeeperExtension({
 });
 ```
 
-Each factory resolves a canonical `(agentDir, instanceScope)` profile under a single scoped global registry (`Symbol.for("pi-cache-keeper.runtime.v2")`), keeping settings, readings snapshots, `cacheRetention` stream options, `provimux:bridge:v3` subscriptions, route provenance, warm-miss counters, and summary veto reservations isolated across folders even on a shared `EventBus`. Because this package ships `.ts` source files directly, Node SDK hosts need a TypeScript-capable loader such as `jiti`, `tsx`, or Bun (or Node's type-stripping support with compatible module resolution).
+Each factory resolves a canonical `(agentDir, instanceScope)` profile under a single scoped global registry (`Symbol.for("pi-cache-keeper.runtime.v2")`), keeping settings, readings snapshots, `cacheRetention` stream options, `provimux:bridge:v3` subscriptions, route provenance, warm-miss counters, and summary veto reservations isolated across folders even on a shared `EventBus`. Because this package ships `.ts` source files directly, Node SDK hosts need a TypeScript-capable loader such as `jiti`, `tsx`, or Bun.
 
 ## Troubleshooting
 
