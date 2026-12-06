@@ -1,0 +1,126 @@
+# Reference
+
+[README](../README.md) · [Keep-warm](keep-warm.md) · [Coverage matrix](keep-warm-coverage.md) · [Maintainers](maintainers.md)
+
+## Commands
+
+| Command | Summary | Persists / scope |
+|---|---|---|
+| `/cache-keeper` | Prints `cache:`, `next compaction:`, `compact when full:`, `keep warm while you are away:`, `stopped:` (if active), `compact before expiry:`, `cache retention:`, `model data from providers.dev:`, `settings:`, `log file:`, and up to 12 recent log lines. | Read-only; refreshes view of shared stop record. |
+| `/cache-keeper-settings` | TUI menu opening on **this session** (`Enter` toggles values; row 1 switches to **defaults for all sessions**; `Esc` closes and saves session overrides). In RPC mode, lists both layers. | Session keys save on the current branch; defaults save immediately to `<agentDir>/settings.json`. |
+| `/cache-keeper-refresh` | Forces a fresh `providers.dev` v2 fetch (coalescing with an in-flight fetch or paired `pi-provimux`), updates `models.json` `modelOverrides`, and reports changed count. | Stages catalog for the next Pi start; active process keeps its startup snapshot. |
+| `/cache-keeper-stop` | Writes `<agentDir>/cache-keeper-stop.json` to halt new idle refreshes in every window sharing `<agentDir>`. | Per window until the first real answer after that window's next user message. |
+| `/cache-keeper-warm` | Clears the two-miss pause and resets miss counters across all models in this profile runtime. | Survives `/new`, `/resume`, `/reload`; resets on Pi restart. Does **not** lift `/cache-keeper-stop`. |
+
+Pi's `/compact` runs through the cached path unless you supply custom instructions. Do not confuse `/cache-keeper-refresh` (updates `providers.dev` data) with `pi-provimux`'s `/provimux-refresh` (reloads gateway models/accounts).
+
+## Settings & retention
+
+Settings have two layers under `cacheKeeper`:
+
+1. **Folder defaults** in `<agentDir>/settings.json` (project settings do not apply; unknown keys error; retired `fallbackCompactionModel` is silently ignored). Re-read dynamically on each decision so edits in another window take effect on the next check.
+2. **Session overrides** (`compactAtPercent`, `compactAtTokens`, `compactBeforeExpiry`, `minContextTokens`, `keepWarmMinutes`) stored in the session file as `cache-keeper-settings` entries (`{ settings }`). Branch-scoped: `/tree` and `/fork` follow the latest entry on that branch.
+
+`cacheRetention` (`"long"` | `"short"`, default `"long"`) and `modelData` (`true` | `false`, default `true`) are folder-level defaults:
+
+- **`cacheRetention`** is applied per folder/session via Pi's per-folder `ModelRuntime` stream options (`options.cacheRetention`). `pi-cache-keeper` **never writes or deletes `process.env.PI_CACHE_RETENTION`**. When `cacheKeeper.cacheRetention` is omitted from `settings.json`, an external `PI_CACHE_RETENTION` env var serves as a read-only fallback. Headless runs (`pi -p`, JSON mode, subagents) default to `"short"`.
+- **`modelData: false`** immediately aborts any in-flight fetch, disables network requests, removes overrides this extension previously wrote to `models.json` (leaving your own values untouched), and leaves compaction/warming to Pi. Turning it back on re-queries the gateway and fetches data for the next start.
+
+Menu presets: `compactAtPercent` (`0, 50, 60, 70, 75, 80, 85, 90, 95`), `compactAtTokens` (`0, 150k, 200k, 300k, 400k, 500k, 600k, 800k`), `minContextTokens` (`50k, 100k, 140k, 200k, 300k, 500k`), `keepWarmMinutes` (`0, 30m, 1h, 2h, 3h, 4h, 6h, 8h, 12h, 24h`).
+
+## Footer readout
+
+Full width: `cache warm · 59m left · long 1h (in use) · short 5m · sent 1h · api $3/$15 per M`.
+
+- **Countdown:** `cache warm · <time> left` (`0:25` warning color in final 30 s), `cache in use`, `cache warm · refreshing`, `cache cold · next message full price`, or `cache lifetime unknown`.
+- **Tier & sent marker:** `<tier> <ttl> (in use)` shows the active tier; `short 0s` displays a published zero lifetime (no cache to rely on). `sent <ttl|short|long|default cache>` reflects the captured request's actual markers (`⚠ sent 30m + 12h` warns on mixed or mismatched lifetimes).
+- **Access & price:** `api $in/$out per M`, `sub, counted at $in/$out per M` (reference price from `price_from`, billed by subscription), `sub, no per-token price`, `billing not established`, or `price unknown`.
+- **Warnings (`⚠`):** `⚠ answered by <provider> (login|API key)` when a non-top-priority account answered; `⚠ keep-warm ended (…)` on miss/failure/missing usage/unreplayable; `⚠ keep-warm: Pi's after 2 refreshes without a hit (/cache-keeper-warm)`; `⚠ countdown on another model's long tier`; `⚠ providers.dev: no data, fetch failed`; `⚠ providers.dev refresh failed: data <age> old`.
+- **Width fitting:** shortens labels first (`api $3/$15`, `warm 59m`), then drops lower-priority segments (providers.dev notes → matching `sent` → alternate tier → keep-warm goal → price → active tier → keep-warm notes), keeping countdown and `⚠` last.
+
+## Compaction
+
+Cached compaction (`/compact`, Pi auto-compaction, `compactAtPercent` / `compactAtTokens`, and `compactBeforeExpiry`) keeps system prompt, tools, and prior messages identical and appends one summary instruction quoting the exact start of Pi's first kept message (plus repeat index if non-unique).
+
+- **Four required checks:** (1) same model and append-only conversation since last request; (2) last turn used cache and cache is not expired; (3) first kept message has quotable text (not image/thinking-only); (4) rebuilt request bytes match the last captured request prefix exactly.
+- **Window & price guards:** requires published context window, output limit, and complete price; reserves at least `16,000` output tokens (`MIN_SUMMARY_TOKENS`) plus `4,000` prompt-margin tokens; refuses any summary where a published `input_tokens_above` price-tier boundary sits between **0.8× and 1.25×** the estimated prompt size; refuses if the built request's cache lifetime disagrees with its quote.
+- **Single exit:** compactions **started by this extension** (before expiry or when full) always return `{ cancel: true }` on refusal or failure — never handed to Pi's uncached summarizer. User `/compact` or Pi's own threshold compaction returns `undefined` so Pi can run its own summarizer.
+- **Pre-expiry (`compactBeforeExpiry`):** fires 20 s before expiry while idle with nothing queued and Pi auto-compaction enabled, for contexts `>= minContextTokens` (`140k`). Runs **only** when the current model's latest answer on this branch wrote all cache tokens in one bucket matching the declared tier lifetime (Anthropic's 5m/1h split). Re-checks expiry and `mayDispatch` synchronously at `fetch` send.
+- **Tools:** sets `tool_choice: "none"` on `openai` (kept outside OpenAI's cached prefix); elsewhere retains tools and instructs the model not to call them (a tool call falls back to Pi / cancels).
+- **Cross-hook veto deduplication:** guarded summary attempts are keyed by a SHA-256 digest of `(session, branch, sourceMessages, instructions)` (excluding trace entries, triggers, attempt IDs, transport values, account, and model) stored per `(agentDir, instanceScope)` in `summaryAttempts`. Pre-fetch rejections release the key; sent or uncertain attempts retain it so downstream extension compaction vetoes never trigger duplicate guarded summaries.
+- **Card & log:** each compaction appends a visual card comparing actual cost against an estimated uncached Pi compaction (`ctrl+o` expands mismatch diffs) and logs JSON lines to `<agentDir>/cache-keeper.jsonl` (rotates to `.1` at 5 MB).
+
+## Providers
+
+| Provider | Cached compaction | Footer countdown | Pre-expiry compact | Longer cache (interactive) |
+|---|---|---|---|---|
+| Anthropic API, Claude on `opencode-go` | yes | 1h (`5m` on `"short"`) | yes (when write split matches tier) | 1h (2× write vs 1.25×) |
+| Provimux Claude Messages (`keeper-pin`) | yes (guarded) | answering entry lifetime | yes (guarded, matching split) | gateway `adds` (e.g. 1h cloaked) |
+| GPT-5.6+, GPT-6, Daybreak on `openai` | yes | 30m conversation cache | no (no split reported) | 12h shared system prefix where request starts with system prompt |
+| GPT-5.6 / GPT-6 Luna on `opencode-go` | yes | after `compat` flag below | no | after `compat` flag below |
+| Kimi K3 (`moonshotai`, `moonshotai-cn`) | yes | 5m or 1h | no (no split reported) | 1h (`prompt_cache_options` on Chat Completions) |
+| `pi-claude-bridge` | no (no HTTP send gate) | 1h | no | Claude Code decides |
+| `openai-codex` / `provimux-codex-responses` | no (WebSocket-first adapter) | published lifetime (`0s` measured via Provimux for some models) | no | no |
+| Google, Bedrock, Mistral, others | no | when lifetime published + cache used | no | no |
+
+- **GPT 12h shared system prompt:** sent on `openai-responses` only when `"long"` is active, `providers.dev` publishes a `12h` option on `/v1/responses`, `compat.supportsExplicitPromptCacheMode` is true, and the first item is the system prompt (in Pi 1.8.0: `gpt-5.6-cyber`, `gpt-6-cyber`, `gpt-6.2-astra-healthcare`, `gpt-6.2-sol-healthcare`, `gpt-daybreak-blue-latest`, `gpt-daybreak-red-latest`; Luna/Terra/Sol/Astra send `additional_tools` first). Shown as `⚠ sent 30m + 12h`; keep-warm leaves two-lifetime requests to Pi.
+- **`opencode-go` GPT flag:** add to `<agentDir>/models.json` and re-select with `/model`:
+  ```json
+  {
+    "providers": {
+      "opencode-go": {
+        "modelOverrides": {
+          "gpt-6-luna": { "compat": { "supportsExplicitPromptCacheMode": true } },
+          "gpt-5.6-luna": { "compat": { "supportsExplicitPromptCacheMode": true } }
+        }
+      }
+    }
+  }
+  ```
+
+## Provimux bridge (`provimux:bridge:v3`) & `keeper-pin`
+
+`pi-cache-keeper` integrates with paired `pi-provimux` exclusively over the typed **`provimux:bridge:v3`** contract on `pi.events` (scoped to canonical `(agentDir, instanceScope)`):
+
+- **Capabilities & routes:** queries `getCapabilities()` (`keeperPinSupported`, `keeperMessagesUrl`), `getModelRoute(modelId)` (ordered `accounts` with `account` marker, `priority`, `subscription`, `answered`, `expected`, `adds`), `getAuthHeaders()`, and `isRebindPending()`. An account with `adds: null` means a gateway payload rule can modify cache markers → lifetime and write price are unknown (no countdown, refresh, or summary).
+- **Confirmed turn outcomes:** listens for `confirmed_turn_outcome` events to maintain `provenAnswerOf(model)` (`modelKey`, `account`, `entry`, `billingMode`, `receipt` with `block_ttls`, `completedAt`, `upstreams`). Automatically clears on `unattributed_ordinary`, session switch, or `/tree`, and stays isolated from `builtin_warm`.
+- **Keeper fetch registration:** calls `bridge.registerKeeperFetch(fetchFn, mode)` keyed by the exact outermost `fetch` function reference passed to `streamSimple`:
+  - `"guarded_messages"` — Provimux Claude Messages routed to `POST /v1/provimux/keeper/messages` with `X-Provimux-Keeper-Pin: <marker>; entry="<entry>"[; cache="<ttl>"]`, matching auth & session identity headers, `redirect: "error"` + explicit 3xx block, single-use local permit (`0` upstream calls on unregistered or replayed fetch), `maxRetries: 0` / `disableContinuation: true` on compaction, and terminal `message_stop` `provimux_account` verification via `onProviderStreamEvent`. HTTP `412` (`provimux_keeper_pin_refused`, certified zero-cost) and `400` abort cleanly without downgrading to `POST /v1/messages`.
+  - `"unpinned_responses"` — eligible Provimux HTTP Responses models; strips sideband receipts without publishing ordinary turn outcomes.
+- **Unpinned fallback bound:** on unpinned gateway routes (older gateways without `keeperPinSupported`, or HTTP Responses), paid actions run only on the sole top-priority account; if the gateway silently routes one call to a fallback key, at most that one write hits the fallback before warming stops until your next message. Plain gateways that never name `providers.dev` entries (e.g. unextended CLIProxyAPI) show unknown values.
+
+## `providers.dev` v2 readings & privacy
+
+- **Endpoints:** `https://providers.dev/api/v2/meta` (dataset snapshot + provider directory + Pi provider/sign-in route mapping) and `https://providers.dev/api/v2/readings/{provider}` (per-provider model readings, offers, conditional prices, and cache regimes), validated with ETags and a 24-hour TTL (`16 MiB` response cap, `30 s` timeout).
+- **Reading rules:** implemented in `readings/select.ts` (`readEntry`, conditional billing/size/date/service-tier/lifetime selection, Provimux-measured lifetimes, conservative multi-entry R8 merge). `shown.ts` feeds footer, compaction, and keep-warm from the same reader.
+- **Storage & coalescing:** paired with `pi-provimux`, readings coalesce onto `pi-provimux`'s `providers-dev-readings-v2.json` with zero duplicate cache file. Standalone, persists to `<agentDir>/tmp/cache-keeper-readings-v2.json` (`0600`). Managed `models.json` overrides are tracked in `<agentDir>/cache-keeper-overrides.json` (`0600`) under Pi's settings lock; zero lifetimes and non-positive limits are kept in memory only so Pi's `models.json` schema always accepts the file.
+- **Privacy:** requests contain only public `providers.dev` provider slugs in the URL path — zero credentials, prompts, model IDs, or session metadata.
+- **Startup snapshot:** the active Pi process keeps its initial snapshot across `/new`, `/resume`, `/fork`, and `/reload`; refreshes write to disk for the next Pi start.
+
+## Measured costs
+
+- **642k-token Opus 5.5 session** (`2026-11-30`, `pi-cache-keeper 0.11.1`, Pi `1.7.0`, Anthropic list prices $4/$20, 1h write $8, 5m write $5, read $0.20/M): cached compaction 19 s before expiry read 640,664 of 642,449 prompt tokens (**99.7%**) for **$0.224** vs **$0.796** for Pi's real compaction (**72% less**; Pi truncated to 21% of tool output). Resuming after an idle hour cost **$0.53** (summary + next message) vs **$5.14** cold 1h rewrite (**90% less**) or **$3.21** computed 5m rewrite (**84% less**).
+- **9-hour working day on GPT-6.2 Astra** (`2026-12-01`, Pi `1.7.0`, 51 main + 5 side scripted turns, raw logs in [working-day-2026-12-01/README.md](working-day-2026-12-01/README.md)): plain Pi **$12.74**, `pi-cached-compaction` **$8.59** (−33%), `pi-cache-keeper` **$7.39** (−42%, 11/11 keep-warm hits costing $0.148, 1 compaction at 136k), `pi-cache-keeper` via Provimux **$8.91** (−30%).
+- **Nico Bailon's `pi-cached-compaction` runs** (`2026-10-21`, Pi `1.3.0`):
+
+| Session at compaction | Pi's compaction | Cached compaction |
+|---|---|---|
+| 667k tokens, coding (`claude-opus-5-5`, API rates) | ~328k sent, ~$1.40 (est.) | 667k sent, 99% cached, **$0.19** |
+| 50k tokens, many small file reads (`gpt-6-luna`) | 26k sent, $0.0032 | 50k sent, 99% cached, **$0.0013** |
+| 44k tokens, ten whole docs (`gpt-6-luna`) | 5.9k sent, **$0.00090** | 44k sent, 99% cached, $0.00097 |
+| 10k tokens, long answers (`gpt-5.6-luna`) | 6.0k sent, $0.00224 | 10k sent, 95% cached, **$0.00123** |
+| 2k tokens, few tool calls (`gpt-6-luna`) | 0.3k sent, **$0.00009** | 2.2k sent, 83% cached, $0.00035 |
+
+Small chats and chats dominated by big un-summarized file reads can be cheaper with Pi's own compaction.
+
+## Limitations
+
+- **Unknown lifetimes / unmapped providers:** no countdown, keep-warm, or pre-expiry compaction; user-supplied `modelOverrides.promptCache` feeds Pi's own warmer, not this extension.
+- **No send-time HTTP gate:** `pi-claude-bridge`, `openai-codex-responses`, `provimux-codex-responses`, and providers with custom extension stream handlers receive no paid refresh or summary.
+- **Load order:** changes injected into provider requests by extensions loaded *after* `pi-cache-keeper` are invisible to prefix checks.
+- **Pi file lists on fallback:** when Pi's compaction runs after an extension compaction, Pi restarts its read/modified file lists.
+- **Custom entries & Pi's cut point:** a saved refresh line right before a Pi fallback compaction cut can trigger Pi's split-turn summary (same behavior as Pi's built-in `cache_warm` entry); right after compaction, a second `/compact` reports "session too small" instead of "already compacted".
+- **Pi warmer stop latch:** once `cache_warming_decision` stops Pi's idle warmer during a period (or during a cancelled refresh / long `/tree` summary), Pi does not ask again until the next user turn.
+- **Reload window:** if Pi's own warmer fires mid-`/reload` while extensions are still initializing, or if a session is replaced before a user message gets an answer, `/cache-keeper-stop` may not catch that single tick.
+- **Gateway upstream WebSockets:** Provimux upstream WebSocket accounts name no entry, so answers carry unknown values.
+- **Multi-account single turn:** if different accounts serve a tool call and the final answer of one turn, only the final answer's entry is kept.

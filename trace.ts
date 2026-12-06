@@ -267,7 +267,7 @@ const UNTIL_NEXT = "Stopped until your next message.";
 
 /**
  * What a `warm` record says in the transcript, or nothing: each event the extension meets while keeping warm, worded
- * from the record alone (docs/stop-warming.md, section 5). `limit` names the time limit, as for `stopLabel`. A record
+ * from the record alone (docs/keep-warm.md). `limit` names the time limit, as for `stopLabel`. A record
  * whose `stop` is "stopped" says nothing (the stop's own notice has said it), nor does a `skip` that has neither an end,
  * a `hold` nor `handedOver`.
  */

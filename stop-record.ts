@@ -6,7 +6,7 @@ import { isPlainObject } from "./cached-request.ts";
 import { getProfileRuntime, writeAtomic, type StopSeen } from "./runtime.ts";
 
 /**
- * `/cache-keeper-stop`'s record, and what a window remembers of it (see docs/stop-warming.md, section 3). The only file
+ * `/cache-keeper-stop`'s record, and what a window remembers of it (see docs/keep-warm.md). The only file
  * that names the record's path, reads it or writes it, and the only one that holds what a window remembers.
  *
  * The record sits in Pi's agent directory, beside the settings: every Pi window that uses that directory reads it before

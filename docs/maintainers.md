@@ -1,0 +1,53 @@
+# Maintainers
+
+[README](../README.md) · [Keep-warm](keep-warm.md) · [Reference](reference.md) · [Coverage matrix](keep-warm-coverage.md)
+
+## Module layout
+
+`index.ts` (`<= 250 LOC`) is pure dependency wiring with zero business logic or module-level mutable state. It exports `createCacheKeeperExtension({ agentDir, instanceScope })` plus the default CLI export. Every production `.ts` file stays `<= 450 LOC` (three legacy files are allowlisted in `tests/architecture.test.ts`: `footer.ts`, `trace.ts`, `dispatch.ts`), with acyclic ES imports and `erasableSyntaxOnly: true` (no constructor parameter properties).
+
+| Area | Modules |
+|---|---|
+| Entry & isolation | `index.ts`, `runtime.ts` (`Symbol.for("pi-cache-keeper.runtime.v2")`), `profile-state.ts`, `state-types.ts`, `config.ts`, `retention.ts` |
+| `providers.dev` v2 client | `readings/types.ts`, `readings/validate.ts`, `readings/select.ts`, `readings/cache.ts`, `readings/index.ts`, `catalog-sync.ts`, `models-overrides.ts` |
+| Provimux & `keeper-pin` | `bridge-client.ts` (`provimux:bridge:v3`), `route-reader.ts`, `keeper-pin-wire.ts` (pure wire/eligibility/digest helpers), `keeper-pin.ts` (`KeeperPinController`) |
+| Display & inspection | `shown.ts`, `shown-controls.ts`, `shown-routes.ts`, `footer.ts`, `notes.ts`, `commands.ts`, `settings-ui.ts`, `trace.ts` |
+| Paid gate, clock & warm | `dispatch.ts`, `paid-gate.ts`, `cache-sites.ts`, `cache-state.ts`, `cached-request.ts`, `lifetime-evidence.ts`, `cache-clock.ts`, `clock-view.ts`, `warm-period.ts`, `warm-ownership.ts`, `keep-warm.ts`, `warm-runner.ts`, `stop-record.ts`, `timer.ts` |
+| Compaction & lifecycle | `compact.ts`, `session-lifecycle.ts` |
+
+## Invariants checked by tests
+
+- **`tests/architecture.test.ts`:** line budgets (`index.ts <= 250`, others `<= 450` except allowlist), acyclic module graph, sole global symbol `Symbol.for("pi-cache-keeper.runtime.v2")`, zero `PI_CACHE_RETENTION` writes/deletes, zero `getAgentDir` outside `index.ts`, zero legacy `model-upstreams` or v1 API references, zero constructor parameter properties.
+- **`tests/one-gate.test.ts`:** every paid dispatch (`warm-runner.ts`, `compact.ts`) runs through `sendChecked` (`mayDispatch`) at send time; `handleBeforeCompact` keeps a single exit (`ownStarted ? { cancel: true } : undefined`).
+- **`tests/one-clock.test.ts`:** single expiry source (`cache-clock.ts`) and single `cache_warming_decision` stop owner (`warm-period.ts`).
+- **`tests/compaction-exits.test.ts`:** extension-started compactions always cancel cleanly on refusal/error.
+- **`tests/keeper-pin.test.ts`:** wire header formatting/parsing, unregistered guarded send blocked locally (`0` upstream calls), one-shot permit reuse rejection, `200` (cloaked `1h` & implicit `5m`), `412`/`400` refusal with `0` fallback calls to API key `K`, pooled/multi-model alias refusal, redirect blocking, `onProviderStreamEvent` receipt verification, cross-hook veto deduplication, HTTP Responses `"unpinned_responses"` warming, and clean unregister on error & `session_shutdown`.
+- **`tests/keep-warm-matrix.test.ts`:** verifies `docs/keep-warm-coverage.md` byte-for-byte against Pi's catalog and validates the table header and link in `docs/keep-warm.md`.
+
+## Local verification
+
+```bash
+npm run typecheck             # tsc --noEmit
+npm test                      # node --experimental-strip-types --test tests/*.test.ts
+npm run check                 # typecheck + full test suite
+npm pack --dry-run            # inspect tarball contents (excludes tests/, docs/, media/)
+CACHE_KEEPER_MATRIX=update npm test   # regenerate docs/keep-warm-coverage.md after Pi catalog bumps
+```
+
+## Package contents
+
+`package.json` `files` ships only `*.ts`, `readings/*.ts`, `README.md`, `CHANGELOG.md`, and `LICENSE` (zero runtime dependencies; no install scripts). Tests, fixtures, `docs/`, `media/`, and `tsconfig.json` are excluded from npm tarballs. Because npm and pi.dev render `README.md` without `docs/` or `media/`, `README.md` must keep **absolute GitHub URLs** (`https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/...`).
+
+## Publishing to npm
+
+`.github/workflows/check.yml` runs `npm run check` in a pinned `node:24.22.3-bookworm-slim` container on every push to `main` and every pull request.
+
+`.github/workflows/publish.yml` publishes automatically via **npm trusted publishing (OIDC, provenance, zero stored tokens)** whenever `main` advances to a `package.json` version not yet on npm (github.com `refs/heads/main` only; ignored on the NAS mirror):
+
+1. **`plan`** (`.github/publish/publish.sh plan`): validates package metadata (`repository.url` `git+https://github.com/ngvoicu/pi-cache-keeper.git`, public access, zero runtime deps, no `.npmrc`, no lifecycle scripts, semver `X.Y.Z` > npm `latest`, matching `## [X.Y.Z]` heading in `CHANGELOG.md`, tracked tarball file list).
+2. **`test`**: packs the clean commit tree inside the pinned container, records `sha512`, installs exact devDependencies, verifies Pi's loader loads the extracted tarball offline (`load.mjs`), and runs `npm run check`.
+3. **`publish`** (`environment: npm`, `id-token: write`): verifies archive `sha512` and runs `npm publish --ignore-scripts --access public` with provenance (or `--dry-run` when invoked manually with `-f dry_run=yes`).
+4. **`tag`** (`environment: main-only`): creates annotated tag `v<version>` (never moved) and GitHub release from the `CHANGELOG.md` entry.
+5. **`notify`** (`environment: main-only`): opens/closes `publish: <version> — failed` issues on failure/recovery.
+
+**Release steps:** bump `version` in `package.json` (`npm version <patch|minor|major> --no-git-tag-version`), move `## [Unreleased]` notes into `## [X.Y.Z] - YYYY-MM-DD` in `CHANGELOG.md`, verify `npm run check && npm pack --dry-run`, commit, and push `main` (manual rerun: `gh workflow run publish.yml -R ngvoicu/pi-cache-keeper --ref main -f dry_run=no`). Coordinate breaking releases with paired `pi-provimux` and Provimux `>= 8.1.15-pmx.2`.
