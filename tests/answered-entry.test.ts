@@ -401,7 +401,7 @@ test("mixed account list where one names no entry makes every value unknown", as
 	assert.equal(h.statuses.get("cache-keeper"), "cache lifetime unknown · sub or api, price unknown");
 	h.notices.length = 0;
 	await h.commands.get("cache-keeper")!("", h.ctx);
-	assert.doesNotMatch(h.notices.at(-1)!, /30 min|12h|long option/);
+	assert.doesNotMatch(h.notices.at(-1)!, /\b30 min\b|\b12h\b|long option/);
 	h.close();
 });
 
