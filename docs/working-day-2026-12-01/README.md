@@ -14,3 +14,5 @@ The records behind [A measured working day](../live-tests.md#a-measured-working-
 - `k-compaction-1336-card.png`, `k-back-from-lunch-card.png`: crops of K's transcript.
 
 `$GT_KEY` in the settings is the name of an environment variable; no key is in these files.
+
+In the 8 recorder files (`{A,K,KP,N}/{main,side}-recorder.jsonl`), three non-secret identifier fields are scrubbed: `response_id` values are hashed to `sha12:<sha256[:12]>`, `provimux_account` is relabeled to `account-1`, and numeric `limit_headers` values are cleared (`{}`). `header_names` and all token and cost fields remain intact.
