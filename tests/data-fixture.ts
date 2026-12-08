@@ -10,6 +10,7 @@ import {
 	type ConfirmedTurnOutcomeEvent,
 	type GatewayCapabilities,
 	type KeeperFetchMode,
+	type KeeperTurnOutcome,
 	type ModelRouteView,
 	type ProvimuxBridgeMessage,
 	type ProvimuxBridgeV3,
@@ -526,6 +527,7 @@ export interface FakeBridgeOptions {
 	routes?: Record<string, ModelRouteView>;
 	rebindPending?: boolean;
 	keeperPinSupported?: boolean;
+	keeperOutcomesSupported?: boolean;
 	sessionRouteSupported?: boolean;
 	rootOrigin?: string;
 	authHeader?: string | null;
@@ -533,7 +535,7 @@ export interface FakeBridgeOptions {
 
 export interface FakeBridgeController {
 	readonly bridge: ProvimuxBridgeV3;
-	readonly registeredFetches: Array<{ fetchFn: typeof fetch; mode: KeeperFetchMode; active: boolean }>;
+	readonly registeredFetches: Array<{ fetchFn: typeof fetch; mode: KeeperFetchMode; active: boolean; onOutcome?: (outcome: KeeperTurnOutcome) => void }>;
 	readonly ensureCalls: string[][];
 	readonly keeperActiveHistory: boolean[];
 	setCatalog(catalog: R.ReadingsCatalog): void;
@@ -565,6 +567,32 @@ export interface FakeBridgeController {
 		registeredApi?: string;
 		completedAt?: string;
 	}): void;
+	emitKeeperOutcome(
+		opts:
+			| {
+					kind?: "attributed";
+					modelId: string;
+					account: string;
+					entry: R.Ref | null;
+					billingMode?: string | null;
+					sessionId?: string;
+					api?: string;
+					registeredApi?: string;
+					requestId?: string;
+					attemptId?: string;
+					completedAt?: string;
+					usage?: Partial<Record<"input" | "output" | "cacheRead" | "cacheWrite", number>>;
+			  }
+			| {
+					kind: "unattributed";
+					modelId: string;
+					reason: UnattributedReason;
+					sessionId?: string;
+					registeredApi?: string;
+					completedAt?: string;
+					usage?: Partial<Record<"input" | "output" | "cacheRead" | "cacheWrite", number>>;
+			  },
+	): number;
 	dispose(): void;
 }
 
@@ -606,6 +634,7 @@ export function createFakeProvimuxBridge(
 				: { supported: true, version: 3 },
 			rebindPending,
 			keeperPinSupported: !rebindPending && (opts.keeperPinSupported ?? true),
+			...(opts.keeperOutcomesSupported !== undefined ? { keeperOutcomesSupported: !rebindPending && opts.keeperOutcomesSupported } : {}),
 			sessionRouteSupported: !rebindPending && (opts.sessionRouteSupported ?? true),
 			keeperMessagesUrl: rebindPending ? null : `${rootOrigin}/v1/provimux/keeper/messages`,
 			endpoints: rebindPending
@@ -621,8 +650,8 @@ export function createFakeProvimuxBridge(
 		}),
 		getModelRoute: (modelId) => (rebindPending ? undefined : routesMap.get(modelId)),
 		getAllModelRoutes: () => (rebindPending ? new Map() : new Map(routesMap)),
-		registerKeeperFetch: (fetchFn, mode) => {
-			const rec = { fetchFn, mode, active: true };
+		registerKeeperFetch: (fetchFn, mode, onOutcome) => {
+			const rec = { fetchFn, mode, active: true, ...(onOutcome ? { onOutcome } : {}) };
 			registeredFetches.push(rec);
 			return () => {
 				rec.active = false;
@@ -742,6 +771,56 @@ export function createFakeProvimuxBridge(
 				reason: u.reason ?? "no_receipt",
 			};
 			for (const fn of [...outcomeListeners]) fn(event);
+		},
+		emitKeeperOutcome: (k) => {
+			const id = ++seq;
+			const now = k.completedAt ?? new Date(Date.now()).toISOString();
+			const base = {
+				version: 3 as const,
+				agentDir: canonical,
+				...(opts.instanceScope !== undefined ? { instanceScope: opts.instanceScope } : {}),
+				sessionId: k.sessionId,
+				providerId,
+				modelId: k.modelId,
+				registeredApi: k.registeredApi ?? routesMap.get(k.modelId)?.registeredApi ?? "openai-responses",
+				operation: "keeper_paid" as const,
+				dispatchAt: now,
+				completedAt: now,
+				sentFacts: {},
+				usage: {
+					input: k.usage?.input ?? 10,
+					output: k.usage?.output ?? 1,
+					cacheRead: k.usage?.cacheRead ?? 0,
+					cacheWrite: k.usage?.cacheWrite ?? 0,
+				},
+			};
+			const event: KeeperTurnOutcome =
+				k.kind === "unattributed"
+					? Object.freeze({ ...base, kind: "unattributed", reason: k.reason })
+					: Object.freeze({
+							...base,
+							kind: "attributed" as const,
+							receipt: {
+								gateway_protocol: 3 as const,
+								request_id: k.requestId ?? `req-k-${id}`,
+								attempt_id: k.attemptId ?? `att-k-${id}`,
+								account: k.account,
+								entry: k.entry,
+								api: k.api ?? "responses",
+								billing_mode: k.billingMode ?? null,
+								block_ttls: null,
+								write_tokens: null,
+							},
+							settlement: { billing: null, reference: null, writeUsd: null, totalUsd: null, priceUnknown: false },
+						});
+			let delivered = 0;
+			for (const rec of [...registeredFetches]) {
+				if (rec.active && rec.mode === "unpinned_responses" && rec.onOutcome) {
+					rec.onOutcome(event);
+					delivered += 1;
+				}
+			}
+			return delivered;
 		},
 		dispose: () => unsub(),
 	};

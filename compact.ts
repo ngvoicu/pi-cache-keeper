@@ -306,7 +306,8 @@ export class Compactor {
 		};
 		const elig = this.keeperPin?.eligibility(request.model);
 		let guarded: GuardedDispatchHandle | undefined;
-		let respGuard: { readonly fetch: typeof fetch; release(): void } | undefined;
+		let respGuard: ReturnType<KeeperPinController["prepareResponses"]> | undefined;
+		let respUpstreams: QuoteAsk["served"];
 		const checkedFetch = sendChecked(checkAtSend, () => { leftThroughSend = true; });
 		if (elig?.mode === "guarded_messages") {
 			if (!elig.ok) return refused(elig.reason);
@@ -324,7 +325,11 @@ export class Compactor {
 				},
 			});
 		} else if (elig?.mode === "unpinned_responses") {
-			respGuard = this.keeperPin!.prepareResponses(checkedFetch);
+			respGuard = this.keeperPin!.prepareResponses(checkedFetch, (ev) => {
+				if (this.state.sessionId !== originSessionId) return;
+				respUpstreams = this.routes.applyKeeperOutcome(ev).upstreams;
+				ifSessionAlive(() => this.clock.showData(ctx));
+			});
 		}
 		const sendFetch = guarded?.fetch ?? respGuard?.fetch ?? checkedFetch;
 		const exitPinFail = (f: NonNullable<ReturnType<typeof describeGuardedFailure>>) => {
@@ -372,10 +377,14 @@ export class Compactor {
 		const reported =
 			response.usage &&
 			response.usage.input + response.usage.cacheRead + response.usage.cacheWrite + response.usage.output > 0;
-		const paid = this.routes.paidOutcomeSince(request.model, beforeSeq);
-		if (reported && !leftThroughSend) this.state.paidHalted = BYPASSED_SEND;
-		if (reported) this.gate.fellToFallback("summary", sentQuote, request.model, paid?.upstreams, this.state.sessionId === originSessionId);
-		const cost = reported ? this.gate.ledger("summary", ctx, request.model, response.usage, request, paid?.upstreams, paid?.receipt) : null;
+		const sameSession = this.state.sessionId === originSessionId;
+		const respUnattr = this.gate.checkKeeperOutcome("summary", request.model, respGuard, Boolean(reported), response.stopReason !== "aborted" && response.stopReason !== "error", sameSession);
+		if (respUnattr && sameSession && respGuard?.outcome() === undefined) ifSessionAlive(() => this.clock.showData(ctx));
+		const respOut = respGuard?.outcome();
+		const paid = respGuard ? (respOut?.kind === "attributed" ? { receipt: respOut.receipt, upstreams: respUpstreams } : undefined) : this.routes.paidOutcomeSince(request.model, beforeSeq);
+		if (reported && !leftThroughSend && sameSession) this.state.paidHalted = BYPASSED_SEND;
+		if (reported && !respUnattr) this.gate.fellToFallback("summary", sentQuote, request.model, paid?.upstreams, sameSession);
+		const cost = reported && !respUnattr ? this.gate.ledger("summary", ctx, request.model, response.usage, request, paid?.upstreams, paid?.receipt) : null;
 		this.state.lastBooked = cost ? cost.total : null;
 		record.response = {
 			stopReason: response.stopReason,

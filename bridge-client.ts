@@ -30,7 +30,7 @@ export type GatewayProtocolStatus =
 	  };
 
 export type KeeperFetchMode = "guarded_messages" | "unpinned_responses";
-export type TurnOperationKind = "ordinary" | "builtin_warm" | "keeper_paid";
+export type TurnOperationKind = "ordinary" | "builtin_warm";
 export type UnattributedReason = "no_receipt" | "uncorrelated" | "invalid_receipt" | "protocol_unnegotiated";
 
 export interface GatewayAccountView {
@@ -60,6 +60,7 @@ export interface GatewayCapabilities {
 	readonly protocol: GatewayProtocolStatus;
 	readonly rebindPending: boolean;
 	readonly keeperPinSupported: boolean;
+	readonly keeperOutcomesSupported?: boolean;
 	readonly sessionRouteSupported: boolean;
 	readonly keeperMessagesUrl: string | null;
 	readonly endpoints: GatewayEndpointsView | null;
@@ -99,6 +100,15 @@ export type ConfirmedTurnOutcomeEvent =
 			readonly reason: UnattributedReason;
 	  });
 
+export type KeeperTurnBase = Omit<ConfirmedTurnBase, "operation"> & { readonly operation: "keeper_paid" };
+export type KeeperTurnOutcome =
+	| (KeeperTurnBase & {
+			readonly kind: "attributed";
+			readonly receipt: R.AnsweredAttempt;
+			readonly settlement: { readonly billing: R.Billing; readonly reference: R.Reference | null; readonly writeUsd: number | null; readonly totalUsd: number | null; readonly priceUnknown: boolean };
+	  })
+	| (KeeperTurnBase & { readonly kind: "unattributed"; readonly reason: UnattributedReason });
+
 export interface DeclaredLifetimes {
 	short?: number;
 	long?: number;
@@ -120,7 +130,7 @@ export interface ProvimuxBridgeV3 {
 	getCapabilities(): GatewayCapabilities;
 	getModelRoute(modelId: string): ModelRouteView | undefined;
 	getAllModelRoutes(): ReadonlyMap<string, ModelRouteView>;
-	registerKeeperFetch(fetchFn: typeof fetch, mode: KeeperFetchMode): () => void;
+	registerKeeperFetch(fetchFn: typeof fetch, mode: KeeperFetchMode, onOutcome?: (outcome: KeeperTurnOutcome) => void): () => void;
 	onStartupUpdate(listener: () => void): () => void;
 	onConfirmedTurnOutcome(listener: (event: ConfirmedTurnOutcomeEvent) => void): () => void;
 	readonly warmGuard: WarmGuardView;
@@ -292,7 +302,7 @@ export class ProvimuxBridgeClient {
 		if (this.disposed || !this.bridge) return undefined;
 		const caps = this.bridge.getCapabilities();
 		if (caps.rebindPending || (!caps.protocol.supported && caps.protocol.reason === "rebind_pending")) {
-			return Object.freeze({ ...caps, rebindPending: true, keeperPinSupported: false, sessionRouteSupported: false, getAuthHeaders: () => null });
+			return Object.freeze({ ...caps, rebindPending: true, keeperPinSupported: false, keeperOutcomesSupported: false, sessionRouteSupported: false, getAuthHeaders: () => null });
 		}
 		return caps;
 	}
@@ -336,9 +346,19 @@ export class ProvimuxBridgeClient {
 		return getStandaloneClient(this.opts.profile, this.opts.standaloneFetch).ensureProviders(providers, options);
 	}
 
-	/** Passthrough for guarded Keeper fetch registration (`keeper-pin.ts`). */
-	registerKeeperFetch(fetchFn: typeof fetch, mode: KeeperFetchMode): () => void {
-		return this.disposed || !this.bridge ? () => {} : this.bridge.registerKeeperFetch(fetchFn, mode);
+	supportsKeeperOutcomes(): boolean {
+		return this.getCapabilities()?.keeperOutcomesSupported === true;
+	}
+
+	/** Passthrough for guarded/unpinned Keeper fetch registration (`keeper-pin.ts`), with optional per-fetch outcome callback. */
+	registerKeeperFetch(fetchFn: typeof fetch, mode: KeeperFetchMode, onOutcome?: (outcome: KeeperTurnOutcome) => void): () => void {
+		if (this.disposed || !this.bridge) return () => {};
+		if (!onOutcome) return this.bridge.registerKeeperFetch(fetchFn, mode);
+		const bound = this.bridge;
+		return bound.registerKeeperFetch(fetchFn, mode, (outcome) => {
+			if (this.disposed || this.bridge !== bound || !this.matchesScope(outcome.agentDir, outcome.instanceScope) || this.isRebindPending()) return;
+			safeCall(() => onOutcome(outcome));
+		});
 	}
 
 	setKeeperActive(active: boolean): void {

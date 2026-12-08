@@ -80,7 +80,8 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 			ifSessionAlive(() => {
 				const last = lastAnswerOf(ctx.sessionManager.getBranch(), { provider: event.providerId, id: event.modelId });
 				if (last && routes.liveNamed) {
-					routes.namedAnswers.set(`${event.providerId}/${event.modelId} ${last.at}`, routes.liveNamed.named);
+					const entryKey = `${event.providerId}/${event.modelId} ${last.at}`;
+					if (!routes.namedAnswers.has(entryKey)) routes.namedAnswers.set(entryKey, routes.liveNamed.named);
 				}
 			});
 		}
@@ -324,6 +325,8 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 	});
 
 	pi.on("session_tree", (_event, ctx) => {
+		routes.answeredBy.clear();
+		routes.paidOutcomes.clear();
 		routes.liveNamed = undefined;
 		routes.provenAnswers.clear();
 		state.readOwn(ctx);

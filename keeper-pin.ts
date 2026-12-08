@@ -8,7 +8,7 @@
  * guarded compaction summaries across hooks, and registers Provimux HTTP Responses as `"unpinned_responses"`.
  */
 import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
-import type { ProvimuxBridgeClient } from "./bridge-client.ts";
+import type { KeeperTurnOutcome, ProvimuxBridgeClient } from "./bridge-client.ts";
 import { isPlainObject, type Payload } from "./cached-request.ts";
 import type { Quote } from "./dispatch.ts";
 import {
@@ -398,14 +398,24 @@ export class KeeperPinController {
 		return handle;
 	}
 
-	/** Register an unpinned Provimux HTTP Responses fetch so `pi-provimux` strips receipts without publishing ordinary outcomes. */
-	prepareResponses(baseFetch: typeof fetch): { readonly fetch: typeof fetch; release(): void } {
+	/** Register an unpinned Provimux HTTP Responses fetch with an optional per-fetch `keeper_paid` outcome callback. */
+	prepareResponses(
+		baseFetch: typeof fetch,
+		onOutcome?: (outcome: KeeperTurnOutcome) => void,
+	): { readonly fetch: typeof fetch; readonly outcome: () => KeeperTurnOutcome | undefined; readonly outcomesSupported: boolean; release(): void } {
 		const responsesFetch: typeof fetch = (input, init) =>
 			isGuardedRequestLike(input, init)
 				? Promise.reject(new KeeperPinError("unregistered", "guarded keeper pin/path is forbidden on unpinned Responses fetch"))
 				: baseFetch(input, init);
 		let released = false;
-		const unregister = !this.disposed && this.bridge.isConnected() ? this.bridge.registerKeeperFetch(responsesFetch, "unpinned_responses") : () => {};
+		let latest: KeeperTurnOutcome | undefined;
+		const outcomesSupported = !this.disposed && this.bridge.supportsKeeperOutcomes();
+		const handleOutcome = (ev: KeeperTurnOutcome) => {
+			if (latest !== undefined) return;
+			latest = ev;
+			try { onOutcome?.(ev); } catch {}
+		};
+		const unregister = !this.disposed && this.bridge.isConnected() ? this.bridge.registerKeeperFetch(responsesFetch, "unpinned_responses", handleOutcome) : () => {};
 		const release = (): void => {
 			if (released) return;
 			released = true;
@@ -413,7 +423,7 @@ export class KeeperPinController {
 			try { unregister(); } catch {}
 		};
 		this.activeReleases.add(release);
-		return { fetch: responsesFetch, release };
+		return { fetch: responsesFetch, outcome: () => latest, outcomesSupported, release };
 	}
 
 	/** Unregister all active keeper fetches and release unsent in-flight summary reservations on `session_shutdown`. */

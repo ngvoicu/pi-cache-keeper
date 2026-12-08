@@ -49,13 +49,26 @@ function sseAnswer(prompt: number, read: number, write: number, oneHour: number,
 	return new Response(events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
 }
 
+function responsesSseAnswer(prompt: number, read: number, output: number): Response {
+	const item = { id: "msg_1", type: "message", status: "completed", role: "assistant", content: [{ type: "output_text", text: "Checkpoint.", annotations: [] }] };
+	const events = [
+		{ type: "response.created", response: { id: "resp_1", status: "in_progress" } },
+		{ type: "response.output_item.added", item: { ...item, status: "in_progress", content: [] } },
+		{ type: "response.content_part.added", part: { type: "output_text", text: "", annotations: [] } },
+		{ type: "response.output_text.delta", delta: "Checkpoint." },
+		{ type: "response.output_item.done", item },
+		{ type: "response.completed", response: { id: "resp_1", status: "completed", output: [item], usage: { input_tokens: prompt, output_tokens: output, input_tokens_details: { cached_tokens: read }, output_tokens_details: { reasoning_tokens: 0 }, total_tokens: prompt + output } } },
+	];
+	return new Response(events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
+}
+
 const LOGIN_ACCOUNT = "a.cccccccccccccccccccc";
 const KEY_ACCOUNT = "a.dddddddddddddddddddd";
 const PRICES: Record<string, { input: number; output: number; cacheRead: number; cacheWrite: number; short: number; long?: number }> = {
 	"claude-subscription/claude-fable-5-2": { input: 4, output: 20, cacheRead: 0.4, cacheWrite: 5, short: 3600, long: 3600 },
 	"openrouter/anthropic/claude-fable-5.2": { input: 10, output: 50, cacheRead: 0.5, cacheWrite: 12.5, short: 150, long: 3600 },
-	"openai-codex/gpt-6.2-sol": { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 0, short: 150 },
-	"openrouter/openai/gpt-6.1-sol": { input: 4, output: 20, cacheRead: 0.4, cacheWrite: 0, short: 300 },
+	"openai-codex/gpt-6.2-sol": { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2, short: 300 },
+	"openrouter/openai/gpt-6.2-sol": { input: 4, output: 20, cacheRead: 0.4, cacheWrite: 4, short: 300 },
 	"claude-subscription/claude-opus-5-5": { input: 4, output: 20, cacheRead: 0.4, cacheWrite: 5, short: 3600, long: 3600 },
 	"anthropic/claude-fable-5m": { input: 4, output: 20, cacheRead: 0.4, cacheWrite: 5, short: 300, long: 3600 },
 };
@@ -81,14 +94,26 @@ const fableBase = (promptCache: { short?: number; long?: number }, cost: { input
 	cost,
 });
 
+const responsesBase = (promptCache: { short?: number; long?: number }, cost: { input: number; output: number; cacheRead: number; cacheWrite: number }) => ({
+	...(Object.values(MODELS.openai as Record<string, Any>).find((m) => m.api === "openai-responses") ?? MODELS.anthropic["claude-sonnet-4-6"]),
+	api: "openai-responses",
+	provider: "provimux",
+	id: "gpt-6.2-sol",
+	baseUrl: "https://fixture.invalid/v1",
+	promptCache,
+	cost,
+});
+
 interface Case {
 	name: string;
 	modelId: string;
+	api?: "anthropic-messages" | "openai-responses";
 	accounts: ModelRouteView["accounts"];
 	answer: { account: string; entry: `${string}/${string}` };
 	refreshedBy?: { account: string; entry: `${string}/${string}` };
 	refreshOperation?: "keeper_paid" | "builtin_warm";
 	keeperPinSupported?: boolean;
+	keeperOutcomesSupported?: boolean;
 	expectSingleRefresh?: boolean;
 	reload?: ModelRouteView["accounts"];
 	switchAt?: number;
@@ -99,13 +124,14 @@ interface Case {
 
 const loginAcc = mkAcc(LOGIN_ACCOUNT, 10, "oauth", "claude-subscription/claude-fable-5-2");
 const keyAcc = mkAcc(KEY_ACCOUNT, 1, "apikey", "openrouter/anthropic/claude-fable-5.2");
-
 const shortAcc = mkAcc(LOGIN_ACCOUNT, 10, "apikey", "anthropic/claude-fable-5m");
+const solLoginAcc = mkAcc(LOGIN_ACCOUNT, 10, "oauth", "openai-codex/gpt-6.2-sol");
+const solKeyAcc = mkAcc(KEY_ACCOUNT, 1, "apikey", "openrouter/openai/gpt-6.2-sol");
 
 const CASES: Case[] = [
 	{ name: "owner fallback, keep-warm 30 min", modelId: "claude-fable-5-2", accounts: [loginAcc, keyAcc], answer: { account: KEY_ACCOUNT, entry: "openrouter/anthropic/claude-fable-5.2" }, minutes: 30, until: 600 },
 	{ name: "top account answers turn and every refresh", modelId: "claude-fable-5-2", accounts: [loginAcc, keyAcc], answer: { account: LOGIN_ACCOUNT, entry: "claude-subscription/claude-fable-5-2" }, minutes: 30, until: 1200 },
-	{ name: "login answers turn, OpenRouter answers refresh (keeper_paid)", modelId: "claude-fable-5m", accounts: [shortAcc, keyAcc], answer: { account: LOGIN_ACCOUNT, entry: "anthropic/claude-fable-5m" }, refreshedBy: { account: KEY_ACCOUNT, entry: "openrouter/anthropic/claude-fable-5.2" }, refreshOperation: "keeper_paid", keeperPinSupported: false, expectSingleRefresh: true, minutes: 30, until: 1200 },
+	{ name: "login answers turn, OpenRouter answers refresh (keeper_paid)", modelId: "gpt-6.2-sol", api: "openai-responses", accounts: [solLoginAcc, solKeyAcc], answer: { account: LOGIN_ACCOUNT, entry: "openai-codex/gpt-6.2-sol" }, refreshedBy: { account: KEY_ACCOUNT, entry: "openrouter/openai/gpt-6.2-sol" }, refreshOperation: "keeper_paid", keeperOutcomesSupported: true, expectSingleRefresh: true, minutes: 30, until: 1200 },
 	{ name: "login answers turn, OpenRouter answers refresh (builtin_warm)", modelId: "claude-fable-5m", accounts: [shortAcc, keyAcc], answer: { account: LOGIN_ACCOUNT, entry: "anthropic/claude-fable-5m" }, refreshedBy: { account: KEY_ACCOUNT, entry: "openrouter/anthropic/claude-fable-5.2" }, refreshOperation: "builtin_warm", keeperPinSupported: false, expectSingleRefresh: true, minutes: 30, until: 1200 },
 	{ name: "key demoted while Pi is open", modelId: "claude-fable-5-2", accounts: [{ ...keyAcc, priority: 10 }, { ...loginAcc, priority: 1 }], answer: { account: KEY_ACCOUNT, entry: "openrouter/anthropic/claude-fable-5.2" }, reload: [loginAcc, keyAcc], minutes: 30, until: 1200 },
 	{ name: "fallback with switch away and back", modelId: "claude-fable-5-2", accounts: [loginAcc, keyAcc], answer: { account: KEY_ACCOUNT, entry: "openrouter/anthropic/claude-fable-5.2" }, switchAt: 400, minutes: 30, until: 900 },
@@ -115,8 +141,10 @@ const CASES: Case[] = [
 
 async function runCase(c: Case, bogusPiModelFigures: boolean) {
 	const N = 4000;
+	const modelApi = c.api ?? "anthropic-messages";
+	const mkBase = modelApi === "openai-responses" ? responsesBase : fableBase;
 	const model = {
-		...fableBase(
+		...mkBase(
 			bogusPiModelFigures ? { short: 9999, long: 9999 } : { short: 300, long: 3600 },
 			bogusPiModelFigures ? { input: 999, output: 999, cacheRead: 99, cacheWrite: 999 } : { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 		),
@@ -146,7 +174,8 @@ async function runCase(c: Case, bogusPiModelFigures: boolean) {
 		agentDir: dir,
 		catalog: CATALOG,
 		...(c.keeperPinSupported !== undefined ? { keeperPinSupported: c.keeperPinSupported } : {}),
-		routes: { [c.modelId]: { modelId: c.modelId, ownedBy: "anthropic", registeredApi: "anthropic-messages", accounts: c.accounts } },
+		...(c.keeperOutcomesSupported !== undefined ? { keeperOutcomesSupported: c.keeperOutcomesSupported } : {}),
+		routes: { [c.modelId]: { modelId: c.modelId, ownedBy: modelApi === "openai-responses" ? "openai" : "anthropic", registeredApi: modelApi, accounts: c.accounts } },
 	});
 	createCacheKeeperExtension({ agentDir: dir })({
 		on: (e: string, fn: (event: unknown, ctx: unknown) => unknown) => handlers.set(e, fn),
@@ -157,7 +186,7 @@ async function runCase(c: Case, bogusPiModelFigures: boolean) {
 		getThinkingLevel: () => "off",
 	} as never);
 
-	const { streamSimple } = await adapter("anthropic-messages");
+	const { streamSimple } = await adapter(modelApi);
 	const wires: Array<{ at: number; kind: string }> = [];
 	const statuses: string[] = [];
 	const notes: string[] = [];
@@ -166,14 +195,26 @@ async function runCase(c: Case, bogusPiModelFigures: boolean) {
 	const transport = (kind: string) => async () => {
 		wires.push({ at: sec(), kind });
 		if (kind === "refresh" && c.refreshedBy) {
-			bridge.emitAttributed({
-				modelId: c.modelId,
-				account: c.refreshedBy.account,
-				entry: c.refreshedBy.entry,
-				operation: c.refreshOperation ?? "keeper_paid",
-			});
+			if ((c.refreshOperation ?? "builtin_warm") === "keeper_paid") {
+				const delivered = bridge.emitKeeperOutcome({
+					modelId: c.modelId,
+					account: c.refreshedBy.account,
+					entry: c.refreshedBy.entry,
+					api: "responses",
+					registeredApi: modelApi,
+					sessionId,
+				});
+				assert.equal(delivered, 1, "per-fetch keeper_paid callback registered");
+			} else {
+				bridge.emitAttributed({
+					modelId: c.modelId,
+					account: c.refreshedBy.account,
+					entry: c.refreshedBy.entry,
+					operation: "builtin_warm",
+				});
+			}
 		}
-		return sseAnswer(N + 4, N, 0, 0, 1);
+		return modelApi === "openai-responses" ? responsesSseAnswer(N + 4, N, 1) : sseAnswer(N + 4, N, 0, 0, 1);
 	};
 	const ctx: Any = {
 		hasUI: true,
@@ -232,8 +273,8 @@ async function runCase(c: Case, bogusPiModelFigures: boolean) {
 			},
 		}).result();
 		mock.timers.setTime(START);
-		const reply = { role: "assistant", content: [{ type: "text", text: "ok" }], api: "anthropic-messages", provider: "provimux", model: c.modelId, timestamp: START, stopReason: "stop", usage: { input: 0, output: 5, cacheRead: N, cacheWrite: 0, cacheWrite1h: 0, totalTokens: N + 5, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
-		bridge.emitAttributed({ modelId: c.modelId, account: c.answer.account, entry: c.answer.entry });
+		const reply = { role: "assistant", content: [{ type: "text", text: "ok" }], api: modelApi, provider: "provimux", model: c.modelId, timestamp: START, stopReason: "stop", usage: { input: 0, output: 5, cacheRead: N, cacheWrite: 0, cacheWrite1h: 0, totalTokens: N + 5, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
+		bridge.emitAttributed({ modelId: c.modelId, account: c.answer.account, entry: c.answer.entry, api: modelApi === "openai-responses" ? "responses" : "messages", registeredApi: modelApi });
 		emit("message_end", { message: reply });
 		branch.push({ type: "message", id: "u", parentId: null, timestamp: new Date(START - 100).toISOString(), message: user });
 		branch.push({ type: "message", id: "a", parentId: "u", timestamp: new Date(START).toISOString(), message: reply });

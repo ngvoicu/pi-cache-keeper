@@ -393,9 +393,9 @@ export class ClockView {
 	};
 
 	showData = (ctx: ExtensionContext): void => {
+		this.syncKeeperActive();
 		if (!ctx.hasUI) return;
-		const model = ctx.model;
-		this.state.modelView = model ? this.modelViewOf(ctx, model) : undefined;
+		this.state.modelView = ctx.model ? this.modelViewOf(ctx, ctx.model) : undefined;
 		this.renderFooter(ctx);
 	};
 

@@ -263,7 +263,12 @@ export class WarmRunner {
 						},
 					})
 				: undefined;
-		const respGuard = !guarded && elig?.mode === "unpinned_responses" ? this.keeperPin!.prepareResponses(checkedFetch) : undefined;
+		let respUpstreams: QuoteAsk["served"];
+		const respGuard = !guarded && elig?.mode === "unpinned_responses" ? this.keeperPin!.prepareResponses(checkedFetch, (ev) => {
+			if (this.state.sessionId !== originSessionId) return;
+			respUpstreams = this.routes.applyKeeperOutcome(ev).upstreams;
+			ifSessionAlive(() => this.clock.showData(ctx));
+		}) : undefined;
 		const sendFetch = guarded?.fetch ?? respGuard?.fetch ?? checkedFetch;
 
 		void (async () => {
@@ -330,23 +335,28 @@ export class WarmRunner {
 				if (pinFail.kind === "redirect" && sameSession) this.state.paidHalted = pinFail.reason;
 			}
 			const used0 = response?.usage;
-			const paid = this.routes.paidOutcomeSince(request.model, beforeSeq);
 			const reportedPrompt = used0 ? used0.input + used0.cacheRead + used0.cacheWrite : 0;
-			const fell = out && reportedPrompt > 0 && used0 ? this.gate.fellToFallback("refresh", sentQuote, request.model, paid?.upstreams, sameSession) : undefined;
-			const bypassed = out && !checkedAtSend && used0 !== undefined && reportedPrompt + used0.output > 0;
-			if (bypassed && sameSession) this.state.paidHalted = BYPASSED_SEND;
-			const booked = !out ? 0 : used0 && reportedPrompt + used0.output > 0 ? this.gate.ledger("refresh", ctx, request.model, used0, request, paid?.upstreams, paid?.receipt) : null;
-			if (booked === null) spending.unknown = true;
-			else if (booked) spending.spent += booked.total;
-			if (out && used0 && used0.cacheWrite > 0) spending.written += used0.cacheWrite;
-			const tierMoved = out && reportedPrompt > 0 && !this.gate.priceHoldsAt(ctx, request, sentQuote, reportedPrompt, paid?.upstreams);
-			const usage = out && used0 && reportedPrompt + used0.output > 0 ? traceUsage(used0, booked === null ? null : booked ? booked.total : 0) : undefined;
+			const billed = out && used0 !== undefined && reportedPrompt + used0.output > 0;
 			const seconds = (Date.now() - started) / 1000;
 			const aborted = controller.signal.aborted || response?.stopReason === "aborted";
 			const baseFailed = !aborted && !held && !settling && !waitingOut && !refused && !late && (!response || response.stopReason === "error");
+			const respUnattr = this.gate.checkKeeperOutcome("refresh", request.model, respGuard, billed, !aborted && !baseFailed, sameSession);
+			if (respUnattr && sameSession && respGuard?.outcome() === undefined) ifSessionAlive(() => this.clock.showData(ctx));
+			const respOut = respGuard?.outcome();
+			const paid = respGuard ? (respOut?.kind === "attributed" ? { receipt: respOut.receipt, upstreams: respUpstreams } : undefined) : this.routes.paidOutcomeSince(request.model, beforeSeq);
+			const fell = !respUnattr && out && reportedPrompt > 0 && used0 ? this.gate.fellToFallback("refresh", sentQuote, request.model, paid?.upstreams, sameSession) : undefined;
+			const bypassed = out && !checkedAtSend && billed;
+			if (bypassed && sameSession) this.state.paidHalted = BYPASSED_SEND;
+			const booked = !out ? 0 : billed && !respUnattr ? this.gate.ledger("refresh", ctx, request.model, used0, request, paid?.upstreams, paid?.receipt) : null;
+			if (booked === null) spending.unknown = true;
+			else if (booked) spending.spent += booked.total;
+			if (out && used0 && used0.cacheWrite > 0) spending.written += used0.cacheWrite;
+			const tierMoved = !respUnattr && out && reportedPrompt > 0 && !this.gate.priceHoldsAt(ctx, request, sentQuote, reportedPrompt, paid?.upstreams);
+			const usage = billed ? traceUsage(used0, booked === null ? null : booked ? booked.total : 0) : undefined;
 			const receiptCheck = guarded && out && !aborted && !held && !settling && !waitingOut && !refused && !late && !baseFailed && !pinFail ? guarded.verifyReceipt(response, aborted) : undefined;
-			const unconfirmed = (receiptCheck !== undefined && !receiptCheck.ok) || (pinFail !== undefined && pinFail.kind !== "zero_cost");
+			const unconfirmed = (receiptCheck !== undefined && !receiptCheck.ok) || (pinFail !== undefined && pinFail.kind !== "zero_cost") || respUnattr !== undefined;
 			if (receiptCheck && !receiptCheck.ok) { error = receiptCheck.reason; if (sameSession) this.state.paidHalted = receiptCheck.reason; }
+			else if (respUnattr) error = respUnattr;
 			const failed = !aborted && !held && !settling && !waitingOut && !refused && !late && (baseFailed || unconfirmed);
 			const failure = error ?? response?.errorMessage ?? "the request failed";
 			const reached = () => (out && budgetReached(budget, spending) ? this.clock.endWarm(p, "budget", this.clock.budgetReason(p, false)) : undefined);
@@ -354,11 +364,7 @@ export class WarmRunner {
 			const verdict = unconfirmed ? undefined : share === undefined ? undefined : share < MIN_WARM_CACHED_SHARE ? "miss" : "hit";
 			const missReason = `the refresh read only ${Math.floor(100 * (share ?? 0))}% from the cache, so it wrote the context again`;
 			const unreported = out && verdict === undefined && !aborted && !failed;
-			const fellBack = verdict
-				? this.state.recordRefresh(p.fixed.model, verdict, started)
-				: unreported
-					? this.state.recordRefresh(p.fixed.model, "unreported", started)
-					: false;
+			const fellBack = verdict ? this.state.recordRefresh(p.fixed.model, verdict, started) : unreported ? this.state.recordRefresh(p.fixed.model, "unreported", started) : false;
 			let ended: ReturnType<ClockView["endWarm"]> | Partial<Handed> | undefined;
 			if (out && used0) p.clock.wrote(written(used0, paid?.receipt));
 			if (out) {
@@ -394,12 +400,7 @@ export class WarmRunner {
 			const fallback = fellBack ? { leftToPi: this.state.fallbackLine(p.fixed.model, started) } : {};
 			const sentAs = out ? { refresh: refreshNo, ...(verdict ? { verdict } : {}) } : {};
 			const sayFellBack = () => {
-				if (fellBack) {
-					this.state.say(ctx, {
-						level: "warning",
-						text: `Two refreshes in a row without a hit for ${p.fixed.model} (${withoutHit(this.state.misses.fallbackKinds.get(p.fixed.model))}), so pi-cache-keeper stopped keeping it warm; Pi's own warming takes over. /cache-keeper-warm starts it again.`,
-					});
-				}
+				if (fellBack) this.state.say(ctx, { level: "warning", text: `Two refreshes in a row without a hit for ${p.fixed.model} (${withoutHit(this.state.misses.fallbackKinds.get(p.fixed.model))}), so pi-cache-keeper stopped keeping it warm; Pi's own warming takes over. /cache-keeper-warm starts it again.` });
 			};
 			if (aborted) {
 				if (!out) return;

@@ -5,6 +5,7 @@
  */
 import type { Api, Model, Usage } from "@earendil-works/pi-ai";
 import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
+import type { KeeperTurnOutcome } from "./bridge-client.ts";
 import { latestWrite } from "./cache-state.ts";
 import type { Payload } from "./cached-request.ts";
 import {
@@ -214,6 +215,26 @@ export class PaidGate {
 		return was === undefined || now === undefined || was !== now
 			? `${REFUSED.sentLifetime}: quoted on ${was ?? "an unknown lifetime"}, sent with ${now ?? "an unknown lifetime"}`
 			: undefined;
+	};
+
+	/** Fail closed when a billed `unpinned_responses` dispatch returns unattributed or lacks an expected per-fetch outcome. */
+	checkKeeperOutcome = (
+		kind: PaidKind,
+		model: Model<Api>,
+		handle: { readonly outcome: () => KeeperTurnOutcome | undefined; readonly outcomesSupported: boolean } | undefined,
+		billed: boolean,
+		completedCleanly: boolean,
+		sameSession: boolean,
+	): string | undefined => {
+		if (!handle || !billed) return undefined;
+		const out = handle.outcome();
+		if (out?.kind === "attributed") return undefined;
+		if (out === undefined && (!handle.outcomesSupported || !completedCleanly)) return undefined;
+		const why = out?.kind === "unattributed" ? out.reason : "no_outcome";
+		if (sameSession && (out === undefined || this.routes.answeredFor(model) !== undefined)) this.routes.clearAnsweredOnUnattributed(model, why);
+		const reason = `the ${kind} completed without an attributed protocol-3 receipt (${why}); ${REFUSED.fallback}`;
+		if (sameSession) this.state.paidHalted = reason;
+		return reason;
 	};
 
 	fellToFallback = (
