@@ -19,7 +19,7 @@ import {
 	type CachedPath, type CapturedRequest, type Handed, type KeeperState, type WarmPeriod,
 } from "./profile-state.ts";
 import type { RouteReader } from "./route-reader.ts";
-import { addsUnknown, claudeBlockFromPayload, savingsPrice } from "./shown.ts";
+import { addsUnknown, claudeBlockFromPayload, priceSizes, savingsPrice } from "./shown.ts";
 import { covers, firstSaid, type StopRead } from "./stop-record.ts";
 import { formatTokens, stopLabel, SWITCHED_OFF, type TimerContext, type WarmStop, type WarmTrace } from "./trace.ts";
 import { end, onAgainst, warmer, type Warmer } from "./warm-period.ts";
@@ -42,6 +42,11 @@ export class ClockView {
 			fellBack: p.fixed !== undefined && this.state.misses.fallback.has(p.fixed.model),
 			handedOver: p.handedOver !== undefined, warm: p.warm,
 		});
+
+	syncKeeperActive = (): void => {
+		const who = this.warmerOf(this.state.period);
+		this.routes.setKeeperActive(!this.state.running && (who === "the extension" || who === "nobody" || who === "nobody, stopped"));
+	};
 
 	owns = (p: WarmPeriod | undefined): p is WarmPeriod & { budget: WarmBudget; fixed: NonNullable<WarmPeriod["fixed"]>; clock: PeriodClock } => {
 		const who = this.warmerOf(p);
@@ -144,7 +149,8 @@ export class ClockView {
 		const asked =
 			(captured && `${captured.model.provider}/${captured.model.id}` === key ? this.routes.shownTier(captured) : undefined) ??
 			this.routes.gatewayTier(currentRoute, model.api);
-		const retention = this.state.effectiveRetention();
+		const rawRetention = this.state.effectiveRetention();
+		const retention = rawRetention === "long" && !this.routes.allowsLong(model) ? "short" : rawRetention;
 		const view = cacheView(
 			served,
 			entries,
@@ -155,6 +161,7 @@ export class ClockView {
 			} : undefined,
 			asked,
 			retention,
+			this.routes.receiptAt(ctx, model, entries),
 		);
 		if (p && view.regime === "period" && view.against) this.handTo(ctx, p, view.against, taken, view);
 		const claudeBlock = claudeBlockFromPayload(model.api, req?.payload);
@@ -179,7 +186,7 @@ export class ClockView {
 			this.state.effectiveRetention();
 		const deadline =
 			view?.regime === "period" && view.hourMs !== undefined ? { hourMs: view.hourMs, ms: view.lifetime?.ms } : undefined;
-		return expiryEvidence(this.routes.servedModel(model), entries, asked, deadline);
+		return expiryEvidence(this.routes.servedModel(model), entries, asked, deadline, this.routes.receiptAt(this.state.sessionCtx ?? this.state.lastCtx, model, entries));
 	};
 
 	obeyStop = (ctx: ExtensionContext, fresh = false, reading?: StopRead): void => {
@@ -285,7 +292,8 @@ export class ClockView {
 		const request = this.routes.requestOf(model);
 		const lastAnswer = this.routes.lastServed(ctx, model);
 		const otherwise = this.routes.servedOtherwise(model, lastAnswer);
-		const read = this.routes.readFor(model, lastAnswer, { request, tokens: inputTokensOf(entries, model) });
+		const tokens = inputTokensOf(entries, model);
+		const read = this.routes.readFor(model, lastAnswer, { request, tokens });
 		const served = read.model;
 		const values = read.values;
 		const p = this.state.period;
@@ -297,7 +305,8 @@ export class ClockView {
 		const asked = request !== undefined || entries.some(
 			(e) => e.type === "message" && e.message.role === "assistant" && e.message.provider === model.provider && e.message.model === model.id,
 		);
-		const retention = this.state.effectiveRetention();
+		const rawRetention = this.state.effectiveRetention();
+		const retention = rawRetention === "long" && !this.routes.allowsLong(model) ? "short" : rawRetention;
 		const addedTier = bridge || asked ? undefined : this.routes.gatewayTier(read.route, model.api);
 		const ownTier = !asked || bridge ? addedTier : fixed ? fixed.tier : cacheTier(entries, model, this.routes.shownTier(request), retention);
 		const countdownTier = fixed ? fixed.tier : cacheTier(entries, undefined, this.routes.shownTier(request), retention);
@@ -320,16 +329,18 @@ export class ClockView {
 			...lifetimesView(served.promptCache, { tier, seconds: inUse }),
 			...(addsUnknown(read.route, claudeBlock) ? { unknownWhy: "gateway" as const } : {}),
 		};
-		const wholeHour = cache !== undefined && latestWrite(entries, model) === "hour";
+		const wholeHour = cache !== undefined && latestWrite(entries, model, this.routes.receiptAt(ctx, model, entries)) === "hour";
 		const sent = cache && tier
 			? sentView(cache, { tier, ms: inUse === undefined ? undefined : inUse * 1000, ...(wholeHour ? { wholeHour } : {}) }, served.promptCache, retention)
 			: undefined;
 		const shownCard = savingsPrice(values);
+		const serviceTier = typeof request?.payload?.service_tier === "string" ? request.payload.service_tier : null;
+		const above = tokens !== undefined ? [...priceSizes(catalog, read.route, serviceTier)].reverse().find((b) => tokens > b) : undefined;
 		const price: PriceView = {
 			...(bridge ? {} : { via: viaOf(values.access) }),
 			...(values.entries.length > 0 ? { billing: values.billing } : {}),
 			...(values.price_from ? { priceFrom: values.price_from } : {}),
-			...(shownCard.input !== null && shownCard.output !== null ? { rates: { input: shownCard.input, output: shownCard.output } } : {}),
+			...(shownCard.input !== null && shownCard.output !== null ? { rates: { input: shownCard.input, output: shownCard.output, ...(above !== undefined ? { above } : {}) } } : {}),
 		};
 		const dataView: DataView = {};
 		if (this.state.config.modelData) {
@@ -361,6 +372,7 @@ export class ClockView {
 	};
 
 	renderFooter = (ctx: ExtensionContext): void => {
+		this.syncKeeperActive();
 		if (!ctx.hasUI) return;
 		const model = ctx.model;
 		const text = model

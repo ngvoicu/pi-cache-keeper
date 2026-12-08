@@ -192,11 +192,13 @@ export function startIdlePeriod(
 		...(chosen ? { upstreams: chosen.upstreams } : {}),
 	};
 	const asking = { request: answerRequest };
+	const branch = model ? ctx.sessionManager.getBranch() : [];
 	const facts = model
 		? startFacts(
 				chosen ? routes.servedModel(model, chosen.upstreams, asking) : routes.configuredModel(model, asking),
-				ctx.sessionManager.getBranch(),
+				branch,
 				requested,
+				routes.receiptAt(ctx, model, branch),
 			)
 		: undefined;
 	const answeredAt = facts?.answeredAt;

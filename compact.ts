@@ -285,7 +285,7 @@ export class Compactor {
 		const ask = (): Verdict => this.gate.quoteFor("summary", ctx, asked);
 		const approved = ask();
 		if (!approved.ok) return refused(approved.reason);
-		const retentionOverride = streamRetentionOverride(retention);
+		const retentionOverride = streamRetentionOverride(retention, this.routes.allowsLong(request.model));
 		const originSessionId = this.state.sessionId;
 		const sessionId = ctx.sessionManager.getSessionId();
 		let outgoing: Payload | undefined;
@@ -332,6 +332,7 @@ export class Compactor {
 			return f.kind === "zero_cost" ? refused(f.reason) : fallBack(f.reason);
 		};
 		const started = Date.now();
+		const beforeSeq = this.routes.order;
 		const sent = [...request.transcript, ...trailing, instruction];
 		let response: AssistantMessage;
 		try {
@@ -371,9 +372,10 @@ export class Compactor {
 		const reported =
 			response.usage &&
 			response.usage.input + response.usage.cacheRead + response.usage.cacheWrite + response.usage.output > 0;
+		const paid = this.routes.paidOutcomeSince(request.model, beforeSeq);
 		if (reported && !leftThroughSend) this.state.paidHalted = BYPASSED_SEND;
-		if (reported) this.gate.fellToFallback("summary", approved.quote, request.model);
-		const cost = reported ? this.gate.ledger("summary", ctx, request.model, response.usage, request) : null;
+		if (reported) this.gate.fellToFallback("summary", sentQuote, request.model, paid?.upstreams, this.state.sessionId === originSessionId);
+		const cost = reported ? this.gate.ledger("summary", ctx, request.model, response.usage, request, paid?.upstreams, paid?.receipt) : null;
 		this.state.lastBooked = cost ? cost.total : null;
 		record.response = {
 			stopReason: response.stopReason,

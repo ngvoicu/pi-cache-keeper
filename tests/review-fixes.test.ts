@@ -125,7 +125,7 @@ test("dated introductory price via v2 date_range: $0.75/$3.75 in Dec 2026, $1.5/
 	const route = piRoute({ provider: "google", id: "gemini-3.8-flash" }, false);
 	assert.deepEqual(shownValues(data, route, { ...SITUATION, at: "2026-12-01T12:00:00.000Z" }).price, { input: 0.75, output: 3.75, cache_read: null, cache_write: null });
 	assert.deepEqual(shownValues(data, route, { ...SITUATION, at: "2027-01-01T12:00:00.000Z" }).price, { input: 1.5, output: 7.5, cache_read: 0.15, cache_write: null });
-	assert.deepEqual(publishedOverride(data, route, "2026-12-01T12:00:00.000Z").cost, { input: 0.75, output: 3.75, cacheRead: 0, cacheWrite: 0 });
+	assert.equal(publishedOverride(data, route, "2026-12-01T12:00:00.000Z").cost, undefined);
 });
 
 test("a lower bound is described as one: window at least 999,500", () => {

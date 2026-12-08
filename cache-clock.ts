@@ -27,7 +27,7 @@
  */
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { cacheState, type CacheState } from "./cache-state.ts";
+import { cacheState, type CacheState, type TimestampedReceipt } from "./cache-state.ts";
 import type { CacheMarker } from "./keep-warm.ts";
 import {
 	agrees,
@@ -80,8 +80,13 @@ export interface RequestCache {
 }
 
 /** What the period's start reads: `cacheState` with keep-warm on, for the tier the request asked for, without the expiry. */
-export function startFacts(served: Model<Api>, entries: SessionEntry[], requested: "short" | "long"): StartFacts {
-	const { expiresAt: _expiresAt, refreshedAt: _refreshedAt, ...facts } = cacheState(served, entries, undefined, true, requested);
+export function startFacts(
+	served: Model<Api>,
+	entries: SessionEntry[],
+	requested: "short" | "long",
+	latestReceipt?: TimestampedReceipt,
+): StartFacts {
+	const { expiresAt: _expiresAt, refreshedAt: _refreshedAt, ...facts } = cacheState(served, entries, undefined, true, requested, undefined, latestReceipt);
 	return facts;
 }
 
@@ -288,15 +293,16 @@ export function cacheView(
 	period?: { clock: PeriodClock; on: boolean; served?: Model<Api>; routeKey: string; dataMs: number | undefined; requested: "short" | "long" },
 	asked?: "short" | "long",
 	defaultRetention?: "short" | "long",
+	latestReceipt?: TimestampedReceipt,
 ): CacheView {
-	const plain = cacheState(served, entries, undefined, false, asked, defaultRetention);
+	const plain = cacheState(served, entries, undefined, false, asked, defaultRetention, latestReceipt);
 	if (!period || plain.answeredAt === undefined || plain.answeredAt !== answerOf(period.clock)) return plainView(plain);
 	if (!period.on) {
 		const hit = hitOf(period.clock);
-		return plainView(hit === undefined ? plain : cacheState(served, entries, hit, false, asked, defaultRetention));
+		return plainView(hit === undefined ? plain : cacheState(served, entries, hit, false, asked, defaultRetention, latestReceipt));
 	}
 	// The period's own reading: the model with the lifetimes of what served the period (its own route), where given.
-	const kept = cacheState(period.served ?? served, entries, undefined, true, period.requested, defaultRetention);
+	const kept = cacheState(period.served ?? served, entries, undefined, true, period.requested, defaultRetention, latestReceipt);
 	if (kept.answeredAt !== plain.answeredAt) return plainView(plain);
 	return readClock(period.clock, kept, period.routeKey, period.dataMs);
 }

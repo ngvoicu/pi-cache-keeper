@@ -38,21 +38,35 @@ export const ONE_HOUR_MS = 3_600_000;
  * zero, like a format that reports no split (`cacheWrite1h` undefined), never says five minutes. Where a report is not
  * told, the lifetime is R5's next source: what the gateway adds, then the request's own value, then the default.
  */
-export type Written = "nothing" | "hour" | "both" | "no breakdown";
+export type Written = "nothing" | "five" | "hour" | "both" | "no breakdown";
 
-export function written(usage: { cacheWrite: number; cacheWrite1h?: number }): Written {
+export interface ReceiptWriteEvidence {
+	readonly write_tokens?: { readonly "5m"?: number | null; readonly "1h"?: number | null } | null;
+}
+
+export function written(
+	usage: { cacheWrite: number; cacheWrite1h?: number },
+	receipt?: ReceiptWriteEvidence | null,
+): Written {
 	if (!(usage.cacheWrite > 0)) return "nothing";
+	const wt = receipt?.write_tokens;
+	if (wt) {
+		const five = typeof wt["5m"] === "number" && wt["5m"] > 0 ? wt["5m"] : 0;
+		const hour = typeof wt["1h"] === "number" && wt["1h"] > 0 ? wt["1h"] : 0;
+		if (five > 0 && hour > 0) return "both";
+		if (hour > 0) return "hour";
+		if (five > 0) return "five";
+	}
 	if (usage.cacheWrite1h === undefined || !(usage.cacheWrite1h > 0)) return "no breakdown";
 	return usage.cacheWrite1h >= usage.cacheWrite ? "hour" : "both";
 }
 
 /**
  * The lifetime a write is evidence of: the 1-hour cache's (`hourMs`, see hourCacheMs) for a write all in that cache; the
- * shorter, five minutes, for one split with a positive 1-hour part (the split was told, so its rest went to the 5-minute
- * cache); none for the rest.
+ * shorter, five minutes, for an explicit 5-minute write (from Protocol-3 `write_tokens`) or a split write; none for the rest.
  */
 export function writtenMs(w: Written, hourMs = ONE_HOUR_MS): number | undefined {
-	return w === "hour" ? hourMs : w === "both" ? FIVE_MINUTES_MS : undefined;
+	return w === "hour" ? hourMs : w === "both" || w === "five" ? FIVE_MINUTES_MS : undefined;
 }
 
 /**

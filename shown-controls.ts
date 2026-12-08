@@ -5,6 +5,7 @@
 import { cacheSites } from "./cache-sites.ts";
 import * as R from "./readings/index.ts";
 import {
+	CLIENT_PATH,
 	defaultApiFor,
 	members,
 	piApiToReadingsApi,
@@ -189,7 +190,14 @@ export function carriedLifetime(
 	return found.size === 1 ? ([...found][0] as string) : null;
 }
 
-/** The long `cache.retention` option supported across every reading the route reaches for `apiOrEndpoint`. */
+const profileRelyOnSeconds = (reading: R.Reading, profileId: string | null, throughProxy: boolean): number | null => {
+	if (!profileId) return null;
+	const prof = reading.cache.profiles[profileId];
+	if (!prof) return null;
+	return throughProxy && Object.hasOwn(prof.through, CLIENT_PATH) ? prof.through[CLIENT_PATH]! : prof.rely_on_s;
+};
+
+/** The long `cache.retention` option supported across every reading the route reaches for `apiOrEndpoint`, when `long > short`. */
 export function longOption(
 	catalog: R.ReadingsCatalog,
 	route: Route,
@@ -199,10 +207,14 @@ export function longOption(
 	if (readings.length === 0) return null;
 	const api = piApiToReadingsApi(apiOrEndpoint);
 	const norm = api ? R.normalizeFacts({ api }) : R.normalizeFacts({});
+	const throughProxy = route.kind === "provimux";
 	const options = readings.map((reading) => {
 		const ctrl = reading.controls["cache.retention"];
 		const longProfile = reading.cache.long_profile;
 		if (ctrl.support !== "supported" || !longProfile || !ctrl.options) return null;
+		const shortS = profileRelyOnSeconds(reading, reading.cache.short_profile, throughProxy);
+		const longS = profileRelyOnSeconds(reading, longProfile, throughProxy);
+		if (shortS === null || longS === null || !(longS > shortS)) return null;
 		const hit = ctrl.options.find((o) => o.profile === longProfile && R.match(o.when, norm) === true);
 		if (!hit) return null;
 		return {

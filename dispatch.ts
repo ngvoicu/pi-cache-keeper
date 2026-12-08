@@ -12,7 +12,7 @@ import {
 export type PaidKind = "refresh" | "summary";
 
 /** What an answer's write showed of the lifetime its request reached the provider with. */
-export type WriteEvidence = "hour" | "both" | "no breakdown" | "nothing" | undefined;
+export type WriteEvidence = "five" | "hour" | "both" | "no breakdown" | "nothing" | undefined;
 
 /** One account a gateway lists for the model (from `provimux:bridge:v3`). */
 export interface ListedAccount {
@@ -400,7 +400,7 @@ export function estimate(input: DispatchInput, usage: ReportedUsage): Estimate |
 	) {
 		const settled = R.settleClaudeWrite(
 			reading,
-			{ at: input.at, batch: false, input_tokens: size, service_tier: input.serviceTier ?? "standard", region: input.region ?? "global" },
+			{ at: input.at, batch: false, input_tokens: size, service_tier: input.serviceTier ?? "standard", ...(input.region ? { region: input.region } : {}) },
 			genAt,
 			{ request_id: input.receipt.request_id, attempt_id: input.receipt.attempt_id, account: input.receipt.account, entry: input.receipt.entry },
 			input.receipt,

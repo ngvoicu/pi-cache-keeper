@@ -1,6 +1,18 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { FIVE_MINUTES_MS, hourCacheMs, ONE_HOUR_MS, written, writtenMs, type Written } from "./lifetime-evidence.ts";
+import { FIVE_MINUTES_MS, hourCacheMs, ONE_HOUR_MS, written, writtenMs, type ReceiptWriteEvidence, type Written } from "./lifetime-evidence.ts";
+
+export interface TimestampedReceipt {
+	readonly at: number;
+	readonly receipt: ReceiptWriteEvidence;
+}
+
+const fiveHeld = (model: Model<Api>): NonNullable<CacheState["lifetime"]> => {
+	const declared = model.promptCache?.short;
+	return declared !== undefined && declared * 1000 <= FIVE_MINUTES_MS
+		? { ms: declared * 1000, source: DATA_LIFETIME }
+		: { ms: FIVE_MINUTES_MS, source: "reported by the provider" };
+};
 
 /** The two caches an answer reports writing to, by the names of its own fields (5 minutes, 1 hour). */
 const REPORTED_TIER_SECONDS = { short: 300, long: 3600 } as const;
@@ -55,7 +67,9 @@ export function lifetimeFor(model: Model<Api>, asked: "short" | "long"): CacheSt
  * 1-hour cache is not told (Pi's split left out reads 0), never five minutes.
  */
 export function evidencedLifetime(model: Model<Api>, asked: "short" | "long", latest: Written | undefined): CacheState["lifetime"] {
-	return latest === "hour" ? hourHeld(model, asked) : lifetimeFor(model, asked);
+	if (latest === "hour") return hourHeld(model, asked);
+	if (latest === "five") return fiveHeld(model);
+	return lifetimeFor(model, asked);
 }
 
 /**
@@ -79,6 +93,7 @@ function hourHeld(model: Model<Api>, named: "short" | "long"): NonNullable<Cache
  */
 function plainLifetime(model: Model<Api>, latest: Written | undefined, asked: "short" | "long"): CacheState["lifetime"] {
 	if (latest === "hour") return hourHeld(model, "long");
+	if (latest === "five") return fiveHeld(model);
 	if (latest === "both") {
 		const declared = model.promptCache?.long;
 		return declared !== undefined ? { ms: declared * 1000, source: DATA_LIFETIME } : { ms: REPORTED_TIER_SECONDS.long * 1000, source: "reported by the provider" };
@@ -111,17 +126,25 @@ export function cacheTier(entries: SessionEntry[], model?: { provider: string; i
  * comes from that answer only: never carried across a later answer that only read, or another model's. Undefined
  * otherwise.
  */
-export function latestWrite(entries: SessionEntry[], model: { provider: string; id: string }): Written | undefined {
-	let latest: Written | undefined;
+export function latestWrite(
+	entries: SessionEntry[],
+	model: { provider: string; id: string },
+	latestReceipt?: TimestampedReceipt | ReceiptWriteEvidence,
+): Written | undefined {
+	let latest: { own: boolean; at: number; usage: { cacheWrite: number; cacheWrite1h?: number } } | undefined;
 	for (const entry of entries) {
 		if (entry.type === "compaction") latest = undefined;
 		else if (entry.type === "message" && entry.message.role === "assistant") {
 			const own = entry.message.provider === model.provider && entry.message.model === model.id;
-			const wrote = own ? written(entry.message.usage) : "nothing";
-			latest = wrote === "nothing" ? undefined : wrote;
+			latest = { own, at: entry.message.timestamp, usage: entry.message.usage };
 		}
 	}
-	return latest;
+	if (!latest?.own) return undefined;
+	const rec = latestReceipt && "receipt" in latestReceipt
+		? (latestReceipt.at === latest.at ? latestReceipt.receipt : undefined)
+		: latestReceipt;
+	const wrote = written(latest.usage, rec);
+	return wrote === "nothing" ? undefined : wrote;
 }
 
 /**
@@ -145,7 +168,15 @@ export function latestWrite(entries: SessionEntry[], model: { provider: string; 
 // the answer on the branch (Pi appends an answer when it has finished, stamped with its start).
 const after = (refreshes: { at: number; written: Written }[], answeredAt: number) => refreshes.filter((w) => w.at > answeredAt);
 
-export function cacheState(model: Model<Api>, entries: SessionEntry[], warmedAt?: number, keepWarmOn = false, requested?: "short" | "long", defaultRetention?: "short" | "long"): CacheState {
+export function cacheState(
+	model: Model<Api>,
+	entries: SessionEntry[],
+	warmedAt?: number,
+	keepWarmOn = false,
+	requested?: "short" | "long",
+	defaultRetention?: "short" | "long",
+	latestReceipt?: TimestampedReceipt,
+): CacheState {
 	let refreshedAt: number | undefined;
 	let latestWarm: number | undefined;
 	let answer: { at: number; prompt: number; written: Written } | undefined;
@@ -160,8 +191,10 @@ export function cacheState(model: Model<Api>, entries: SessionEntry[], warmedAt?
 			replied = false;
 		} else if (entry.type === "message" && entry.message.role === "assistant") {
 			const { input, cacheRead, cacheWrite } = entry.message.usage;
-			const own = !keepWarmOn || (entry.message.provider === model.provider && entry.message.model === model.id);
-			const wrote = written(entry.message.usage);
+			const ownModel = entry.message.provider === model.provider && entry.message.model === model.id;
+			const own = !keepWarmOn || ownModel;
+			const rec = ownModel && latestReceipt && entry.message.timestamp === latestReceipt.at ? latestReceipt.receipt : undefined;
+			const wrote = written(entry.message.usage, rec);
 			// The latest write decides: one whose split was not told (Pi's 0, or a format without one) is no evidence, and an
 			// earlier answer's says nothing of the cache this one wrote.
 			if (own && wrote !== "nothing") latest = wrote === "no breakdown" ? undefined : wrote;
@@ -219,20 +252,27 @@ export function cacheState(model: Model<Api>, entries: SessionEntry[], warmedAt?
  * Where the 1-hour write stands for another lifetime now (new data), the deadline must have been computed from that
  * one, else compacting is Pi's (the summary is never re-timed on it).
  */
-export function expiryEvidence(model: Model<Api>, entries: SessionEntry[], asked: "short" | "long", deadline?: { hourMs: number; ms: number | undefined }): string | undefined {
-	let latest: { own: boolean; usage: { cacheRead: number; cacheWrite: number; cacheWrite1h?: number } } | undefined;
+export function expiryEvidence(
+	model: Model<Api>,
+	entries: SessionEntry[],
+	asked: "short" | "long",
+	deadline?: { hourMs: number; ms: number | undefined },
+	latestReceipt?: TimestampedReceipt,
+): string | undefined {
+	let latest: { own: boolean; at: number; usage: { cacheRead: number; cacheWrite: number; cacheWrite1h?: number } } | undefined;
 	for (const entry of entries) {
 		if (entry.type === "compaction") latest = undefined;
 		else if (entry.type === "message" && entry.message.role === "assistant") {
 			const { usage, stopReason } = entry.message;
 			// A failed request that used no cache may not have reached it.
 			if ((stopReason === "error" || stopReason === "aborted") && usage.cacheRead + usage.cacheWrite === 0) continue;
-			latest = { own: entry.message.provider === model.provider && entry.message.model === model.id, usage };
+			latest = { own: entry.message.provider === model.provider && entry.message.model === model.id, at: entry.message.timestamp, usage };
 		}
 	}
 	if (!latest) return "no answer of this model since the last compaction";
 	if (!latest.own) return "the latest answer on this branch is another model's";
-	const wrote = written(latest.usage);
+	const rec = latestReceipt && latestReceipt.at === latest.at ? latestReceipt.receipt : undefined;
+	const wrote = written(latest.usage, rec);
 	if (wrote === "nothing") return "the last answer wrote nothing to the cache, so it reported no lifetime";
 	// Not told on Anthropic Messages (Pi's split reads 0): the request's default, five minutes, where the tier asked is
 	// declared that; anything longer is unconfirmed.
@@ -246,7 +286,9 @@ export function expiryEvidence(model: Model<Api>, entries: SessionEntry[], asked
 	const declared = model.promptCache?.[asked];
 	if (declared === undefined) return `the model declares no lifetime for the ${asked} tier the request asked for`;
 	const ms = writtenMs(wrote, hourCacheMs(model.promptCache?.long === undefined ? undefined : model.promptCache.long * 1000)) as number;
-	if (declared * 1000 !== ms) return `the last answer wrote a 1-hour cache, and the ${asked} tier the request asked for is declared ${declared} s`;
-	if (deadline && ms !== deadline.hourMs && ms !== deadline.ms) return `the last answer's 1-hour write stands for ${ms / 1000} s now, and the summary's deadline was counted on ${deadline.ms === undefined ? "an unknown lifetime" : `${deadline.ms / 1000} s`}`;
+	const label = wrote === "hour" ? "1-hour" : "5-minute";
+	if (declared * 1000 !== ms) return `the last answer wrote a ${label} cache, and the ${asked} tier the request asked for is declared ${declared} s`;
+	const expectedDeadlineMs = wrote === "hour" ? deadline?.hourMs : FIVE_MINUTES_MS;
+	if (deadline && ms !== expectedDeadlineMs && ms !== deadline.ms) return `the last answer's ${label} write stands for ${ms / 1000} s now, and the summary's deadline was counted on ${deadline.ms === undefined ? "an unknown lifetime" : `${deadline.ms / 1000} s`}`;
 	return undefined;
 }

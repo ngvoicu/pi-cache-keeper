@@ -146,7 +146,15 @@ export class PaidGate {
 		try {
 			branch = (ctx ?? this.state.sessionCtx ?? this.state.lastCtx)?.sessionManager.getBranch() ?? [];
 		} catch {}
-		const receipt = ask.receipt ?? this.routes.provenAnswerOf(ask.model)?.receipt;
+		const proven = this.routes.provenAnswerOf(ask.model);
+		const receipt =
+			ask.receipt ??
+			(proven && (!served || (served.length === 1 && served[0]?.account === proven.account)) ? proven.receipt : undefined);
+		const latestRec = ask.receipt
+			? ask.receipt
+			: receipt
+				? (this.routes.receiptAt(ctx ?? this.state.sessionCtx ?? this.state.lastCtx, ask.model, branch) ?? receipt)
+				: undefined;
 		return {
 			kind,
 			modelDataOn: this.state.modelDataOn(),
@@ -158,7 +166,7 @@ export class PaidGate {
 			size: ask.size,
 			...(this.registeredHandlerOf(ctx, ask.model) ? { registeredHandler: true } : {}),
 			carried,
-			evidence: ask.evidence !== undefined ? ask.evidence : latestWrite(branch, ask.model),
+			evidence: ask.evidence !== undefined ? ask.evidence : latestWrite(branch, ask.model, latestRec),
 			serviceTier: typeof payload?.service_tier === "string" ? payload.service_tier : null,
 			at: this.state.profile.start.at,
 			api: ask.model.api,
@@ -208,12 +216,18 @@ export class PaidGate {
 			: undefined;
 	};
 
-	fellToFallback = (kind: PaidKind, quote: Quote, model: Model<Api>): { reason: string } | undefined => {
-		const answer = this.routes.answeredFor(model);
+	fellToFallback = (
+		kind: PaidKind,
+		quote: Quote,
+		model: Model<Api>,
+		served?: QuoteAsk["served"],
+		halt = true,
+	): { reason: string } | undefined => {
+		const answer = served ?? this.routes.answeredFor(model);
 		const now = answer && answer.length === 1 ? answer[0] : undefined;
 		if (!now || quote.marker === null || (now.account ?? null) === quote.marker) return undefined;
 		const reason = `the ${kind} was answered by another account (${now.account ?? "not named"}) than ${quote.marker}; ${REFUSED.fallback}`;
-		this.state.paidHalted = reason;
+		if (halt) this.state.paidHalted = reason;
 		return { reason };
 	};
 
@@ -223,9 +237,11 @@ export class PaidGate {
 		model: Model<Api>,
 		usage: Usage | undefined,
 		request?: QuoteAsk["request"],
+		served?: QuoteAsk["served"],
+		receipt?: QuoteAsk["receipt"],
 	): Estimate | null => {
 		if (!usage) return null;
-		const answer = this.routes.answeredFor(model);
+		const answer = served ?? this.routes.answeredFor(model);
 		let input: ReturnType<PaidGate["dispatchInput"]>;
 		try {
 			input = this.dispatchInput(
@@ -236,7 +252,8 @@ export class PaidGate {
 					...(request ? { request } : {}),
 					size: usage.input + usage.cacheRead + usage.cacheWrite,
 					...(answer ? { served: answer } : {}),
-					evidence: written(usage),
+					...(receipt ? { receipt } : {}),
+					evidence: written(usage, receipt),
 				},
 				true,
 			);
@@ -251,9 +268,10 @@ export class PaidGate {
 		request: QuoteAsk["request"] & { model: Model<Api> },
 		quote: Quote,
 		size: number,
+		served?: QuoteAsk["served"],
 	): boolean => {
 		try {
-			const answer = this.routes.answeredFor(request.model);
+			const answer = served ?? this.routes.answeredFor(request.model);
 			const input = this.dispatchInput(
 				quote.kind,
 				ctx,

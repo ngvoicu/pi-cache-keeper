@@ -161,7 +161,10 @@ function raceAbort<X>(p: Promise<X>, signal?: AbortSignal): Promise<X> {
 		return Promise.reject(signal.reason ?? new Error("Aborted"));
 	}
 	return new Promise<X>((res, rej) => {
-		const onAbort = () => rej(signal.reason ?? new Error("Aborted"));
+		const onAbort = () => {
+			void p.catch(() => {});
+			rej(signal.reason ?? new Error("Aborted"));
+		};
 		signal.addEventListener("abort", onAbort, { once: true });
 		p.finally(() => signal.removeEventListener("abort", onAbort)).then(res, rej);
 	});
@@ -347,17 +350,10 @@ export class ReadingsClient {
 		allowDisk: boolean,
 	): Promise<T.ReadingsCatalog> {
 		const task = this.writeChain.then(() => {
-			const prev = this.cache,
-				sameGen = prev !== null && sameSnap(prev.snapshot, round.snapshot);
+			const prev = this.cache, sameGen = prev !== null && sameSnap(prev.snapshot, round.snapshot);
 			const providers: Record<string, ShardFetch> = sameGen ? { ...prev.providers } : {};
 			for (const [p, e] of fetched) providers[p] = e;
-			const next: T.ReadingsDiskCache = {
-				format: READINGS_CACHE_FORMAT,
-				checked_at: round.checkedAt,
-				snapshot: round.snapshot,
-				meta: { etag: round.etag, body: round.meta },
-				providers,
-			};
+			const next: T.ReadingsDiskCache = { format: READINGS_CACHE_FORMAT, checked_at: round.checkedAt, snapshot: round.snapshot, meta: { etag: round.etag, body: round.meta }, providers };
 			const s = this.sig(next);
 			if (allowDisk && s !== this.persistedSig && writeDiskCacheAtomic(this.cachePath, next)) this.persistedSig = s;
 			if (prev && this.sig(prev) === s) return this.catalog;
@@ -365,10 +361,7 @@ export class ReadingsClient {
 			this.catalog = this.rebuild(next, true);
 			return this.catalog;
 		});
-		this.writeChain = task.then(
-			() => {},
-			() => {},
-		);
+		this.writeChain = task.then(() => {}, () => {});
 		return task;
 	}
 
@@ -389,16 +382,22 @@ export class ReadingsClient {
 		let uncond = false;
 		if (!opts.force && held && age >= 0 && age < this.o.ttlMs) {
 			const missing = req.filter((p) => this.catalog.isListedProvider(p) && !this.catalog.hasProvider(p));
-			if (missing.length === 0) return this.catalog;
+			if (missing.length === 0) {
+				if (allowDisk() && this.sig(held) !== this.persistedSig) {
+					const flush = this.writeChain.then(() => {
+						const cur = this.cache;
+						if (!cur || !allowDisk()) return;
+						const s = this.sig(cur);
+						if (s !== this.persistedSig && writeDiskCacheAtomic(this.cachePath, cur)) this.persistedSig = s;
+					});
+					this.writeChain = flush.then(() => {}, () => {});
+					await flush;
+				}
+				return this.catalog;
+			}
 			try {
 				const got = await this.loadShards(held.snapshot, missing, () => null, opts.signal);
-				const r: MetaRound = {
-					etag: held.meta.etag,
-					meta: held.meta.body,
-					snapshot: held.snapshot,
-					checkedAt: held.checked_at,
-					newGen: false,
-				};
+				const r: MetaRound = { etag: held.meta.etag, meta: held.meta.body, snapshot: held.snapshot, checkedAt: held.checked_at, newGen: false };
 				return await this.commit(r, new Map(got), allowDisk());
 			} catch (err) {
 				if (!(err instanceof SkewError)) {
@@ -417,26 +416,23 @@ export class ReadingsClient {
 				round = await raceAbort(this.fetchMeta(attempt > 0 || uncond, opts.force === true), opts.signal);
 				if (this.activeRound === null || attempt > 0 || uncond || opts.force) this.activeRound = round;
 				if (round.newGen) newer = true;
-				const listed = new Set(round.meta.directory.providers),
-					needed = req.filter((p) => listed.has(p));
+				const listed = new Set(round.meta.directory.providers);
+				const all = round.newGen && this.cache ? new Set([...req, ...Object.keys(this.cache.providers)]) : req;
+				const needed = [...all].filter((p) => listed.has(p)).sort();
 				const toFetch =
 					round.newGen || opts.force
 						? needed
 						: needed.filter((p) => !this.cache?.providers[p] || !sameSnap(this.cache.snapshot, round!.snapshot));
 				const etagFor = (p: string) =>
 					attempt === 0 && !round!.newGen ? (this.cache?.providers[p]?.etag ?? null) : null;
-				return await this.commit(
-					round,
-					new Map(await this.loadShards(round.snapshot, toFetch, etagFor, opts.signal)),
-					allowDisk(),
-				);
+				return await this.commit(round, new Map(await this.loadShards(round.snapshot, toFetch, etagFor, opts.signal)), allowDisk());
 			} catch (err) {
 				if (err instanceof SkewError && round && attempt === 0) {
 					this.clearGen(round.snapshot);
 					continue;
 				}
 				this.warn("providers.dev refresh failed", err, opts.signal);
-				if (newer) this.catalog = this.rebuild(this.cache, false);
+				if (newer && !opts.signal?.aborted) this.catalog = this.rebuild(this.cache, false);
 				return this.catalog;
 			} finally {
 				if (--this.roundUsers === 0) this.activeRound = null;

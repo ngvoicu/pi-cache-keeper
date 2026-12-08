@@ -59,7 +59,7 @@ export function createTimerStarter(
 				expiresAt = view.sendBy;
 				if (view.lifetime) warmLead = warmLeadMs(view.lifetime.ms, EXPIRY_LEAD_MS);
 				if (view.lifetime?.ms !== state.shownLifetimeMs) clock.showData(ctx);
-			} else expiresAt = view.sendBy ?? expiresAt;
+			} else expiresAt = view.sendBy;
 			return true;
 		};
 		const tick = () => {
@@ -79,7 +79,9 @@ export function createTimerStarter(
 				? { state: "refreshing" }
 				: showing !== undefined && showing > now
 					? { state: "warm", ms: showing - now }
-					: { state: "cold" };
+					: showing === undefined && view.lifetime === undefined
+						? undefined
+						: { state: "cold" };
 			clock.renderFooter(ctx);
 			if (remaining <= 0) {
 				if (view.regime !== "period") {

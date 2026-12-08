@@ -55,9 +55,9 @@ export function describeEffectiveRetention(
  * `options.cacheRetention` unset. Returns `undefined` when the provider adapter's default already matches,
  * preserving byte-identical unchanged request bodies (including `pi-messages` where unset stays `undefined`).
  */
-export function streamRetentionOverride(effective: RetentionTier): RetentionTier | undefined {
+export function streamRetentionOverride(effective: RetentionTier, allowLong = true): RetentionTier | undefined {
 	const envLong = externalRetentionEnv() === "long";
-	if (effective === "long") return "long";
+	if (effective === "long" && allowLong) return "long";
 	return envLong ? "short" : undefined;
 }
 
@@ -65,15 +65,15 @@ interface StreamRuntimeLike {
 	streamSimple?: (...args: unknown[]) => unknown;
 }
 
-function selectRetention(hook: RuntimeRetentionHook, sessionId: unknown): RetentionTier | undefined {
+function selectRetention(hook: RuntimeRetentionHook, sessionId: unknown, model?: unknown): RetentionTier | undefined {
 	if (typeof sessionId === "string" && sessionId.length > 0) {
 		for (const entry of hook.instances.values()) {
-			if (entry.getSessionId() === sessionId) return entry.getRetention();
+			if (entry.getSessionId() === sessionId) return entry.getRetention(model);
 		}
 	}
 	if (hook.instances.size === 1) {
 		const only = hook.instances.values().next().value;
-		return only?.getRetention();
+		return only?.getRetention(model);
 	}
 	return undefined;
 }
@@ -87,7 +87,7 @@ export function bindRuntimeRetention(
 	modelRegistry: unknown,
 	instanceId: string,
 	getSessionId: () => string | undefined,
-	getRetention: () => RetentionTier | undefined,
+	getRetention: (model?: unknown) => RetentionTier | undefined,
 ): () => void {
 	const runtime =
 		typeof modelRegistry === "object" && modelRegistry !== null
@@ -113,7 +113,7 @@ export function bindRuntimeRetention(
 			if (opts?.cacheRetention !== undefined) {
 				return Reflect.apply(boundHook.original, this, [model, context, rawOptions]);
 			}
-			const effective = selectRetention(boundHook, opts?.sessionId);
+			const effective = selectRetention(boundHook, opts?.sessionId, model);
 			const override = effective ? streamRetentionOverride(effective) : undefined;
 			if (override === undefined) {
 				return Reflect.apply(boundHook.original, this, [model, context, rawOptions]);

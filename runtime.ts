@@ -63,7 +63,7 @@ export interface RuntimeRetentionHook {
 		string,
 		{
 			readonly getSessionId: () => string | undefined;
-			readonly getRetention: () => "short" | "long" | undefined;
+			readonly getRetention: (model?: unknown) => "short" | "long" | undefined;
 		}
 	>;
 }

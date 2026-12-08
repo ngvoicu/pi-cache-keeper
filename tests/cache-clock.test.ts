@@ -168,13 +168,13 @@ test("outside a taken period the reading is the plain one; keep-warm switched of
 // ---------------------------------------------------------------------------------------------------------- the start
 
 // The start cases of tests/lifetime-evidence.test.ts, each built as the facts and request the period starts from.
-const answerUsage: Record<Report["written"], Usage> = {
+const answerUsage: Record<Exclude<Report["written"], "five">, Usage> = {
 	nothing: { input: 2, output: 5, cacheRead: 600_000, cacheWrite: 0 },
 	hour: { input: 2, output: 5, cacheRead: 0, cacheWrite: 120_000, cacheWrite1h: 120_000 },
 	both: { input: 2, output: 5, cacheRead: 0, cacheWrite: 180_000, cacheWrite1h: 4_096 },
 	"no breakdown": { input: 2, output: 5, cacheRead: 0, cacheWrite: 120_000 },
 };
-const START_CASES: { label: string; cache: RequestCache; dataMs: number | undefined; answer: Report["written"]; earlier?: Report["written"]; pi?: Report["written"] }[] = [
+const START_CASES: { label: string; cache: RequestCache; dataMs: number | undefined; answer: Exclude<Report["written"], "five">; earlier?: Exclude<Report["written"], "five">; pi?: Exclude<Report["written"], "five"> }[] = [
 	{ label: "a confirmed hour, the answer writing the hour", cache: PLAIN, dataMs: HOUR, answer: "hour" },
 	...(["nothing", "no breakdown", "both"] as const).map((answer) => ({ label: `a confirmed hour, the answer: ${answer}`, cache: PLAIN, dataMs: HOUR, answer })),
 	{ label: "a confirmed hour, only an earlier answer wrote the hour", cache: PLAIN, dataMs: HOUR, answer: "nothing", earlier: "hour" },

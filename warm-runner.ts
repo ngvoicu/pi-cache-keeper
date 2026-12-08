@@ -269,6 +269,7 @@ export class WarmRunner {
 		void (async () => {
 			let response: AssistantMessage | undefined;
 			let error: string | undefined;
+			const beforeSeq = this.routes.order;
 			try {
 				response = await dispatchStream(approved.quote, ctx.modelRegistry, request.model, { messages: convertToLlm(request.transcript) }, {
 					reasoning: thinkingLevel === "off" ? undefined : thinkingLevel,
@@ -329,15 +330,16 @@ export class WarmRunner {
 				if (pinFail.kind === "redirect" && sameSession) this.state.paidHalted = pinFail.reason;
 			}
 			const used0 = response?.usage;
+			const paid = this.routes.paidOutcomeSince(request.model, beforeSeq);
 			const reportedPrompt = used0 ? used0.input + used0.cacheRead + used0.cacheWrite : 0;
-			const fell = out && reportedPrompt > 0 && used0 ? this.gate.fellToFallback("refresh", sentQuote, request.model) : undefined;
+			const fell = out && reportedPrompt > 0 && used0 ? this.gate.fellToFallback("refresh", sentQuote, request.model, paid?.upstreams, sameSession) : undefined;
 			const bypassed = out && !checkedAtSend && used0 !== undefined && reportedPrompt + used0.output > 0;
 			if (bypassed && sameSession) this.state.paidHalted = BYPASSED_SEND;
-			const booked = !out ? 0 : used0 && reportedPrompt + used0.output > 0 ? this.gate.ledger("refresh", ctx, request.model, used0, request) : null;
+			const booked = !out ? 0 : used0 && reportedPrompt + used0.output > 0 ? this.gate.ledger("refresh", ctx, request.model, used0, request, paid?.upstreams, paid?.receipt) : null;
 			if (booked === null) spending.unknown = true;
 			else if (booked) spending.spent += booked.total;
 			if (out && used0 && used0.cacheWrite > 0) spending.written += used0.cacheWrite;
-			const tierMoved = out && reportedPrompt > 0 && !this.gate.priceHoldsAt(ctx, request, sentQuote, reportedPrompt);
+			const tierMoved = out && reportedPrompt > 0 && !this.gate.priceHoldsAt(ctx, request, sentQuote, reportedPrompt, paid?.upstreams);
 			const usage = out && used0 && reportedPrompt + used0.output > 0 ? traceUsage(used0, booked === null ? null : booked ? booked.total : 0) : undefined;
 			const seconds = (Date.now() - started) / 1000;
 			const aborted = controller.signal.aborted || response?.stopReason === "aborted";
@@ -358,7 +360,7 @@ export class WarmRunner {
 					? this.state.recordRefresh(p.fixed.model, "unreported", started)
 					: false;
 			let ended: ReturnType<ClockView["endWarm"]> | Partial<Handed> | undefined;
-			if (out && used0) p.clock.wrote(written(used0));
+			if (out && used0) p.clock.wrote(written(used0, paid?.receipt));
 			if (out) {
 				ended = verdict === "miss" ? undefined : reached();
 				const why: [WarmStop, string] | undefined =
@@ -430,6 +432,7 @@ export class WarmRunner {
 					this.state.trace(ctx, { ...base, action: verdict === "miss" ? "missed" : "warm", seconds, ...(ended ?? limit), usage, budget: this.clock.budgetRecord(p), ...fallback, ...sentAs });
 					sayFellBack();
 				}
+				this.clock.syncKeeperActive();
 				if (sameSession && ctx.isIdle()) this.state.restartTimer(ctx);
 			});
 		})();

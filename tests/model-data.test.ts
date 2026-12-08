@@ -290,7 +290,7 @@ test("what models.json gets: published overrides and size tiers; cache write pri
 			textRates: [{ when: {}, value: { input: 0.8, output: 4, cache_read: null, cache_write: {} } }],
 		}),
 	]);
-	assert.deepEqual(publishedOverride(partial, piRoute({ provider: "groq", id: "q" }, false), AT).cost, { input: 0.8, output: 4, cacheRead: 0, cacheWrite: 0 });
+	assert.equal(publishedOverride(partial, piRoute({ provider: "groq", id: "q" }, false), AT).cost, undefined);
 	assert.deepEqual(
 		shownValues(partial, piRoute({ provider: "groq", id: "q" }, false), { input_tokens: 0, lifetime: null, service_tier: null, at: AT }).price,
 		{ input: 0.8, output: 4, cache_read: null, cache_write: null },

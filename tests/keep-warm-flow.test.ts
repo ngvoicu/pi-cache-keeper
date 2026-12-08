@@ -173,7 +173,8 @@ function harness(options: Options = {}) {
 		{ type: "message", id: "u", parentId: null, timestamp: new Date(0).toISOString(), message: user },
 		{ type: "message", id: "a", parentId: "u", timestamp: new Date(1_000).toISOString(), message: reply },
 	];
-	const sent: Record<string, unknown> & { messages: unknown[] } = (options.sent as never) ?? { model: "claude", max_tokens: 64_000, system: "s", messages: [{ role: "user", content: "hi" }], thinking: options.thinking ?? { type: "adaptive" } };
+	const baseSent: Record<string, unknown> & { messages: unknown[] } = (options.sent as never) ?? { model: model.id, max_tokens: 64_000, system: "s", messages: [{ role: "user", content: "hi" }], thinking: options.thinking ?? { type: "adaptive" } };
+	const sent: Record<string, unknown> & { messages: unknown[] } = typeof baseSent.model === "string" ? { ...baseSent, model: model.id } : baseSent;
 	const warms: { payload: unknown; options: Record<string, unknown>; at: number; attempt?: number }[] = [];
 	// What the provider reports for a refresh: the cached prompt read back, priced at the model's prices.
 	const refreshUsage = (fields: Fields = {}) => {
@@ -297,7 +298,7 @@ function harness(options: Options = {}) {
 			const used = answer === "error" ? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } : answer === "uncached" ? { input: 900, output: 5, cacheRead: 0, cacheWrite: 0 } : { input: 2, output: 5, cacheRead: cached, cacheWrite: 0 };
 			const reply2 = { role: "assistant", content: [{ type: "text", text: "ok" }], timestamp: Date.now(), stopReason: answer === true || answer === "uncached" ? "stop" : answer, ...by, usage: used };
 			const list = Array.isArray(sent.messages) ? "messages" : "input";
-			request([user, message], { ...sent, [list]: [...((sent as Record<string, unknown[]>)[list] ?? []), { role: "user", content: `more ${runs}` }] }, reply2);
+			request([user, message], { ...sent, ...(typeof sent.model === "string" ? { model: ctx.model.id } : {}), [list]: [...((sent as Record<string, unknown[]>)[list] ?? []), { role: "user", content: `more ${runs}` }] }, reply2);
 			branch.push({ type: "message", id: `a${runs}`, parentId: null, timestamp: new Date().toISOString(), message: reply2 } as never);
 		}
 		beforeSettled?.();
@@ -1634,7 +1635,7 @@ test("R7c/1: with the default settings (long retention) and Pi's tools, Claude o
 		// The write price providers.dev publishes (Kimi K3: $3, its input price), where Pi's catalog has none: a published 0
 		// would be a miss that costs nothing more.
 		const cost = { ...real.cost, cacheWrite: real.cost.cacheWrite || real.cost.input };
-		const h = harness({ model: { ...real, cost, promptCache: real.promptCache ?? (provider === "openai" ? GPT_DATA : { short: 3600, long: 3600 }) }, sent, stream: viaRealAdapter(real) });
+		const h = harness({ model: { ...real, cost, promptCache: real.promptCache ?? (provider === "openai" ? GPT_DATA : { short: 300, long: 3600 }) }, sent, stream: viaRealAdapter(real) });
 		h.emit("agent_settled");
 		assert.deepEqual(h.decide(), decision, id);
 		const shown = await h.command("cache-keeper");

@@ -42,6 +42,7 @@ export interface NamedAnswer {
 	entry: string | null;
 	upstreams: Upstream[];
 	billingMode?: string | null;
+	receipt?: R.AnsweredAttempt;
 }
 
 /** Proven protocol-3 ordinary answer state exposed for guarded Claude Messages (`keeper-pin.ts`) as well as gating. */

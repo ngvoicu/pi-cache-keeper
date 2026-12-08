@@ -340,7 +340,7 @@ for (const order of ["provimux-first", "keeper-first"] as const) {
 		t.after(() => host.dispose());
 
 		assert.equal(client.isConnected(), true);
-		assert.deepEqual(host.keeperActiveHistory, [true]);
+		assert.deepEqual(host.keeperActiveHistory, []);
 
 		// Issue concurrent provimux + keeper ensures for both paired subscription and direct Pi anthropic shard.
 		const [cProv, cKeep] = await Promise.all([
@@ -857,11 +857,18 @@ test("conditional regimes against real pinned examples.json readings", () => {
 	}
 
 	// 3. OpenAI <=272K vs >272K input context tiers & service tiers (standard / priority / flex).
+	// Region-gated pricing fails closed when `region` is omitted (never fabricating `region: "global"`).
 	const openaiRoute = piRoute({ provider: "openai", id: "gpt-6-astra" }, false);
-	const oaSmall = shownValues(catalog, openaiRoute, { input_tokens: 272_000, lifetime: null, service_tier: null, at, api: "openai-responses" });
-	const oaLarge = shownValues(catalog, openaiRoute, { input_tokens: 272_001, lifetime: null, service_tier: null, at, api: "openai-responses" });
-	const oaPrio = shownValues(catalog, openaiRoute, { input_tokens: 272_001, lifetime: null, service_tier: "priority", at, api: "openai-responses" });
-	const oaFlex = shownValues(catalog, openaiRoute, { input_tokens: 100_000, lifetime: null, service_tier: "flex", at, api: "openai-responses" });
+	const oaUnknownRegion = shownValues(catalog, openaiRoute, { input_tokens: 272_000, lifetime: null, service_tier: null, at, api: "openai-responses" });
+	assert.equal(oaUnknownRegion.price.input, null);
+	assert.equal(oaUnknownRegion.price.output, null);
+	const oaRegional = shownValues(catalog, openaiRoute, { input_tokens: 272_000, lifetime: null, service_tier: null, region: "regional", at, api: "openai-responses" });
+	assert.equal(oaRegional.price.input, 11);
+	assert.equal(oaRegional.price.output, 55);
+	const oaSmall = shownValues(catalog, openaiRoute, { input_tokens: 272_000, lifetime: null, service_tier: null, region: "global", at, api: "openai-responses" });
+	const oaLarge = shownValues(catalog, openaiRoute, { input_tokens: 272_001, lifetime: null, service_tier: null, region: "global", at, api: "openai-responses" });
+	const oaPrio = shownValues(catalog, openaiRoute, { input_tokens: 272_001, lifetime: null, service_tier: "priority", region: "global", at, api: "openai-responses" });
+	const oaFlex = shownValues(catalog, openaiRoute, { input_tokens: 100_000, lifetime: null, service_tier: "flex", region: "global", at, api: "openai-responses" });
 	assert.equal(oaSmall.price.input, 10);
 	assert.equal(oaSmall.price.output, 50);
 	assert.equal(oaSmall.price.cache_read, 1);
@@ -897,10 +904,21 @@ test("conditional regimes against real pinned examples.json readings", () => {
 				},
 	);
 	const strippedCatalog = R.createReadingsCatalog(meta, strippedShards, true);
+	// Reference table in examples.json branches on `region` (`global` vs `us`): omitting `region` fails closed.
+	const inheritedNoRegion = shownValues(strippedCatalog, includedRoute, {
+		input_tokens: 50_000,
+		lifetime: null,
+		service_tier: null,
+		at,
+		api: "anthropic-messages",
+		billing_mode: "included",
+	});
+	assert.equal(inheritedNoRegion.billing, "not_applicable");
 	const inheritedVals = shownValues(strippedCatalog, includedRoute, {
 		input_tokens: 50_000,
 		lifetime: null,
 		service_tier: null,
+		region: "global",
 		at,
 		api: "anthropic-messages",
 		billing_mode: "included",

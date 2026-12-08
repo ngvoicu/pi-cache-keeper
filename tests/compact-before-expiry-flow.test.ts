@@ -46,7 +46,7 @@ function harness(promptCache = { short: 3600, long: 3600 }) {
 		{ type: "message", id: "u", parentId: null, timestamp: new Date(0).toISOString(), message: user },
 		{ type: "message", id: "a", parentId: "u", timestamp: new Date(1_000).toISOString(), message: reply },
 	];
-	const sent = { model: "claude", max_tokens: 64_000, system: "s", messages: [{ role: "user", content: "hi" }], thinking: { type: "adaptive" } };
+	const sent = { model: model.id, max_tokens: 64_000, system: "s", messages: [{ role: "user", content: "hi" }], thinking: { type: "adaptive" } };
 	// `fail`: the compaction reports its failure at once; `held`: it keeps its callbacks, for the test to settle later.
 	const state = {
 		compacts: 0,

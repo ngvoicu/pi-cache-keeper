@@ -105,12 +105,12 @@ The 4,888 combinations of the three APIs the extension re-sends (`anthropic-mess
 | Retention, route | Combinations | Kept warm (lifetimes) | Left to Pi |
 | --- | --- | --- | --- |
 | short, short tier 1 h | 2,444 | 1,700 (1 h) | 744 |
-| long, short tier 1 h | 2,444 | 732 (1 h) | 1,712 |
+| long, short tier 1 h | 2,444 | 714 (1 h) | 1,730 |
 | short, long tier 30 min | 2,444 | 1,730 (5 min) | 714 |
 | long, long tier 30 min | 2,444 | 212 (5 min) | 2,232 |
 
 | API | short, short tier 1 h | long, short tier 1 h | short, long tier 30 min | long, long tier 30 min |
 | --- | --- | --- | --- | --- |
 | anthropic-messages | warm 523 (1 h) · Pi 290 (thinking enabled 269, refresh costs a miss 14, no price 6, a miss costs nothing 1) | warm 523 (1 h) · Pi 290 (thinking enabled 269, refresh costs a miss 14, no price 6, a miss costs nothing 1) | warm 523 (5 min) · Pi 290 (thinking enabled 269, refresh costs a miss 14, no price 6, a miss costs nothing 1) | warm 51 (5 min) · Pi 762 (stated lifetime ≠ data 487, thinking enabled 269, no price 6) |
-| openai-completions | warm 930 (1 h) · Pi 442 (no price 227, refresh costs a miss 118, thinking enabled 38, route's lifetime unconfirmed 30, a miss costs nothing 29) | warm 201 (1 h) · Pi 1171 (stated lifetime ≠ data 902, no price 227, thinking enabled 38, refresh costs a miss 4) | warm 960 (5 min) · Pi 412 (no price 227, refresh costs a miss 118, thinking enabled 38, a miss costs nothing 29) | warm 153 (5 min) · Pi 1219 (stated lifetime ≠ data 950, no price 227, thinking enabled 38, refresh costs a miss 4) |
-| openai-responses | warm 247 (1 h) · Pi 12 (refresh costs a miss 8, a miss costs nothing 4) | warm 8 (1 h) · Pi 251 (stated lifetime ≠ data 239, two lifetimes 12) | warm 247 (5 min) · Pi 12 (refresh costs a miss 8, a miss costs nothing 4) | warm 8 (5 min) · Pi 251 (stated lifetime ≠ data 239, two lifetimes 12) |
+| openai-completions | warm 930 (1 h) · Pi 442 (no price 227, refresh costs a miss 118, thinking enabled 38, route's lifetime unconfirmed 30, a miss costs nothing 29) | warm 183 (1 h) · Pi 1189 (stated lifetime ≠ data 920, no price 227, thinking enabled 38, refresh costs a miss 4) | warm 960 (5 min) · Pi 412 (no price 227, refresh costs a miss 118, thinking enabled 38, a miss costs nothing 29) | warm 153 (5 min) · Pi 1219 (stated lifetime ≠ data 950, no price 227, thinking enabled 38, refresh costs a miss 4) |
+| openai-responses | warm 247 (1 h) · Pi 12 (refresh costs a miss 8, a miss costs nothing 4) | warm 8 (1 h) · Pi 251 (stated lifetime ≠ data) | warm 247 (5 min) · Pi 12 (refresh costs a miss 8, a miss costs nothing 4) | warm 8 (5 min) · Pi 251 (stated lifetime ≠ data 239, two lifetimes 12) |

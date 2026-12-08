@@ -30,7 +30,7 @@ export type GatewayProtocolStatus =
 	  };
 
 export type KeeperFetchMode = "guarded_messages" | "unpinned_responses";
-export type TurnOperationKind = "ordinary" | "builtin_warm";
+export type TurnOperationKind = "ordinary" | "builtin_warm" | "keeper_paid";
 export type UnattributedReason = "no_receipt" | "uncorrelated" | "invalid_receipt" | "protocol_unnegotiated";
 
 export interface GatewayAccountView {
@@ -230,6 +230,7 @@ export class ProvimuxBridgeClient {
 	private readonly outcomeListeners = new Set<(event: ConfirmedTurnOutcomeEvent) => void>();
 	private readonly connectListeners = new Set<(bridge: ProvimuxBridgeV3) => void>();
 	private disposed = false;
+	private keeperActiveSent = false;
 
 	private readonly opts: BridgeClientOptions;
 	constructor(opts: BridgeClientOptions) {
@@ -341,7 +342,10 @@ export class ProvimuxBridgeClient {
 	}
 
 	setKeeperActive(active: boolean): void {
-		if (!this.disposed && this.bridge) safeCall(() => this.bridge?.warmGuard.setKeeperActive(active));
+		const next = Boolean(active);
+		if (this.disposed || !this.bridge || this.keeperActiveSent === next) return;
+		this.keeperActiveSent = next;
+		safeCall(() => this.bridge?.warmGuard.setKeeperActive(next));
 	}
 
 	onConnect(listener: (bridge: ProvimuxBridgeV3) => void): () => void {
@@ -376,8 +380,10 @@ export class ProvimuxBridgeClient {
 		this.unsubStartup = this.unsubOutcome = undefined;
 		if (this.bridge) {
 			const prev = this.bridge;
+			const wasActive = this.keeperActiveSent;
 			this.bridge = undefined;
-			safeCall(() => prev.warmGuard.setKeeperActive(false));
+			this.keeperActiveSent = false;
+			if (wasActive) safeCall(() => prev.warmGuard.setKeeperActive(false));
 		}
 	}
 
@@ -385,7 +391,6 @@ export class ProvimuxBridgeClient {
 		if (this.disposed || this.bridge === incoming || !this.matchesScope(incoming.agentDir, incoming.instanceScope)) return;
 		this.detachBridge();
 		this.bridge = incoming;
-		safeCall(() => incoming.warmGuard.setKeeperActive(true));
 		this.unsubStartup = incoming.onStartupUpdate(() => {
 			if (!this.disposed && this.bridge === incoming) for (const fn of [...this.updateListeners]) safeCall(fn);
 		});

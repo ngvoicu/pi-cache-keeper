@@ -867,7 +867,7 @@ test("a refresh within 1% under a price tier boundary is never sent; further und
 test("/cache-keeper reads the price at the request's own size: $4/$15 at 300,000 tokens, as the footer", async () => {
 	const w = await replay({ claude: false, prompt: 300_000 }, true);
 	try {
-		assert.match(w.statuses.at(-1), /api \$4\/\$15 per M$/);
+		assert.match(w.statuses.at(-1), /api \$4\/\$15 per M above 272k$/);
 		assert.match(await w.command(), /model data from providers\.dev: openai\/gpt-6\.2-sol: API, [^;]*\$4\/\$15 per million in\/out/);
 	} finally {
 		w.done();

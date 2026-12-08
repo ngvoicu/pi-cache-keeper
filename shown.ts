@@ -39,6 +39,7 @@ export {
 	piRoute,
 	piRouteProviders,
 	providersOfRefs,
+	reached,
 	withoutAdds,
 	type GatewayRouteAccount,
 	type LongRetentionOption,
@@ -68,7 +69,7 @@ function buildFacts(situation: Situation, api: string | undefined): Record<strin
 		batch: false,
 		input_tokens: Math.max(0, Math.trunc(situation.input_tokens)),
 		service_tier: situation.service_tier ?? "standard",
-		region: situation.region ?? "global",
+		...(situation.region ? { region: situation.region } : {}),
 		cache_hint: situation.lifetime ?? "none",
 		...(api ? { api } : {}),
 		...(situation.billing_mode ? { billing_mode: situation.billing_mode } : {}),
@@ -278,6 +279,10 @@ export function tierLifetimes(
 	return { short: lifetime("short"), long: lifetime("long") };
 }
 
+/** Whether `long` retention has a known lifetime strictly greater than a known `short` lifetime (`long-must-gain`). */
+export const longGains = (lifetimes: TierLifetimes): boolean =>
+	lifetimes.long !== null && lifetimes.short !== null && lifetimes.long > lifetimes.short;
+
 /** Return a copy of Pi's model carrying `providers.dev`'s evaluated values (never mutated in place). */
 export function valuedModel<M extends Pick<Model<Api>, "contextWindow" | "maxTokens" | "cost" | "promptCache">>(
 	model: M,
@@ -285,9 +290,10 @@ export function valuedModel<M extends Pick<Model<Api>, "contextWindow" | "maxTok
 	lifetimes: TierLifetimes,
 ): M {
 	const { price } = values;
+	const showLong = lifetimes.long !== null && (lifetimes.short === null || lifetimes.long >= lifetimes.short);
 	const promptCache = {
 		...(lifetimes.short === null ? {} : { short: lifetimes.short }),
-		...(lifetimes.long === null ? {} : { long: lifetimes.long }),
+		...(showLong ? { long: lifetimes.long } : {}),
 	};
 	const { promptCache: _pi, ...rest } = model;
 	return {
@@ -338,13 +344,13 @@ export function publishedOverride(catalog: R.ReadingsCatalog, route: Route, at: 
 	if (base.max_output !== null) want.maxTokens = base.max_output;
 	const lifetimes = tierLifetimes(catalog, route, when, undefined, api ? { api } : {});
 	if (lifetimes.short !== null) (want.promptCache ??= {}).short = lifetimes.short;
-	if (lifetimes.long !== null) (want.promptCache ??= {}).long = lifetimes.long;
-	const piCost = (p: PriceCard) => ({ input: p.input ?? 0, output: p.output ?? 0, cacheRead: p.cache_read ?? 0, cacheWrite: p.cache_write ?? 0 });
-	if (base.price.input !== null && base.price.output !== null) {
+	if (longGains(lifetimes)) (want.promptCache ??= {}).long = lifetimes.long as number;
+	const piCost = (p: PriceCard) => ({ input: p.input as number, output: p.output as number, cacheRead: p.cache_read as number, cacheWrite: p.cache_write as number });
+	if (fullyPriced(base.price)) {
 		const cost: Cost = piCost(base.price);
 		const tiers: CostTier[] = priceSizes(catalog, route).flatMap((above) => {
 			const p = shownValues(catalog, route, { input_tokens: above + 1, lifetime: null, service_tier: null, at: when, ...(api ? { api } : {}) }).price;
-			return p.input === null || p.output === null ? [] : [{ inputTokensAbove: above, ...piCost(p) }];
+			return fullyPriced(p) ? [{ inputTokensAbove: above, ...piCost(p) }] : [];
 		});
 		if (tiers.length > 0) cost.tiers = tiers;
 		want.cost = cost;

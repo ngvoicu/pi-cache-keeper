@@ -353,7 +353,7 @@ test("gpt-6.2-sol through Provimux uses through['agent+cliproxyapi'] = 0s and in
 	const atBoundary = await runTurn(h, "gpt-6.2-sol", LOGIN_ACCOUNT, SOL_ENTRY, message("gpt-6.2-sol", 1000, { input: 200_000, cacheRead: 72_000, output: 5, totalTokens: 272_005 }));
 	assert.match(atBoundary, /· sub, counted at \$2\/\$10 per M$/);
 	const above = await runTurn(h, "gpt-6.2-sol", LOGIN_ACCOUNT, SOL_ENTRY, message("gpt-6.2-sol", 1000, { input: 200_001, cacheRead: 72_000, output: 5, totalTokens: 272_006 }));
-	assert.match(above, /· sub, counted at \$4\/\$15 per M$/);
+	assert.match(above, /· sub, counted at \$4\/\$15 per M above 272k$/);
 	h.close();
 });
 

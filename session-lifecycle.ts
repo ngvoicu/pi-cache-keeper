@@ -2,7 +2,7 @@
  * Pi session event handlers and `provimux:bridge:v3` event subscriptions.
  */
 import { randomUUID } from "node:crypto";
-import { calculateCost } from "@earendil-works/pi-ai";
+import { calculateCost, type Api, type Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { ProvimuxBridgeClient } from "./bridge-client.ts";
 import { isPlainObject, withLongSettings, withSharedPrefixCache } from "./cached-request.ts";
@@ -46,10 +46,27 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 	const instanceId = `keeper-${randomUUID()}`;
 	let unbindRetention: (() => void) | undefined;
 
+	const reconcileTimer = (ctx: ExtensionContext): void => {
+		if (state.running || state.warming) return;
+		const view = clock.look(ctx);
+		if (view.sendBy !== undefined) return;
+		if (view.regime !== "period") {
+			if (state.ticker) clock.stopTimer(ctx, false);
+			if (view.lifetime === undefined || !view.cached) state.countdown = undefined;
+		} else if (state.ticker) {
+			startTimer(ctx);
+		} else if (view.lifetime === undefined) {
+			state.countdown = undefined;
+		}
+	};
+
+	const unsubConnect = bridge.onConnect(() => clock.syncKeeperActive());
+
 	const unsubStartup = bridge.onStartupUpdate(() => {
 		const ctx = state.sessionCtx;
 		if (!ctx || bridge.isRebindPending()) return;
 		ifSessionAlive(() => {
+			reconcileTimer(ctx);
 			clock.showData(ctx);
 			catalogSync.fetchMissingProviders(ctx);
 		});
@@ -67,7 +84,10 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 				}
 			});
 		}
-		ifSessionAlive(() => clock.showData(ctx));
+		ifSessionAlive(() => {
+			reconcileTimer(ctx);
+			clock.showData(ctx);
+		});
 		if (unheldProviders.length > 0) ifSessionAlive(() => catalogSync.fetchMissingProviders(ctx));
 	});
 
@@ -76,9 +96,13 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 	});
 
 	pi.on("before_provider_request", (event, ctx) => {
+		if (!ctx.model || !isPlainObject(event.payload)) {
+			state.pendingTranscript = undefined;
+			return undefined;
+		}
+		if (typeof event.payload.model === "string" && event.payload.model !== ctx.model.id) return undefined;
 		const transcript = state.pendingTranscript;
 		state.pendingTranscript = undefined;
-		if (!ctx.model || !isPlainObject(event.payload)) return;
 		const retention = state.effectiveRetention();
 		const shared = routes.sharedFor(ctx.model, ctx.cwd, retention);
 		let payload = shared ? withSharedPrefixCache(event.payload, shared.key, shared.ttl) : event.payload;
@@ -139,7 +163,10 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 		state.modelDataSeenOff = false;
 		state.paidHalted = undefined;
 		const nextSessionId = ctx.sessionManager.getSessionId();
-		if (state.sessionId !== undefined && state.sessionId !== nextSessionId) routes.provenAnswers.clear();
+		if (state.sessionId !== undefined && state.sessionId !== nextSessionId) {
+			routes.provenAnswers.clear();
+			routes.paidOutcomes.clear();
+		}
 		state.sessionId = nextSessionId;
 		state.readOwn(ctx);
 		state.ownWriter.hasUI = ctx.hasUI;
@@ -149,7 +176,12 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 			ctx.modelRegistry,
 			instanceId,
 			() => state.sessionId,
-			() => state.effectiveRetention(state.interactive),
+			(model) => {
+				const eff = state.effectiveRetention(state.interactive);
+				if (eff !== "long") return eff;
+				const m = isPlainObject(model) && typeof model.provider === "string" && typeof model.id === "string" ? (model as unknown as Model<Api>) : ctx.model;
+				return m && !routes.allowsLong(m) ? "short" : eff;
+			},
 		);
 		warmRunner.goIdle(ctx, true);
 		clock.obeyStop(ctx, true);
@@ -174,6 +206,7 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 		const idle = !state.running && ctx.isIdle();
 		const view = idle && p?.taken ? clock.look(ctx) : undefined;
 		const who = clock.warmerOf(state.period);
+		clock.syncKeeperActive();
 		const action = answerToPi({ warmer: who, idle, goneBy: view?.goneBy, now: Date.now() });
 		if (action && p) {
 			const given = p.stopped && `/cache-keeper-stop (given at ${hhmm(p.stopped.at)}) holds until your next message`;
@@ -230,10 +263,11 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 
 	pi.on("session_compact", (event, ctx) => {
 		const entry = event.compactionEntry;
-		const piCost = () => {
+		const piCost = (): number | null => {
 			if (!ctx.model || !entry.usage) return 0;
 			const read = routes.readFor(ctx.model, routes.servedNow(ctx.model), { request: routes.requestOf(ctx.model) });
 			const card = savingsPrice(read.values);
+			if (card.input === null || card.output === null) return null;
 			return calculateCost(
 				{
 					...read.model,
@@ -282,6 +316,7 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 
 	pi.on("model_select", (_event, ctx) => {
 		routes.answeredBy.clear();
+		routes.paidOutcomes.clear();
 		routes.unattributedKeys.clear();
 		routes.provenAnswers.clear();
 		clock.forget(ctx);
@@ -304,6 +339,7 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 		}
 		unbindRetention?.();
 		unbindRetention = undefined;
+		unsubConnect();
 		unsubStartup();
 		unsubOutcome();
 		keeperPin?.disposeAll();

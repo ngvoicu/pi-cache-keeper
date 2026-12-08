@@ -57,6 +57,7 @@ const PRICES: Record<string, { input: number; output: number; cacheRead: number;
 	"openai-codex/gpt-6.2-sol": { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 0, short: 150 },
 	"openrouter/openai/gpt-6.1-sol": { input: 4, output: 20, cacheRead: 0.4, cacheWrite: 0, short: 300 },
 	"claude-subscription/claude-opus-5-5": { input: 4, output: 20, cacheRead: 0.4, cacheWrite: 5, short: 3600, long: 3600 },
+	"anthropic/claude-fable-5m": { input: 4, output: 20, cacheRead: 0.4, cacheWrite: 5, short: 300, long: 3600 },
 };
 const PUBLISHED = Object.entries(PRICES).map(([ref, p]) =>
 	summary(ref, { short: p.short, long: p.long ?? null, cost: { input: p.input, output: p.output, cacheRead: p.cacheRead, cacheWrite: p.cacheWrite }, window: 1_000_000, maxOutput: 64_000, piRef: null }),
@@ -86,6 +87,9 @@ interface Case {
 	accounts: ModelRouteView["accounts"];
 	answer: { account: string; entry: `${string}/${string}` };
 	refreshedBy?: { account: string; entry: `${string}/${string}` };
+	refreshOperation?: "keeper_paid" | "builtin_warm";
+	keeperPinSupported?: boolean;
+	expectSingleRefresh?: boolean;
 	reload?: ModelRouteView["accounts"];
 	switchAt?: number;
 	piWarmer?: boolean;
@@ -96,10 +100,13 @@ interface Case {
 const loginAcc = mkAcc(LOGIN_ACCOUNT, 10, "oauth", "claude-subscription/claude-fable-5-2");
 const keyAcc = mkAcc(KEY_ACCOUNT, 1, "apikey", "openrouter/anthropic/claude-fable-5.2");
 
+const shortAcc = mkAcc(LOGIN_ACCOUNT, 10, "apikey", "anthropic/claude-fable-5m");
+
 const CASES: Case[] = [
 	{ name: "owner fallback, keep-warm 30 min", modelId: "claude-fable-5-2", accounts: [loginAcc, keyAcc], answer: { account: KEY_ACCOUNT, entry: "openrouter/anthropic/claude-fable-5.2" }, minutes: 30, until: 600 },
 	{ name: "top account answers turn and every refresh", modelId: "claude-fable-5-2", accounts: [loginAcc, keyAcc], answer: { account: LOGIN_ACCOUNT, entry: "claude-subscription/claude-fable-5-2" }, minutes: 30, until: 1200 },
-	{ name: "login answers turn, OpenRouter answers refresh", modelId: "claude-fable-5-2", accounts: [loginAcc, keyAcc], answer: { account: LOGIN_ACCOUNT, entry: "claude-subscription/claude-fable-5-2" }, refreshedBy: { account: KEY_ACCOUNT, entry: "openrouter/anthropic/claude-fable-5.2" }, minutes: 30, until: 1200 },
+	{ name: "login answers turn, OpenRouter answers refresh (keeper_paid)", modelId: "claude-fable-5m", accounts: [shortAcc, keyAcc], answer: { account: LOGIN_ACCOUNT, entry: "anthropic/claude-fable-5m" }, refreshedBy: { account: KEY_ACCOUNT, entry: "openrouter/anthropic/claude-fable-5.2" }, refreshOperation: "keeper_paid", keeperPinSupported: false, expectSingleRefresh: true, minutes: 30, until: 1200 },
+	{ name: "login answers turn, OpenRouter answers refresh (builtin_warm)", modelId: "claude-fable-5m", accounts: [shortAcc, keyAcc], answer: { account: LOGIN_ACCOUNT, entry: "anthropic/claude-fable-5m" }, refreshedBy: { account: KEY_ACCOUNT, entry: "openrouter/anthropic/claude-fable-5.2" }, refreshOperation: "builtin_warm", keeperPinSupported: false, expectSingleRefresh: true, minutes: 30, until: 1200 },
 	{ name: "key demoted while Pi is open", modelId: "claude-fable-5-2", accounts: [{ ...keyAcc, priority: 10 }, { ...loginAcc, priority: 1 }], answer: { account: KEY_ACCOUNT, entry: "openrouter/anthropic/claude-fable-5.2" }, reload: [loginAcc, keyAcc], minutes: 30, until: 1200 },
 	{ name: "fallback with switch away and back", modelId: "claude-fable-5-2", accounts: [loginAcc, keyAcc], answer: { account: KEY_ACCOUNT, entry: "openrouter/anthropic/claude-fable-5.2" }, switchAt: 400, minutes: 30, until: 900 },
 	{ name: "custom alias opus with switch away and back", modelId: "opus", accounts: [mkAcc(LOGIN_ACCOUNT, 10, "oauth", "claude-subscription/claude-opus-5-5")], answer: { account: LOGIN_ACCOUNT, entry: "claude-subscription/claude-opus-5-5" }, switchAt: 600, minutes: 30, until: 1200 },
@@ -138,6 +145,7 @@ async function runCase(c: Case, bogusPiModelFigures: boolean) {
 	const bridge = createFakeProvimuxBridge(events, {
 		agentDir: dir,
 		catalog: CATALOG,
+		...(c.keeperPinSupported !== undefined ? { keeperPinSupported: c.keeperPinSupported } : {}),
 		routes: { [c.modelId]: { modelId: c.modelId, ownedBy: "anthropic", registeredApi: "anthropic-messages", accounts: c.accounts } },
 	});
 	createCacheKeeperExtension({ agentDir: dir })({
@@ -158,7 +166,12 @@ async function runCase(c: Case, bogusPiModelFigures: boolean) {
 	const transport = (kind: string) => async () => {
 		wires.push({ at: sec(), kind });
 		if (kind === "refresh" && c.refreshedBy) {
-			bridge.emitAttributed({ modelId: c.modelId, account: c.refreshedBy.account, entry: c.refreshedBy.entry });
+			bridge.emitAttributed({
+				modelId: c.modelId,
+				account: c.refreshedBy.account,
+				entry: c.refreshedBy.entry,
+				operation: c.refreshOperation ?? "keeper_paid",
+			});
 		}
 		return sseAnswer(N + 4, N, 0, 0, 1);
 	};
@@ -267,5 +280,9 @@ for (const c of CASES) {
 		assert.deepEqual(bogus.booked, clean.booked);
 		const { input, output } = PRICES[c.answer.entry]!;
 		assert.ok(clean.shown.some((text) => text.includes(`$${input}/$${output}`)), `${c.name}: ${clean.shown.at(-1)}`);
+		if (c.expectSingleRefresh) {
+			assert.equal(clean.wires.filter((w) => w.kind === "refresh").length, 1, `${c.name}: at most one fallback refresh`);
+			assert.ok(clean.shown.some((text) => text.includes("⚠ answered by")), `${c.name}: footer warns on fallback`);
+		}
 	});
 }

@@ -256,7 +256,7 @@ test("paired session start fetches via provimux bridge without writing cache-kee
 
 	assert.deepEqual(h.overrides(), {
 		"openai-codex": { modelOverrides: { "gpt-6.1-sol": { contextWindow: 922_000, promptCache: { short: 300 }, cost: priced } } },
-		anthropic: { modelOverrides: { "claude-opus-5-5": { contextWindow: 1_000_000, maxTokens: 128_000, promptCache: { short: 3600, long: 3600 }, cost: priced } } },
+		anthropic: { modelOverrides: { "claude-opus-5-5": { contextWindow: 1_000_000, maxTokens: 128_000, promptCache: { short: 3600 }, cost: priced } } },
 	});
 	assert.deepEqual(h.refreshed, []);
 	assert.deepEqual(h.selected, []);
@@ -293,7 +293,7 @@ test("standalone /cache-keeper-refresh fetches again, keeps user edits, reports 
 	await h.commands.get("cache-keeper-refresh")!("", h.ctx);
 	assert.ok(existsSync(cachePath), "standalone saves cache-keeper-readings-v2.json");
 	assert.equal(h.overrides()["openai-codex"].modelOverrides["gpt-6.1-sol"].contextWindow, 400_000);
-	assert.deepEqual(h.overrides().anthropic.modelOverrides["claude-opus-5-5"].promptCache, { short: 3600, long: 3600 });
+	assert.deepEqual(h.overrides().anthropic.modelOverrides["claude-opus-5-5"].promptCache, { short: 3600 });
 	assert.match(h.notices.at(-1)!, /1 model updated in .*models\.json[\s\S]*Next start: openai-codex\/gpt-6\.1-sol: subscription, window 922,000, output limit unknown, cache 5 min[\s\S]*\nRestart Pi to use them$/);
 
 	const before = readFileSync(modelsPath, "utf8");
