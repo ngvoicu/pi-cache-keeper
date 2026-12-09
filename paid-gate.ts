@@ -27,7 +27,7 @@ import type { KeeperPinController } from "./keeper-pin.ts";
 import { written } from "./lifetime-evidence.ts";
 import type { KeeperState, QuoteAsk } from "./profile-state.ts";
 import type { RouteReader } from "./route-reader.ts";
-import { carriedLifetime, claudeBlockFromPayload, shownValues } from "./shown.ts";
+import { carriedLifetime, claudeBlockFromPayload, regionFromPayload, shownValues } from "./shown.ts";
 
 /** The ONLY `registry.streamSimple` call site in `pi-cache-keeper` (requires an `Approved` quote). */
 export const dispatchStream = (
@@ -143,6 +143,7 @@ export class PaidGate {
 		if (several) return { ok: false as const, reason: "the request carries more than one cache lifetime", halt: true };
 		const carried = read ?? null;
 		const claudeBlock = claudeBlockFromPayload(ask.model.api, payload);
+		const region = regionFromPayload(payload);
 		let branch: SessionEntry[] = [];
 		try {
 			branch = (ctx ?? this.state.sessionCtx ?? this.state.lastCtx)?.sessionManager.getBranch() ?? [];
@@ -172,6 +173,7 @@ export class PaidGate {
 			at: this.state.profile.start.at,
 			api: ask.model.api,
 			...(billingMode !== undefined ? { billingMode } : {}),
+			...(region !== undefined ? { region } : {}),
 			...(claudeBlock ? { claudeBlock } : {}),
 			...(receipt ? { receipt } : {}),
 			...(ask.budget ? { budget: ask.budget } : {}),

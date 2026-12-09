@@ -33,7 +33,7 @@ export interface GatewayRouteAccount {
 }
 
 export type Route =
-	| { kind: "pi_key" | "pi_login"; pi_provider: string; pi_model: string }
+	| { kind: "pi_key" | "pi_login"; pi_provider: string; pi_model: string; base_url?: string }
 	| { kind: "provimux"; model: string; accounts: GatewayRouteAccount[] };
 
 export interface Situation {
@@ -43,7 +43,7 @@ export interface Situation {
 	at: string;
 	api?: string;
 	billing_mode?: string | null;
-	region?: string;
+	region?: string | null;
 	request_option?: R.RequestOption;
 	claude_block?: R.ClaudeBlock;
 }
@@ -162,9 +162,78 @@ export function claudeBlockFromPayload(
 	return undefined;
 }
 
+const DEFAULT_GLOBAL_REGION_PROVIDERS: ReadonlySet<string> = new Set(["anthropic", "openai"]);
+const REGIONAL_VERTEX_HOST_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?-aiplatform\.googleapis\.com$/;
+
+const hasRegionGuard = (rows: R.Table<R.Card | null> | undefined): boolean =>
+	rows !== undefined && rows.some((row) => Object.hasOwn(row.when, "region") && row.when.region !== undefined);
+
+/**
+ * Extract `inference_geo` from a request payload: `undefined` when absent/`undefined`/`null`,
+ * a trimmed lowercase string when non-empty, or `null` when empty/blank/non-string (fail closed).
+ */
+export function regionFromPayload(payload: Readonly<Record<string, unknown>> | undefined): string | null | undefined {
+	if (!payload || !Object.hasOwn(payload, "inference_geo")) return undefined;
+	const raw = payload.inference_geo;
+	if (raw === undefined || raw === null) return undefined;
+	if (typeof raw !== "string") return null;
+	const trimmed = raw.trim().toLowerCase();
+	return trimmed.length > 0 ? trimmed : null;
+}
+
+function regionFromBaseUrl(baseUrl: string): string | undefined {
+	let url: URL;
+	try {
+		url = new URL(baseUrl);
+	} catch {
+		return undefined;
+	}
+	if (url.protocol !== "https:" || url.port !== "" || url.username !== "" || url.password !== "") return undefined;
+	const host = url.hostname;
+	if (host === "api.anthropic.com" || host === "api.openai.com") return "global";
+	if (host === "aiplatform.googleapis.com") return url.pathname.includes("/locations/global/") ? "global" : undefined;
+	return REGIONAL_VERTEX_HOST_RE.test(host) ? "regional" : undefined;
+}
+
+/**
+ * Resolve the billing `region` fact for `route` and `readings` without blanket `"global"` fabrication.
+ * Order: explicit `region` -> `payload.inference_geo` -> direct HTTPS `base_url` host rules -> `"global"`
+ * only when every region-guarded reading (or known reference table) belongs to `anthropic` or `openai`.
+ */
+export function resolveRegion(
+	catalog: R.ReadingsCatalog,
+	route: Route,
+	readings: readonly R.Reading[],
+	explicit?: string | null,
+	payload?: Readonly<Record<string, unknown>>,
+): string | undefined {
+	const specified = explicit !== undefined ? explicit : regionFromPayload(payload);
+	if (specified !== undefined) {
+		if (typeof specified !== "string") return undefined;
+		const trimmed = specified.trim().toLowerCase();
+		return trimmed.length > 0 ? trimmed : undefined;
+	}
+	if (route.kind !== "provimux" && route.base_url !== undefined) return regionFromBaseUrl(route.base_url);
+	const guarded = new Set<string>();
+	for (const reading of readings) {
+		if (hasRegionGuard(reading.pricing.rates.text)) guarded.add(reading.provider);
+		const ref = reading.pricing.reference;
+		if (ref?.status === "known") {
+			const refRates = ref.rates?.text ?? catalog.lookup(ref.ref)?.pricing.rates.text;
+			if (hasRegionGuard(refRates)) guarded.add(R.splitRef(ref.ref)?.provider ?? reading.provider);
+		}
+	}
+	return guarded.size > 0 && [...guarded].every((provider) => DEFAULT_GLOBAL_REGION_PROVIDERS.has(provider)) ? "global" : undefined;
+}
+
 /** A model on one of Pi's own direct providers: subscription login or API key. */
-export function piRoute(model: { provider: string; id: string }, subscription: boolean): Route {
-	return { kind: subscription ? "pi_login" : "pi_key", pi_provider: model.provider, pi_model: model.id };
+export function piRoute(model: { provider: string; id: string; baseUrl?: string }, subscription: boolean): Route {
+	return {
+		kind: subscription ? "pi_login" : "pi_key",
+		pi_provider: model.provider,
+		pi_model: model.id,
+		...(model.baseUrl !== undefined ? { base_url: model.baseUrl } : {}),
+	};
 }
 
 /** A gateway model described by its upstreams (e.g. a confirmed receipt or top-priority upstream list). */

@@ -10,12 +10,13 @@ import { cacheState, expiryEvidence, latestWrite } from "../cache-state.ts";
 import { estimate } from "../dispatch.ts";
 import { createCacheKeeperExtension } from "../index.ts";
 import { agrees, FIVE_MINUTES_MS, ONE_HOUR_MS, written, writtenMs } from "../lifetime-evidence.ts";
+import { PaidGate } from "../paid-gate.ts";
 import { ANSWER_ROUTE_TYPE, KeeperState } from "../profile-state.ts";
 import * as R from "../readings/index.ts";
 import { bindRuntimeRetention, streamRetentionOverride } from "../retention.ts";
 import { RouteReader } from "../route-reader.ts";
 import { getProfileRuntime } from "../runtime.ts";
-import { longGains, longOption, piRoute, publishedOverride, shownValues, valuedModel } from "../shown.ts";
+import { accountsRoute, longGains, longOption, piRoute, publishedOverride, regionFromPayload, shownValues, valuedModel } from "../shown.ts";
 import { catalogOf, createFakeProvimuxBridge, resetProcessModelData, summary } from "./data-fixture.ts";
 
 const AT = "2026-12-01T12:00:00.000Z";
@@ -136,45 +137,183 @@ test("F-1: RouteReader consumes keeper_paid and active-warm builtin_warm without
 	assert.equal(routes.paidOutcomeSince(model, beforeWarm)?.receipt.account, "acct-b");
 });
 
-test("F-4: unknown region fails closed in shownValues and dispatch.estimate without fabricating global", () => {
-	const regional = summary("openai/gpt-6.2-astra-healthcare", {
+test("F-4: endpoint-region-gated providers fail closed while anthropic/openai, Vertex URLs, and inference_geo resolve accurately", (t) => {
+	const NULL_PRICE = { input: null, output: null, cache_read: null, cache_write: null };
+	const claudeRegimes: R.Table<string | null> = [
+		{ when: { cache_hint: "1h" }, value: "long" },
+		{ when: {}, value: "short" },
+	];
+	const anthRates: R.Table<R.Card | null> = [
+		{ when: { region: "global" }, value: { input: 2, output: 10, cache_read: 0.1, cache_write: { short: 2.5, long: 4 } } },
+		{ when: { region: "us" }, value: { input: 2.2, output: 11, cache_read: 0.11, cache_write: { short: 2.75, long: 4.4 } } },
+	];
+	const anthropic = summary("anthropic/claude-sonnet-5-5", { short: 300, long: 3600, window: 1_000_000, maxOutput: 128_000, textRates: anthRates, regimes: claudeRegimes });
+	const baseSub = summary("claude-subscription/claude-sonnet-5-5", {
 		short: 300,
-		window: 400_000,
-		maxOutput: 64_000,
-		textRates: [
-			{ when: { region: "global" }, value: { input: 10, output: 50, cache_read: 1, cache_write: { "*": 10 } } },
-			{ when: { region: "us" }, value: { input: 12, output: 60, cache_read: 1.2, cache_write: { "*": 12 } } },
-		],
+		long: 3600,
+		window: 1_000_000,
+		maxOutput: 128_000,
+		textRates: [{ when: { service_tier: "standard", batch: false }, value: { input: 2, output: 10, cache_read: 0.1, cache_write: { short: 2.5, long: 4 } } }],
+		billingRules: [{ when: { billing_mode: "included" }, value: "included" }],
+		regimes: claudeRegimes,
 	});
-	const cat = catalogOf([regional]);
-	const route = piRoute({ provider: "openai", id: "gpt-6.2-astra-healthcare" }, false);
-	const noRegion = shownValues(cat, route, { input_tokens: 1000, lifetime: null, service_tier: null, at: AT, api: "openai-responses" });
-	assert.deepEqual(noRegion.price, { input: null, output: null, cache_read: null, cache_write: null });
-	const usRegion = shownValues(cat, route, { input_tokens: 1000, lifetime: null, service_tier: null, region: "us", at: AT, api: "openai-responses" });
-	assert.equal(usRegion.price.input, 12);
-
-	// dispatch.estimate with Claude write_tokens receipt fails closed when region is omitted.
-	const claudeReg = summary("anthropic/claude-regional", {
+	const claudeSub: R.Reading = {
+		...baseSub,
+		pricing: { ...baseSub.pricing, reference: { status: "known", ref: "anthropic/claude-sonnet-5-5", rates: { text: anthRates, other: [], withheld: [] } } },
+	};
+	const vertex = summary("google-vertex/claude-fable-5-2@default", {
 		short: 300,
 		long: 3600,
 		window: 200_000,
 		maxOutput: 16_000,
 		textRates: [
-			{ when: { region: "global" }, value: { input: 3, output: 15, cache_read: 0.3, cache_write: { "5m": 3.75, "1h": 6 } } },
-			{ when: { region: "eu" }, value: { input: 3.3, output: 16.5, cache_read: 0.33, cache_write: { "5m": 4.125, "1h": 6.6 } } },
+			{ when: { region: "global" }, value: { input: 8, output: 40, cache_read: 0.2, cache_write: { short: 10, long: 16 } } },
+			{ when: { region: "regional" }, value: { input: 8.8, output: 44, cache_read: 0.22, cache_write: { short: 11, long: 17.6 } } },
+		],
+		regimes: claudeRegimes,
+	});
+	const azure = summary("azure/deepseek-v4-pro", {
+		short: 300,
+		window: 128_000,
+		maxOutput: 16_000,
+		textRates: [
+			{ when: { region: "global" }, value: { input: 1, output: 3, cache_read: 0.1, cache_write: { "*": 1 } } },
+			{ when: { region: "eu" }, value: { input: 1.1, output: 3.3, cache_read: 0.11, cache_write: { "*": 1.1 } } },
 		],
 	});
-	const cCat = catalogOf([claudeReg]);
-	const cRoute = piRoute({ provider: "anthropic", id: "claude-regional" }, false);
-	const estNoRegion = estimate(
-		{
-			kind: "refresh", modelDataOn: true, data: cCat, route: cRoute, marker: null, size: 1000,
-			carried: "5m", evidence: undefined, serviceTier: null, at: AT, api: "anthropic-messages",
-			receipt: { gateway_protocol: 3, request_id: "r", attempt_id: "a", account: "acct", entry: "anthropic/claude-regional", api: "messages", billing_mode: "per_use", block_ttls: null, write_tokens: { "5m": 1000, "1h": 0 } },
-		},
-		{ input: 0, output: 1, cacheRead: 0, cacheWrite: 1000 },
+	const openai = summary("openai/gpt-6-astra", {
+		short: 300,
+		window: 400_000,
+		maxOutput: 64_000,
+		textRates: [
+			{ when: { region: "global" }, value: { input: 10, output: 50, cache_read: 1, cache_write: { "*": 10 } } },
+			{ when: { region: "regional" }, value: { input: 11, output: 55, cache_read: 1.1, cache_write: { "*": 11 } } },
+		],
+	});
+	const cat = catalogOf([anthropic, claudeSub, vertex, azure, openai]);
+	const sit = (extra: Partial<Parameters<typeof shownValues>[2]> = {}) => ({
+		input_tokens: 1000,
+		lifetime: "5m",
+		service_tier: null,
+		at: AT,
+		api: "anthropic-messages",
+		...extra,
+	});
+
+	// Endpoint-region-gated providers without URL fail closed in shownValues.
+	const vertexNoUrl = piRoute({ provider: "google-vertex", id: "claude-fable-5-2@default" }, false);
+	assert.deepEqual(shownValues(cat, vertexNoUrl, sit()).price, NULL_PRICE);
+	assert.equal(shownValues(cat, vertexNoUrl, sit({ region: "regional" })).price.input, 8.8);
+	const azureNoUrl = piRoute({ provider: "azure", id: "deepseek-v4-pro" }, false);
+	assert.deepEqual(shownValues(cat, azureNoUrl, sit({ api: "openai-responses", lifetime: null })).price, NULL_PRICE);
+	assert.equal(shownValues(cat, azureNoUrl, sit({ api: "openai-responses", lifetime: null, region: "eu" })).price.input, 1.1);
+
+	// Direct Vertex URLs follow gateway host/path rules (global path vs regional subdomain vs non-global/template host).
+	const vertexGlobal = piRoute(
+		{ provider: "google-vertex", id: "claude-fable-5-2@default", baseUrl: "https://aiplatform.googleapis.com/v1/projects/p/locations/global/publishers/anthropic/models" },
+		false,
 	);
-	assert.equal(estNoRegion, null);
+	const vertexRegional = piRoute(
+		{ provider: "google-vertex", id: "claude-fable-5-2@default", baseUrl: "https://us-east5-aiplatform.googleapis.com/v1/projects/p/locations/us-east5/publishers/anthropic/models" },
+		false,
+	);
+	const vertexNonGlobalPath = piRoute(
+		{ provider: "google-vertex", id: "claude-fable-5-2@default", baseUrl: "https://aiplatform.googleapis.com/v1/projects/p/locations/us-east5/publishers/anthropic/models" },
+		false,
+	);
+	assert.equal(shownValues(cat, vertexGlobal, sit()).price.input, 8);
+	assert.equal(shownValues(cat, vertexRegional, sit()).price.input, 8.8);
+	assert.deepEqual(shownValues(cat, vertexNonGlobalPath, sit()).price, NULL_PRICE);
+
+	// Direct Anthropic defaults to global on omitted or canonical HTTPS baseUrl; custom/non-HTTPS hosts fail closed.
+	const anthNoUrl = piRoute({ provider: "anthropic", id: "claude-sonnet-5-5" }, false);
+	const anthDirect = piRoute({ provider: "anthropic", id: "claude-sonnet-5-5", baseUrl: "https://api.anthropic.com" }, false);
+	const anthProxy = piRoute({ provider: "anthropic", id: "claude-sonnet-5-5", baseUrl: "https://proxy.example.com" }, false);
+	const anthHttp = piRoute({ provider: "anthropic", id: "claude-sonnet-5-5", baseUrl: "http://api.anthropic.com" }, false);
+	assert.equal(shownValues(cat, anthNoUrl, sit()).price.input, 2);
+	assert.equal(shownValues(cat, anthDirect, sit()).price.input, 2);
+	assert.deepEqual(shownValues(cat, anthProxy, sit()).price, NULL_PRICE);
+	assert.deepEqual(shownValues(cat, anthHttp, sit()).price, NULL_PRICE);
+
+	// inference_geo handling: absent/null/undefined -> global; "us" (case-insensitive) -> 1.1x; empty/blank/non-string/unknown -> fail closed.
+	assert.equal(regionFromPayload(undefined), undefined);
+	assert.equal(regionFromPayload({}), undefined);
+	assert.equal(regionFromPayload({ inference_geo: undefined }), undefined);
+	assert.equal(regionFromPayload({ inference_geo: null }), undefined);
+	assert.equal(shownValues(cat, anthDirect, sit({ region: regionFromPayload({ inference_geo: " US " }) })).price.input, 2.2);
+	for (const bad of [{ inference_geo: "" }, { inference_geo: "   " }, { inference_geo: 42 }, { inference_geo: true }, { inference_geo: {} }, { inference_geo: "eu" }]) {
+		assert.deepEqual(shownValues(cat, anthDirect, sit({ region: regionFromPayload(bad) })).price, NULL_PRICE);
+	}
+
+	// OpenAI defaults to global on https://api.openai.com and fails closed on custom host.
+	const oaDirect = piRoute({ provider: "openai", id: "gpt-6-astra", baseUrl: "https://api.openai.com" }, false);
+	const oaProxy = piRoute({ provider: "openai", id: "gpt-6-astra", baseUrl: "https://proxy.example.com/v1" }, false);
+	assert.equal(shownValues(cat, oaDirect, sit({ api: "openai-responses", lifetime: null })).price.input, 10);
+	assert.deepEqual(shownValues(cat, oaProxy, sit({ api: "openai-responses", lifetime: null })).price, NULL_PRICE);
+
+	// Mixed claude-subscription + anthropic resolves to global; mixed anthropic + google-vertex fails closed.
+	const mixedClaude = accountsRoute({ id: "claude-sonnet-4-6" }, [
+		{ account: "sub-1", subscription: true, answered: [], expected: "claude-subscription/claude-sonnet-5-5", adds: {} },
+		{ account: "api-1", subscription: false, answered: [], expected: "anthropic/claude-sonnet-5-5", adds: {} },
+	]);
+	const mixedVertex = accountsRoute({ id: "claude-mix" }, [
+		{ account: "api-1", subscription: false, answered: [], expected: "anthropic/claude-sonnet-5-5", adds: {} },
+		{ account: "vtx-1", subscription: false, answered: [], expected: "google-vertex/claude-fable-5-2@default", adds: {} },
+	]);
+	assert.equal(shownValues(cat, mixedClaude, sit()).price.input, 2);
+	assert.deepEqual(shownValues(cat, mixedVertex, sit()).price, NULL_PRICE);
+
+	// dispatch.estimate (exercising settleClaudeWrite with write-only usage) honors explicit region / inference_geo and fails closed.
+	const writeOnly = { input: 0, output: 0, cacheRead: 0, cacheWrite: 1000 };
+	const mkEst = (route: ReturnType<typeof piRoute>, entry: R.Ref, region?: string | null) =>
+		estimate(
+			{
+				kind: "refresh", modelDataOn: true, data: cat, route, marker: null, size: 1000,
+				carried: "5m", evidence: undefined, serviceTier: null, at: AT, api: "anthropic-messages",
+				...(region !== undefined ? { region } : {}),
+				receipt: { gateway_protocol: 3, request_id: "r", attempt_id: "a", account: "acct", entry, api: "messages", billing_mode: "per_use", block_ttls: null, write_tokens: { "5m": 1000, "1h": 0 } },
+			},
+			writeOnly,
+		);
+	assert.equal(mkEst(vertexNoUrl, "google-vertex/claude-fable-5-2@default"), null);
+	assert.equal(mkEst(vertexRegional, "google-vertex/claude-fable-5-2@default")?.cacheWrite, 0.011);
+	assert.equal(mkEst(anthDirect, "anthropic/claude-sonnet-5-5")?.cacheWrite, 0.0025);
+	assert.equal(mkEst(anthDirect, "anthropic/claude-sonnet-5-5", "us")?.cacheWrite, 0.00275);
+	assert.equal(mkEst(anthDirect, "anthropic/claude-sonnet-5-5", regionFromPayload({ inference_geo: "us" }))?.cacheWrite, 0.00275);
+	assert.equal(mkEst(anthDirect, "anthropic/claude-sonnet-5-5", regionFromPayload({ inference_geo: "" })), null);
+	assert.equal(mkEst(anthDirect, "anthropic/claude-sonnet-5-5", regionFromPayload({ inference_geo: 123 })), null);
+	assert.equal(mkEst(anthDirect, "anthropic/claude-sonnet-5-5", ""), null);
+	assert.equal(mkEst(anthProxy, "anthropic/claude-sonnet-5-5"), null);
+
+	// End-to-end RouteReader.readFor and PaidGate.ledger extraction of request payload.inference_geo + model.baseUrl.
+	const dir = withTempDir(t, "pck-f4-");
+	const bus = makeBus();
+	const bridge = createFakeProvimuxBridge(bus, { agentDir: dir, rootOrigin: "http://127.0.0.1:19004", catalog: cat, routes: {} });
+	t.after(() => bridge.dispose());
+	const profile = getProfileRuntime(dir);
+	profile.start.at = AT;
+	const pi = { events: bus, appendEntry: () => {}, getThinkingLevel: () => "off" } as never;
+	const client = new ProvimuxBridgeClient({ pi, profile });
+	client.register();
+	t.after(() => client.dispose());
+	const state = new KeeperState(pi, profile);
+	const routes = new RouteReader(state, client);
+	const gate = new PaidGate(state, routes);
+	const directModel = {
+		provider: "anthropic", id: "claude-sonnet-5-5", name: "Sonnet", api: "anthropic-messages",
+		baseUrl: "https://api.anthropic.com", reasoning: false, input: ["text"],
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1_000_000, maxTokens: 128_000,
+	} as Model<Api>;
+	assert.equal(routes.readFor(directModel, undefined, { request: { tier: "short", payload: {} } }).values.price.input, 2);
+	assert.equal(routes.readFor(directModel, undefined, { request: { tier: "short", payload: { inference_geo: "us" } } }).values.price.input, 2.2);
+	assert.deepEqual(routes.readFor(directModel, undefined, { request: { tier: "short", payload: { inference_geo: "" } } }).values.price, NULL_PRICE);
+	assert.deepEqual(routes.readFor(directModel, undefined, { request: { tier: "short", payload: { inference_geo: 7 } } }).values.price, NULL_PRICE);
+	const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 1000, totalTokens: 1000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+	assert.equal(gate.ledger("refresh", undefined, directModel, usage, { payload: {} })?.cacheWrite, 0.0025);
+	assert.equal(gate.ledger("refresh", undefined, directModel, usage, { payload: { inference_geo: "us" } })?.cacheWrite, 0.00275);
+	assert.equal(gate.ledger("refresh", undefined, directModel, usage, { payload: { inference_geo: "" } }), null);
+	assert.equal(gate.ledger("refresh", undefined, directModel, usage, { payload: { inference_geo: 7 } }), null);
+	assert.equal(gate.ledger("refresh", undefined, { ...directModel, baseUrl: "https://proxy.example.com" }, usage, { payload: {} }), null);
 });
 
 test("F-5: publishedOverride omits cost and tiers when cache_read or cache_write is null", () => {

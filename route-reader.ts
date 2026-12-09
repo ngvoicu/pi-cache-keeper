@@ -15,7 +15,7 @@ import {
 import * as R from "./readings/index.ts";
 import {
 	accountsRoute, carriedLifetime, claudeBlockFromPayload, defaultLifetimeMs, EMPTY_CATALOG, endpointOf,
-	gatewayRoute, longGains, longOption, namesOf, piRoute, profileOf, reached, shownValues, tierLifetimes, valuedModel,
+	gatewayRoute, longGains, longOption, namesOf, piRoute, profileOf, reached, regionFromPayload, shownValues, tierLifetimes, valuedModel,
 	type Route, type ShownValues,
 } from "./shown.ts";
 
@@ -123,8 +123,9 @@ export class RouteReader {
 		const carried = asked.lifetime ?? (request?.payload ? carriedLifetime(held, route, request.payload, model.api) : undefined);
 		const tier = typeof request?.payload?.service_tier === "string" ? request.payload.service_tier : null;
 		const claudeBlock = claudeBlockFromPayload(model.api, request?.payload);
+		const region = regionFromPayload(request?.payload);
 		const billingMode = asked.billingMode !== undefined ? asked.billingMode : served?.length === 1 ? (served[0]?.billingMode ?? null) : undefined;
-		const optCtx = { api: model.api, ...(billingMode !== undefined ? { billing_mode: billingMode } : {}), ...(claudeBlock ? { claude_block: claudeBlock } : {}) };
+		const optCtx = { api: model.api, ...(billingMode !== undefined ? { billing_mode: billingMode } : {}), ...(region !== undefined ? { region } : {}), ...(claudeBlock ? { claude_block: claudeBlock } : {}) };
 		const values = shownValues(held, route, { input_tokens: asked.tokens ?? 0, lifetime: carried ?? null, service_tier: tier, at, ...optCtx });
 		const lifetimes = tierLifetimes(held, route, at, request && carried !== undefined ? { tier: request.tier, value: carried } : undefined, optCtx);
 		return { route, values, model: valuedModel(model, values, lifetimes) };

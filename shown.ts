@@ -15,6 +15,7 @@ import {
 	defaultApiFor,
 	reached,
 	resolvePiReadings,
+	resolveRegion,
 	withoutAdds,
 	type LowerBounds,
 	type PriceCard,
@@ -40,6 +41,8 @@ export {
 	piRouteProviders,
 	providersOfRefs,
 	reached,
+	regionFromPayload,
+	resolveRegion,
 	withoutAdds,
 	type GatewayRouteAccount,
 	type LongRetentionOption,
@@ -63,13 +66,13 @@ const toPriceCard = (tuple: readonly [number | null, number | null, number | nul
 const hasAnyRate = (p: PriceCard): boolean =>
 	p.input !== null || p.output !== null || p.cache_read !== null || p.cache_write !== null;
 
-function buildFacts(situation: Situation, api: string | undefined): Record<string, unknown> {
+function buildFacts(situation: Situation, api: string | undefined, region: string | undefined): Record<string, unknown> {
 	return {
 		at: situation.at,
 		batch: false,
 		input_tokens: Math.max(0, Math.trunc(situation.input_tokens)),
 		service_tier: situation.service_tier ?? "standard",
-		...(situation.region ? { region: situation.region } : {}),
+		...(region ? { region } : {}),
 		cache_hint: situation.lifetime ?? "none",
 		...(api ? { api } : {}),
 		...(situation.billing_mode ? { billing_mode: situation.billing_mode } : {}),
@@ -152,13 +155,15 @@ export function shownValues(catalog: R.ReadingsCatalog, route: Route, situation:
 	let est: R.RouteEstimate;
 	let readings: R.Reading[];
 	let resolvedApi: string | undefined;
+	let resolvedRegion: string | undefined;
 
 	if (route.kind === "provimux") {
 		if (route.accounts.length === 0) return empty();
 		readings = reached(catalog, route);
 		resolvedApi = defaultApiFor(readings, situation.api);
+		resolvedRegion = resolveRegion(catalog, route, readings, situation.region);
 		est = R.combineRoute(catalog, toRouteAccounts(route, situation.billing_mode), {
-			facts: buildFacts(situation, resolvedApi),
+			facts: buildFacts(situation, resolvedApi, resolvedRegion),
 			client: CLIENT_PATH,
 			...(resolvedApi === "messages" && situation.claude_block ? { claudeBlock: situation.claude_block } : {}),
 		});
@@ -178,6 +183,7 @@ export function shownValues(catalog: R.ReadingsCatalog, route: Route, situation:
 		if (resolved.incomplete) return empty();
 		readings = resolved.entries;
 		resolvedApi = defaultApiFor(readings, situation.api);
+		resolvedRegion = resolveRegion(catalog, route, readings, situation.region);
 		const fakeAccounts: R.RouteAccount[] = readings.map((r, i) => ({
 			forecast: {
 				gateway_protocol: 3,
@@ -189,7 +195,7 @@ export function shownValues(catalog: R.ReadingsCatalog, route: Route, situation:
 				billing_mode: situation.billing_mode ?? null,
 			},
 		}));
-		est = R.combineRoute(catalog, fakeAccounts, { facts: buildFacts(situation, resolvedApi), client: null });
+		est = R.combineRoute(catalog, fakeAccounts, { facts: buildFacts(situation, resolvedApi, resolvedRegion), client: null });
 	}
 
 	const price = toPriceCard(est.price);
@@ -201,7 +207,7 @@ export function shownValues(catalog: R.ReadingsCatalog, route: Route, situation:
 		if (hasAnyRate(price)) refPrice = { ...price };
 		else if (readings.length === 1) {
 			const unk = addsUnknown(route, situation.claude_block);
-			const f = buildFacts(situation, resolvedApi);
+			const f = buildFacts(situation, resolvedApi, resolvedRegion);
 			if (route.kind === "provimux" && route.accounts.length === 1 && route.accounts[0]!.adds?.["cache.retention"] && (f.cache_hint === null || f.cache_hint === "none")) {
 				f.cache_hint = route.accounts[0]!.adds["cache.retention"];
 			}
@@ -243,7 +249,8 @@ function relyOnForRoute(
 	const resolved = resolvePiReadings(catalog, route);
 	if (resolved.incomplete || resolved.entries.length === 0) return null;
 	const api = defaultApiFor(resolved.entries, situation.api);
-	const facts = R.normalizeFacts(buildFacts(situation, api));
+	const region = resolveRegion(catalog, route, resolved.entries, situation.region);
+	const facts = R.normalizeFacts(buildFacts(situation, api, region));
 	let min: number | null = null;
 	for (const r of resolved.entries) {
 		const pid = R.select(r.cache.regimes, facts);
@@ -260,7 +267,7 @@ export function tierLifetimes(
 	route: Route,
 	at: string,
 	carried?: { tier: "short" | "long"; value: string | null },
-	opts: { api?: string; billing_mode?: string | null; claude_block?: R.ClaudeBlock } = {},
+	opts: { api?: string; billing_mode?: string | null; region?: string | null; claude_block?: R.ClaudeBlock } = {},
 ): TierLifetimes {
 	if (addsUnknown(route, opts.claude_block)) return { short: null, long: null };
 	const clean = withoutAdds(route);
@@ -274,6 +281,7 @@ export function tierLifetimes(
 			at,
 			...(opts.api ? { api: opts.api } : {}),
 			...(opts.billing_mode !== undefined ? { billing_mode: opts.billing_mode } : {}),
+			...(opts.region !== undefined ? { region: opts.region } : {}),
 		});
 	};
 	return { short: lifetime("short"), long: lifetime("long") };

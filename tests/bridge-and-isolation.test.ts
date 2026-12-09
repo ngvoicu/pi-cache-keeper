@@ -857,11 +857,15 @@ test("conditional regimes against real pinned examples.json readings", () => {
 	}
 
 	// 3. OpenAI <=272K vs >272K input context tiers & service tiers (standard / priority / flex).
-	// Region-gated pricing fails closed when `region` is omitted (never fabricating `region: "global"`).
+	// OpenAI defaults to "global" unless overridden, while a custom non-OpenAI baseUrl fails closed.
 	const openaiRoute = piRoute({ provider: "openai", id: "gpt-6-astra" }, false);
-	const oaUnknownRegion = shownValues(catalog, openaiRoute, { input_tokens: 272_000, lifetime: null, service_tier: null, at, api: "openai-responses" });
+	const openaiProxyRoute = piRoute({ provider: "openai", id: "gpt-6-astra", baseUrl: "https://proxy.example.com/v1" }, false);
+	const oaUnknownRegion = shownValues(catalog, openaiProxyRoute, { input_tokens: 272_000, lifetime: null, service_tier: null, at, api: "openai-responses" });
 	assert.equal(oaUnknownRegion.price.input, null);
 	assert.equal(oaUnknownRegion.price.output, null);
+	const oaDefault = shownValues(catalog, openaiRoute, { input_tokens: 272_000, lifetime: null, service_tier: null, at, api: "openai-responses" });
+	assert.equal(oaDefault.price.input, 10);
+	assert.equal(oaDefault.price.output, 50);
 	const oaRegional = shownValues(catalog, openaiRoute, { input_tokens: 272_000, lifetime: null, service_tier: null, region: "regional", at, api: "openai-responses" });
 	assert.equal(oaRegional.price.input, 11);
 	assert.equal(oaRegional.price.output, 55);
@@ -904,8 +908,18 @@ test("conditional regimes against real pinned examples.json readings", () => {
 				},
 	);
 	const strippedCatalog = R.createReadingsCatalog(meta, strippedShards, true);
-	// Reference table in examples.json branches on `region` (`global` vs `us`): omitting `region` fails closed.
-	const inheritedNoRegion = shownValues(strippedCatalog, includedRoute, {
+	// Reference table in examples.json belongs to anthropic (`global` vs `us`): defaults to `global`, while explicit invalid `region: null` fails closed.
+	const inheritedInvalidRegion = shownValues(strippedCatalog, includedRoute, {
+		input_tokens: 50_000,
+		lifetime: null,
+		service_tier: null,
+		region: null,
+		at,
+		api: "anthropic-messages",
+		billing_mode: "included",
+	});
+	assert.equal(inheritedInvalidRegion.billing, "not_applicable");
+	const inheritedDefault = shownValues(strippedCatalog, includedRoute, {
 		input_tokens: 50_000,
 		lifetime: null,
 		service_tier: null,
@@ -913,7 +927,8 @@ test("conditional regimes against real pinned examples.json readings", () => {
 		api: "anthropic-messages",
 		billing_mode: "included",
 	});
-	assert.equal(inheritedNoRegion.billing, "not_applicable");
+	assert.equal(inheritedDefault.billing, "reference");
+	assert.equal(inheritedDefault.reference_price?.input, 8);
 	const inheritedVals = shownValues(strippedCatalog, includedRoute, {
 		input_tokens: 50_000,
 		lifetime: null,

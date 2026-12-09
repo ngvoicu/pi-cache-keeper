@@ -6,7 +6,7 @@
 import * as R from "./readings/index.ts";
 import {
 	accountsRoute, addsUnknown, askedLifetimeFor, namesOf, optionValue, piApiToReadingsApi,
-	priceSizes, retentionValues, shownValues, withoutAdds, type PriceCard, type Route, type Situation,
+	priceSizes, reached, resolveRegion, retentionValues, shownValues, withoutAdds, type PriceCard, type Route, type Situation,
 } from "./shown.ts";
 
 export type PaidKind = "refresh" | "summary";
@@ -55,7 +55,7 @@ export interface DispatchInput {
 	billingMode?: string | null;
 	claudeBlock?: R.ClaudeBlock;
 	requestOption?: R.RequestOption;
-	region?: string;
+	region?: string | null;
 	receipt?: R.AnsweredAttempt;
 	budget?: WarmLimit;
 }
@@ -243,7 +243,7 @@ function buildSituation(
 		at: input.at,
 		...(input.api ? { api: input.api } : {}),
 		...(billingMode !== null ? { billing_mode: billingMode } : {}),
-		...(input.region ? { region: input.region } : {}),
+		...(input.region !== undefined ? { region: input.region } : {}),
 		...(input.requestOption ? { request_option: input.requestOption } : {}),
 		...(includeBlock && input.claudeBlock ? { claude_block: input.claudeBlock } : {}),
 	};
@@ -398,9 +398,11 @@ export function estimate(input: DispatchInput, usage: ReportedUsage): Estimate |
 		reading.pricing.rates.text.length > 0 &&
 		(input.receipt.write_tokens !== null || input.receipt.block_ttls !== null)
 	) {
+		const readings = reached(input.data, route);
+		const region = resolveRegion(input.data, route, readings.length > 0 ? readings : [reading], input.region);
 		const settled = R.settleClaudeWrite(
 			reading,
-			{ at: input.at, batch: false, input_tokens: size, service_tier: input.serviceTier ?? "standard", ...(input.region ? { region: input.region } : {}) },
+			{ at: input.at, batch: false, input_tokens: size, service_tier: input.serviceTier ?? "standard", ...(region ? { region } : {}) },
 			genAt,
 			{ request_id: input.receipt.request_id, attempt_id: input.receipt.attempt_id, account: input.receipt.account, entry: input.receipt.entry },
 			input.receipt,
