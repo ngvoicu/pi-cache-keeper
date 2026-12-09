@@ -326,7 +326,7 @@ export class Compactor {
 			});
 		} else if (elig?.mode === "unpinned_responses") {
 			respGuard = this.keeperPin!.prepareResponses(checkedFetch, (ev) => {
-				if (this.state.sessionId !== originSessionId) return;
+				if (this.state.sessionId !== originSessionId || ev.kind === "unattributed") return;
 				respUpstreams = this.routes.applyKeeperOutcome(ev).upstreams;
 				ifSessionAlive(() => this.clock.showData(ctx));
 			});
@@ -378,8 +378,8 @@ export class Compactor {
 			response.usage &&
 			response.usage.input + response.usage.cacheRead + response.usage.cacheWrite + response.usage.output > 0;
 		const sameSession = this.state.sessionId === originSessionId;
-		const respUnattr = this.gate.checkKeeperOutcome("summary", request.model, respGuard, Boolean(reported), response.stopReason !== "aborted" && response.stopReason !== "error", sameSession);
-		if (respUnattr && sameSession && respGuard?.outcome() === undefined) ifSessionAlive(() => this.clock.showData(ctx));
+		const respUnattr = this.gate.checkKeeperOutcome("summary", request.model, respGuard, Boolean(reported), response.stopReason !== "aborted" && response.stopReason !== "error", sameSession, response.stopReason);
+		if (respUnattr && sameSession) ifSessionAlive(() => this.clock.showData(ctx));
 		const respOut = respGuard?.outcome();
 		const paid = respGuard ? (respOut?.kind === "attributed" ? { receipt: respOut.receipt, upstreams: respUpstreams } : undefined) : this.routes.paidOutcomeSince(request.model, beforeSeq);
 		if (reported && !leftThroughSend && sameSession) this.state.paidHalted = BYPASSED_SEND;

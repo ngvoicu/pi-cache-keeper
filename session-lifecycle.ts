@@ -72,16 +72,24 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 		});
 	});
 
+	const turnSentSeq = new Map<string, number>();
+	const unattrSeq = new Map<string, number>();
+	const unattributedEnds = new Set<string>();
+
 	const unsubOutcome = bridge.onConfirmedTurnOutcome((event) => {
 		const { unheldProviders } = routes.applyConfirmedOutcome(event);
+		const key = `${event.providerId}/${event.modelId}`;
+		if (event.kind === "unattributed_ordinary") unattrSeq.set(key, routes.order);
 		const ctx = state.sessionCtx;
 		if (!ctx) return;
-		if (event.kind === "attributed" && event.operation === "ordinary" && routes.liveNamed?.key === `${event.providerId}/${event.modelId}`) {
+		if (event.kind === "attributed" && event.operation === "ordinary" && routes.liveNamed?.key === key) {
 			ifSessionAlive(() => {
+				const sentSeq = turnSentSeq.get(key);
+				if (sentSeq !== undefined && (routes.answerEnds.get(key) ?? -1) < sentSeq) return;
 				const last = lastAnswerOf(ctx.sessionManager.getBranch(), { provider: event.providerId, id: event.modelId });
 				if (last && routes.liveNamed) {
-					const entryKey = `${event.providerId}/${event.modelId} ${last.at}`;
-					if (!routes.namedAnswers.has(entryKey)) routes.namedAnswers.set(entryKey, routes.liveNamed.named);
+					const entryKey = `${key} ${last.at}`;
+					if (!routes.namedAnswers.has(entryKey) && !unattributedEnds.has(entryKey)) routes.namedAnswers.set(entryKey, routes.liveNamed.named);
 				}
 			});
 		}
@@ -102,6 +110,8 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 			return undefined;
 		}
 		if (typeof event.payload.model === "string" && event.payload.model !== ctx.model.id) return undefined;
+		const reqSeq = ++routes.order;
+		turnSentSeq.set(`${ctx.model.provider}/${ctx.model.id}`, reqSeq);
 		const transcript = state.pendingTranscript;
 		state.pendingTranscript = undefined;
 		const retention = state.effectiveRetention();
@@ -120,7 +130,7 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 				tier,
 				cache: requestCache(payload),
 				sharedPrefix,
-				sentSeq: ++routes.order,
+				sentSeq: reqSeq,
 			};
 		}
 		return payload === event.payload ? undefined : payload;
@@ -129,13 +139,21 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 	pi.on("message_start", (event, ctx) => {
 		const transcript = state.pendingTranscript;
 		state.pendingTranscript = undefined;
+		let startSeq: number | undefined;
+		if (event.message.role === "assistant") {
+			const msg = event.message as { provider?: unknown; model?: unknown };
+			const startKey = typeof msg.provider === "string" && typeof msg.model === "string"
+				? `${msg.provider}/${msg.model}`
+				: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
+			if (startKey) turnSentSeq.set(startKey, (startSeq = ++routes.order));
+		}
 		if (transcript && event.message.role === "assistant" && ctx.model?.api === BRIDGE_API) {
 			state.captured = {
 				transcript,
 				model: ctx.model,
 				at: Date.now(),
 				tier: state.effectiveRetention(),
-				sentSeq: ++routes.order,
+				sentSeq: startSeq ?? ++routes.order,
 			};
 		}
 	});
@@ -148,6 +166,8 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 			routes.answerEnds.set(key, routes.order);
 			if (routes.liveNamed && routes.liveNamed.key === key && routes.liveNamed.seq > since) {
 				routes.namedAnswers.set(`${key} ${message.timestamp}`, routes.liveNamed.named);
+			} else if ((unattrSeq.get(key) ?? -1) > since) {
+				unattributedEnds.add(`${key} ${message.timestamp}`);
 			}
 		}
 		if (message.role !== "assistant" || !state.captured || state.captured.answeredAt !== undefined) return;
@@ -167,6 +187,9 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 		if (state.sessionId !== undefined && state.sessionId !== nextSessionId) {
 			routes.provenAnswers.clear();
 			routes.paidOutcomes.clear();
+			turnSentSeq.clear();
+			unattrSeq.clear();
+			unattributedEnds.clear();
 		}
 		state.sessionId = nextSessionId;
 		state.readOwn(ctx);
@@ -329,6 +352,9 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 		routes.paidOutcomes.clear();
 		routes.liveNamed = undefined;
 		routes.provenAnswers.clear();
+		turnSentSeq.clear();
+		unattrSeq.clear();
+		unattributedEnds.clear();
 		state.readOwn(ctx);
 		clock.forget(ctx);
 		startTimer(ctx);

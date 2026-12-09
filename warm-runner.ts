@@ -265,7 +265,7 @@ export class WarmRunner {
 				: undefined;
 		let respUpstreams: QuoteAsk["served"];
 		const respGuard = !guarded && elig?.mode === "unpinned_responses" ? this.keeperPin!.prepareResponses(checkedFetch, (ev) => {
-			if (this.state.sessionId !== originSessionId) return;
+			if (this.state.sessionId !== originSessionId || ev.kind === "unattributed") return;
 			respUpstreams = this.routes.applyKeeperOutcome(ev).upstreams;
 			ifSessionAlive(() => this.clock.showData(ctx));
 		}) : undefined;
@@ -340,8 +340,8 @@ export class WarmRunner {
 			const seconds = (Date.now() - started) / 1000;
 			const aborted = controller.signal.aborted || response?.stopReason === "aborted";
 			const baseFailed = !aborted && !held && !settling && !waitingOut && !refused && !late && (!response || response.stopReason === "error");
-			const respUnattr = this.gate.checkKeeperOutcome("refresh", request.model, respGuard, billed, !aborted && !baseFailed, sameSession);
-			if (respUnattr && sameSession && respGuard?.outcome() === undefined) ifSessionAlive(() => this.clock.showData(ctx));
+			const respUnattr = this.gate.checkKeeperOutcome("refresh", request.model, respGuard, billed, !aborted && !baseFailed, sameSession, response?.stopReason);
+			if (respUnattr && sameSession) ifSessionAlive(() => this.clock.showData(ctx));
 			const respOut = respGuard?.outcome();
 			const paid = respGuard ? (respOut?.kind === "attributed" ? { receipt: respOut.receipt, upstreams: respUpstreams } : undefined) : this.routes.paidOutcomeSince(request.model, beforeSeq);
 			const fell = !respUnattr && out && reportedPrompt > 0 && used0 ? this.gate.fellToFallback("refresh", sentQuote, request.model, paid?.upstreams, sameSession) : undefined;

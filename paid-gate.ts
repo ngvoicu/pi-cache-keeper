@@ -217,6 +217,25 @@ export class PaidGate {
 			: undefined;
 	};
 
+	/** Permit legacy protocol-3 gateways lacking SSE receipts on `response.incomplete` (`max_output_tokens`) strictly on a single-account route matching any recorded answering account. */
+	private allowLegacySingleAccountLength = (
+		model: Model<Api>,
+		out: KeeperTurnOutcome | undefined,
+		stopReason: string | undefined,
+	): boolean => {
+		if (out?.kind !== "unattributed" || out.reason !== "no_receipt") return false;
+		if (stopReason !== "length" || (out.stopReason !== undefined && out.stopReason !== "length")) return false;
+		const modelRoute = this.routes.gatewayModelRoute(model.provider, model.id);
+		if (!modelRoute || !Array.isArray(modelRoute.accounts) || modelRoute.accounts.length !== 1) return false;
+		const soleAccount = modelRoute.accounts[0]?.account;
+		if (!soleAccount) return false;
+		const answered = this.routes.answeredFor(model);
+		if (answered !== undefined && (answered.length !== 1 || answered[0]?.account !== soleAccount)) return false;
+		const proven = this.routes.provenAnswerOf(model);
+		if (proven !== undefined && proven.account !== soleAccount) return false;
+		return true;
+	};
+
 	/** Fail closed when a billed `unpinned_responses` dispatch returns unattributed or lacks an expected per-fetch outcome. */
 	checkKeeperOutcome = (
 		kind: PaidKind,
@@ -225,13 +244,20 @@ export class PaidGate {
 		billed: boolean,
 		completedCleanly: boolean,
 		sameSession: boolean,
+		stopReason?: string,
 	): string | undefined => {
-		if (!handle || !billed) return undefined;
+		if (!handle) return undefined;
 		const out = handle.outcome();
+		const matchesSession = sameSession && (out?.sessionId === undefined || this.state.sessionId === undefined || out.sessionId === this.state.sessionId);
+		if (!billed) {
+			if (matchesSession && out?.kind === "unattributed") this.routes.clearAnsweredOnUnattributed(model, out.reason);
+			return undefined;
+		}
 		if (out?.kind === "attributed") return undefined;
 		if (out === undefined && (!handle.outcomesSupported || !completedCleanly)) return undefined;
+		if (this.allowLegacySingleAccountLength(model, out, stopReason)) return undefined;
 		const why = out?.kind === "unattributed" ? out.reason : "no_outcome";
-		if (sameSession && (out === undefined || this.routes.answeredFor(model) !== undefined)) this.routes.clearAnsweredOnUnattributed(model, why);
+		if (matchesSession) this.routes.clearAnsweredOnUnattributed(model, why);
 		const reason = `the ${kind} completed without an attributed protocol-3 receipt (${why}); ${REFUSED.fallback}`;
 		if (sameSession) this.state.paidHalted = reason;
 		return reason;

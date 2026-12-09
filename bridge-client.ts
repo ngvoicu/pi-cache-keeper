@@ -100,7 +100,7 @@ export type ConfirmedTurnOutcomeEvent =
 			readonly reason: UnattributedReason;
 	  });
 
-export type KeeperTurnBase = Omit<ConfirmedTurnBase, "operation"> & { readonly operation: "keeper_paid" };
+export type KeeperTurnBase = Omit<ConfirmedTurnBase, "operation"> & { readonly operation: "keeper_paid"; readonly stopReason?: string };
 export type KeeperTurnOutcome =
 	| (KeeperTurnBase & {
 			readonly kind: "attributed";
