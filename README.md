@@ -58,7 +58,7 @@ When switching from `pi-cached-compaction`, move settings from `cachedCompaction
 | Provider / adapter | Cached compaction | Countdown | Pre-expiry compact | Longer cache (interactive) |
 |---|---|---|---|---|
 | Anthropic API, Claude on `opencode-go` | Yes | 1h (`5m` on `"short"`) | Yes (matching write split) | 1h (2× write vs 1.25×) |
-| Provimux Claude Messages (`keeper-pin`) | Yes (guarded) | Answering entry | Yes (guarded, matching split) | Gateway `adds` (e.g. 1h cloaked) |
+| Provimux Claude Messages (`keeper-pin`) | Yes (guarded) | Answering entry | Yes (guarded, matching split) | Gateway `adds` (e.g. 1h cloaked); when the gateway reports `adds: null`, there is no countdown and no paid action |
 | Provimux HTTP Responses | Yes (`unpinned_responses`) | Answering entry | No (no split reported) | Gateway / provider default |
 | GPT-5.6+, GPT-6, Daybreak (`openai`) | Yes | 30m conversation | No (no split reported) | 12h shared prefix when system-first |
 | GPT-5.6 / GPT-6 Luna (`opencode-go`) | Yes | After `compat` flag | No | After `compat` flag |

@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.13.2] - 2026-12-09
+
+Tightens billing `region` scoping for `payload.inference_geo`, aligns Google Vertex global URL matching and dispatch estimation, and clears unknown compaction settlement costs.
+
+- **First-party Anthropic scoping for `payload.inference_geo`.** Passes request `payload.inference_geo` separately from explicit programmatic `region` overrides (`Situation.payload_region` / `DispatchInput.payloadRegion`) and restricts it in `resolveRegion` strictly to routes whose region-guarded provider set is `{"anthropic"}` (and, for direct Pi routes with a `base_url`, canonical HTTPS `api.anthropic.com` on the default port without credentials), keeping explicit programmatic `region` overrides intact.
+- **Vertex global URL matching & estimate alignment.** Matches Google Vertex global `base_url` paths without a trailing slash (`/locations/global`) and removes unused `resolveRegion` fallback plumbing so `dispatch.estimate` passes `reached(input.data, route)` directly and stays aligned with `shownValues`.
+- **Zeroing unknown compaction settlement cost.** In `withEstimate`, zeroes `usage.cost` (with `totalFromProvider: false`) on returned compaction usage when settlement cost is unknown (`cost === null`), leaving all token counts intact and avoiding stale catalog estimates in Pi's session total on failover.
+- **Documentation & test fix.** Documents `adds: null` (no countdown, no paid action) in the `README.md` `Provimux Claude Messages (keeper-pin)` table row, and fixes a trace assertion action name (`"refreshed"` → `"warm"`) in `tests/responses-incomplete.test.ts`.
+
+**Update** with `pi update --extension npm:pi-cache-keeper`, then restart Pi.
+
 ## [0.13.1] - 2026-12-09
 
 Hardens `unpinned_responses` receipt handling, `warmGuard` lifecycle scoping, billing `region` resolution, fail-closed pricing gates, and `long-must-gain` retention enforcement. Compatible with **`pi-provimux >= 105.1.2`**; pairing with **`pi-provimux >= 105.1.3`** enables per-fetch `keeper_paid` outcomes and `response.incomplete` finalization.
