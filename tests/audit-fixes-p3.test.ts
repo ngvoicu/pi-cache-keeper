@@ -10,13 +10,13 @@ import { cacheState, expiryEvidence, latestWrite } from "../cache-state.ts";
 import { estimate } from "../dispatch.ts";
 import { createCacheKeeperExtension } from "../index.ts";
 import { agrees, FIVE_MINUTES_MS, ONE_HOUR_MS, written, writtenMs } from "../lifetime-evidence.ts";
-import { PaidGate } from "../paid-gate.ts";
+import { PaidGate, withEstimate } from "../paid-gate.ts";
 import { ANSWER_ROUTE_TYPE, KeeperState } from "../profile-state.ts";
 import * as R from "../readings/index.ts";
 import { bindRuntimeRetention, streamRetentionOverride } from "../retention.ts";
 import { RouteReader } from "../route-reader.ts";
 import { getProfileRuntime } from "../runtime.ts";
-import { accountsRoute, longGains, longOption, piRoute, publishedOverride, regionFromPayload, shownValues, valuedModel } from "../shown.ts";
+import { accountsRoute, longGains, longOption, piRoute, publishedOverride, reached, regionFromPayload, resolveRegion, shownValues, valuedModel } from "../shown.ts";
 import { catalogOf, createFakeProvimuxBridge, resetProcessModelData, summary } from "./data-fixture.ts";
 
 const AT = "2026-12-01T12:00:00.000Z";
@@ -314,6 +314,107 @@ test("F-4: endpoint-region-gated providers fail closed while anthropic/openai, V
 	assert.equal(gate.ledger("refresh", undefined, directModel, usage, { payload: { inference_geo: "" } }), null);
 	assert.equal(gate.ledger("refresh", undefined, directModel, usage, { payload: { inference_geo: 7 } }), null);
 	assert.equal(gate.ledger("refresh", undefined, { ...directModel, baseUrl: "https://proxy.example.com" }, usage, { payload: {} }), null);
+
+	// Vertex global path without a trailing slash resolves to "global"; prefix collisions stay fail-closed.
+	const vertexGlobalNoSlash = piRoute(
+		{ provider: "google-vertex", id: "claude-fable-5-2@default", baseUrl: "https://aiplatform.googleapis.com/v1/projects/p/locations/global" },
+		false,
+	);
+	const vertexGlobalPrefix = piRoute(
+		{ provider: "google-vertex", id: "claude-fable-5-2@default", baseUrl: "https://aiplatform.googleapis.com/v1/projects/p/locations/global-2" },
+		false,
+	);
+	assert.equal(shownValues(cat, vertexGlobalNoSlash, sit()).price.input, 8);
+	assert.deepEqual(shownValues(cat, vertexGlobalPrefix, sit()).price, NULL_PRICE);
+
+	// payload.inference_geo is strictly scoped to first-party anthropic routes (explicit situation.region/input.region still overrides).
+	const anthPort = piRoute({ provider: "anthropic", id: "claude-sonnet-5-5", baseUrl: "https://api.anthropic.com:8443" }, false);
+	const anthCreds = piRoute({ provider: "anthropic", id: "claude-sonnet-5-5", baseUrl: "https://user:pass@api.anthropic.com" }, false);
+	for (const nonCanonical of [anthProxy, anthHttp, anthPort, anthCreds]) {
+		assert.deepEqual(shownValues(cat, nonCanonical, sit({ payload_region: "global" })).price, NULL_PRICE);
+		assert.deepEqual(shownValues(cat, nonCanonical, sit({ payload_region: "us" })).price, NULL_PRICE);
+	}
+	assert.equal(shownValues(cat, anthProxy, sit({ region: "global" })).price.input, 2);
+	assert.equal(shownValues(cat, vertexRegional, sit({ payload_region: "global" })).price.input, 8.8);
+	assert.equal(shownValues(cat, vertexRegional, sit({ payload_region: null })).price.input, 8.8);
+	assert.equal(shownValues(cat, oaDirect, sit({ api: "openai-responses", lifetime: null, payload_region: "regional" })).price.input, 10);
+	assert.equal(shownValues(cat, oaDirect, sit({ api: "openai-responses", lifetime: null, payload_region: null })).price.input, 10);
+	assert.deepEqual(shownValues(cat, azureNoUrl, sit({ api: "openai-responses", lifetime: null, payload_region: "global" })).price, NULL_PRICE);
+	assert.deepEqual(shownValues(cat, mixedVertex, sit({ payload_region: "global" })).price, NULL_PRICE);
+	assert.deepEqual(shownValues(cat, mixedVertex, sit({ payload_region: "us" })).price, NULL_PRICE);
+
+	const provimuxAnth = accountsRoute({ id: "claude-sonnet-5-5" }, [
+		{ account: "api-1", subscription: false, answered: ["anthropic/claude-sonnet-5-5"], expected: null, adds: {} },
+	]);
+	for (const firstParty of [anthDirect, anthNoUrl, provimuxAnth, mixedClaude]) {
+		assert.equal(resolveRegion(cat, firstParty, reached(cat, firstParty), undefined, regionFromPayload({ inference_geo: "us" })), "us");
+		assert.equal(shownValues(cat, firstParty, sit({ payload_region: regionFromPayload({ inference_geo: "us" }) })).price.input, 2.2);
+		assert.equal(resolveRegion(cat, firstParty, reached(cat, firstParty), undefined, regionFromPayload({ inference_geo: "mars" })), "mars");
+		assert.equal(resolveRegion(cat, firstParty, reached(cat, firstParty), undefined, regionFromPayload({ inference_geo: "" })), undefined);
+		assert.equal(resolveRegion(cat, firstParty, reached(cat, firstParty), undefined, regionFromPayload({ inference_geo: 123 })), undefined);
+	}
+	assert.deepEqual(shownValues(cat, anthDirect, sit({ payload_region: regionFromPayload({ inference_geo: "mars" }) })).price, NULL_PRICE);
+	assert.deepEqual(shownValues(cat, provimuxAnth, sit({ payload_region: regionFromPayload({ inference_geo: "" }) })).price, NULL_PRICE);
+	assert.deepEqual(shownValues(cat, provimuxAnth, sit({ payload_region: regionFromPayload({ inference_geo: 123 }) })).price, NULL_PRICE);
+
+	// End-to-end RouteReader.readFor, PaidGate.ledger, and dispatch.estimate ignore payload.inference_geo off first-party anthropic.
+	const proxyModel = { ...directModel, baseUrl: "https://proxy.example.com" } as Model<Api>;
+	const vertexRegionalModel = {
+		...directModel,
+		provider: "google-vertex",
+		id: "claude-fable-5-2@default",
+		baseUrl: "https://us-east5-aiplatform.googleapis.com/v1/projects/p/locations/us-east5/publishers/anthropic/models",
+	} as Model<Api>;
+	const openaiModel = {
+		...directModel,
+		provider: "openai",
+		id: "gpt-6-astra",
+		api: "openai-responses",
+		baseUrl: "https://api.openai.com",
+	} as Model<Api>;
+	assert.deepEqual(routes.readFor(proxyModel, undefined, { request: { tier: "short", payload: { inference_geo: "global" } } }).values.price, NULL_PRICE);
+	assert.equal(gate.ledger("refresh", undefined, proxyModel, usage, { payload: { inference_geo: "global" } }), null);
+	assert.equal(routes.readFor(vertexRegionalModel, undefined, { request: { tier: "short", payload: { inference_geo: "global" } } }).values.price.input, 8.8);
+	assert.equal(gate.ledger("refresh", undefined, vertexRegionalModel, usage, { payload: { inference_geo: "global" } })?.cacheWrite, 0.011);
+	assert.equal(routes.readFor(openaiModel, undefined, { request: { tier: "short", payload: { inference_geo: "regional" } } }).values.price.input, 10);
+	assert.equal(gate.ledger("refresh", undefined, openaiModel, usage, { payload: { inference_geo: "regional" } })?.cacheWrite, 0.01);
+	const mkPayloadEst = (route: ReturnType<typeof piRoute>, entry: R.Ref, payloadRegion?: string | null) =>
+		estimate(
+			{
+				kind: "refresh", modelDataOn: true, data: cat, route, marker: null, size: 1000,
+				carried: "5m", evidence: undefined, serviceTier: null, at: AT, api: "anthropic-messages",
+				...(payloadRegion !== undefined ? { payloadRegion } : {}),
+				receipt: { gateway_protocol: 3, request_id: "r", attempt_id: "a", account: "acct", entry, api: "messages", billing_mode: "per_use", block_ttls: null, write_tokens: { "5m": 1000, "1h": 0 } },
+			},
+			writeOnly,
+		);
+	assert.equal(mkPayloadEst(anthProxy, "anthropic/claude-sonnet-5-5", "global"), null);
+	assert.equal(mkPayloadEst(vertexRegional, "google-vertex/claude-fable-5-2@default", "global")?.cacheWrite, 0.011);
+	assert.equal(mkPayloadEst(anthDirect, "anthropic/claude-sonnet-5-5", "us")?.cacheWrite, 0.00275);
+	assert.equal(mkPayloadEst(anthDirect, "anthropic/claude-sonnet-5-5", null), null);
+});
+
+test("withEstimate zeroes stored compaction cost when settlement is unknown without altering tokens or mutating input", () => {
+	const raw = {
+		input: 120,
+		output: 45,
+		cacheRead: 10_000,
+		cacheWrite: 500,
+		cacheWrite1h: 200,
+		reasoning: 15,
+		totalTokens: 10_665,
+		cost: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4, total: 10, totalFromProvider: false },
+	};
+	const cleared = withEstimate(raw, null);
+	assert.deepEqual(cleared.cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, totalFromProvider: false });
+	assert.equal(cleared.input, 120);
+	assert.equal(cleared.output, 45);
+	assert.equal(cleared.cacheRead, 10_000);
+	assert.equal(cleared.cacheWrite, 500);
+	assert.equal(cleared.cacheWrite1h, 200);
+	assert.equal(cleared.reasoning, 15);
+	assert.equal(cleared.totalTokens, 10_665);
+	assert.equal(raw.cost.total, 10);
 });
 
 test("F-5: publishedOverride omits cost and tiers when cache_read or cache_write is null", () => {

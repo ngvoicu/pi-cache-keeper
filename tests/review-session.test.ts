@@ -1041,6 +1041,37 @@ test("Pi's record of an extension summary carries the ledger's estimate as its c
 	}
 });
 
+test("Pi's record of an extension summary clears cost to zero when failover answers with entry: null while keeping tokens", async () => {
+	let w: Any;
+	w = await replay(
+		{
+			gateway: true,
+			piCost: { input: 100, output: 100, cacheRead: 100, cacheWrite: 100 },
+			markers: [A, B],
+			priorities: [5, 1],
+			onServe: (kind) => {
+				if (kind === "summary" && w) {
+					entryEvent?.({ provider: "provimux", model: "claude-opus-5-5", entry: null, account: B });
+					w.announce([{ provider: "anthropic", entry: null, account: B, subscription: false }]);
+				}
+			},
+		},
+		false,
+	);
+	try {
+		await w.until(300);
+		const result = (await w.compaction()) as Any;
+		assert.ok(result?.compaction, JSON.stringify(result));
+		assert.equal(result.compaction.usage.cacheRead, PROMPT);
+		assert.equal(result.compaction.usage.output, 20);
+		assert.deepEqual(result.compaction.usage.cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, totalFromProvider: false });
+		const record = w.traces().findLast((r: Any) => r.event === "compact");
+		assert.equal(record?.response?.usage?.costUnknown, true, JSON.stringify(record?.response?.usage));
+	} finally {
+		w.done();
+	}
+});
+
 // B. The ledger is display only, each call at its own reported usage. A refresh the fallback key answered, the key's
 // entry publishing no cache-write price (the review's case, booked before at the quote's $1.60): unknown, said so; and
 // the limit is not moved by it (paid actions stop on the fallback answer, as before).

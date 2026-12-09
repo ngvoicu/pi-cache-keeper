@@ -443,7 +443,7 @@ test("(g) paired real pi-ai response.incomplete with content_filter resets clean
 		untilSec: 600,
 	});
 	assert.equal(res.seenKeeperOutcomes.length, 0);
-	assert.equal(res.traces.filter((r) => r.action === "refreshed").length, 0);
+	assert.equal(res.traces.filter((r) => r.action === "warm").length, 0);
 	assert.ok(res.traces.some((r) => r.action === "failed" && String(r.reason).includes("content_filter")));
 });
 

@@ -56,6 +56,7 @@ export interface DispatchInput {
 	claudeBlock?: R.ClaudeBlock;
 	requestOption?: R.RequestOption;
 	region?: string | null;
+	payloadRegion?: string | null;
 	receipt?: R.AnsweredAttempt;
 	budget?: WarmLimit;
 }
@@ -244,6 +245,7 @@ function buildSituation(
 		...(input.api ? { api: input.api } : {}),
 		...(billingMode !== null ? { billing_mode: billingMode } : {}),
 		...(input.region !== undefined ? { region: input.region } : {}),
+		...(input.payloadRegion !== undefined ? { payload_region: input.payloadRegion } : {}),
 		...(input.requestOption ? { request_option: input.requestOption } : {}),
 		...(includeBlock && input.claudeBlock ? { claude_block: input.claudeBlock } : {}),
 	};
@@ -398,8 +400,7 @@ export function estimate(input: DispatchInput, usage: ReportedUsage): Estimate |
 		reading.pricing.rates.text.length > 0 &&
 		(input.receipt.write_tokens !== null || input.receipt.block_ttls !== null)
 	) {
-		const readings = reached(input.data, route);
-		const region = resolveRegion(input.data, route, readings.length > 0 ? readings : [reading], input.region);
+		const region = resolveRegion(input.data, route, reached(input.data, route), input.region, input.payloadRegion);
 		const settled = R.settleClaudeWrite(
 			reading,
 			{ at: input.at, batch: false, input_tokens: size, service_tier: input.serviceTier ?? "standard", ...(region ? { region } : {}) },

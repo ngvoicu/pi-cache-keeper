@@ -161,7 +161,7 @@ export function shownValues(catalog: R.ReadingsCatalog, route: Route, situation:
 		if (route.accounts.length === 0) return empty();
 		readings = reached(catalog, route);
 		resolvedApi = defaultApiFor(readings, situation.api);
-		resolvedRegion = resolveRegion(catalog, route, readings, situation.region);
+		resolvedRegion = resolveRegion(catalog, route, readings, situation.region, situation.payload_region);
 		est = R.combineRoute(catalog, toRouteAccounts(route, situation.billing_mode), {
 			facts: buildFacts(situation, resolvedApi, resolvedRegion),
 			client: CLIENT_PATH,
@@ -183,7 +183,7 @@ export function shownValues(catalog: R.ReadingsCatalog, route: Route, situation:
 		if (resolved.incomplete) return empty();
 		readings = resolved.entries;
 		resolvedApi = defaultApiFor(readings, situation.api);
-		resolvedRegion = resolveRegion(catalog, route, readings, situation.region);
+		resolvedRegion = resolveRegion(catalog, route, readings, situation.region, situation.payload_region);
 		const fakeAccounts: R.RouteAccount[] = readings.map((r, i) => ({
 			forecast: {
 				gateway_protocol: 3,
@@ -249,7 +249,7 @@ function relyOnForRoute(
 	const resolved = resolvePiReadings(catalog, route);
 	if (resolved.incomplete || resolved.entries.length === 0) return null;
 	const api = defaultApiFor(resolved.entries, situation.api);
-	const region = resolveRegion(catalog, route, resolved.entries, situation.region);
+	const region = resolveRegion(catalog, route, resolved.entries, situation.region, situation.payload_region);
 	const facts = R.normalizeFacts(buildFacts(situation, api, region));
 	let min: number | null = null;
 	for (const r of resolved.entries) {
@@ -267,7 +267,7 @@ export function tierLifetimes(
 	route: Route,
 	at: string,
 	carried?: { tier: "short" | "long"; value: string | null },
-	opts: { api?: string; billing_mode?: string | null; region?: string | null; claude_block?: R.ClaudeBlock } = {},
+	opts: { api?: string; billing_mode?: string | null; region?: string | null; payload_region?: string | null; claude_block?: R.ClaudeBlock } = {},
 ): TierLifetimes {
 	if (addsUnknown(route, opts.claude_block)) return { short: null, long: null };
 	const clean = withoutAdds(route);
@@ -282,6 +282,7 @@ export function tierLifetimes(
 			...(opts.api ? { api: opts.api } : {}),
 			...(opts.billing_mode !== undefined ? { billing_mode: opts.billing_mode } : {}),
 			...(opts.region !== undefined ? { region: opts.region } : {}),
+			...(opts.payload_region !== undefined ? { payload_region: opts.payload_region } : {}),
 		});
 	};
 	return { short: lifetime("short"), long: lifetime("long") };

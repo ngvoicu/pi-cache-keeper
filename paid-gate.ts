@@ -58,9 +58,13 @@ export const sendChecked =
 		return (own ?? globalThis.fetch)(input, init);
 	};
 
-/** Attach display-only ledger estimate onto Pi's stored compaction usage object. */
-export const withEstimate = (usage: Usage, cost: Estimate | null): Usage =>
-	cost ? { ...usage, cost: { ...cost, totalFromProvider: false } as Usage["cost"] } : usage;
+const ZERO_COST: Usage["cost"] = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, totalFromProvider: false };
+
+/** Attach display-only ledger estimate onto Pi's stored compaction usage object, zeroing `cost` when settlement is unknown. */
+export const withEstimate = (usage: Usage, cost: Estimate | null): Usage => ({
+	...usage,
+	cost: cost ? { ...cost, totalFromProvider: false } : { ...ZERO_COST },
+});
 
 export class PaidGate {
 	private readonly state: KeeperState;
@@ -143,7 +147,7 @@ export class PaidGate {
 		if (several) return { ok: false as const, reason: "the request carries more than one cache lifetime", halt: true };
 		const carried = read ?? null;
 		const claudeBlock = claudeBlockFromPayload(ask.model.api, payload);
-		const region = regionFromPayload(payload);
+		const payloadRegion = regionFromPayload(payload);
 		let branch: SessionEntry[] = [];
 		try {
 			branch = (ctx ?? this.state.sessionCtx ?? this.state.lastCtx)?.sessionManager.getBranch() ?? [];
@@ -173,7 +177,7 @@ export class PaidGate {
 			at: this.state.profile.start.at,
 			api: ask.model.api,
 			...(billingMode !== undefined ? { billingMode } : {}),
-			...(region !== undefined ? { region } : {}),
+			...(payloadRegion !== undefined ? { payloadRegion } : {}),
 			...(claudeBlock ? { claudeBlock } : {}),
 			...(receipt ? { receipt } : {}),
 			...(ask.budget ? { budget: ask.budget } : {}),
