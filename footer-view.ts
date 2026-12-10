@@ -186,24 +186,25 @@ export function lifetimesView(
  *   wrote as 5 minutes reads as the 5-minute tier, and "sent" warns).
  * `route` is in seconds, `countdownMs` in milliseconds.
  */
-export function tierInUse(o: {
+export function tierInUse(facts: {
 	asked?: Tier;
 	countdownMs?: number;
 	route?: { short?: number; long?: number };
 	retention: Tier;
 	fallback?: Tier;
 }): Tier | undefined {
-	const routeMs = (tier: Tier) => (o.route?.[tier] === undefined ? undefined : (o.route[tier] as number) * 1000);
-	if (o.countdownMs !== undefined) {
-		if (o.asked) {
-			if (routeMs(o.asked) === o.countdownMs) return o.asked;
+	const routeMs = (tier: Tier) =>
+		facts.route?.[tier] === undefined ? undefined : (facts.route[tier] as number) * 1000;
+	if (facts.countdownMs !== undefined) {
+		if (facts.asked) {
+			if (routeMs(facts.asked) === facts.countdownMs) return facts.asked;
 		} else {
-			const matching = (["short", "long"] as const).filter((tier) => routeMs(tier) === o.countdownMs);
+			const matching = (["short", "long"] as const).filter((tier) => routeMs(tier) === facts.countdownMs);
 			if (matching.length === 1) return matching[0];
-			if (matching.length === 2) return o.retention;
+			if (matching.length === 2) return facts.retention;
 		}
 	}
-	return o.fallback;
+	return facts.fallback;
 }
 
 /**
@@ -222,31 +223,30 @@ export function sentView(
 	const counted = inUse.ms !== undefined;
 	if (cache.unreadable) return { what: "unreadable", conflict: counted };
 	// Only a lifetime the request states; a provider's default for a marker that states none is not one.
-	const statedMs = (m: CacheMarker) => (m.implied ? undefined : m.ms);
+	const statedMs = (marker: CacheMarker) => (marker.implied ? undefined : marker.ms);
 	const lifetimes = [
-		...new Set(cache.markers.flatMap((m) => (statedMs(m) === undefined ? [] : [statedMs(m) as number]))),
-	].sort((a, b) => a - b);
-	// A tier is named only where no marker for it states a lifetime.
-	const stated = new Set(cache.markers.flatMap((m) => (statedMs(m) !== undefined && m.tier ? [m.tier] : [])));
-	const tiers = [
 		...new Set(
-			cache.markers.flatMap((m) => (statedMs(m) === undefined && m.tier && !stated.has(m.tier) ? [m.tier] : [])),
+			cache.markers.flatMap((marker) => (statedMs(marker) === undefined ? [] : [statedMs(marker) as number])),
 		),
-	]
-		.sort()
-		.reverse() as Tier[];
+	].sort((first, second) => first - second);
+	// A tier is named only where no marker for it states a lifetime.
+	const stated = new Set(
+		cache.markers.flatMap((marker) => (statedMs(marker) !== undefined && marker.tier ? [marker.tier] : [])),
+	);
+	const unstatedTier = (marker: CacheMarker) =>
+		statedMs(marker) === undefined && marker.tier && !stated.has(marker.tier) ? [marker.tier] : [];
+	const tiers = [...new Set(cache.markers.flatMap(unstatedTier))].sort().reverse() as Tier[];
 	const what: SentView["what"] = cache.markers.length === 0 ? "none" : { lifetimes, tiers };
 	// The lifetime asked for: the one stated, else this route's for the tier asked.
 	const seconds = declared?.[cache.tier];
-	const ms = cache.mixed ? undefined : (lifetimes[0] ?? (seconds === undefined ? undefined : seconds * 1000));
+	const routeMs = seconds === undefined ? undefined : seconds * 1000;
+	const ms = cache.mixed ? undefined : (lifetimes[0] ?? routeMs);
 	// A request that states no lifetime, whose last answer wrote all of it as 1-hour writes, counted as the hour: the route
 	// served it for an hour (Provimux on a Claude login), which is no mistake of the request. Counted as that cache's
 	// lifetime on this route: the data's for the long tier where it is one of that cache (3,300 s for Fable 5.2), else the hour.
+	const longMs = declared?.long === undefined ? undefined : declared.long * 1000;
 	const routeHour =
-		inUse.wholeHour === true &&
-		!cache.mixed &&
-		lifetimes.length === 0 &&
-		inUse.ms === hourCacheMs(declared?.long === undefined ? undefined : declared.long * 1000);
+		inUse.wholeHour === true && !cache.mixed && lifetimes.length === 0 && inUse.ms === hourCacheMs(longMs);
 	const conflict = counted && !routeHour && (cache.mixed || (ms !== undefined && ms !== inUse.ms));
 	return { what, conflict, ...(!conflict && cache.tier !== retention ? { retention } : {}) };
 }
@@ -260,8 +260,8 @@ export function priceAt(
 		tokens === undefined
 			? undefined
 			: [...(cost.tiers ?? [])]
-					.sort((a, b) => b.inputTokensAbove - a.inputTokensAbove)
-					.find((one) => tokens > one.inputTokensAbove);
+					.sort((first, second) => second.inputTokensAbove - first.inputTokensAbove)
+					.find((candidate) => tokens > candidate.inputTokensAbove);
 	return tier
 		? { input: tier.input, output: tier.output, above: tier.inputTokensAbove }
 		: { input: cost.input, output: cost.output };

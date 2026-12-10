@@ -68,12 +68,12 @@ const plainPart = (priority: number, texts: string[], tone?: Tone, keep = false)
 
 /** "5m", "1h", "150s": the countdown's units, in every rendering, so one line never mixes "1 h" and "1h". */
 export function lifetimeText(seconds: number): string {
-	const s = Math.round(seconds);
+	const whole = Math.round(seconds);
 	// 0 is a value providers.dev publishes: no cache to rely on.
-	if (s === 0) return "0s";
-	if (s % 3600 === 0) return `${s / 3600}h`;
-	if (s % 60 === 0) return `${s / 60}m`;
-	return `${s}s`;
+	if (whole === 0) return "0s";
+	if (whole % 3600 === 0) return `${whole / 3600}h`;
+	if (whole % 60 === 0) return `${whole / 60}m`;
+	return `${whole}s`;
 }
 /** A price per million tokens: "$5", "$0.25", "$37.5". */
 const usd = (amount: number) => `$${amount >= 100 ? Math.round(amount) : Number(amount.toPrecision(3))}`;
@@ -154,12 +154,11 @@ function keepWarmPart(view: KeepWarmView): Part {
 }
 
 /** The keep-warm limit as the line writes times: "30m", "2h", "1h30m". */
-const goalText = (minutes: number) =>
-	minutes < 60
-		? `${minutes}m`
-		: minutes % 60 === 0
-			? `${minutes / 60}h`
-			: `${Math.floor(minutes / 60)}h${minutes % 60}m`;
+function goalText(minutes: number): string {
+	if (minutes < 60) return `${minutes}m`;
+	if (minutes % 60 === 0) return `${minutes / 60}h`;
+	return `${Math.floor(minutes / 60)}h${minutes % 60}m`;
+}
 /** A clock time, "16:40", or "tomorrow 09:10": never a duration, so it is not read as the cache's time left. */
 export const clockText = (ms: number) => {
 	const at = new Date(ms);
@@ -177,11 +176,7 @@ function goalPart(goal: WarmGoal, active: boolean): Part {
 		return plainPart(PRIORITY.warmGoal, [setting], "muted");
 	const until = `until ${clockText(goal.until)}`;
 	const budget = goal.budget;
-	const wide = budget
-		? budget.refreshes
-			? `${budget.spent} of ${budget.of} refreshes`
-			: `${budget.spent} spent of ${budget.of}`
-		: undefined;
+	const wide = budget ? spentText(budget) : undefined;
 	const mid = budget ? `${budget.spent}/${budget.of}` : undefined;
 	return plainPart(
 		PRIORITY.warmGoal,
@@ -194,6 +189,12 @@ function goalPart(goal: WarmGoal, active: boolean): Part {
 	);
 }
 
+/** The goal's budget, wide: "3 of 23 refreshes", or what was spent of what one cache miss costs. */
+function spentText(budget: NonNullable<WarmGoal["budget"]>): string {
+	if (budget.refreshes) return `${budget.spent} of ${budget.of} refreshes`;
+	return `${budget.spent} spent of ${budget.of}`;
+}
+
 function lifetimeParts(view: LifetimesView): Part[] {
 	const { short, long } = view;
 	if (short.seconds === undefined && long.seconds === undefined) {
@@ -203,31 +204,29 @@ function lifetimeParts(view: LifetimesView): Part[] {
 				: ["cache lifetime unknown"];
 		return [plainPart(PRIORITY.inUse, [...forms, "lifetime unknown", "lifetime –"], "muted")];
 	}
-	const one = (tier: Tier, value: LifetimeValue, inUse: boolean): Part => {
+	const tierPart = (tier: Tier, value: LifetimeValue, inUse: boolean): Part => {
 		const forms = [false, true].map((narrow): Form => {
 			const known = value.seconds !== undefined;
-			const text = known ? lifetimeText(value.seconds as number) : narrow ? "–" : "unknown";
+			const unknownText = narrow ? "–" : "unknown";
+			const text = known ? lifetimeText(value.seconds as number) : unknownText;
 			const base: Tone | undefined = inUse ? undefined : "dim";
-			const form: Form = [segment(`${tier} `, base), segment(text, !known ? "dim" : base)];
+			const form: Form = [segment(`${tier} `, base), segment(text, known ? base : "dim")];
 			if (inUse && !narrow) form.push(segment(" (in use)", "dim"));
 			return form;
 		});
-		return {
-			forms:
-				forms[0].map((piece) => piece.text).join("") === forms[1].map((piece) => piece.text).join("")
-					? [forms[0]]
-					: forms,
-			priority: inUse ? PRIORITY.inUse : PRIORITY.other,
-		};
+		const [wideForm, narrowForm] = forms;
+		const formText = (form: Form) => form.map((piece) => piece.text).join("");
+		const sameText = formText(wideForm) === formText(narrowForm);
+		return { forms: sameText ? [wideForm] : forms, priority: inUse ? PRIORITY.inUse : PRIORITY.other };
 	};
 	// The tier in use first; without one (Claude Code picks it), short then long.
 	if (!view.inUse)
-		return [one("short", short, false), one("long", long, false)].map((part, i) => ({
+		return [tierPart("short", short, false), tierPart("long", long, false)].map((part, index) => ({
 			...part,
-			priority: i === 0 ? PRIORITY.inUse : PRIORITY.other,
+			priority: index === 0 ? PRIORITY.inUse : PRIORITY.other,
 		}));
 	const other: Tier = view.inUse === "long" ? "short" : "long";
-	return [one(view.inUse, view[view.inUse], true), one(other, view[other], false)];
+	return [tierPart(view.inUse, view[view.inUse], true), tierPart(other, view[other], false)];
 }
 
 function sentPart(view: SentView): Part {
@@ -252,7 +251,8 @@ function sentPart(view: SentView): Part {
 function pricePart(view: PriceView): Part {
 	const lead = view.via ? `${view.via} ` : "";
 	const comma = view.via ? `${view.via}, ` : "";
-	const narrowLead = view.via === "sub or api" ? "sub/api " : view.via ? `${view.via} ` : "";
+	const narrowVia = view.via === "sub or api" ? "sub/api" : view.via;
+	const narrowLead = narrowVia ? `${narrowVia} ` : "";
 	// Row 10: no per-token price (billing not applicable), whatever rates there are.
 	if (view.billing === "not_applicable")
 		return view.via
@@ -296,15 +296,16 @@ function pricePart(view: PriceView): Part {
 /** Unnamed, narrow: "⚠ API key answered". */
 const SERVED_NARROW: Record<Via, string> = { api: "API key", sub: "login", "sub or api": "other account" };
 
+/** What answered, narrow: "⚠ devin login", "⚠ by devin" (the kind not reported); unnamed "⚠ login answered". */
+function servedNarrowText(view: ServedView): string {
+	if (!view.by) return `⚠ ${SERVED_NARROW[view.via]} answered`;
+	const kind = SERVED_NAMED[view.via];
+	return kind ? `⚠ ${view.by} ${kind}` : `⚠ by ${view.by}`;
+}
+
 /** "⚠ answered by devin (login)", narrow "⚠ devin login"; unnamed "⚠ answered by a login", narrow "⚠ login answered". */
 function servedPart(view: ServedView): Part {
-	const kind = SERVED_NAMED[view.via];
-	const narrow = view.by
-		? kind
-			? `⚠ ${view.by} ${kind}`
-			: `⚠ by ${view.by}`
-		: `⚠ ${SERVED_NARROW[view.via]} answered`;
-	return plainPart(PRIORITY.served, [`⚠ answered by ${servedText(view)}`, narrow, ALERT], "warning");
+	return plainPart(PRIORITY.served, [`⚠ answered by ${servedText(view)}`, servedNarrowText(view), ALERT], "warning");
 }
 
 /** The line's parts, in reading order. */
@@ -378,11 +379,11 @@ export function formatFooter(
 	const parts = footerParts(view);
 	if (parts.length === 0) return undefined;
 	const chosen = fitParts(parts, width);
-	const shown = parts.flatMap((part, i) => {
-		const form = chosen[i];
-		return form === undefined
-			? []
-			: [part.forms[form].map((piece) => (piece.tone ? paint(piece.text, piece.tone) : piece.text)).join("")];
+	const painted = (form: Form) =>
+		form.map((piece) => (piece.tone ? paint(piece.text, piece.tone) : piece.text)).join("");
+	const shown = parts.flatMap((part, index) => {
+		const form = chosen[index];
+		return form === undefined ? [] : [painted(part.forms[form])];
 	});
 	return shown.join(SEPARATOR);
 }

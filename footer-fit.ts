@@ -26,58 +26,66 @@ const formWidth = (form: Form) => form.reduce((sum, piece) => sum + visibleWidth
 /**
  * Which rendering of each part fits `width` columns (undefined: dropped). The least important parts are narrowed first,
  * all the way, then the least important are dropped (an error is cut to its bare mark instead, once everything less
- * important has gone; one bare mark stands for all the errors cut to it). Then, from the most important down, a dropped part that fits again comes back, narrowest; and
- * then each part takes back the widest rendering that fits, until one cannot, so a less important part is never worded
- * more fully than a more important one could be. A line that does not fit even so keeps the countdown's narrowest, and
- * Pi cuts it.
+ * important has gone; one bare mark stands for all the errors cut to it). Then, from the most important down, a dropped
+ * part that fits again comes back, narrowest; and then each part takes back the widest rendering that fits, until one
+ * cannot, so a less important part is never worded more fully than a more important one could be. A line that does not
+ * fit even so keeps the countdown's narrowest, and Pi cuts it.
  */
 export function fitParts(parts: Part[], width: number): Array<number | undefined> {
 	const chosen: Array<number | undefined> = parts.map(() => 0);
-	const total = () => {
+	const lineWidth = () => {
 		let sum = 0;
-		let count = 0;
-		parts.forEach((part, i) => {
-			const form = chosen[i];
+		let shown = 0;
+		parts.forEach((part, index) => {
+			const form = chosen[index];
 			if (form === undefined) return;
 			sum += formWidth(part.forms[form]);
-			count++;
+			shown++;
 		});
-		return sum + Math.max(0, count - 1) * SEPARATOR.length;
+		return sum + Math.max(0, shown - 1) * SEPARATOR.length;
 	};
-	const narrowest = (i: number) => parts[i].forms.length - (parts[i].lastResort ? 2 : 1);
+	const narrowest = (index: number) => parts[index].forms.length - (parts[index].lastResort ? 2 : 1);
+	const bareMark = (index: number) => parts[index].forms.length - 1;
+	const isBare = (index: number) => parts[index].lastResort === true && chosen[index] === bareMark(index);
 	// Lowest priority first; of two alike, the later one.
-	const order = parts.map((_, i) => i).sort((a, b) => parts[a].priority - parts[b].priority || b - a);
-	for (const i of order) {
-		while (total() > width && (chosen[i] as number) < narrowest(i)) chosen[i] = (chosen[i] as number) + 1;
-	}
-	const bare = (i: number) => parts[i].lastResort === true && chosen[i] === parts[i].forms.length - 1;
-	for (const i of order) {
-		if (total() <= width) break;
-		if (parts[i].lastResort) {
-			// One bare mark stands for every error cut to it: the most important one's.
-			parts.forEach((_, j) => {
-				if (bare(j)) chosen[j] = undefined;
-			});
-			chosen[i] = parts[i].forms.length - 1;
+	const byPriority = parts
+		.map((_, index) => index)
+		.sort((first, second) => parts[first].priority - parts[second].priority || second - first);
+	// Narrow, least important first.
+	for (const index of byPriority) {
+		while (lineWidth() > width && (chosen[index] as number) < narrowest(index)) {
+			chosen[index] = (chosen[index] as number) + 1;
 		}
-		if (total() > width && !parts[i].keep) chosen[i] = undefined;
 	}
-	const top = [...order].reverse();
+	// Drop, least important first; an error is cut to its bare mark instead.
+	for (const index of byPriority) {
+		if (lineWidth() <= width) break;
+		if (parts[index].lastResort) {
+			// One bare mark stands for every error cut to it: the most important one's.
+			parts.forEach((_, other) => {
+				if (isBare(other)) chosen[other] = undefined;
+			});
+			chosen[index] = bareMark(index);
+		}
+		if (lineWidth() > width && !parts[index].keep) chosen[index] = undefined;
+	}
+	const mostImportantFirst = [...byPriority].reverse();
 	// More of the line beats longer wording: what fits again comes back first.
-	for (const i of top) {
-		if (chosen[i] !== undefined) continue;
-		chosen[i] = narrowest(i);
-		if (total() > width) chosen[i] = undefined;
+	for (const index of mostImportantFirst) {
+		if (chosen[index] !== undefined) continue;
+		chosen[index] = narrowest(index);
+		if (lineWidth() > width) chosen[index] = undefined;
 	}
-	for (const i of top) {
-		const current = chosen[i];
+	// Then each part takes back the widest rendering that fits, until one cannot.
+	for (const index of mostImportantFirst) {
+		const current = chosen[index];
 		if (current === undefined) continue;
 		for (let form = 0; form < current; form++) {
-			chosen[i] = form;
-			if (total() <= width) break;
-			chosen[i] = current;
+			chosen[index] = form;
+			if (lineWidth() <= width) break;
+			chosen[index] = current;
 		}
-		if (chosen[i] !== 0) break;
+		if (chosen[index] !== 0) break;
 	}
 	return chosen;
 }
