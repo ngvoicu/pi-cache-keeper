@@ -1,5 +1,5 @@
 /**
- * `pi-cache-keeper` extension entry point for Pi `>=1.8.0`.
+ * `pi-cache-keeper` extension entry point for Pi `>=1.8.0` (tested on `1.9.0`).
  * Exports `createCacheKeeperExtension({ agentDir, instanceScope })` alongside the default CLI export.
  * Pure wiring only — zero business logic and zero module-level mutable state.
  */

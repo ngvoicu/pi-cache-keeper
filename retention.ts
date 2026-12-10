@@ -1,7 +1,7 @@
 /**
  * Per-folder / per-session `cacheRetention` resolution and stream-option injection.
  *
- * Pi `1.8.0` has no built-in per-session `cacheRetention` setting or `ExtensionAPI` hook
+ * Pi `1.9.0` has no built-in per-session `cacheRetention` setting or `ExtensionAPI` hook
  * (`node_modules/@earendil-works/pi-coding-agent/dist/core/sdk.js:193-210`, `261-272`).
  * Every `pi-ai` adapter prioritizes `options.cacheRetention` over `process.env.PI_CACHE_RETENTION`
  * (`node_modules/@earendil-works/pi-ai/dist/types.d.ts:141`).

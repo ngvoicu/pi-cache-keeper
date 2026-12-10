@@ -44,9 +44,13 @@ const adapters = new Map<string, Adapter>();
 for (const api of new Set(ALL.map((m) => m.api))) adapters.set(api, (await import(`@earendil-works/pi-ai/api/${api}`)) as Adapter);
 
 // What Pi's model registry adds to a request: a credential, and the settings an API cannot do without. Fixtures, not
-// credentials: Codex reads an account id out of a JWT, Azure needs a base URL (read from the environment, as in Pi).
+// credentials: Codex reads an account id out of a JWT, Google Interactions requires an OAuth Authorization header,
+// Azure needs a base URL (read from the environment, as in Pi).
 const FAKE_JWT = ["e30", Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acct-fixture" } })).toString("base64url"), "sig"].join(".");
-const credentials = (model: CatalogModel) => ({ apiKey: model.api === "openai-codex-responses" ? FAKE_JWT : "sk-fixture" });
+const credentials = (model: CatalogModel) =>
+	model.api === "google-interactions"
+		? { headers: { authorization: "Bearer sk-fixture" } }
+		: { apiKey: model.api === "openai-codex-responses" ? FAKE_JWT : "sk-fixture" };
 process.env.AZURE_OPENAI_BASE_URL = "https://fixture.openai.azure.com/openai/v1";
 const NO_TRANSPORT = "stopped at the transport: nothing is sent in tests";
 
@@ -627,7 +631,7 @@ test("a breakpoint on a tool result's output block (Responses function_call_outp
  * Combinations that break a rule today, kept here (with why) so the sweep stays green while the fix is decided
  * separately. Each entry names the combination as comboKey writes it, the rule, and what broke. Each is also a todo test
  * named "KNOWN FAILURE …", and an entry that no longer fails fails "known failures still fail", so the list stays honest.
- * Empty: with pi 1.8.0's catalog no combination breaks a rule.
+ * Empty: with pi 1.9.0's catalog no combination breaks a rule.
  */
 const KNOWN_FAILURES: { key: string; rule: Rule; what: RegExp; note: string }[] = [];
 

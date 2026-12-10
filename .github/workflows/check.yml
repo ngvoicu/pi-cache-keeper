@@ -38,7 +38,7 @@ jobs:
           GIT_INDEX_FILE="$RUNNER_TEMP/tree.index" git checkout-index -a --prefix="$RUNNER_TEMP/tree/"
       # The container gets the tree and the network, and none of the runner's variables, tokens or caches. The
       # repository keeps no lockfile: package.json pins pi's packages (the devDependencies) exactly, at the latest Pi
-      # (1.8.0), the one the extension is tested on; `npm ls` below fails where another is installed.
+      # (1.9.0), the one the extension is tested on; `npm ls` below fails where another is installed.
       - name: Install the dev dependencies
         run: >-
           docker run --rm --cap-drop ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)"

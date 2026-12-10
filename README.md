@@ -13,7 +13,7 @@ Based on Nico Bailon's [pi-cached-compaction](https://github.com/nicobailon/pi-c
 
 ## Requirements
 
-- **Pi** `>= 1.8.0` (`@earendil-works/pi-*` peer dependencies)
+- **Pi** `>= 1.8.0` (`@earendil-works/pi-*` peer dependencies; tested on `1.9.0`)
 - **Node.js** `>= 22.19.0` (zero runtime dependencies)
 - **Optional — Provimux gateway:** paired [pi-provimux](https://github.com/ngvoicu/pi-provimux) `>= 105.1.2` speaking `provimux:bridge:v3` and **Provimux `>= 8.1.15-pmx.2`** for guarded Claude Messages warming and compaction (`keeper-pin`)
 
