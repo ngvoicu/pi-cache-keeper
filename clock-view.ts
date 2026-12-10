@@ -1,10 +1,10 @@
 /**
  * Single cache-clock read (`look`), period warmer/hand-over/stop helpers, cached-path prefix check,
- * and footer view rendering.
+ * and footer rendering (the model's part of the footer is model-view.ts's).
  */
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
-import { cacheView, type CacheView, type PeriodClock } from "./cache-clock.ts";
+import { cacheView, type CacheView } from "./cache-clock.ts";
 import { expiryEvidence, lifetimeFor } from "./cache-state.ts";
 import { messageArrayKey, trailingMessages, type CachedPrefix } from "./cached-request.ts";
 import { formatFooter } from "./footer.ts";
@@ -45,16 +45,16 @@ export class ClockView {
 		this.reads = { state, routes, look: this.look, owns: this.owns };
 	}
 
-	warmerOf = (p: WarmPeriod | undefined): Warmer =>
-		p === undefined
+	warmerOf = (period: WarmPeriod | undefined): Warmer =>
+		period === undefined
 			? "Pi"
 			: warmer({
-					stopped: p.stopped !== undefined,
-					taken: p.taken,
+					stopped: period.stopped !== undefined,
+					taken: period.taken,
 					on: this.state.warmMinutes() > 0,
-					fellBack: p.fixed !== undefined && this.state.misses.fallback.has(p.fixed.model),
-					handedOver: p.handedOver !== undefined,
-					warm: p.warm,
+					fellBack: period.fixed !== undefined && this.state.misses.fallback.has(period.fixed.model),
+					handedOver: period.handedOver !== undefined,
+					warm: period.warm,
 				});
 
 	syncKeeperActive = (): void => {
@@ -64,47 +64,47 @@ export class ClockView {
 		);
 	};
 
-	owns = (
-		p: WarmPeriod | undefined,
-	): p is WarmPeriod & { budget: WarmBudget; fixed: NonNullable<WarmPeriod["fixed"]>; clock: PeriodClock } => {
-		const who = this.warmerOf(p);
-		return who === "the extension" || who === "nobody" || (who === "nobody, stopped" && p?.taken === true);
+	owns = (period: WarmPeriod | undefined): period is modelView.OwnedPeriod => {
+		const who = this.warmerOf(period);
+		return who === "the extension" || who === "nobody" || (who === "nobody, stopped" && period?.taken === true);
 	};
 
-	budgetRecord = (p: WarmPeriod & { budget: WarmBudget }): WarmTrace["budget"] => ({
+	budgetRecord = (period: WarmPeriod & { budget: WarmBudget }): WarmTrace["budget"] => ({
 		unit: "count",
-		refreshes: p.spending.refreshes,
-		limit: p.budget.refreshLimit,
-		written: p.spending.written,
-		writeLimit: p.budget.writeLimit,
-		spent: p.spending.unknown ? null : p.spending.spent,
-		missCost: p.budget.missCost,
+		refreshes: period.spending.refreshes,
+		limit: period.budget.refreshLimit,
+		written: period.spending.written,
+		writeLimit: period.budget.writeLimit,
+		spent: period.spending.unknown ? null : period.spending.spent,
+		missCost: period.budget.missCost,
 	});
 
-	endedStatus = (p: WarmPeriod & { budget: WarmBudget }): string | undefined =>
-		p.ended &&
-		`keep-warm ended (${stopLabel(p.ended.stop, keepWarmLabel(this.state.warmMinutes()))}): ${spendingText(p.budget, p.spending)}`;
+	endedStatus = (period: WarmPeriod & { budget: WarmBudget }): string | undefined => {
+		if (!period.ended) return undefined;
+		const limit = keepWarmLabel(this.state.warmMinutes());
+		return `keep-warm ended (${stopLabel(period.ended.stop, limit)}): ${spendingText(period.budget, period.spending)}`;
+	};
 
-	warmBase = (ctx: ExtensionContext, p: WarmPeriod, expiresAt: number, timer: TimerContext) => ({
+	warmBase = (ctx: ExtensionContext, period: WarmPeriod, expiresAt: number, timer: TimerContext) => ({
 		event: "warm" as const,
 		secondsLeft: Math.ceil((expiresAt - Date.now()) / 1000),
 		contextTokens: ctx.getContextUsage()?.tokens ?? undefined,
-		idleMinutes: Math.floor((Date.now() - p.idleSince) / 60_000),
+		idleMinutes: Math.floor((Date.now() - period.idleSince) / 60_000),
 		...timer,
 	});
 
 	endWarm = (
-		p: WarmPeriod,
+		period: WarmPeriod,
 		stop: WarmStop,
 		reason: string,
 	): { stop: WarmStop; reason: string } | Record<string, never> => {
-		if (p.ended) return {};
-		p.warm = end(p.warm, stop, reason);
+		if (period.ended) return {};
+		period.warm = end(period.warm, stop, reason);
 		return { stop, reason };
 	};
 
-	budgetReason = (p: WarmPeriod & { budget: WarmBudget }, gate: boolean): string => {
-		const { budget, spending } = p;
+	budgetReason = (period: WarmPeriod & { budget: WarmBudget }, gate: boolean): string => {
+		const { budget, spending } = period;
 		const said = gate ? "another refresh would pass the limit" : "the limit is reached";
 		if (spending.written >= budget.writeLimit) {
 			return `the refreshes since the last answer wrote ${formatTokens(spending.written)} tokens to the cache, a tenth of the context (${formatTokens(budget.writeLimit * 10)}) or more; ${said}`;
@@ -116,36 +116,36 @@ export class ClockView {
 		`the cache lasts to the end of the ${keepWarmLabel(this.state.warmMinutes())} limit after Pi went idle`;
 
 	changeHands = (
-		p: WarmPeriod,
+		period: WarmPeriod,
 		against: { reason: string; label: string },
 		why: "evidence" | "let go",
 	): Handed | Record<string, never> => {
-		const what = onAgainst(this.warmerOf(p), p.warm);
+		const what = onAgainst(this.warmerOf(period), period.warm);
 		if (what === "stays") return {};
-		const ended = what === "end and hand over" ? this.endWarm(p, "unable", against.reason) : {};
-		p.notOwned = against.reason;
-		p.notOwnedLabel = against.label;
-		p.handedOver = why;
+		const ended = what === "end and hand over" ? this.endWarm(period, "unable", against.reason) : {};
+		period.notOwned = against.reason;
+		period.notOwnedLabel = against.label;
+		period.handedOver = why;
 		return { ...ended, reason: against.reason, handedOver: why };
 	};
 
 	handTo = (
 		ctx: ExtensionContext,
-		p: WarmPeriod,
+		period: WarmPeriod,
 		against: { reason: string; label: string },
 		taken?: (handed: Handed) => void,
 		view?: CacheView,
 		why: "evidence" | "let go" = "evidence",
 	): void => {
-		const changed = this.changeHands(p, against, why);
+		const changed = this.changeHands(period, against, why);
 		if (!("handedOver" in changed)) return;
 		const handed = changed as Handed;
 		if (taken) return taken(handed);
 		this.state.trace(ctx, {
-			...this.warmBase(ctx, p, view?.sendBy ?? Date.now(), p.logged ?? {}),
+			...this.warmBase(ctx, period, view?.sendBy ?? Date.now(), period.logged ?? {}),
 			action: "skip",
 			...handed,
-			budget: this.budgetRecord(p as WarmPeriod & { budget: WarmBudget }),
+			budget: this.budgetRecord(period as WarmPeriod & { budget: WarmBudget }),
 		});
 	};
 
@@ -160,54 +160,48 @@ export class ClockView {
 		if (!model) return { regime: "plain", cached: false, replied: false };
 		const entries = at.entries ?? ctx.sessionManager.getBranch();
 		const key = `${model.provider}/${model.id}`;
-		const p = this.state.period;
-		const mine = p?.taken === true && p.fixed?.model === key;
-		const own = mine && p ? this.routes.reportSince(model, p.since) : undefined;
+		const period = this.state.period;
+		const mine = period?.taken === true && period.fixed?.model === key;
+		const own = mine && period ? this.routes.reportSince(model, period.since) : undefined;
 		const served = this.routes.servedModel(model);
-		const req = (mine ? p?.request : undefined) ?? this.routes.requestOf(model);
-		const asking = { request: req };
+		const request = (mine ? period?.request : undefined) ?? this.routes.requestOf(model);
+		const asking = { request };
 		const routed = own
 			? this.routes.servedModel(model, own.upstreams, asking)
 			: this.routes.configuredModel(model, asking);
-		if (p?.fixed && key !== p.fixed.model && model === ctx.model) {
+		if (period?.fixed && key !== period.fixed.model && model === ctx.model) {
 			this.handTo(
 				ctx,
-				p,
+				period,
 				{
-					reason: `the model is now ${key}, the cached request was written with ${p.fixed.model}`,
+					reason: `the model is now ${key}, the cached request was written with ${period.fixed.model}`,
 					label: "the model changed",
 				},
 				taken,
 			);
 		}
-		const clock = p?.taken && p.fixed?.model === key ? p.clock : undefined;
+		const clock = period?.taken && period.fixed?.model === key ? period.clock : undefined;
 		const captured = this.state.captured;
 		const currentRoute = this.routes.routeOf(model, this.routes.lastServed(ctx, model));
-		const asked =
-			(captured && `${captured.model.provider}/${captured.model.id}` === key
-				? this.routes.shownTier(captured)
-				: undefined) ?? this.routes.gatewayTier(currentRoute, model.api);
+		const capturedHere = captured && `${captured.model.provider}/${captured.model.id}` === key;
+		const capturedTier = capturedHere ? this.routes.shownTier(captured) : undefined;
+		const asked = capturedTier ?? this.routes.gatewayTier(currentRoute, model.api);
 		const rawRetention = this.state.effectiveRetention();
 		const retention = rawRetention === "long" && !this.routes.allowsLong(model) ? "short" : rawRetention;
-		const view = cacheView(
-			served,
-			entries,
-			clock && p?.fixed
+		const keptPeriod =
+			clock && period?.fixed
 				? {
 						clock,
 						on: this.state.warmMinutes() > 0,
 						served: routed,
 						routeKey: own?.identity ?? this.routes.standIn(model),
-						dataMs: lifetimeFor(routed, p.fixed.tier)?.ms,
-						requested: p.fixed.requested,
+						dataMs: lifetimeFor(routed, period.fixed.tier)?.ms,
+						requested: period.fixed.requested,
 					}
-				: undefined,
-			asked,
-			retention,
-			this.routes.receiptAt(ctx, model, entries),
-		);
-		if (p && view.regime === "period" && view.against) this.handTo(ctx, p, view.against, taken, view);
-		const claudeBlock = claudeBlockFromPayload(model.api, req?.payload);
+				: undefined;
+		const view = cacheView(served, entries, keptPeriod, asked, retention, this.routes.receiptAt(ctx, model, entries));
+		if (period && view.regime === "period" && view.against) this.handTo(ctx, period, view.against, taken, view);
+		const claudeBlock = claudeBlockFromPayload(model.api, request?.payload);
 		if (view.regime === "plain" && addsUnknown(currentRoute, claudeBlock)) {
 			return {
 				regime: "plain",
@@ -222,13 +216,13 @@ export class ClockView {
 
 	expiryAgainst = (model: Model<Api>, entries: SessionEntry[], view: CacheView | undefined): string | undefined => {
 		const key = `${model.provider}/${model.id}`;
-		const p = this.state.period;
+		const period = this.state.period;
 		const captured = this.state.captured;
+		const periodTier = period?.fixed?.model === key ? period.fixed.requested : undefined;
+		const capturedHere = captured && `${captured.model.provider}/${captured.model.id}` === key;
 		const asked =
-			(p?.fixed?.model === key ? p.fixed.requested : undefined) ??
-			(captured && `${captured.model.provider}/${captured.model.id}` === key
-				? this.routes.shownTier(captured)
-				: undefined) ??
+			periodTier ??
+			(capturedHere ? this.routes.shownTier(captured) : undefined) ??
 			this.routes.gatewayTier(this.routes.routeOf(model, this.routes.servedNow(model)), model.api) ??
 			this.state.effectiveRetention();
 		const deadline =
@@ -245,86 +239,87 @@ export class ClockView {
 	};
 
 	obeyStop = (ctx: ExtensionContext, fresh = false, reading?: StopRead): void => {
-		const p = this.state.period;
-		if (!p || this.state.running || p.stopped) return;
+		const period = this.state.period;
+		if (!period || this.state.running || period.stopped) return;
 		const record = reading !== undefined ? reading : this.state.stopRecord(fresh);
-		if (!record || "unreadable" in record || !covers(record, p.seen)) return;
-		p.stopped = { id: record.id, at: record.at };
+		if (!record || "unreadable" in record || !covers(record, period.seen)) return;
+		period.stopped = { id: record.id, at: record.at };
 		let amounts: string | undefined;
-		if (p.taken && p.budget) {
-			const ended = this.endWarm(p, "stopped", `given at ${hhmm(record.at)}`);
+		if (period.taken && period.budget) {
+			const ended = this.endWarm(period, "stopped", `given at ${hhmm(record.at)}`);
 			if ("stop" in ended) {
 				const sendBy = this.look(ctx).sendBy;
 				this.state.trace(ctx, {
-					...this.warmBase(ctx, p, sendBy ?? Date.now(), p.fixed ? { model: p.fixed.model } : {}),
+					...this.warmBase(ctx, period, sendBy ?? Date.now(), period.fixed ? { model: period.fixed.model } : {}),
 					action: "skip",
 					...ended,
-					budget: this.budgetRecord({ ...p, budget: p.budget }),
+					budget: this.budgetRecord({ ...period, budget: period.budget }),
 				});
 			}
-			amounts = spendingText(p.budget, p.spending);
+			amounts = spendingText(period.budget, period.spending);
 		}
 		this.renderFooter(ctx);
 		if (
 			ctx.hasUI &&
 			firstSaid(ctx.sessionManager.getSessionId(), record.id, this.state.agentDir, this.state.instanceScope)
 		) {
+			const refreshes = amounts ? ` This idle period's refreshes: ${amounts}.` : "";
 			this.state.say(ctx, {
 				level: "info",
-				text: `Warming is stopped in this window until your next message: /cache-keeper-stop was given at ${hhmm(record.at)}.${amounts ? ` This idle period's refreshes: ${amounts}.` : ""}`,
+				text: `Warming is stopped in this window until your next message: /cache-keeper-stop was given at ${hhmm(record.at)}.${refreshes}`,
 			});
 		}
 	};
 
 	noteLeft = (ctx: ExtensionContext): void => {
-		const p = this.state.period;
-		if (!p) return;
-		if (p.taken) {
+		const period = this.state.period;
+		if (!period) return;
+		if (period.taken) {
 			this.state.lastLeft = undefined;
 			return;
 		}
-		if (p.stopped || !p.onAtStart || !p.notOwnedLabel || p.notOwned === undefined) return;
-		const key = `${p.model} ${p.notOwnedLabel}`;
+		if (period.stopped || !period.onAtStart || !period.notOwnedLabel || period.notOwned === undefined) return;
+		const key = `${period.model} ${period.notOwnedLabel}`;
 		if (key === this.state.lastLeft) return;
 		this.state.lastLeft = key;
 		const sendBy = this.look(ctx).sendBy;
 		this.state.trace(ctx, {
 			event: "warm",
 			action: "left",
-			reason: p.notOwned,
+			reason: period.notOwned,
 			secondsLeft: sendBy === undefined ? 0 : Math.ceil((sendBy - Date.now()) / 1000),
-			...(p.model ? { model: p.model } : {}),
+			...(period.model ? { model: period.model } : {}),
 		});
 	};
 
 	noteLimit = (ctx: ExtensionContext, expiresAt: number, timer: TimerContext): void => {
-		const p = this.state.period;
+		const period = this.state.period;
 		if (
-			!this.owns(p) ||
-			p.ended ||
+			!this.owns(period) ||
+			period.ended ||
 			this.state.running ||
-			wantsWarm(expiresAt, p.idleSince, this.state.warmMinutes())
+			wantsWarm(expiresAt, period.idleSince, this.state.warmMinutes())
 		) {
 			return;
 		}
 		this.state.trace(ctx, {
-			...this.warmBase(ctx, p, expiresAt, timer),
+			...this.warmBase(ctx, period, expiresAt, timer),
 			action: "skip",
-			...this.endWarm(p, "limit", this.limitReason()),
-			budget: this.budgetRecord(p),
+			...this.endWarm(period, "limit", this.limitReason()),
+			budget: this.budgetRecord(period),
 		});
 	};
 
 	noteSwitchOff = (ctx: ExtensionContext, expiresAt: number, timer: TimerContext): void => {
-		const p = this.state.period;
-		if (!p || !p.taken || p.handedOver || !p.budget || p.ended || this.state.running) return;
-		const budget = p.budget;
+		const period = this.state.period;
+		if (!period || !period.taken || period.handedOver || !period.budget || period.ended || this.state.running) return;
+		const budget = period.budget;
 		const reason = this.state.keepWarmSetting() ? SWITCHED_OFF : "the settings could not be read";
 		this.state.trace(ctx, {
-			...this.warmBase(ctx, p, expiresAt, timer),
+			...this.warmBase(ctx, period, expiresAt, timer),
 			action: "skip",
-			...this.endWarm(p, "unable", reason),
-			budget: this.budgetRecord({ ...p, budget }),
+			...this.endWarm(period, "unable", reason),
+			budget: this.budgetRecord({ ...period, budget }),
 		});
 	};
 
@@ -371,10 +366,12 @@ export class ClockView {
 	forget = (ctx: ExtensionContext): void => {
 		this.state.pendingTranscript = undefined;
 		this.state.captured = this.state.answerRequest = undefined;
-		const p = this.state.period;
-		if (p)
-			this.handTo(ctx, p, { reason: REQUEST_LET_GO, label: REQUEST_LET_GO_LABEL }, undefined, undefined, "let go");
-		if (p) p.request = undefined;
+		const period = this.state.period;
+		if (period) {
+			const letGo = { reason: REQUEST_LET_GO, label: REQUEST_LET_GO_LABEL };
+			this.handTo(ctx, period, letGo, undefined, undefined, "let go");
+			period.request = undefined;
+		}
 		this.state.abortWarm();
 		this.stopTimer(ctx);
 	};
