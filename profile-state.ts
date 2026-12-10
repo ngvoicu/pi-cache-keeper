@@ -15,7 +15,7 @@ import {
 	type CacheKeeperConfig,
 	type SessionSettings,
 } from "./config.ts";
-import type { Countdown, FooterView } from "./footer.ts";
+import type { Countdown, FooterView } from "./footer-view.ts";
 import { keepWarmLabel } from "./keep-warm.ts";
 import { describeEffectiveRetention, resolveEffectiveRetention, type RetentionTier } from "./retention.ts";
 import type { LineWriter, ProfileRuntime, WithoutHit } from "./runtime.ts";

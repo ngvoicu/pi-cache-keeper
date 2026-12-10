@@ -7,8 +7,8 @@ import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-a
 import { cacheView, type CacheView, type PeriodClock } from "./cache-clock.ts";
 import { cacheTier, DATA_LIFETIME, expiryEvidence, latestWrite, lifetimeFor } from "./cache-state.ts";
 import { messageArrayKey, trailingMessages, type CachedPrefix } from "./cached-request.ts";
+import { formatFooter } from "./footer.ts";
 import {
-	formatFooter,
 	lifetimesView,
 	sentView,
 	servedView,
@@ -17,7 +17,7 @@ import {
 	type FooterView,
 	type KeepWarmView,
 	type PriceView,
-} from "./footer.ts";
+} from "./footer-view.ts";
 import { formatTokens } from "./format.ts";
 import { formatUsd, keepWarmLabel, requestCache, spendingText, wantsWarm, type WarmBudget } from "./keep-warm.ts";
 import { viaOf } from "./models-overrides.ts";

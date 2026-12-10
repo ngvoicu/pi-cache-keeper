@@ -28,10 +28,9 @@ const readProd = (rel: string) => readFileSync(resolve(rootDir, rel), "utf8");
 const lineCount = (text: string) =>
 	text.length === 0 ? 0 : text.endsWith("\n") ? text.split("\n").length - 1 : text.split("\n").length;
 
-// Temporary: footer.ts and dispatch.ts were over 450 before formatting; the rest crossed 450 only because
+// Temporary: dispatch.ts was over 450 before formatting; the rest crossed 450 only because
 // the 120-column formatter wrapped their lines. Each is to be split back under 450 and removed from this list.
 const PREEXISTING_OVER_450 = new Set([
-	"footer.ts",
 	"dispatch.ts",
 	"bridge-client.ts",
 	"clock-view.ts",

@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { toGatewayRouteSnapshot, upstreamFromReceipt, type ModelRouteView } from "../bridge-client.ts";
-import { formatFooter, servedText, servedView, type FooterView } from "../footer.ts";
+import { formatFooter } from "../footer.ts";
+import { servedText, servedView, type FooterView } from "../footer-view.ts";
 import {
 	cleanReportedId,
 	parseStoredUpstreams,

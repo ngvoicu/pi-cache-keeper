@@ -15,7 +15,7 @@ import {
 	type SessionSettings,
 } from "./config.ts";
 import { keepWarmLabel, keepWarmRule, spendingText } from "./keep-warm.ts";
-import { NOTE_ID_COLUMNS, servedText, servedView } from "./footer.ts";
+import { NOTE_ID_COLUMNS, servedText, servedView } from "./footer-view.ts";
 import { formatDuration, formatTokens } from "./format.ts";
 import {
 	BRIDGE_API,
