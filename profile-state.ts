@@ -33,13 +33,13 @@ import {
 import { readStop, type StopRead } from "./stop-record.ts";
 import {
 	appendTrace,
-	noticeOf,
 	tracePathLabel,
 	type TraceEvent,
 	type TraceRecord,
 	type Trigger,
 	type WarmTrace,
 } from "./trace.ts";
+import { noticeOf } from "./warm-notice.ts";
 
 export * from "./state-types.ts";
 

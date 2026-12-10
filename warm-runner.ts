@@ -11,6 +11,7 @@ import type { CacheView } from "./cache-clock.ts";
 import type { Payload } from "./cached-request.ts";
 import type { ClockView } from "./clock-view.ts";
 import { REFUSED, type Quote } from "./dispatch.ts";
+import { formatTokens } from "./format.ts";
 import {
 	budgetReached,
 	gateAllows,
@@ -46,7 +47,7 @@ import {
 	type WarmPeriod,
 } from "./profile-state.ts";
 import type { RouteReader } from "./route-reader.ts";
-import { formatTokens, type TimerContext, type WarmStop } from "./trace.ts";
+import type { TimerContext, WarmStop } from "./trace.ts";
 import { startIdlePeriod } from "./warm-ownership.ts";
 import { leave, mayLeave, settle } from "./warm-period.ts";
 

@@ -16,6 +16,7 @@ import {
 } from "./config.ts";
 import { keepWarmLabel, keepWarmRule, spendingText } from "./keep-warm.ts";
 import { NOTE_ID_COLUMNS, servedText, servedView } from "./footer.ts";
+import { formatDuration, formatTokens } from "./format.ts";
 import {
 	BRIDGE_API,
 	EXPIRY_LEAD_MS,
@@ -35,7 +36,6 @@ import {
 	type ShownValues,
 } from "./shown.ts";
 import { stopPathLabel } from "./stop-record.ts";
-import { formatDuration, formatTokens } from "./trace.ts";
 
 export type SessionValue = number | boolean | string;
 

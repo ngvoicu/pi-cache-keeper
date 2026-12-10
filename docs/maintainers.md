@@ -4,14 +4,14 @@
 
 ## Module layout
 
-`index.ts` (`<= 250 LOC`) is pure dependency wiring with zero business logic or module-level mutable state. It exports `createCacheKeeperExtension({ agentDir, instanceScope })` plus the default CLI export. Every production `.ts` file stays `<= 450 LOC` (three legacy files are allowlisted in `tests/architecture.test.ts`: `footer.ts`, `trace.ts`, `dispatch.ts`), with acyclic ES imports and `erasableSyntaxOnly: true` (no constructor parameter properties).
+`index.ts` (`<= 250 LOC`) is pure dependency wiring with zero business logic or module-level mutable state. It exports `createCacheKeeperExtension({ agentDir, instanceScope })` plus the default CLI export. Every production `.ts` file stays `<= 450 LOC` (files not yet split back under the cap are allowlisted in `tests/architecture.test.ts`), with acyclic ES imports and `erasableSyntaxOnly: true` (no constructor parameter properties).
 
 | Area | Modules |
 |---|---|
 | Entry & isolation | `index.ts`, `runtime.ts` (`Symbol.for("pi-cache-keeper.runtime.v2")`), `profile-state.ts`, `state-types.ts`, `config.ts`, `retention.ts` |
 | `providers.dev` v2 client | `readings/types.ts`, `readings/validate.ts`, `readings/select.ts`, `readings/cache.ts`, `readings/index.ts`, `catalog-sync.ts`, `models-overrides.ts` |
 | Provimux & `keeper-pin` | `bridge-client.ts` (`provimux:bridge:v3`), `route-reader.ts`, `keeper-pin-wire.ts` (pure wire/eligibility/digest helpers), `keeper-pin.ts` (`KeeperPinController`) |
-| Display & inspection | `shown.ts`, `shown-controls.ts`, `shown-routes.ts`, `footer.ts`, `notes.ts`, `commands.ts`, `settings-ui.ts`, `trace.ts` |
+| Display & inspection | `shown.ts`, `shown-controls.ts`, `shown-routes.ts`, `footer.ts`, `notes.ts`, `commands.ts`, `settings-ui.ts`, `trace.ts`, `trace-log.ts`, `warm-notice.ts`, `format.ts` |
 | Paid gate, clock & warm | `dispatch.ts`, `paid-gate.ts`, `cache-sites.ts`, `cache-state.ts`, `cached-request.ts`, `lifetime-evidence.ts`, `cache-clock.ts`, `clock-view.ts`, `warm-period.ts`, `warm-ownership.ts`, `keep-warm.ts`, `warm-runner.ts`, `stop-record.ts`, `timer.ts` |
 | Compaction & lifecycle | `compact.ts`, `session-lifecycle.ts` |
 

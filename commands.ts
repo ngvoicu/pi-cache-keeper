@@ -9,6 +9,7 @@ import type { CatalogSync } from "./catalog-sync.ts";
 import type { ClockView } from "./clock-view.ts";
 import { readSessionSettings, SESSION_SETTINGS_TYPE } from "./config.ts";
 import { FETCH_APIS, REFUSED, unsentApi } from "./dispatch.ts";
+import { formatDuration, formatRemaining } from "./format.ts";
 import { spendingText } from "./keep-warm.ts";
 import { StatusNotes } from "./notes.ts";
 import { CARD_TYPE, hhmm, REFRESH_LINE_TYPE, type KeeperState } from "./profile-state.ts";
@@ -16,16 +17,8 @@ import type { RouteReader } from "./route-reader.ts";
 import { openSettingsMenu } from "./settings-ui.ts";
 import { addsUnknown, claudeBlockFromPayload } from "./shown.ts";
 import { agentDirLabel, firstSaid, stopPathLabel, writeStop } from "./stop-record.ts";
-import {
-	comparison,
-	describeTrace,
-	formatDuration,
-	formatRemaining,
-	readTraces,
-	traceDetails,
-	tracePathLabel,
-	type TraceRecord,
-} from "./trace.ts";
+import { readTraces, tracePathLabel, type TraceRecord } from "./trace.ts";
+import { comparison, describeTrace, traceDetails } from "./trace-log.ts";
 
 export interface CommandDeps {
 	readonly pi: ExtensionAPI;

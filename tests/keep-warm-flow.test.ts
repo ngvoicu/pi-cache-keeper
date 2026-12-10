@@ -21,7 +21,8 @@ const readSettings = () => JSON.parse(readFileSync(join(dir, "settings.json"), "
 settings({ keepWarmMinutes: 120, minContextTokens: 100_000 });
 const { default: cacheKeeper } = await import("../index.ts");
 const { clockText } = await import("../footer.ts");
-const { formatRemaining, noticeOf } = await import("../trace.ts");
+const { formatRemaining } = await import("../format.ts");
+const { noticeOf } = await import("../warm-notice.ts");
 const { writeStop: writeStopAt } = await import("../stop-record.ts");
 const writeStop = (at: number, target = dir) => writeStopAt(at, target);
 const { getProfileRuntime, resetProfileRuntime } = await import("../runtime.ts");

@@ -1,19 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-	comparison,
-	describeTrace,
-	noticeOf,
-	stopLabel,
-	SWITCHED_OFF,
-	traceDetails,
-	type TraceRecord,
-	type WarmTrace,
-	formatCacheStatus,
-	formatRemaining,
-	type CompactTrace,
-	type TraceUsage,
-} from "../trace.ts";
+import { formatCacheStatus, formatRemaining } from "../format.ts";
+import type { CompactTrace, TraceRecord, TraceUsage, WarmTrace } from "../trace.ts";
+import { comparison, describeTrace, traceDetails } from "../trace-log.ts";
+import { noticeOf, stopLabel, SWITCHED_OFF } from "../warm-notice.ts";
 
 const cached = (usage: Partial<TraceUsage>, piEstimate: CompactTrace["piEstimate"]): CompactTrace => ({
 	event: "compact",

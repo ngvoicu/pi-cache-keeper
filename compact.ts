@@ -30,6 +30,7 @@ import {
 import type { ClockView } from "./clock-view.ts";
 import { autoCompactionEnabled, fullThreshold, MIN_SUMMARY_TOKENS, summaryBudget } from "./config.ts";
 import { FETCH_APIS, unsentApi, type Quote, type Verdict } from "./dispatch.ts";
+import { formatTokens } from "./format.ts";
 import {
 	describeGuardedFailure,
 	KeeperPinError,
@@ -53,7 +54,7 @@ import {
 import { streamRetentionOverride } from "./retention.ts";
 import type { RouteReader } from "./route-reader.ts";
 import { savingsPrice } from "./shown.ts";
-import { formatTokens, type CompactTrace, type TimerContext, type Trigger } from "./trace.ts";
+import type { CompactTrace, TimerContext, Trigger } from "./trace.ts";
 
 export class Compactor {
 	private readonly state: KeeperState;

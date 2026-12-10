@@ -25,6 +25,7 @@ import {
 	writeLimitOf,
 	type Quote,
 } from "./dispatch.ts";
+import { formatDuration } from "./format.ts";
 import { outputLimitKey, REPLAYABLE_APIS, requestCache, whyNotReplayable, type WarmBudget } from "./keep-warm.ts";
 import type { Upstream } from "./models-overrides.ts";
 import type { PaidGate } from "./paid-gate.ts";
@@ -41,7 +42,6 @@ import {
 import type { RouteReader } from "./route-reader.ts";
 import { addsUnknown, claudeBlockFromPayload } from "./shown.ts";
 import { seenFor } from "./stop-record.ts";
-import { formatDuration } from "./trace.ts";
 import { WAITING } from "./warm-period.ts";
 
 export function evaluatePeriodOwnership(

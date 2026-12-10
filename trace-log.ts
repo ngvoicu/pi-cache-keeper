@@ -1,0 +1,199 @@
+// The `/cache-keeper` log: one line per trace record, the details under a compaction, and its comparison with Pi's.
+import { formatDuration, formatTokens, formatWindow } from "./format.ts";
+import { formatUsd } from "./keep-warm.ts";
+import type { ColdTrace, CompactTrace, TraceRecord, TraceUsage, Trigger, WarmTrace } from "./trace.ts";
+import { amountsText, stopLabel } from "./warm-notice.ts";
+
+const TRIGGER_LABELS: Record<Trigger, string> = {
+	manual: "/compact",
+	threshold: "auto-compaction",
+	overflow: "overflow recovery",
+	expiry: "compact before expiry",
+	full: "compact when full",
+};
+
+function cacheShare(usage: TraceUsage): string {
+	const prompt = usage.input + usage.cacheRead + usage.cacheWrite;
+	const pct = prompt > 0 ? Math.floor((100 * usage.cacheRead) / prompt) : 0;
+	return `${pct}% of ${formatTokens(prompt)} from cache, ${formatTokens(usage.output)} out`;
+}
+
+/** A call's estimated cost, as the texts say it. */
+export const costText = (usage: TraceUsage): string => (usage.costUnknown ? "cost unknown" : formatCost(usage.cost));
+
+function budgetText(budget: NonNullable<WarmTrace["budget"]>): string {
+	if (budget.unit === "count") return amountsText(budget);
+	return budget.unit === "usd"
+		? `${formatUsd(budget.spent)} of ${formatUsd(budget.limit)} (one cache miss) spent`
+		: `${budget.spent} of at most ${budget.limit} refreshes (no prices)`;
+}
+
+function formatCost(cost: number): string {
+	return `$${Number(cost.toPrecision(2))}`;
+}
+
+const deltaText = (ratio: number) =>
+	ratio <= 0.95
+		? `${Math.round(100 * (1 - ratio))}% less`
+		: ratio < 1.05
+			? "about the same"
+			: ratio < 2
+				? `${Math.round(100 * (ratio - 1))}% more`
+				: `${ratio.toFixed(1)}× as much`;
+
+/** The line under a cached compaction: against Pi's compaction. A summary the fallback model wrote has none: its own cost is on its line. */
+export function comparison(record: CompactTrace): { text: string; ratio: number } | undefined {
+	const { piEstimate, response } = record;
+	if (record.outcome !== "cached" || !piEstimate || !response) return undefined;
+	const { usage } = response;
+	const priced = piEstimate.cost > 0 && !usage.costUnknown;
+	const ratio = priced ? usage.cost / piEstimate.cost : (usage.input + usage.cacheWrite) / piEstimate.input;
+	const delta = deltaText(ratio);
+	const text = priced
+		? `vs Pi's compaction: ${delta}, ${formatCost(usage.cost)} instead of ~${formatCost(piEstimate.cost)} (it sends ~${formatTokens(piEstimate.input)} tokens, none from cache)`
+		: `vs Pi's compaction: ${delta}, ${formatTokens(usage.input + usage.cacheWrite)} tokens not from cache instead of ~${formatTokens(piEstimate.input)}`;
+	return { text, ratio };
+}
+
+export function describeTrace(record: TraceRecord): string {
+	const time = new Date(record.at).toLocaleTimeString([], {
+		hourCycle: "h23",
+		hour: "2-digit",
+		minute: "2-digit",
+		second: "2-digit",
+	});
+	switch (record.event) {
+		case "compact": {
+			const what = TRIGGER_LABELS[record.trigger];
+			if (record.outcome === "cached" && record.response) {
+				const { usage, seconds, summaryChars } = record.response;
+				return `${time} ${what}: cached, ${cacheShare(usage)}, ${seconds.toFixed(1)}s, summary ${summaryChars} chars`;
+			}
+			const cold = record.cold;
+			if (record.outcome === "cold" && cold?.response) {
+				const { usage, seconds, summaryChars } = cold.response;
+				// What the requests recorded: a cost is shown as that cost (also through a route announced as a subscription);
+				// none, on a subscription login, is the subscription's.
+				const cost = usage.costUnknown
+					? "cost unknown"
+					: usage.cost > 0
+						? formatCost(usage.cost)
+						: cold.via === "sub"
+							? "on a subscription"
+							: "no price";
+				const sent = usage.input + usage.cacheRead + usage.cacheWrite;
+				return `${time} ${what}: summary by ${cold.model}, ${record.reason}: ${formatTokens(sent)} in, ${formatTokens(usage.output)} out, ${cost}, ${seconds.toFixed(1)}s, summary ${summaryChars} chars`;
+			}
+			const then = record.outcome === "fallback" ? "Pi's compaction" : "cancelled";
+			const usage = record.response?.usage;
+			const spent =
+				usage && usage.input + usage.cacheRead + usage.cacheWrite > 0
+					? ` (the summary request used ${cacheShare(usage)}, ${costText(usage)})`
+					: "";
+			const fallbackNote =
+				record.outcome === "fallback" && cold?.skipped
+					? `; ${cold.model} did not write the summary: ${cold.skipped}`
+					: "";
+			return `${time} ${what}: ${then}, ${record.reason}${spent}${fallbackNote}`;
+		}
+		case "result":
+			return record.by === "pi"
+				? `${time}   Pi's compaction saved${record.usage ? `: ${cacheShare(record.usage)}, ${costText(record.usage)}` : ""}, summary ${record.summaryChars} chars`
+				: `${time}   saved, ${formatTokens(record.tokensBefore)} tokens summarized`;
+		case "failed":
+			return `${time} ${TRIGGER_LABELS[record.trigger]}: ${record.aborted ? "aborted" : (record.error ?? "failed")}`;
+		case "expiry":
+			return record.action === "compact"
+				? `${time} cache expires in ${record.secondsLeft}s: compacting ${formatTokens(record.contextTokens ?? 0)} tokens`
+				: `${time} cache expires in ${record.secondsLeft}s: not compacting, ${record.reason}`;
+		case "warm": {
+			const idle = record.idleMinutes === undefined ? "" : `, idle ${record.idleMinutes} min`;
+			const used = record.usage ? `: ${cacheShare(record.usage)}, ${costText(record.usage)}` : "";
+			const budget = record.budget ? `; ${budgetText(record.budget)}` : "";
+			const ended = record.stop ? `; keep-warm ended (${stopLabel(record.stop)})` : "";
+			if (record.action === "warm") return `${time} kept the cache warm${idle}${used}${budget}${ended}`;
+			if (record.action === "missed")
+				return `${time} keeping the cache warm missed the cache${idle}${used}${budget}${ended || "; stopped until your next message"}${record.leftToPi ? `; ${record.leftToPi}` : ""}`;
+			if (record.action === "failed")
+				return `${time} keeping the cache warm failed: ${record.reason}${used}${budget}${ended}${record.leftToPi ? `; ${record.leftToPi}` : ""}`;
+			if (record.action === "pi-stopped")
+				return `${time} told Pi's own idle warming to stop: ${record.reason}${budget}`;
+			if (record.action === "left") return `${time} keep-warm: left to Pi's own warming, ${record.reason}`;
+			if (record.action === "cancelled")
+				return `${time} a refresh of the cache was cancelled: ${record.reason}${used}${budget}${ended}${record.leftToPi ? `; ${record.leftToPi}` : ""}`;
+			if (record.stop)
+				return `${time} cache expires in ${record.secondsLeft}s: keep-warm ended (${stopLabel(record.stop)}), ${record.reason}${budget}`;
+			if (record.handedOver)
+				return `${time} cache expires in ${record.secondsLeft}s: left to Pi's own warming from now, ${record.reason}`;
+			return `${time} cache expires in ${record.secondsLeft}s: not keeping it warm, ${record.reason}`;
+		}
+		case "data":
+			if (record.action === "failed") return `${time} model data from providers.dev: failed, ${record.reason}`;
+			return record.action === "updated"
+				? `${time} model data from providers.dev: ${record.models} model${record.models === 1 ? "" : "s"} updated in models.json`
+				: `${time} model data from providers.dev: nothing to change`;
+		case "full": {
+			const mark =
+				record.tokens === undefined
+					? `${record.percent}% (${formatTokens(record.threshold)})`
+					: `the ${formatTokens(record.tokens)}-token cap`;
+			const where = `context at ${formatTokens(record.contextTokens)}, past ${mark}`;
+			return record.action === "compact"
+				? `${time} ${where}: compacting`
+				: `${time} ${where}: not compacting, ${record.reason}`;
+		}
+	}
+}
+
+const VIA_LABELS: Record<NonNullable<ColdTrace["via"]>, string> = {
+	sub: "subscription",
+	api: "API key",
+	"sub or api": "subscription or API key",
+};
+
+export function traceDetails(record: CompactTrace): string[] {
+	const lines: string[] = [];
+	const { cache, lastRequest, request, response, mismatch, cold } = record;
+	if (cache) {
+		const lifetime =
+			cache.lifetimeSeconds === undefined
+				? "lifetime unknown"
+				: `lifetime ${formatDuration(cache.lifetimeSeconds * 1000)} (${cache.source})`;
+		const left =
+			cache.expiresInSeconds === undefined ? "" : `, ${formatDuration(cache.expiresInSeconds * 1000)} left`;
+		lines.push(`cache: ${lifetime}${left}`);
+	}
+	if (lastRequest) {
+		const sent = lastRequest.promptTokens ? `, ${formatTokens(lastRequest.promptTokens)} prompt tokens` : "";
+		lines.push(
+			`last request: ${formatDuration(lastRequest.secondsAgo * 1000)} ago, ${lastRequest.messages} messages${sent}, ${lastRequest.newMessages} new since`,
+		);
+	}
+	if (request) {
+		const extras = [
+			request.sharedPrefix ? "shared 12h prefix" : "",
+			request.toolChoiceNone ? "tool_choice none" : "",
+			request.bridgeFork ? "Claude Code fork" : "",
+		].filter(Boolean);
+		lines.push(`request: thinking ${request.thinking}${extras.map((extra) => `, ${extra}`).join("")}`);
+	}
+	if (response?.error) lines.push(`error: ${response.error}`);
+	if (mismatch?.captured !== undefined)
+		lines.push(`last request had: ${mismatch.captured}`, `summary request had: ${mismatch.rebuilt ?? "(nothing)"}`);
+	if (cold) {
+		// The cost line's rule: a cost recorded is an API key's, also on a route announced as a subscription.
+		const shown = cold.via !== undefined && (cold.response?.usage.cost ?? 0) > 0 ? "api" : cold.via;
+		const via = shown === undefined ? "" : ` (${VIA_LABELS[shown]})`;
+		const size =
+			cold.needTokens === undefined
+				? ""
+				: `, about ${formatTokens(cold.needTokens)} tokens${cold.window ? ` of a ${formatWindow(cold.window)} window` : ""}`;
+		const parts = [
+			`fallback model: ${cold.model}${via}`,
+			...(cold.thinking === undefined ? [] : [`thinking ${cold.thinking}`]),
+		];
+		const requests = cold.requests === undefined ? "" : `, ${cold.requests} request${cold.requests === 1 ? "" : "s"}`;
+		lines.push(`${parts.join(", ")}${size}${requests}`);
+	}
+	return lines;
+}

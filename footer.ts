@@ -1,9 +1,11 @@
 import { visibleWidth } from "@earendil-works/pi-tui";
+import { formatCacheStatus, formatRemaining } from "./format.ts";
 import type { CacheMarker } from "./keep-warm.ts";
 import { hourCacheMs } from "./lifetime-evidence.ts";
 import { accessVia, tokenCount, type Upstream, type Via } from "./models-overrides.ts";
 import type { ShownBilling } from "./shown.ts";
-import { formatCacheStatus, formatRemaining, stopLabel, type WarmStop } from "./trace.ts";
+import type { WarmStop } from "./trace.ts";
+import { stopLabel } from "./warm-notice.ts";
 
 /**
  * The extension's line in Pi's footer: the cache countdown, then what has gone wrong or where the extension stepped

@@ -28,6 +28,7 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { cacheState, type CacheState, type TimestampedReceipt } from "./cache-state.ts";
+import { formatDuration } from "./format.ts";
 import type { CacheMarker } from "./keep-warm.ts";
 import {
 	agrees,
@@ -43,7 +44,6 @@ import {
 	type Verdict,
 	type Written,
 } from "./lifetime-evidence.ts";
-import { formatDuration } from "./trace.ts";
 
 declare const sendByBrand: unique symbol;
 /** An expiry a request may be sent on. Only this module makes one. */

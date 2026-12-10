@@ -1117,7 +1117,7 @@ test("an unknown price: no refresh at 275 s and no summary at 280 s", async () =
 
 // ---- The second review (T-1124): one gate, read fresh at the moment of sending (dispatch.ts).
 const { saveConfig } = await import("../config.ts");
-const { noticeOf } = await import("../trace.ts");
+const { noticeOf } = await import("../warm-notice.ts");
 const A = "a.aaaaaaaaaaaaaaaaaaaa";
 const B = "a.bbbbbbbbbbbbbbbbbbbb";
 const restore = () =>

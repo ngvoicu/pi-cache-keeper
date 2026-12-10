@@ -18,6 +18,7 @@ import {
 	type KeepWarmView,
 	type PriceView,
 } from "./footer.ts";
+import { formatTokens } from "./format.ts";
 import { formatUsd, keepWarmLabel, requestCache, spendingText, wantsWarm, type WarmBudget } from "./keep-warm.ts";
 import { viaOf } from "./models-overrides.ts";
 import {
@@ -39,7 +40,8 @@ import {
 import type { RouteReader } from "./route-reader.ts";
 import { addsUnknown, claudeBlockFromPayload, priceSizes, savingsPrice } from "./shown.ts";
 import { covers, firstSaid, type StopRead } from "./stop-record.ts";
-import { formatTokens, stopLabel, SWITCHED_OFF, type TimerContext, type WarmStop, type WarmTrace } from "./trace.ts";
+import type { TimerContext, WarmStop, WarmTrace } from "./trace.ts";
+import { stopLabel, SWITCHED_OFF } from "./warm-notice.ts";
 import { end, onAgainst, warmer, type Warmer } from "./warm-period.ts";
 
 const footerWidth = () =>

@@ -22,7 +22,7 @@ const {
 	viaCaller,
 	writeStore,
 } = await import("./data-fixture.ts");
-const { formatRemaining } = await import("../trace.ts");
+const { formatRemaining } = await import("../format.ts");
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async () => {
 	throw new Error("no network in tests");
