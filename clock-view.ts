@@ -5,29 +5,16 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { cacheView, type CacheView, type PeriodClock } from "./cache-clock.ts";
-import { cacheTier, DATA_LIFETIME, expiryEvidence, latestWrite, lifetimeFor } from "./cache-state.ts";
+import { expiryEvidence, lifetimeFor } from "./cache-state.ts";
 import { messageArrayKey, trailingMessages, type CachedPrefix } from "./cached-request.ts";
 import { formatFooter } from "./footer.ts";
-import {
-	lifetimesView,
-	sentView,
-	servedView,
-	tierInUse,
-	type DataView,
-	type FooterView,
-	type KeepWarmView,
-	type PriceView,
-} from "./footer-view.ts";
+import type { FooterView, KeepWarmView } from "./footer-view.ts";
 import { formatTokens } from "./format.ts";
-import { formatUsd, keepWarmLabel, requestCache, spendingText, wantsWarm, type WarmBudget } from "./keep-warm.ts";
-import { viaOf } from "./models-overrides.ts";
+import { formatUsd, keepWarmLabel, spendingText, wantsWarm, type WarmBudget } from "./keep-warm.ts";
+import * as modelView from "./model-view.ts";
 import {
-	BRIDGE_API,
 	EXPIRY_UNKNOWN,
 	hhmm,
-	inputTokensOf,
-	latestAnswerIsOthers,
-	MARKERS_READ,
 	REQUEST_LET_GO,
 	REQUEST_LET_GO_LABEL,
 	STATUS_KEY,
@@ -38,7 +25,7 @@ import {
 	type WarmPeriod,
 } from "./profile-state.ts";
 import type { RouteReader } from "./route-reader.ts";
-import { addsUnknown, claudeBlockFromPayload, priceSizes, savingsPrice } from "./shown.ts";
+import { addsUnknown, claudeBlockFromPayload } from "./shown.ts";
 import { covers, firstSaid, type StopRead } from "./stop-record.ts";
 import type { TimerContext, WarmStop, WarmTrace } from "./trace.ts";
 import { stopLabel, SWITCHED_OFF } from "./warm-notice.ts";
@@ -50,10 +37,12 @@ const footerWidth = () =>
 export class ClockView {
 	private readonly state: KeeperState;
 	private readonly routes: RouteReader;
+	private readonly reads: modelView.ClockReads;
 
 	constructor(state: KeeperState, routes: RouteReader) {
 		this.state = state;
 		this.routes = routes;
+		this.reads = { state, routes, look: this.look, owns: this.owns };
 	}
 
 	warmerOf = (p: WarmPeriod | undefined): Warmer =>
@@ -339,166 +328,10 @@ export class ClockView {
 		});
 	};
 
-	keepWarmView = (model: Model<Api>): KeepWarmView | undefined => {
-		const minutes = this.state.warmMinutes();
-		if (minutes <= 0) return undefined;
-		if (this.state.fallbackFor(model)) return { fallback: true };
-		const p = this.state.period;
-		if (!p || p.model !== `${model.provider}/${model.id}`) return { goal: { minutes } };
-		if (this.owns(p)) {
-			if (this.state.running) return { goal: { minutes } };
-			if (p.ended) {
-				return {
-					ended: {
-						stop: p.ended.stop,
-						limit: keepWarmLabel(minutes),
-						amounts: spendingText(p.budget, p.spending),
-					},
-				};
-			}
-			const budget = {
-				spent: String(p.spending.refreshes),
-				of: String(p.budget.refreshLimit),
-				refreshes: true as const,
-			};
-			return { goal: { minutes, until: p.idleSince + minutes * 60_000, budget } };
-		}
-		if (!p.onAtStart) return { pending: true };
-		return p.notOwnedLabel ? { leftToPi: p.notOwnedLabel } : { goal: { minutes } };
-	};
+	keepWarmView = (model: Model<Api>): KeepWarmView | undefined => modelView.keepWarmView(this.reads, model);
 
-	modelViewOf = (ctx: ExtensionContext, model: Model<Api>): Omit<FooterView, "countdown" | "keepWarm"> => {
-		this.state.lastCtx = ctx;
-		const entries = ctx.sessionManager.getBranch();
-		const bridge = model.api === BRIDGE_API;
-		const catalog = this.routes.catalog();
-		const fetched = catalog.snapshot !== null;
-		const request = this.routes.requestOf(model);
-		const lastAnswer = this.routes.lastServed(ctx, model);
-		const otherwise = this.routes.servedOtherwise(model, lastAnswer);
-		const tokens = inputTokensOf(entries, model);
-		const read = this.routes.readFor(model, lastAnswer, { request, tokens });
-		const served = read.model;
-		const values = read.values;
-		const p = this.state.period;
-		const key = `${model.provider}/${model.id}`;
-		const view = this.look(ctx, { model, entries });
-		this.state.shownLifetimeMs = view.lifetime?.ms;
-		const inPeriod = view.regime === "period" && p?.fixed !== undefined;
-		const fixed = inPeriod ? p?.fixed : undefined;
-		const asked =
-			request !== undefined ||
-			entries.some(
-				(e) =>
-					e.type === "message" &&
-					e.message.role === "assistant" &&
-					e.message.provider === model.provider &&
-					e.message.model === model.id,
-			);
-		const rawRetention = this.state.effectiveRetention();
-		const retention = rawRetention === "long" && !this.routes.allowsLong(model) ? "short" : rawRetention;
-		const addedTier = bridge || asked ? undefined : this.routes.gatewayTier(read.route, model.api);
-		const ownTier =
-			!asked || bridge
-				? addedTier
-				: fixed
-					? fixed.tier
-					: cacheTier(entries, model, this.routes.shownTier(request), retention);
-		const countdownTier = fixed
-			? fixed.tier
-			: cacheTier(entries, undefined, this.routes.shownTier(request), retention);
-		const counted = view.lifetime;
-		const cache =
-			request?.payload && MARKERS_READ.has(model.api) ? (request.cache ?? requestCache(request.payload)) : undefined;
-		const countdownMs = counted?.ms;
-		const askedTier = cache ? (this.routes.shownTier(request) ?? cache.tier) : fixed?.requested;
-		const periodTier = (tier: "short" | "long"): "short" | "long" => {
-			const ms = (one: "short" | "long") =>
-				served.promptCache?.[one] === undefined ? undefined : (served.promptCache[one] as number) * 1000;
-			const matching = (["short", "long"] as const).filter((one) => ms(one) === counted?.ms);
-			return matching.length === 1 && ms(tier) !== undefined && ms(tier) !== counted?.ms ? matching[0]! : tier;
-		};
-		const ownTierShown = fixed && ownTier !== undefined ? periodTier(ownTier) : ownTier;
-		const tier =
-			ownTierShown === undefined
-				? undefined
-				: tierInUse({
-						asked: askedTier,
-						countdownMs,
-						route: served.promptCache,
-						retention,
-						fallback: ownTierShown,
-					});
-		const declared = tier === undefined ? undefined : served.promptCache?.[tier];
-		const reportedHere =
-			tier === countdownTier && counted?.source === "reported by the provider" ? counted.ms / 1000 : undefined;
-		const inUse = fixed
-			? counted && counted.ms / 1000
-			: (reportedHere ??
-				declared ??
-				(tier === countdownTier && counted && counted.source !== DATA_LIFETIME ? counted.ms / 1000 : undefined));
-		const claudeBlock = claudeBlockFromPayload(model.api, request?.payload);
-		const lifetimes = {
-			...lifetimesView(served.promptCache, { tier, seconds: inUse }),
-			...(addsUnknown(read.route, claudeBlock) ? { unknownWhy: "gateway" as const } : {}),
-		};
-		const wholeHour =
-			cache !== undefined && latestWrite(entries, model, this.routes.receiptAt(ctx, model, entries)) === "hour";
-		const sent =
-			cache && tier
-				? sentView(
-						cache,
-						{ tier, ms: inUse === undefined ? undefined : inUse * 1000, ...(wholeHour ? { wholeHour } : {}) },
-						served.promptCache,
-						retention,
-					)
-				: undefined;
-		const shownCard = savingsPrice(values);
-		const serviceTier = typeof request?.payload?.service_tier === "string" ? request.payload.service_tier : null;
-		const above =
-			tokens !== undefined
-				? [...priceSizes(catalog, read.route, serviceTier)].reverse().find((b) => tokens > b)
-				: undefined;
-		const price: PriceView = {
-			...(bridge ? {} : { via: viaOf(values.access) }),
-			...(values.entries.length > 0 ? { billing: values.billing } : {}),
-			...(values.price_from ? { priceFrom: values.price_from } : {}),
-			...(shownCard.input !== null && shownCard.output !== null
-				? { rates: { input: shownCard.input, output: shownCard.output, ...(above !== undefined ? { above } : {}) } }
-				: {}),
-		};
-		const dataView: DataView = {};
-		if (this.state.config.modelData) {
-			if (!fetched && this.state.dataError !== undefined) dataView.fetch = "failed";
-			else if (!fetched && process.env.PI_OFFLINE) dataView.fetch = "offline";
-			const checkedAt =
-				this.state.profile.start.checkedAt ??
-				(catalog.snapshot ? Date.parse(catalog.snapshot.generated_at) : undefined);
-			if (fetched && this.state.dataError !== undefined && checkedAt !== undefined && Number.isFinite(checkedAt)) {
-				dataView.staleMs = Math.max(0, Date.now() - checkedAt);
-			}
-			if (fetched && values.entries.length === 0) {
-				if (read.route.kind === "provimux") {
-					dataView.noData =
-						read.route.accounts.length === 0
-							? [null]
-							: read.route.accounts.map((one) => one.answered[0] ?? one.expected ?? null);
-				} else dataView.noEntry = true;
-			}
-			if (otherwise) dataView.served = servedView(otherwise);
-		}
-		const otherTier =
-			!fixed && ((ownTier !== undefined && countdownTier !== ownTier) || latestAnswerIsOthers(entries, key))
-				? countdownTier
-				: undefined;
-		return {
-			lifetimes,
-			...(sent ? { sent } : {}),
-			...(otherTier ? { countdownTier: otherTier } : {}),
-			price,
-			data: dataView,
-		};
-	};
+	modelViewOf = (ctx: ExtensionContext, model: Model<Api>): Omit<FooterView, "countdown" | "keepWarm"> =>
+		modelView.modelViewOf(this.reads, ctx, model);
 
 	renderFooter = (ctx: ExtensionContext): void => {
 		this.syncKeeperActive();
