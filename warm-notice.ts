@@ -1,7 +1,7 @@
 // What keeping warm says in the transcript: a `warm` record's notice, and why warming ended, in a few words.
 import { formatTokens } from "./format.ts";
 import { formatUsd } from "./keep-warm.ts";
-import type { WarmStop, WarmTrace } from "./trace.ts";
+import type { TraceUsage, WarmStop, WarmTrace } from "./trace.ts";
 
 /** A budget record's amounts: "2 of 23 refreshes, $0.08 spent (estimated at providers.dev's published prices), a miss costs $0.96". */
 export function amountsText(budget: NonNullable<WarmTrace["budget"]>): string {
@@ -12,9 +12,8 @@ export function amountsText(budget: NonNullable<WarmTrace["budget"]>): string {
 				: `${formatUsd(budget.spent)} spent (estimated at providers.dev's published prices)`;
 		return `${budget.refreshes} of ${budget.limit} refreshes, ${spent}, a miss costs ${formatUsd(budget.missCost)}`;
 	}
-	return budget.unit === "usd"
-		? `${formatUsd(budget.spent)} spent, a miss costs ${formatUsd(budget.limit)}`
-		: `${budget.spent} of ${budget.limit} refreshes`;
+	if (budget.unit === "usd") return `${formatUsd(budget.spent)} spent, a miss costs ${formatUsd(budget.limit)}`;
+	return `${budget.spent} of ${budget.limit} refreshes`;
 }
 
 /** Why keeping warm ended, in a few words; `limit` names the time limit when it is known ("2 h limit"). */
@@ -48,6 +47,9 @@ export interface Notice {
 
 const UNTIL_NEXT = "Stopped until your next message.";
 
+/** A refresh's cost as the notices say it: in dollars, or unknown. */
+const refreshCost = (usage: TraceUsage): string => (usage.costUnknown ? "cost unknown" : formatUsd(usage.cost));
+
 /**
  * What a `warm` record says in the transcript, or nothing: each event the extension meets while keeping warm, worded
  * from the record alone (docs/keep-warm.md). `limit` names the time limit, as for `stopLabel`. A record
@@ -58,24 +60,21 @@ export function noticeOf(record: WarmTrace, limit?: string): Notice | undefined 
 	const info = (text: string): Notice => ({ level: "info", text });
 	const warning = (text: string): Notice => ({ level: "warning", text });
 	const { budget, usage, reason = "" } = record;
-	const amounts = !budget ? undefined : amountsText(budget);
+	const amounts = budget ? amountsText(budget) : undefined;
 	const tail = amounts ? `; ${amounts}` : "";
 	const prompt = usage ? usage.input + usage.cacheRead + usage.cacheWrite : 0;
-	const read =
-		usage && prompt > 0
-			? `${Math.floor((100 * usage.cacheRead) / prompt)}% of ${formatTokens(prompt)} from the cache`
-			: undefined;
+	const readPercent = usage && prompt > 0 ? Math.floor((100 * usage.cacheRead) / prompt) : undefined;
+	const read = readPercent === undefined ? undefined : `${readPercent}% of ${formatTokens(prompt)} from the cache`;
 	// The cost, for a model with prices only.
-	const cost =
-		usage && (budget?.unit === "usd" || budget?.unit === "count")
-			? usage.costUnknown
-				? "cost unknown"
-				: formatUsd(usage.cost)
-			: undefined;
-	const n = record.refresh === undefined ? "" : ` (refresh ${record.refresh})`;
-	const warmed = () =>
-		`Cache warmed (pi-cache-keeper${record.refresh === undefined ? "" : `, refresh ${record.refresh}`}): ${read ?? "what it read is unknown"}${cost ? `, ${cost}` : ""}${tail}`;
-	const readOnly = () => `read only ${read}${cost ? `: ${cost}` : ""}`;
+	const priced = budget?.unit === "usd" || budget?.unit === "count";
+	const cost = usage && priced ? refreshCost(usage) : undefined;
+	const commaCost = cost ? `, ${cost}` : "";
+	const colonCost = cost ? `: ${cost}` : "";
+	const refreshNumber = record.refresh === undefined ? "" : ` ${record.refresh}`;
+	const refreshNote = record.refresh === undefined ? "" : ` (refresh ${record.refresh})`;
+	const warmedBy = record.refresh === undefined ? "pi-cache-keeper" : `pi-cache-keeper, refresh ${record.refresh}`;
+	const warmed = () => `Cache warmed (${warmedBy}): ${read ?? "what it read is unknown"}${commaCost}${tail}`;
+	const readOnly = () => `read only ${read}${colonCost}`;
 	const handed = (text: string) => (record.handedOver === "let go" ? info(text) : warning(text));
 	switch (record.action) {
 		case "left":
@@ -85,7 +84,7 @@ export function noticeOf(record: WarmTrace, limit?: string): Notice | undefined 
 		case "warm": {
 			if (record.stop === "unknown" || !read)
 				return warning(
-					`Keeping the cache warm: refresh${record.refresh === undefined ? "" : ` ${record.refresh}`} reported no usage, so what it cost is unknown${tail}. ${UNTIL_NEXT}`,
+					`Keeping the cache warm: refresh${refreshNumber} reported no usage, so what it cost is unknown${tail}. ${UNTIL_NEXT}`,
 				);
 			if (record.stop === "budget" || record.stop === "limit")
 				return info(`${warmed()}. Keep-warm ended until your next message (${stopLabel(record.stop, limit)}).`);
@@ -93,28 +92,30 @@ export function noticeOf(record: WarmTrace, limit?: string): Notice | undefined 
 				return handed(`${warmed()}. Keep-warm ended, and this idle period is left to Pi's own warming: ${reason}.`);
 			return info(warmed());
 		}
-		case "missed":
+		case "missed": {
+			const missed = read ? `read only ${read}` : "missed the cache";
 			return warning(
-				`Keeping the cache warm ${read ? `read only ${read}` : "missed the cache"}, so it wrote the context again${cost ? `: ${cost}` : ""}${tail}. ${UNTIL_NEXT}`,
+				`Keeping the cache warm ${missed}, so it wrote the context again${colonCost}${tail}. ${UNTIL_NEXT}`,
 			);
-		case "failed":
+		}
+		case "failed": {
 			if (record.verdict === "hit") return info(`${warmed()}. The request then failed: ${reason}`);
 			if (record.refresh === undefined)
 				return warning(
 					`pi-cache-keeper could not keep the cache warm: ${reason} (nothing was sent)${tail}. ${UNTIL_NEXT}`,
 				);
-			return warning(
-				`pi-cache-keeper could not keep the cache warm: ${reason}${tail}. ${UNTIL_NEXT}${record.verdict === "miss" && read ? ` It had ${readOnly()}.` : ""}`,
-			);
+			const hadRead = record.verdict === "miss" && read ? ` It had ${readOnly()}.` : "";
+			return warning(`pi-cache-keeper could not keep the cache warm: ${reason}${tail}. ${UNTIL_NEXT}${hadRead}`);
+		}
 		case "cancelled":
 			if (record.verdict === "hit")
 				return info(`${warmed()}. It was then cancelled by a new request or a change of session.`);
 			if (record.verdict === "miss" && read)
 				return warning(
-					`The cache refresh on its way${n} was cancelled by a new request; it had ${readOnly()}${tail}`,
+					`The cache refresh on its way${refreshNote} was cancelled by a new request; it had ${readOnly()}${tail}`,
 				);
 			return info(
-				`The cache refresh on its way${n} was cancelled by a new request or a change of session; it stays counted${amounts ? `: ${amounts}` : ""}`,
+				`The cache refresh on its way${refreshNote} was cancelled by a new request or a change of session; it stays counted${amounts ? `: ${amounts}` : ""}`,
 			);
 		case "skip":
 			switch (record.stop) {
