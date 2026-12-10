@@ -11,7 +11,8 @@ const stop = await import("../stop-record.ts");
 const { covers } = stop;
 const activeDir = () => process.env.PI_CODING_AGENT_DIR ?? dir;
 const firstSaid = (s: string, id: string, d = activeDir(), scope?: string) => stop.firstSaid(s, id, d, scope);
-const noteMessage = (s: string, id: string | null, d = activeDir(), scope?: string) => stop.noteMessage(s, id, d, scope);
+const noteMessage = (s: string, id: string | null, d = activeDir(), scope?: string) =>
+	stop.noteMessage(s, id, d, scope);
 const readStop = (d = activeDir()) => stop.readStop(d);
 const rememberLoad = (d = activeDir(), scope?: string) => stop.rememberLoad(d, scope);
 const seenFor = (s: string, d = activeDir(), scope?: string) => stop.seenFor(s, d, scope);
@@ -31,7 +32,10 @@ test("written and read back; two writes have different ids; no temporary file is
 	const second = writeStop(2_000);
 	assert.notEqual(second.id, first.id);
 	assert.deepEqual(readStop(), second);
-	assert.deepEqual(readdirSync(dir).filter((name) => name.endsWith(".tmp")), []);
+	assert.deepEqual(
+		readdirSync(dir).filter((name) => name.endsWith(".tmp")),
+		[],
+	);
 	writeFileSync(`${path}.99999.tmp`, "{");
 	assert.deepEqual(readStop(), second, "a leftover temporary file is nobody's");
 	rmSync(`${path}.99999.tmp`);

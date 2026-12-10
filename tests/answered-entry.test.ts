@@ -23,7 +23,9 @@ import type { ModelRouteView } from "../index.ts";
 import type * as R from "../readings/index.ts";
 const { createCacheKeeperExtension } = await import("../index.ts");
 const { CLIENT_PATH, gatewayRoute, shownValues } = await import("../shown.ts");
-const { catalogOf, createFakeProvimuxBridge, OPENAI_RETENTION, resetProcessModelData, summary } = await import("./data-fixture.ts");
+const { catalogOf, createFakeProvimuxBridge, OPENAI_RETENTION, resetProcessModelData, summary } = await import(
+	"./data-fixture.ts"
+);
 
 const fixtures = join(dirname(fileURLToPath(import.meta.url)), "fixtures");
 const fireworks = JSON.parse(readFileSync(join(fixtures, "fireworks-entries.json"), "utf8")) as {
@@ -41,9 +43,37 @@ const FALLBACK_LOGIN = "a.ffffffffffffffffffff";
 const FABLE = "claude-fable-5-2";
 
 const baseReadings = (): R.Reading[] => [
-	summary(OPENROUTER, { window: 1_000_000, maxOutput: 128_000, short: 300, long: 3600, cost: { input: 10, output: 50, cacheRead: 0.5, cacheWrite: 12.5 }, piRef: null }),
-	summary(LOGIN_ENTRY, { window: 1_000_000, maxOutput: 128_000, short: 3600, long: 3600, cost: { input: 8, output: 40, cacheRead: 0.8, cacheWrite: 10 }, access: "subscription", billing: "reference", priceFrom: "anthropic/claude-fable-5-2", piRef: null }),
-	summary(OPUS, { window: 1_000_000, maxOutput: 128_000, short: 300, long: 3600, cost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 }, longWrite: 8, access: "subscription", billing: "reference", priceFrom: "anthropic/claude-opus-5-5", piRef: null }),
+	summary(OPENROUTER, {
+		window: 1_000_000,
+		maxOutput: 128_000,
+		short: 300,
+		long: 3600,
+		cost: { input: 10, output: 50, cacheRead: 0.5, cacheWrite: 12.5 },
+		piRef: null,
+	}),
+	summary(LOGIN_ENTRY, {
+		window: 1_000_000,
+		maxOutput: 128_000,
+		short: 3600,
+		long: 3600,
+		cost: { input: 8, output: 40, cacheRead: 0.8, cacheWrite: 10 },
+		access: "subscription",
+		billing: "reference",
+		priceFrom: "anthropic/claude-fable-5-2",
+		piRef: null,
+	}),
+	summary(OPUS, {
+		window: 1_000_000,
+		maxOutput: 128_000,
+		short: 300,
+		long: 3600,
+		cost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
+		longWrite: 8,
+		access: "subscription",
+		billing: "reference",
+		priceFrom: "anthropic/claude-opus-5-5",
+		piRef: null,
+	}),
 	summary(SOL_ENTRY, {
 		window: 1_000_000,
 		maxOutput: 128_000,
@@ -53,7 +83,13 @@ const baseReadings = (): R.Reading[] => [
 		access: "subscription",
 		billing: "reference",
 		priceFrom: OPENAI_SOL,
-		cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5, tiers: [{ inputTokensAbove: 272_000, input: 4, output: 15, cacheRead: 0.2, cacheWrite: 5 }] },
+		cost: {
+			input: 2,
+			output: 10,
+			cacheRead: 0.1,
+			cacheWrite: 2.5,
+			tiers: [{ inputTokensAbove: 272_000, input: 4, output: 15, cacheRead: 0.2, cacheWrite: 5 }],
+		},
 		lifetimes: [{ retention_profile: "short", client: CLIENT_PATH, lifetime_s: 0 }],
 	}),
 	summary(OPENAI_SOL, {
@@ -62,7 +98,13 @@ const baseReadings = (): R.Reading[] => [
 		short: 1800,
 		long: 43_200,
 		retention: OPENAI_RETENTION,
-		cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5, tiers: [{ inputTokensAbove: 272_000, input: 4, output: 15, cacheRead: 0.2, cacheWrite: 5 }] },
+		cost: {
+			input: 2,
+			output: 10,
+			cacheRead: 0.1,
+			cacheWrite: 2.5,
+			tiers: [{ inputTokensAbove: 272_000, input: 4, output: 15, cacheRead: 0.2, cacheWrite: 5 }],
+		},
 	}),
 ];
 
@@ -120,14 +162,22 @@ const proxy = (id: string, api = "anthropic-messages") => ({
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 });
 
-function harness(opts: {
-	readings?: R.Reading[];
-	routes?: Record<string, ModelRouteView>;
-	branch?: unknown[];
-	models?: Array<ReturnType<typeof proxy>>;
-	datasetVersion?: string;
-} = {}) {
-	const models = opts.models ?? [proxy(FABLE), proxy("opus"), proxy("house-model"), proxy("claude-opus-5-5"), proxy("gpt-6.2-sol", "provimux-codex-responses")];
+function harness(
+	opts: {
+		readings?: R.Reading[];
+		routes?: Record<string, ModelRouteView>;
+		branch?: unknown[];
+		models?: Array<ReturnType<typeof proxy>>;
+		datasetVersion?: string;
+	} = {},
+) {
+	const models = opts.models ?? [
+		proxy(FABLE),
+		proxy("opus"),
+		proxy("house-model"),
+		proxy("claude-opus-5-5"),
+		proxy("gpt-6.2-sol", "provimux-codex-responses"),
+	];
 	const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
 	const commands = new Map<string, (args: string, ctx: unknown) => Promise<unknown>>();
 	const statuses = new Map<string, string | undefined>();
@@ -139,7 +189,10 @@ function harness(opts: {
 		on: (ch: string, fn: (data: unknown) => void) => {
 			listeners.set(ch, [...(listeners.get(ch) ?? []), fn]);
 			return () => {
-				listeners.set(ch, (listeners.get(ch) ?? []).filter((x) => x !== fn));
+				listeners.set(
+					ch,
+					(listeners.get(ch) ?? []).filter((x) => x !== fn),
+				);
 			};
 		},
 		emit: (ch: string, data: unknown) => {
@@ -156,9 +209,17 @@ function harness(opts: {
 		events,
 		on: (event: string, fn: (event: unknown, ctx: unknown) => unknown) => handlers.set(event, fn),
 		registerEntryRenderer: () => {},
-		registerCommand: (name: string, command: { handler: (args: string, ctx: unknown) => Promise<unknown> }) => commands.set(name, command.handler),
+		registerCommand: (name: string, command: { handler: (args: string, ctx: unknown) => Promise<unknown> }) =>
+			commands.set(name, command.handler),
 		appendEntry: (customType: string, data: unknown) =>
-			branch.push({ type: "custom", customType, data, id: `c${branch.length}`, parentId: null, timestamp: new Date().toISOString() }),
+			branch.push({
+				type: "custom",
+				customType,
+				data,
+				id: `c${branch.length}`,
+				parentId: null,
+				timestamp: new Date().toISOString(),
+			}),
 		getThinkingLevel: () => "high",
 		setThinkingLevel: () => {},
 		setModel: async (m: ReturnType<typeof proxy>) => {
@@ -180,7 +241,12 @@ function harness(opts: {
 		hasPendingMessages: () => false,
 		isProjectTrusted: () => false,
 		getContextUsage: () => ({ tokens: 1000 }),
-		sessionManager: { getBranch: () => branch, getEntries: () => branch, getSessionId: () => "s1", getSessionFile: () => undefined },
+		sessionManager: {
+			getBranch: () => branch,
+			getEntries: () => branch,
+			getSessionId: () => "s1",
+			getSessionFile: () => undefined,
+		},
 		ui: {
 			theme: { fg: (_c: string, text: string) => text },
 			setStatus: (key: string, text: string | undefined) => statuses.set(key, text),
@@ -231,7 +297,15 @@ const message = (model: string, age: number, usage: Record<string, unknown>) => 
 		content: [{ type: "text", text: "ok" }],
 		timestamp: Date.now() - age,
 		stopReason: "stop",
-		usage: { input: 0, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 1, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }, ...usage },
+		usage: {
+			input: 0,
+			output: 1,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 1,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			...usage,
+		},
 	},
 });
 
@@ -259,28 +333,52 @@ test("the whole entry ref is the key: four Fireworks entries alike in their firs
 		return { ref: row.ref, input: rate("text.input"), output: rate("text.output") };
 	});
 	assert.equal(new Set(rows.map((row) => row.ref.slice(0, 64))).size, 1);
-	const data = catalogOf(rows.map((row) => summary(row.ref, { cost: { input: row.input, output: row.output, cacheRead: 0, cacheWrite: 0 }, piRef: null })));
+	const data = catalogOf(
+		rows.map((row) =>
+			summary(row.ref, { cost: { input: row.input, output: row.output, cacheRead: 0, cacheWrite: 0 }, piRef: null }),
+		),
+	);
 	for (const row of rows) {
-		const values = shownValues(data, gatewayRoute({ id: "deepseek" }, [{ provider: "fireworks-ai", entry: row.ref }]), {
-			input_tokens: 0,
-			lifetime: null,
-			service_tier: null,
-			at: "2026-12-01T00:00:00.000Z",
-		});
-		assert.deepEqual([values.entries, values.price.input, values.price.output], [[row.ref], row.input, row.output], row.ref);
+		const values = shownValues(
+			data,
+			gatewayRoute({ id: "deepseek" }, [{ provider: "fireworks-ai", entry: row.ref }]),
+			{
+				input_tokens: 0,
+				lifetime: null,
+				service_tier: null,
+				at: "2026-12-01T00:00:00.000Z",
+			},
+		);
+		assert.deepEqual(
+			[values.entries, values.price.input, values.price.output],
+			[[row.ref], row.input, row.output],
+			row.ref,
+		);
 	}
 });
 
 test("before any answer, values combine listed accounts; after a fallback, footer shows answering entry; models.json untouched", async () => {
 	rmSync(modelsPath, { force: true });
-	writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { cacheRetention: "short", compactBeforeExpiry: false } }));
+	writeFileSync(
+		settingsPath,
+		JSON.stringify({ cacheKeeper: { cacheRetention: "short", compactBeforeExpiry: false } }),
+	);
 	const h = harness();
 	await h.start();
 	h.select(FABLE);
-	assert.equal(h.statuses.get("cache-keeper"), "short 5m · long 1h · sub or api $10/$50 per M, billing not established");
+	assert.equal(
+		h.statuses.get("cache-keeper"),
+		"short 5m · long 1h · sub or api $10/$50 per M, billing not established",
+	);
 	const fb = await runTurn(h, FABLE, OPENROUTER_ACCOUNT, OPENROUTER, message(FABLE, 1000, { cacheRead: 4000 }));
-	assert.match(fb, /^cache warm · 4m left · ⚠ answered by openrouter \(API key\) · short 5m \(in use\) · long 1h · api \$10\/\$50 per M$/);
-	assert.match(await h.note(), /the last answer came from openrouter \(API key\) via account a\.dddddddddddddddddddd: openrouter\/anthropic\/claude-fable-5\.2: API, window 1,000,000, output 128,000, cache 5 min/);
+	assert.match(
+		fb,
+		/^cache warm · 4m left · ⚠ answered by openrouter \(API key\) · short 5m \(in use\) · long 1h · api \$10\/\$50 per M$/,
+	);
+	assert.match(
+		await h.note(),
+		/the last answer came from openrouter \(API key\) via account a\.dddddddddddddddddddd: openrouter\/anthropic\/claude-fable-5\.2: API, window 1,000,000, output 128,000, cache 5 min/,
+	);
 	assert.equal(existsSync(modelsPath), false, "models.json never written for gateway model");
 	const back = await runTurn(h, FABLE, LOGIN_ACCOUNT, LOGIN_ENTRY, message(FABLE, 0, { cacheRead: 4000 }));
 	assert.equal(back, "cache warm · 60m left · short 1h (in use) · long 1h · sub, counted at $8/$40 per M");
@@ -294,21 +392,35 @@ test("alias model resolves its route entry; empty-account model shows no entry n
 	assert.match(h.statuses.get("cache-keeper")!, /· sub, counted at \$4\/\$20 per M$/);
 	assert.match(await h.note(), /^claude-subscription\/claude-opus-5-5: subscription, /);
 	h.select("house-model");
-	assert.equal(h.statuses.get("cache-keeper"), "cache lifetime unknown · sub or api, price unknown · no data: no providers.dev entry named");
+	assert.equal(
+		h.statuses.get("cache-keeper"),
+		"cache lifetime unknown · sub or api, price unknown · no data: no providers.dev entry named",
+	);
 	h.close();
 
-	writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { cacheRetention: "short", compactBeforeExpiry: false, modelData: false } }));
+	writeFileSync(
+		settingsPath,
+		JSON.stringify({ cacheKeeper: { cacheRetention: "short", compactBeforeExpiry: false, modelData: false } }),
+	);
 	const off = harness();
 	await off.start();
 	off.select(FABLE);
-	assert.equal(await runTurn(off, FABLE, OPENROUTER_ACCOUNT, OPENROUTER, message(FABLE, 1000, { cacheRead: 4000 })), "cache lifetime unknown · sub or api, price unknown");
+	assert.equal(
+		await runTurn(off, FABLE, OPENROUTER_ACCOUNT, OPENROUTER, message(FABLE, 1000, { cacheRead: 4000 })),
+		"cache lifetime unknown · sub or api, price unknown",
+	);
 	off.close();
-	writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { cacheRetention: "short", compactBeforeExpiry: false } }));
+	writeFileSync(
+		settingsPath,
+		JSON.stringify({ cacheKeeper: { cacheRetention: "short", compactBeforeExpiry: false } }),
+	);
 });
 
 test("after a resume on the same branch, footer and compaction threshold read the persisted last answer entry", async () => {
 	const readings = baseReadings().map((r) =>
-		r.provider === "claude-subscription" && r.model === FABLE ? { ...r, limits: { ...r.limits, input_window: 400_000 } } : r,
+		r.provider === "claude-subscription" && r.model === FABLE
+			? { ...r, limits: { ...r.limits, input_window: 400_000 } }
+			: r,
 	);
 	const branch: unknown[] = [];
 	const live = harness({ readings, branch });
@@ -318,17 +430,26 @@ test("after a resume on the same branch, footer and compaction threshold read th
 	assert.ok(branch.some((e) => (e as { customType?: string }).customType === "cache-keeper-answered"));
 	live.notices.length = 0;
 	await live.commands.get("cache-keeper")!("", live.ctx);
-	const fullLive = live.notices.at(-1)!.split("\n").find((l) => l.startsWith("compact when full:"));
+	const fullLive = live.notices
+		.at(-1)!
+		.split("\n")
+		.find((l) => l.startsWith("compact when full:"));
 	assert.match(fullLive ?? "", /900k of 1000k tokens on provimux\/claude-fable-5-2/);
 	live.close();
 
 	const resumed = harness({ readings, branch });
 	await resumed.start("resume");
 	resumed.select(FABLE);
-	assert.match(resumed.statuses.get("cache-keeper")!, /⚠ answered by openrouter \(API key\) · short 5m( \(in use\))? · long 1h · api \$10\/\$50 per M$/);
+	assert.match(
+		resumed.statuses.get("cache-keeper")!,
+		/⚠ answered by openrouter \(API key\) · short 5m( \(in use\))? · long 1h · api \$10\/\$50 per M$/,
+	);
 	resumed.notices.length = 0;
 	await resumed.commands.get("cache-keeper")!("", resumed.ctx);
-	const fullResumed = resumed.notices.at(-1)!.split("\n").find((l) => l.startsWith("compact when full:"));
+	const fullResumed = resumed.notices
+		.at(-1)!
+		.split("\n")
+		.find((l) => l.startsWith("compact when full:"));
 	assert.equal(fullResumed, fullLive);
 	resumed.close();
 });
@@ -345,14 +466,38 @@ test("gpt-6.2-sol through Provimux uses through['agent+cliproxyapi'] = 0s and in
 	const h = harness({ routes });
 	await h.start();
 	h.select("gpt-6.2-sol");
-	const f = await runTurn(h, "gpt-6.2-sol", LOGIN_ACCOUNT, SOL_ENTRY, message("gpt-6.2-sol", 1000, { cacheRead: 4000 }));
-	assert.equal(f, "cache cold · next message full price · short 0s (in use) · long unknown · sub, counted at $2/$10 per M");
-	assert.match(await h.note(), /^openai-codex\/gpt-6\.2-sol: subscription, .*cache 0 s \(no cache to rely on\), counted at \$2\/\$10 per million in\/out/);
+	const f = await runTurn(
+		h,
+		"gpt-6.2-sol",
+		LOGIN_ACCOUNT,
+		SOL_ENTRY,
+		message("gpt-6.2-sol", 1000, { cacheRead: 4000 }),
+	);
+	assert.equal(
+		f,
+		"cache cold · next message full price · short 0s (in use) · long unknown · sub, counted at $2/$10 per M",
+	);
+	assert.match(
+		await h.note(),
+		/^openai-codex\/gpt-6\.2-sol: subscription, .*cache 0 s \(no cache to rely on\), counted at \$2\/\$10 per million in\/out/,
+	);
 
 	// Exactly 272,000 input tokens (with 5 output -> 272,005 context) stays in base tier; 272,001 enters >272k tier.
-	const atBoundary = await runTurn(h, "gpt-6.2-sol", LOGIN_ACCOUNT, SOL_ENTRY, message("gpt-6.2-sol", 1000, { input: 200_000, cacheRead: 72_000, output: 5, totalTokens: 272_005 }));
+	const atBoundary = await runTurn(
+		h,
+		"gpt-6.2-sol",
+		LOGIN_ACCOUNT,
+		SOL_ENTRY,
+		message("gpt-6.2-sol", 1000, { input: 200_000, cacheRead: 72_000, output: 5, totalTokens: 272_005 }),
+	);
 	assert.match(atBoundary, /· sub, counted at \$2\/\$10 per M$/);
-	const above = await runTurn(h, "gpt-6.2-sol", LOGIN_ACCOUNT, SOL_ENTRY, message("gpt-6.2-sol", 1000, { input: 200_001, cacheRead: 72_000, output: 5, totalTokens: 272_006 }));
+	const above = await runTurn(
+		h,
+		"gpt-6.2-sol",
+		LOGIN_ACCOUNT,
+		SOL_ENTRY,
+		message("gpt-6.2-sol", 1000, { input: 200_001, cacheRead: 72_000, output: 5, totalTokens: 272_006 }),
+	);
 	assert.match(above, /· sub, counted at \$4\/\$15 per M above 272k$/);
 	h.close();
 });
@@ -364,23 +509,44 @@ test("Opus 5.5 on two equal-priority accounts (A adds 1h, B adds {}): before ans
 		const accB = mkAcc(OPENROUTER_ACCOUNT, 10, "oauth", OPUS, {});
 		const h = harness({
 			routes: {
-				[id]: { modelId: id, ownedBy: "anthropic", registeredApi: "anthropic-messages", accounts: order === "A first" ? [accA, accB] : [accB, accA] },
+				[id]: {
+					modelId: id,
+					ownedBy: "anthropic",
+					registeredApi: "anthropic-messages",
+					accounts: order === "A first" ? [accA, accB] : [accB, accA],
+				},
 			},
 		});
 		await h.start();
 		h.select(id);
 		assert.equal(h.statuses.get("cache-keeper"), "short 5m · long 1h · sub, counted at $4/$20 per M", order);
-		assert.match(await h.note(), /cache 5 min, long option 1h, counted at \$4\/\$20 per million in\/out, cache read \$0\.2, cache write \$8, /, order);
+		assert.match(
+			await h.note(),
+			/cache 5 min, long option 1h, counted at \$4\/\$20 per million in\/out, cache read \$0\.2, cache write \$8, /,
+			order,
+		);
 
 		const second = await runTurn(h, id, OPENROUTER_ACCOUNT, OPUS, message(id, 1000, { cacheRead: 4000 }));
-		assert.match(second, /· short 5m \(in use\) · long 1h · sub, counted at \$4\/\$20 per M$/, `${order}: B answered`);
+		assert.match(
+			second,
+			/· short 5m \(in use\) · long 1h · sub, counted at \$4\/\$20 per M$/,
+			`${order}: B answered`,
+		);
 		assert.doesNotMatch(second, /⚠/, order);
-		assert.match(await h.note(), /; the last answer: claude-subscription\/claude-opus-5-5: subscription, [^;]*cache 5 min, [^;]*cache write \$5[,.]/, order);
+		assert.match(
+			await h.note(),
+			/; the last answer: claude-subscription\/claude-opus-5-5: subscription, [^;]*cache 5 min, [^;]*cache write \$5[,.]/,
+			order,
+		);
 
 		const first = await runTurn(h, id, LOGIN_ACCOUNT, OPUS, message(id, 1000, { cacheRead: 4000 }));
 		assert.match(first, /· long 1h \(in use\) · short 5m · sub, counted at \$4\/\$20 per M$/, `${order}: A answered`);
 		assert.doesNotMatch(first, /⚠/, order);
-		assert.match(await h.note(), /; the last answer: claude-subscription\/claude-opus-5-5: subscription, [^;]*cache 1 h, [^;]*cache write \$8[,.]/, order);
+		assert.match(
+			await h.note(),
+			/; the last answer: claude-subscription\/claude-opus-5-5: subscription, [^;]*cache 1 h, [^;]*cache write \$8[,.]/,
+			order,
+		);
 		h.close();
 	}
 });
@@ -430,7 +596,12 @@ test("ranked protocol-3 accounts: only top priority avoids ⚠ answered by warni
 		assert.equal(/the last answer came from/.test(note), warns, `${why}: ${note}`);
 	};
 	await check(LOGIN_ACCOUNT, LOGIN_ENTRY, false, "top priority account");
-	await check(LOGIN_ACCOUNT, "claude-subscription/claude-fable-5-2-preview", false, "top priority account, alternate entry");
+	await check(
+		LOGIN_ACCOUNT,
+		"claude-subscription/claude-fable-5-2-preview",
+		false,
+		"top priority account, alternate entry",
+	);
 	await check(FALLBACK_LOGIN, LOGIN_ENTRY, true, "fallback account naming same entry");
 	await check(OPENROUTER_ACCOUNT, OPENROUTER, true, "OpenRouter fallback");
 	await check("a.eeeeeeeeeeeeeeeeeeee", LOGIN_ENTRY, true, "unlisted account");

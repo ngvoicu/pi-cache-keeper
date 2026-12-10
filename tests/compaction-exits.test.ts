@@ -14,8 +14,15 @@ const realFetch = globalThis.fetch;
 globalThis.fetch = (async () => {
 	throw new Error("no network in tests");
 }) as typeof fetch;
-const ALL_OFF = { compactAtPercent: 0, compactAtTokens: 0, compactBeforeExpiry: false, keepWarmMinutes: 0, cacheRetention: "short" };
-const writeSettings = (keeper: Record<string, unknown>) => writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheKeeper: { ...ALL_OFF, ...keeper } }));
+const ALL_OFF = {
+	compactAtPercent: 0,
+	compactAtTokens: 0,
+	compactBeforeExpiry: false,
+	keepWarmMinutes: 0,
+	cacheRetention: "short",
+};
+const writeSettings = (keeper: Record<string, unknown>) =>
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheKeeper: { ...ALL_OFF, ...keeper } }));
 writeSettings({});
 const { default: cacheKeeper } = await import("../index.ts");
 const { resetProcessModelData, sendThrough, storeForModels, writeStore } = await import("./data-fixture.ts");
@@ -29,9 +36,25 @@ type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 const HOUR = 3_600_000;
 
 const cost = (input: number, output: number) => ({ input, output, cacheRead: input / 10, cacheWrite: 0 });
-const opus = () => ({ provider: "anthropic", id: "claude-opus-4-5", api: "anthropic-messages", promptCache: { short: 3600, long: 3600 } as unknown, contextWindow: 1_000_000, maxTokens: 64_000, reasoning: true, cost: { ...cost(5, 25), cacheWrite: 6.25 } });
+const opus = () => ({
+	provider: "anthropic",
+	id: "claude-opus-4-5",
+	api: "anthropic-messages",
+	promptCache: { short: 3600, long: 3600 } as unknown,
+	contextWindow: 1_000_000,
+	maxTokens: 64_000,
+	reasoning: true,
+	cost: { ...cost(5, 25), cacheWrite: 6.25 },
+});
 
-const usageOf = (input: number, output: number, total = 0) => ({ input, output, cacheRead: 0, cacheWrite: 0, totalTokens: input + output, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total } });
+const usageOf = (input: number, output: number, total = 0) => ({
+	input,
+	output,
+	cacheRead: 0,
+	cacheWrite: 0,
+	totalTokens: input + output,
+	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total },
+});
 const answer = (text: string | undefined, over: Record<string, unknown> = {}) => ({
 	role: "assistant",
 	content: text === undefined ? [] : [{ type: "text", text }],
@@ -47,8 +70,27 @@ const answer = (text: string | undefined, over: Record<string, unknown> = {}) =>
 // The conversation to summarize: a user's ask, an answer with a tool call, a long tool result.
 const history = [
 	{ role: "user", content: [{ type: "text", text: "Fix the bug in src/a.ts." }], timestamp: 10 },
-	{ role: "assistant", content: [{ type: "text", text: "Reading it." }, { type: "toolCall", id: "t1", name: "read", arguments: { path: "src/a.ts" } }], api: "anthropic-messages", provider: "anthropic", model: "claude-opus-4-5", usage: usageOf(0, 0), stopReason: "toolUse", timestamp: 11 },
-	{ role: "toolResult", toolCallId: "t1", toolName: "read", content: [{ type: "text", text: "x".repeat(50_000) }], isError: false, timestamp: 12 },
+	{
+		role: "assistant",
+		content: [
+			{ type: "text", text: "Reading it." },
+			{ type: "toolCall", id: "t1", name: "read", arguments: { path: "src/a.ts" } },
+		],
+		api: "anthropic-messages",
+		provider: "anthropic",
+		model: "claude-opus-4-5",
+		usage: usageOf(0, 0),
+		stopReason: "toolUse",
+		timestamp: 11,
+	},
+	{
+		role: "toolResult",
+		toolCallId: "t1",
+		toolName: "read",
+		content: [{ type: "text", text: "x".repeat(50_000) }],
+		isError: false,
+		timestamp: 12,
+	},
 ];
 const preparation = (over: Record<string, unknown> = {}) => ({
 	firstKeptEntryId: "u",
@@ -62,7 +104,16 @@ const preparation = (over: Record<string, unknown> = {}) => ({
 	...over,
 });
 // A compaction Pi wrote earlier, whose file lists Pi would not carry forward into an extension's summary.
-const earlier = { type: "compaction", id: "c0", parentId: null, timestamp: new Date(0).toISOString(), summary: "Earlier work.", firstKeptEntryId: "u", tokensBefore: 300_000, details: { readFiles: ["src/old.ts"], modifiedFiles: ["src/older.ts"] } };
+const earlier = {
+	type: "compaction",
+	id: "c0",
+	parentId: null,
+	timestamp: new Date(0).toISOString(),
+	summary: "Earlier work.",
+	firstKeptEntryId: "u",
+	tokensBefore: 300_000,
+	details: { readFiles: ["src/old.ts"], modifiedFiles: ["src/older.ts"] },
+};
 
 interface Call {
 	model: Any;
@@ -117,33 +168,75 @@ function harness(o: Options = {}) {
 	const models = o.models ?? [session];
 	// providers.dev's values for every model the registry lists, and for the models a test switches to: each model's own
 	// (the fetch has no network here).
-	writeStore(dir, storeForModels([...models.map((model) => (o.noOutput ? { ...model, maxTokens: undefined } : model)), { ...opus(), id: "claude-sonnet-4-6" }, { ...opus(), id: "claude-haiku-4-5", contextWindow: 200_000 }]));
+	writeStore(
+		dir,
+		storeForModels([
+			...models.map((model) => (o.noOutput ? { ...model, maxTokens: undefined } : model)),
+			{ ...opus(), id: "claude-sonnet-4-6" },
+			{ ...opus(), id: "claude-haiku-4-5", contextWindow: 200_000 },
+		]),
+	);
 	resetProcessModelData();
 	cacheKeeper(pi as never);
 	const user = { role: "user", content: [{ type: "text", text: "hi" }], timestamp: 0 };
-	const reply = { role: "assistant", content: [{ type: "text", text: "hello" }], timestamp: 1_000, stopReason: "stop", provider: "anthropic", model: "claude-opus-4-5", api: session.api, usage: { input: 2, output: 5, cacheRead: 600_000, cacheWrite: 0, totalTokens: 600_007, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }, ...o.answerUsage } };
+	const reply = {
+		role: "assistant",
+		content: [{ type: "text", text: "hello" }],
+		timestamp: 1_000,
+		stopReason: "stop",
+		provider: "anthropic",
+		model: "claude-opus-4-5",
+		api: session.api,
+		usage: {
+			input: 2,
+			output: 5,
+			cacheRead: 600_000,
+			cacheWrite: 0,
+			totalTokens: 600_007,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			...o.answerUsage,
+		},
+	};
 	const branch: Any[] = [
 		{ type: "message", id: "u", parentId: null, timestamp: new Date(0).toISOString(), message: user },
 		{ type: "message", id: "a", parentId: "u", timestamp: new Date(1_000).toISOString(), message: reply },
 	];
-	const sent = { model: "claude-opus-4-5", max_tokens: 64_000, system: "s", messages: [{ role: "user", content: "hi" }], thinking: { type: "adaptive" } };
+	const sent = {
+		model: "claude-opus-4-5",
+		max_tokens: 64_000,
+		system: "s",
+		messages: [{ role: "user", content: "hi" }],
+		thinking: { type: "adaptive" },
+	};
 	const calls: Call[] = [];
-	const sessionCalls = () => calls.filter((call) => call.model.provider === session.provider && call.model.id === session.id);
+	const sessionCalls = () =>
+		calls.filter((call) => call.model.provider === session.provider && call.model.id === session.id);
 	const registry = {
 		getAvailable: () => models,
 		find: (provider: string, id: string) => models.find((m) => m.provider === provider && m.id === id),
 		hasConfiguredAuth: () => true,
 		isUsingOAuth: (m: Any) => (o.subscriptions ?? []).includes(m.provider),
-		getProvider: (provider: string) => ((o.subscriptions ?? []).includes(provider) ? { auth: { oauth: { isSubscription: true } } } : undefined),
+		getProvider: (provider: string) =>
+			(o.subscriptions ?? []).includes(provider) ? { auth: { oauth: { isSubscription: true } } } : undefined,
 		streamSimple: (model: Any, context: Any, options: Any) => {
 			const call = { model, context, options };
 			calls.push(call);
 			const result = (async () => {
 				const how = o.sessionAnswer ?? "summary";
 				if (how instanceof Error) throw how;
-				await options.onPayload?.({ ...sent, messages: [...sent.messages, { role: "user", content: "Summarize." }] });
+				await options.onPayload?.({
+					...sent,
+					messages: [...sent.messages, { role: "user", content: "Summarize." }],
+				});
 				await sendThrough(options);
-				if (how === "summary") return { ...answer("The cached summary."), api: session.api, provider: session.provider, model: session.id, usage: { ...usageOf(5, 2_000), cacheRead: 600_000 } };
+				if (how === "summary")
+					return {
+						...answer("The cached summary."),
+						api: session.api,
+						provider: session.provider,
+						model: session.id,
+						usage: { ...usageOf(5, 2_000), cacheRead: 600_000 },
+					};
 				return { ...answer(undefined), provider: session.provider, model: session.id, ...how };
 			})();
 			result.catch(() => {});
@@ -152,14 +245,23 @@ function harness(o: Options = {}) {
 	};
 	const ctx: Any = {
 		hasUI: o.hasUI ?? false,
-		ui: { notify: () => {}, setStatus: () => {}, theme: { fg: (_tone: string, text: string) => text, bold: (text: string) => text } },
+		ui: {
+			notify: () => {},
+			setStatus: () => {},
+			theme: { fg: (_tone: string, text: string) => text, bold: (text: string) => text },
+		},
 		cwd: dir,
 		model: session,
 		isIdle: () => true,
 		hasPendingMessages: () => false,
 		isProjectTrusted: () => false,
 		getContextUsage: () => ({ tokens: 600_000 }),
-		sessionManager: { getBranch: () => branch, getSessionId: () => "s1", getSessionFile: () => undefined, buildSessionProjection: () => ({ messages: history }) },
+		sessionManager: {
+			getBranch: () => branch,
+			getSessionId: () => "s1",
+			getSessionFile: () => undefined,
+			buildSessionProjection: () => ({ messages: history }),
+		},
 		modelRegistry: registry,
 		compact: () => {},
 	};
@@ -169,7 +271,10 @@ function harness(o: Options = {}) {
 		emit("before_provider_request", { payload: sent });
 		emit("message_end", { message: reply });
 	}
-	const compaction = (reason: "manual" | "threshold" | "overflow", e: { preparation?: Any; customInstructions?: string; signal?: AbortSignal; entries?: Any[] } = {}) =>
+	const compaction = (
+		reason: "manual" | "threshold" | "overflow",
+		e: { preparation?: Any; customInstructions?: string; signal?: AbortSignal; entries?: Any[] } = {},
+	) =>
 		emit("session_before_compact", {
 			type: "session_before_compact",
 			reason,
@@ -228,14 +333,24 @@ test("a saved fallbackCompactionModel is read as none: on a cold cache only Pi's
 	for (const trigger of ["manual", "threshold", "overflow", "full"] as const) {
 		mock.timers.reset();
 		clock(t);
-		const h = harness({ settings: { fallbackCompactionModel: "google/gemini-2.5-flash", ...(trigger === "full" ? { compactAtPercent: 50 } : {}) } });
-		for (const name of ["getAvailable", "find", "hasConfiguredAuth"]) h.ctx.modelRegistry[name] = () => assert.fail(`${name} was called`);
+		const h = harness({
+			settings: {
+				fallbackCompactionModel: "google/gemini-2.5-flash",
+				...(trigger === "full" ? { compactAtPercent: 50 } : {}),
+			},
+		});
+		for (const name of ["getAvailable", "find", "hasConfiguredAuth"])
+			h.ctx.modelRegistry[name] = () => assert.fail(`${name} was called`);
 		expire();
 		const result = await (trigger === "full" ? h.full() : h.compaction(trigger));
 		assert.deepEqual(result, trigger === "full" ? CANCEL : undefined, trigger);
 		assert.deepEqual(h.calls, [], `${trigger}: nothing sent`);
 		assert.equal(lastRecord().cold, undefined);
-		assert.equal(lastRecord().reason, trigger === "overflow" ? "the last request overflowed the context window" : "the prompt cache has expired", trigger);
+		assert.equal(
+			lastRecord().reason,
+			trigger === "overflow" ? "the last request overflowed the context window" : "the prompt cache has expired",
+			trigger,
+		);
 	}
 });
 
@@ -244,12 +359,47 @@ test("one exit: the cache cold, a model change, the session's model refusing or 
 	const small = { ...opus(), id: "claude-haiku-4-5", contextWindow: 200_000 };
 	const cases: [string, Options, (h: ReturnType<typeof harness>) => void, string][] = [
 		["the cache cold", {}, () => expire(), "the prompt cache has expired"],
-		["no request yet", { noRequest: true }, () => {}, "no request since the session started or compacted, or since the model or branch changed"],
-		["the model changed", {}, (h) => (h.models.push(small), (h.ctx.model = small)), "the model changed since the last request"],
-		["a thrown rate limit", { sessionAnswer: new Error("429 rate limited") }, () => {}, "the summary request failed: 429 rate limited"],
-		["an error answer", { sessionAnswer: { stopReason: "error", errorMessage: "You have reached your weekly usage limit" } }, () => {}, "You have reached your weekly usage limit"],
-		["a tool call", { sessionAnswer: { stopReason: "toolUse", content: [{ type: "toolCall", id: "t", name: "read", arguments: {} }] } }, () => {}, "the model called a tool instead of writing the summary"],
-		["no summary text", { sessionAnswer: { stopReason: "stop", content: [] } }, () => {}, "the model returned no summary text"],
+		[
+			"no request yet",
+			{ noRequest: true },
+			() => {},
+			"no request since the session started or compacted, or since the model or branch changed",
+		],
+		[
+			"the model changed",
+			{},
+			(h) => (h.models.push(small), (h.ctx.model = small)),
+			"the model changed since the last request",
+		],
+		[
+			"a thrown rate limit",
+			{ sessionAnswer: new Error("429 rate limited") },
+			() => {},
+			"the summary request failed: 429 rate limited",
+		],
+		[
+			"an error answer",
+			{ sessionAnswer: { stopReason: "error", errorMessage: "You have reached your weekly usage limit" } },
+			() => {},
+			"You have reached your weekly usage limit",
+		],
+		[
+			"a tool call",
+			{
+				sessionAnswer: {
+					stopReason: "toolUse",
+					content: [{ type: "toolCall", id: "t", name: "read", arguments: {} }],
+				},
+			},
+			() => {},
+			"the model called a tool instead of writing the summary",
+		],
+		[
+			"no summary text",
+			{ sessionAnswer: { stopReason: "stop", content: [] } },
+			() => {},
+			"the model returned no summary text",
+		],
 	];
 	for (const [label, options, before, why] of cases) {
 		for (const trigger of ["threshold", "full"] as const) {
@@ -259,7 +409,11 @@ test("one exit: the cache cold, a model change, the session's model refusing or 
 			before(h);
 			const result = await (trigger === "full" ? h.full() : h.compaction(trigger));
 			assert.deepEqual(result, trigger === "full" ? CANCEL : undefined, `${label}, ${trigger}`);
-			assert.deepEqual([lastRecord().outcome, lastRecord().reason], [trigger === "full" ? "cancelled" : "fallback", why], `${label}, ${trigger}`);
+			assert.deepEqual(
+				[lastRecord().outcome, lastRecord().reason],
+				[trigger === "full" ? "cancelled" : "fallback", why],
+				`${label}, ${trigger}`,
+			);
 		}
 	}
 	// Too little room for a cached summary: Pi's own.
@@ -278,7 +432,10 @@ test("/compact with instructions of your own: Pi's own compaction writes the sum
 	const h = harness();
 	assert.equal(await h.compaction("manual", { customInstructions: " banana".repeat(7_000) }), undefined);
 	assert.equal(h.calls.length, 0);
-	assert.equal(lastRecord().reason, "/compact was given instructions of your own, so Pi's own compaction writes the summary (this extension sends no summary request for it)");
+	assert.equal(
+		lastRecord().reason,
+		"/compact was given instructions of your own, so Pi's own compaction writes the summary (this extension sends no summary request for it)",
+	);
 	// Blank instructions are none.
 	assert.ok((await h.compaction("manual", { customInstructions: "  " })).compaction);
 });
@@ -294,7 +451,10 @@ test("the Codex adapters (openai-codex-responses, provimux-codex-responses): no 
 			const result = await (trigger === "full" ? h.full() : h.compaction(trigger));
 			assert.deepEqual(result, trigger === "full" ? CANCEL : undefined, `${api}, ${trigger}`);
 			assert.equal(h.calls.length, 0, `${api}: nothing sent`);
-			assert.equal(lastRecord().reason, `its requests (${api}) can't be checked by the gate at the moment they are sent, so this extension sends none`);
+			assert.equal(
+				lastRecord().reason,
+				`its requests (${api}) can't be checked by the gate at the moment they are sent, so this extension sends none`,
+			);
 		}
 	}
 });

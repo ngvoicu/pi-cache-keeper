@@ -55,7 +55,8 @@ function walk(payload: Payload): { sites: CacheSite[]; instructions: CacheInstru
 				else if (key === "tools") list(value, key, "tool");
 				else if (key === "toolConfig" && isPlainObject(value)) list(value.tools, "toolConfig.tools", "tool");
 			} else if (key === "content" && scope !== "tool") list(value, path(key), "block");
-			else if (key === "output" && scope === "message" && node.type === "function_call_output") list(value, path(key), "block");
+			else if (key === "output" && scope === "message" && node.type === "function_call_output")
+				list(value, path(key), "block");
 		}
 	};
 	const list = (value: unknown, at: string, scope: CacheSiteScope) => {

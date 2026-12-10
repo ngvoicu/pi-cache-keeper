@@ -5,9 +5,25 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { toGatewayRouteSnapshot, type ModelRouteView } from "../bridge-client.ts";
-import { bodyLifetime, estimate, mayDispatch, REFUSED, samePriceAt, type DispatchInput, type ListedAccount } from "../dispatch.ts";
+import {
+	bodyLifetime,
+	estimate,
+	mayDispatch,
+	REFUSED,
+	samePriceAt,
+	type DispatchInput,
+	type ListedAccount,
+} from "../dispatch.ts";
 import type * as R from "../readings/index.ts";
-import { accountsRoute, askedLifetimeFor, defaultLifetimeMs, piRoute, profileOf, shownValues, tierLifetimes } from "../shown.ts";
+import {
+	accountsRoute,
+	askedLifetimeFor,
+	defaultLifetimeMs,
+	piRoute,
+	profileOf,
+	shownValues,
+	tierLifetimes,
+} from "../shown.ts";
 import { catalogOf, OPENAI_RETENTION, summary } from "./data-fixture.ts";
 
 type Adds = Record<string, string> | null;
@@ -110,21 +126,45 @@ test("protocol-3 route snapshot keeps adds null as null, {} as {}, and { cache.r
 				kind: "oauth",
 				priority: 10,
 				host: null,
-				forecast: { gateway_protocol: 3, account: "a.1", model: "a", answered: [], expected: LOGIN as R.Ref, adds: null, billing_mode: null },
+				forecast: {
+					gateway_protocol: 3,
+					account: "a.1",
+					model: "a",
+					answered: [],
+					expected: LOGIN as R.Ref,
+					adds: null,
+					billing_mode: null,
+				},
 			},
 			{
 				provider: "claude-subscription",
 				kind: "oauth",
 				priority: 5,
 				host: null,
-				forecast: { gateway_protocol: 3, account: "a.2", model: "a", answered: [], expected: LOGIN as R.Ref, adds: {}, billing_mode: "included" },
+				forecast: {
+					gateway_protocol: 3,
+					account: "a.2",
+					model: "a",
+					answered: [],
+					expected: LOGIN as R.Ref,
+					adds: {},
+					billing_mode: "included",
+				},
 			},
 			{
 				provider: "claude-subscription",
 				kind: "oauth",
 				priority: 1,
 				host: null,
-				forecast: { gateway_protocol: 3, account: "a.3", model: "a", answered: [], expected: LOGIN as R.Ref, adds: { "cache.retention": "1h" }, billing_mode: "usage_credits" },
+				forecast: {
+					gateway_protocol: 3,
+					account: "a.3",
+					model: "a",
+					answered: [],
+					expected: LOGIN as R.Ref,
+					adds: { "cache.retention": "1h" },
+					billing_mode: "usage_credits",
+				},
 			},
 		],
 	};
@@ -134,26 +174,44 @@ test("protocol-3 route snapshot keeps adds null as null, {} as {}, and { cache.r
 		[null, {}, { "cache.retention": "1h" }],
 	);
 	const route = accountsRoute({ id: "a" }, snap.accounts ?? []);
-	assert.deepEqual(route.kind === "provimux" && route.accounts.map((one) => one.adds), [null, {}, { "cache.retention": "1h" }]);
+	assert.deepEqual(route.kind === "provimux" && route.accounts.map((one) => one.adds), [
+		null,
+		{},
+		{ "cache.retention": "1h" },
+	]);
 });
 
 test("askedLifetimeFor: adds null makes lifetime unknown unless Claude block has an explicit preserved TTL", () => {
 	for (const r of ROUTES) {
 		assert.equal(askedLifetimeFor(r.reading, r.carried, null, { api: r.api }).unknown, true, `${r.name}: null`);
-		assert.equal(askedLifetimeFor(r.reading, null, null, { api: r.api }).unknown, true, `${r.name}: null, nothing carried`);
+		assert.equal(
+			askedLifetimeFor(r.reading, null, null, { api: r.api }).unknown,
+			true,
+			`${r.name}: null, nothing carried`,
+		);
 		assert.deepEqual(
-			[askedLifetimeFor(r.reading, r.carried, {}, { api: r.api }).value, askedLifetimeFor(r.reading, r.carried, {}, { api: r.api }).retention_s],
+			[
+				askedLifetimeFor(r.reading, r.carried, {}, { api: r.api }).value,
+				askedLifetimeFor(r.reading, r.carried, {}, { api: r.api }).retention_s,
+			],
 			[r.short.value, r.short.seconds],
 			`${r.name}: {}`,
 		);
 		// v2 protocol 3: `adds["cache.retention"]` applies when client omits cache_hint (null / "none").
 		assert.deepEqual(
-			[askedLifetimeFor(r.reading, null, r.object, { api: r.api }).value, askedLifetimeFor(r.reading, null, r.object, { api: r.api }).retention_s],
+			[
+				askedLifetimeFor(r.reading, null, r.object, { api: r.api }).value,
+				askedLifetimeFor(r.reading, null, r.object, { api: r.api }).retention_s,
+			],
 			[r.long.value, r.long.seconds],
 			`${r.name}: an object with no carried hint`,
 		);
 		// Explicit client cache_hint is preserved over `adds`.
-		assert.equal(askedLifetimeFor(r.reading, r.carried, r.object, { api: r.api }).value, r.short.value, `${r.name}: explicit client hint`);
+		assert.equal(
+			askedLifetimeFor(r.reading, r.carried, r.object, { api: r.api }).value,
+			r.short.value,
+			`${r.name}: explicit client hint`,
+		);
 	}
 	// Claude preserved explicit 5m survives `adds: null` via forecastClaudeBlock.
 	const preserved5m: R.ClaudeBlock = { ttl: "5m", preserved: true, eligible: true, client_default: null };
@@ -162,7 +220,10 @@ test("askedLifetimeFor: adds null makes lifetime unknown unless Claude block has
 	assert.deepEqual([resolved.value, resolved.profile, resolved.retention_s], ["5m", "short", 300]);
 	// Implicit Claude block (ttl: null) remains unknown under `adds: null`.
 	const implicit: R.ClaudeBlock = { ttl: null, preserved: true, eligible: true, client_default: null };
-	assert.equal(askedLifetimeFor(LOGIN_ENTRY, null, null, { api: "anthropic-messages", claude_block: implicit }).unknown, true);
+	assert.equal(
+		askedLifetimeFor(LOGIN_ENTRY, null, null, { api: "anthropic-messages", claude_block: implicit }).unknown,
+		true,
+	);
 });
 
 test("shownValues on a gateway route: adds null hides lifetime and write price while keeping input and cache_read", () => {
@@ -178,8 +239,16 @@ test("shownValues on a gateway route: adds null hides lifetime and write price w
 		const unknown = at(null, r.carried);
 		assert.deepEqual([unknown.lifetime_s, unknown.price.cache_write], [null, null], `${r.name}: null`);
 		assert.ok(unknown.price.input !== null && unknown.price.cache_read !== null, `${r.name}: input and read stand`);
-		assert.deepEqual([at({}, r.carried).lifetime_s, at({}, r.carried).price.cache_write], [r.short.seconds, r.short.write], `${r.name}: {}`);
-		assert.deepEqual([at(r.object, null).lifetime_s, at(r.object, null).price.cache_write], [r.long.seconds, r.long.write], `${r.name}: object adds`);
+		assert.deepEqual(
+			[at({}, r.carried).lifetime_s, at({}, r.carried).price.cache_write],
+			[r.short.seconds, r.short.write],
+			`${r.name}: {}`,
+		);
+		assert.deepEqual(
+			[at(r.object, null).lifetime_s, at(r.object, null).price.cache_write],
+			[r.long.seconds, r.long.write],
+			`${r.name}: object adds`,
+		);
 	}
 });
 
@@ -200,13 +269,29 @@ test("mixed accounts naming one entry, one {} and one adds null: lifetime and wr
 test("nothing is timed on adds null (without preserved Claude TTL); {} and an object keep theirs", () => {
 	for (const r of ROUTES) {
 		const route = (adds: Adds) => accountsRoute({ id: "m" }, [listed(r.ref, adds)]);
-		assert.deepEqual(tierLifetimes(DATA, route(null), "2026-12-02T12:00:00.000Z", undefined, { api: r.api }), { short: null, long: null }, `${r.name}: null`);
+		assert.deepEqual(
+			tierLifetimes(DATA, route(null), "2026-12-02T12:00:00.000Z", undefined, { api: r.api }),
+			{ short: null, long: null },
+			`${r.name}: null`,
+		);
 		assert.equal(defaultLifetimeMs(DATA, route(null), { api: r.api }), undefined, `${r.name}: null`);
 		assert.equal(profileOf(DATA, route(null), r.carried, { api: r.api }), undefined, `${r.name}: null`);
-		assert.deepEqual(tierLifetimes(DATA, route({}), "2026-12-02T12:00:00.000Z", undefined, { api: r.api }), { short: r.short.seconds, long: r.long.seconds }, `${r.name}: {}`);
+		assert.deepEqual(
+			tierLifetimes(DATA, route({}), "2026-12-02T12:00:00.000Z", undefined, { api: r.api }),
+			{ short: r.short.seconds, long: r.long.seconds },
+			`${r.name}: {}`,
+		);
 		assert.equal(defaultLifetimeMs(DATA, route({}), { api: r.api }), r.short.seconds * 1000, `${r.name}: {}`);
-		assert.equal(defaultLifetimeMs(DATA, route(r.object), { api: r.api }), r.long.seconds * 1000, `${r.name}: an object`);
-		assert.equal(profileOf(DATA, route(r.object), null, { api: r.api }), "long", `${r.name}: an object (no carried hint)`);
+		assert.equal(
+			defaultLifetimeMs(DATA, route(r.object), { api: r.api }),
+			r.long.seconds * 1000,
+			`${r.name}: an object`,
+		);
+		assert.equal(
+			profileOf(DATA, route(r.object), null, { api: r.api }),
+			"long",
+			`${r.name}: an object (no carried hint)`,
+		);
 	}
 });
 
@@ -216,14 +301,26 @@ test("the gate on Codex and Claude routes: {} uses client/default, adds fills ab
 			const label = `${r.name}, ${kind}`;
 			const plain = mayDispatch(input(r.ref, r.api, {}, { kind, carried: r.carried }));
 			assert.ok(plain.ok, `${label}, {}: ${JSON.stringify(plain)}`);
-			assert.deepEqual([plain.quote.lifetime, plain.quote.price.cache_write], [{ value: r.short.value, seconds: r.short.seconds }, r.short.write], `${label}, {}`);
+			assert.deepEqual(
+				[plain.quote.lifetime, plain.quote.price.cache_write],
+				[{ value: r.short.value, seconds: r.short.seconds }, r.short.write],
+				`${label}, {}`,
+			);
 			const added = mayDispatch(input(r.ref, r.api, r.object, { kind, carried: null }));
 			assert.ok(added.ok, `${label}, adds object: ${JSON.stringify(added)}`);
-			assert.deepEqual([added.quote.lifetime, added.quote.price.cache_write], [{ value: r.long.value, seconds: r.long.seconds }, r.long.write], `${label}, adds object`);
+			assert.deepEqual(
+				[added.quote.lifetime, added.quote.price.cache_write],
+				[{ value: r.long.value, seconds: r.long.seconds }, r.long.write],
+				`${label}, adds object`,
+			);
 			for (const carried of [r.carried, null]) {
 				for (const evidence of [undefined, "hour", "no breakdown"] as const) {
 					const unknown = mayDispatch(input(r.ref, r.api, null, { kind, carried, evidence }));
-					assert.deepEqual(unknown, { ok: false, reason: REFUSED.addsUnknown, halt: true }, `${label}, null, carried ${carried}, evidence ${evidence}`);
+					assert.deepEqual(
+						unknown,
+						{ ok: false, reason: REFUSED.addsUnknown, halt: true },
+						`${label}, null, carried ${carried}, evidence ${evidence}`,
+					);
 				}
 			}
 		}
@@ -239,12 +336,24 @@ test("adds null on the answering account: bodyLifetime, ledger and samePriceAt a
 	for (const r of ROUTES) {
 		const unknown = input(r.ref, r.api, null, { carried: r.carried });
 		assert.equal(bodyLifetime(unknown, r.ref), undefined, `${r.name}: body lifetime`);
-		assert.equal(estimate(unknown, { input: 4, output: 1, cacheRead: 199_000, cacheWrite: 1000 }), null, `${r.name}: the ledger`);
+		assert.equal(
+			estimate(unknown, { input: 4, output: 1, cacheRead: 199_000, cacheWrite: 1000 }),
+			null,
+			`${r.name}: the ledger`,
+		);
 		const quoted = mayDispatch(input(r.ref, r.api, {}, { carried: r.carried }));
 		assert.ok(quoted.ok);
 		assert.equal(samePriceAt(unknown, quoted.quote, 200_000), false, `${r.name}: samePriceAt`);
-		assert.equal(bodyLifetime(input(r.ref, r.api, {}, { carried: r.carried }), r.ref), r.short.value, `${r.name}: {}`);
-		assert.equal(bodyLifetime(input(r.ref, r.api, r.object, { carried: null }), r.ref), r.long.value, `${r.name}: object adds`);
+		assert.equal(
+			bodyLifetime(input(r.ref, r.api, {}, { carried: r.carried }), r.ref),
+			r.short.value,
+			`${r.name}: {}`,
+		);
+		assert.equal(
+			bodyLifetime(input(r.ref, r.api, r.object, { carried: null }), r.ref),
+			r.long.value,
+			`${r.name}: object adds`,
+		);
 	}
 });
 
@@ -252,17 +361,27 @@ test("adds null on another account than the answering one does not stop the answ
 	for (const r of ROUTES) {
 		const rows = [listed(r.ref, {}), listed(r.ref, null, "b.bbbbbbbbbbbbbbbbbbbb", 1)];
 		const top = mayDispatch(
-			input(r.ref, r.api, {}, {
-				carried: r.carried,
-				gateway: { model: "m", rows, answer: { marker: "a.aaaaaaaaaaaaaaaaaaaa", entry: r.ref } },
-			}),
+			input(
+				r.ref,
+				r.api,
+				{},
+				{
+					carried: r.carried,
+					gateway: { model: "m", rows, answer: { marker: "a.aaaaaaaaaaaaaaaaaaaa", entry: r.ref } },
+				},
+			),
 		);
 		assert.ok(top.ok, `${r.name}: ${JSON.stringify(top)}`);
 		const fallback = mayDispatch(
-			input(r.ref, r.api, {}, {
-				carried: r.carried,
-				gateway: { model: "m", rows, answer: { marker: "b.bbbbbbbbbbbbbbbbbbbb", entry: r.ref } },
-			}),
+			input(
+				r.ref,
+				r.api,
+				{},
+				{
+					carried: r.carried,
+					gateway: { model: "m", rows, answer: { marker: "b.bbbbbbbbbbbbbbbbbbbb", entry: r.ref } },
+				},
+			),
 		);
 		assert.equal(fallback.ok, false, r.name);
 	}

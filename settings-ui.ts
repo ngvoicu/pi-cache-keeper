@@ -1,11 +1,7 @@
 /**
  * Interactive TUI settings menu for `/cache-keeper-settings` (per-session overrides and per-folder defaults).
  */
-import {
-	getSettingsListTheme,
-	type ExtensionAPI,
-	type ExtensionCommandContext,
-} from "@earendil-works/pi-coding-agent";
+import { getSettingsListTheme, type ExtensionAPI, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { Container, SettingsList, Text, type SettingItem } from "@earendil-works/pi-tui";
 import type { ProvimuxBridgeClient } from "./bridge-client.ts";
 import type { CatalogSync } from "./catalog-sync.ts";
@@ -54,7 +50,13 @@ export async function openSettingsMenu(ctx: ExtensionCommandContext, deps: Setti
 		if (!names.includes("keepWarmMinutes")) return;
 		state.keepWarmSetting(true);
 		clock.showData(ctx);
-		if (!state.running && ctx.isIdle() && ctx.model && state.timerRegime !== undefined && clock.look(ctx).regime !== state.timerRegime) {
+		if (
+			!state.running &&
+			ctx.isIdle() &&
+			ctx.model &&
+			state.timerRegime !== undefined &&
+			clock.look(ctx).regime !== state.timerRegime
+		) {
 			startTimer(ctx);
 		}
 	};
@@ -104,7 +106,8 @@ export async function openSettingsMenu(ctx: ExtensionCommandContext, deps: Setti
 	const retentionText =
 		"long asks for the longer cache in interactive sessions (writing it can cost more: providers.dev publishes the price of each lifetime); short keeps Pi's default. Applies from the next request.";
 	const dataText = `Read each model's input window, output limit, cache lifetimes and prices from the copy this Pi process started with. Once a day, fetch a new copy for the next start from ${DATA_SOURCE} (a public API: no key, and nothing about your sessions is sent). The footer, keep-warm and compaction use these values and no other, and what is published is put into ~/.pi/agent/models.json in place of Pi's own; a value providers.dev does not publish is unknown. Values you set in models.json yourself are never touched. off: model data is off, so pi-cache-keeper knows no lifetimes or prices; compaction and warming are left to Pi. Nothing is fetched; the values this extension wrote into models.json are taken out again, and nothing more is written.`;
-	const ALL_SESSIONS = "The same for every session in this agent folder (a session can't set its own): a change here changes the folder default.";
+	const ALL_SESSIONS =
+		"The same for every session in this agent folder (a session can't set its own): a change here changes the folder default.";
 	const globalItems = (marked: boolean): SettingItem[] => [
 		{
 			id: "cacheRetention",
@@ -139,7 +142,10 @@ export async function openSettingsMenu(ctx: ExtensionCommandContext, deps: Setti
 			const choices =
 				typeof fallback === "boolean"
 					? [!fallback, fallback]
-					: [...all.filter((v) => (v as number) > (fallback as number)), ...all.filter((v) => (v as number) <= (fallback as number))];
+					: [
+							...all.filter((v) => (v as number) > (fallback as number)),
+							...all.filter((v) => (v as number) <= (fallback as number)),
+						];
 			const defaultValue = `${valueLabel(name, fallback)}${DEFAULT_SUFFIX}`;
 			return {
 				id: name,
@@ -159,7 +165,8 @@ export async function openSettingsMenu(ctx: ExtensionCommandContext, deps: Setti
 				label: "Back to the defaults",
 				currentValue: drop,
 				values: [drop],
-				description: "Drops this session's own values: every setting follows the defaults again, here and in what you resume or fork from here on.",
+				description:
+					"Drops this session's own values: every setting follows the defaults again, here and in what you resume or fork from here on.",
 			},
 			...globalItems(true),
 		];
@@ -195,7 +202,10 @@ export async function openSettingsMenu(ctx: ExtensionCommandContext, deps: Setti
 					pi.appendEntry<{ settings: SessionSettings }>(SESSION_SETTINGS_TYPE, { settings: { ...state.own } });
 					state.ownSaved = { ...state.own };
 				} catch (error) {
-					ctx.ui.notify(`pi-cache-keeper could not save this session's settings: ${error instanceof Error ? error.message : String(error)}`, "error");
+					ctx.ui.notify(
+						`pi-cache-keeper could not save this session's settings: ${error instanceof Error ? error.message : String(error)}`,
+						"error",
+					);
 				}
 			}
 			done();
@@ -220,7 +230,10 @@ export async function openSettingsMenu(ctx: ExtensionCommandContext, deps: Setti
 				try {
 					state.setOwn(withSessionValue(state.own, name, picked));
 				} catch (error) {
-					ctx.ui.notify(`pi-cache-keeper could not set it for this session: ${error instanceof Error ? error.message : String(error)}`, "error");
+					ctx.ui.notify(
+						`pi-cache-keeper could not set it for this session: ${error instanceof Error ? error.message : String(error)}`,
+						"error",
+					);
 					return build(id);
 				}
 				afterChange([name]);
@@ -235,7 +248,10 @@ export async function openSettingsMenu(ctx: ExtensionCommandContext, deps: Setti
 				state.config = saveConfig(patch, state.agentDir);
 				state.latest = state.config;
 			} catch (error) {
-				ctx.ui.notify(`pi-cache-keeper could not save the setting: ${error instanceof Error ? error.message : String(error)}`, "error");
+				ctx.ui.notify(
+					`pi-cache-keeper could not save the setting: ${error instanceof Error ? error.message : String(error)}`,
+					"error",
+				);
 				return build(id);
 			}
 			if (id === "cacheRetention") {
@@ -257,7 +273,10 @@ export async function openSettingsMenu(ctx: ExtensionCommandContext, deps: Setti
 						.then(() => ifSessionAlive(() => clock.showData(ctx)))
 						.catch((error: unknown) =>
 							ifSessionAlive(() =>
-								ctx.ui.notify(`pi-cache-keeper could not update models.json: ${error instanceof Error ? error.message : String(error)}`, "error"),
+								ctx.ui.notify(
+									`pi-cache-keeper could not update models.json: ${error instanceof Error ? error.message : String(error)}`,
+									"error",
+								),
 							),
 						);
 				}

@@ -31,7 +31,15 @@ import {
 	type WarmPeriod,
 } from "./state-types.ts";
 import { readStop, type StopRead } from "./stop-record.ts";
-import { appendTrace, noticeOf, tracePathLabel, type TraceEvent, type TraceRecord, type Trigger, type WarmTrace } from "./trace.ts";
+import {
+	appendTrace,
+	noticeOf,
+	tracePathLabel,
+	type TraceEvent,
+	type TraceRecord,
+	type Trigger,
+	type WarmTrace,
+} from "./trace.ts";
 
 export * from "./state-types.ts";
 
@@ -86,7 +94,10 @@ export class KeeperState {
 
 	private keepWarmRead?: { at: number; value: { minutes: number } | undefined };
 	private stopRead?: { at: number; value: StopRead };
-	private readonly spent: { answer: number | undefined; expiries: Set<number> } = { answer: undefined, expiries: new Set() };
+	private readonly spent: { answer: number | undefined; expiries: Set<number> } = {
+		answer: undefined,
+		expiries: new Set(),
+	};
 
 	constructor(pi: ExtensionAPI, profile: ProfileRuntime) {
 		this.pi = pi;

@@ -58,7 +58,14 @@ export const sendChecked =
 		return (own ?? globalThis.fetch)(input, init);
 	};
 
-const ZERO_COST: Usage["cost"] = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, totalFromProvider: false };
+const ZERO_COST: Usage["cost"] = {
+	input: 0,
+	output: 0,
+	cacheRead: 0,
+	cacheWrite: 0,
+	total: 0,
+	totalFromProvider: false,
+};
 
 /** Attach display-only ledger estimate onto Pi's stored compaction usage object, zeroing `cost` when settlement is unknown. */
 export const withEstimate = (usage: Usage, cost: Estimate | null): Usage => ({
@@ -80,7 +87,11 @@ export class PaidGate {
 	registeredHandlerOf = (ctx: ExtensionContext | undefined, model: Model<Api>): boolean => {
 		try {
 			const registry = (ctx ?? this.state.sessionCtx ?? this.state.lastCtx)?.modelRegistry as
-				| { getRegisteredProviderConfig?: (provider: string) => { api?: string; streamSimple?: unknown } | undefined }
+				| {
+						getRegisteredProviderConfig?: (
+							provider: string,
+						) => { api?: string; streamSimple?: unknown } | undefined;
+				  }
 				| undefined;
 			return registeredHandlerServes(registry?.getRegisteredProviderConfig?.(model.provider), model.api);
 		} catch {
@@ -104,13 +115,21 @@ export class PaidGate {
 		const pinnedProven = elig?.mode === "guarded_messages" && elig.ok ? elig.proven : undefined;
 		if (pinnedProven && ask.served) {
 			const s = ask.served.length === 1 ? ask.served[0] : undefined;
-			if (!s || s.account !== pinnedProven.account || (s.entry !== null && s.entry !== undefined && s.entry !== pinnedProven.entry)) {
+			if (
+				!s ||
+				s.account !== pinnedProven.account ||
+				(s.entry !== null && s.entry !== undefined && s.entry !== pinnedProven.entry)
+			) {
 				return { ok: false as const, reason: REFUSED.routeChanged, halt: false };
 			}
 		}
 		const served = pinnedProven ? pinnedProven.upstreams : (ask.served ?? this.routes.servedNow(ask.model));
 		const route = this.routes.routeOf(ask.model, served);
-		const marker = pinnedProven ? pinnedProven.account : served && served.length === 1 ? (served[0]?.account ?? null) : null;
+		const marker = pinnedProven
+			? pinnedProven.account
+			: served && served.length === 1
+				? (served[0]?.account ?? null)
+				: null;
 		const billingMode = pinnedProven
 			? pinnedProven.billingMode
 			: served && served.length === 1
@@ -144,7 +163,8 @@ export class PaidGate {
 				at: this.state.profile.start.at,
 				api: ask.model.api,
 			}).entries.length > 0;
-		if (several) return { ok: false as const, reason: "the request carries more than one cache lifetime", halt: true };
+		if (several)
+			return { ok: false as const, reason: "the request carries more than one cache lifetime", halt: true };
 		const carried = read ?? null;
 		const claudeBlock = claudeBlockFromPayload(ask.model.api, payload);
 		const payloadRegion = regionFromPayload(payload);
@@ -155,7 +175,9 @@ export class PaidGate {
 		const proven = this.routes.provenAnswerOf(ask.model);
 		const receipt =
 			ask.receipt ??
-			(proven && (!served || (served.length === 1 && served[0]?.account === proven.account)) ? proven.receipt : undefined);
+			(proven && (!served || (served.length === 1 && served[0]?.account === proven.account))
+				? proven.receipt
+				: undefined);
 		const latestRec = ask.receipt
 			? ask.receipt
 			: receipt
@@ -246,7 +268,9 @@ export class PaidGate {
 	checkKeeperOutcome = (
 		kind: PaidKind,
 		model: Model<Api>,
-		handle: { readonly outcome: () => KeeperTurnOutcome | undefined; readonly outcomesSupported: boolean } | undefined,
+		handle:
+			| { readonly outcome: () => KeeperTurnOutcome | undefined; readonly outcomesSupported: boolean }
+			| undefined,
 		billed: boolean,
 		completedCleanly: boolean,
 		sameSession: boolean,
@@ -254,7 +278,9 @@ export class PaidGate {
 	): string | undefined => {
 		if (!handle) return undefined;
 		const out = handle.outcome();
-		const matchesSession = sameSession && (out?.sessionId === undefined || this.state.sessionId === undefined || out.sessionId === this.state.sessionId);
+		const matchesSession =
+			sameSession &&
+			(out?.sessionId === undefined || this.state.sessionId === undefined || out.sessionId === this.state.sessionId);
 		if (!billed) {
 			if (matchesSession && out?.kind === "unattributed") this.routes.clearAnsweredOnUnattributed(model, out.reason);
 			return undefined;

@@ -20,7 +20,9 @@ const SETTINGS = { keepWarmMinutes: 120, compactBeforeExpiry: false, minContextT
 writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheKeeper: SETTINGS }));
 const tracePath = join(dir, "cache-keeper.jsonl");
 const { default: cacheKeeper } = await import("../index.ts");
-const { resetProcessModelData, OPENAI_RETENTION, store, storeForModels, writeStore } = await import("./data-fixture.ts");
+const { resetProcessModelData, OPENAI_RETENTION, store, storeForModels, writeStore } = await import(
+	"./data-fixture.ts"
+);
 
 // No request ever leaves this process.
 globalThis.fetch = (async () => {
@@ -35,18 +37,34 @@ globalThis.fetch = (async () => {
 const piAi = new URL("../node_modules/@earendil-works/pi-ai/", import.meta.url);
 const catalogFile = new URL("dist/models.generated.js", piAi);
 const PI_VERSION: string = JSON.parse(readFileSync(new URL("package.json", piAi), "utf8")).version;
-type CatalogModel = Record<string, unknown> & { provider: string; id: string; api: string; baseUrl: string; reasoning?: boolean; promptCache?: { short?: number; long?: number } };
+type CatalogModel = Record<string, unknown> & {
+	provider: string;
+	id: string;
+	api: string;
+	baseUrl: string;
+	reasoning?: boolean;
+	promptCache?: { short?: number; long?: number };
+};
 const MODELS: Record<string, Record<string, CatalogModel>> = (await import(catalogFile.href)).MODELS;
 const ALL = Object.values(MODELS).flatMap((models) => Object.values(models));
 
-type Adapter = { streamSimple: (model: unknown, context: unknown, options: unknown) => { result: () => Promise<unknown> } };
+type Adapter = {
+	streamSimple: (model: unknown, context: unknown, options: unknown) => { result: () => Promise<unknown> };
+};
 const adapters = new Map<string, Adapter>();
-for (const api of new Set(ALL.map((m) => m.api))) adapters.set(api, (await import(`@earendil-works/pi-ai/api/${api}`)) as Adapter);
+for (const api of new Set(ALL.map((m) => m.api)))
+	adapters.set(api, (await import(`@earendil-works/pi-ai/api/${api}`)) as Adapter);
 
 // What Pi's model registry adds to a request: a credential, and the settings an API cannot do without. Fixtures, not
 // credentials: Codex reads an account id out of a JWT, Google Interactions requires an OAuth Authorization header,
 // Azure needs a base URL (read from the environment, as in Pi).
-const FAKE_JWT = ["e30", Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acct-fixture" } })).toString("base64url"), "sig"].join(".");
+const FAKE_JWT = [
+	"e30",
+	Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acct-fixture" } })).toString(
+		"base64url",
+	),
+	"sig",
+].join(".");
 const credentials = (model: CatalogModel) =>
 	model.api === "google-interactions"
 		? { headers: { authorization: "Bearer sk-fixture" } }
@@ -77,7 +95,13 @@ function statedLifetimes(payload: unknown, answeredLong: boolean): number[] {
 		if (Array.isArray(value)) value.forEach(visit);
 		else if (value && typeof value === "object") {
 			for (const [key, field] of Object.entries(value)) {
-				if (key === "cache_control" && field && typeof field === "object" && (field as Record<string, unknown>).ttl === undefined) out.push(answeredLong ? 3_600_000 : 300_000);
+				if (
+					key === "cache_control" &&
+					field &&
+					typeof field === "object" &&
+					(field as Record<string, unknown>).ttl === undefined
+				)
+					out.push(answeredLong ? 3_600_000 : 300_000);
 				if (key === "ttl" || key === "prompt_cache_retention") {
 					const ms = duration(field);
 					if (ms !== undefined) out.push(ms);
@@ -97,7 +121,8 @@ function markerTiers(payload: unknown): Set<"short" | "long"> {
 		if (Array.isArray(value)) value.forEach(visit);
 		else if (value && typeof value === "object") {
 			for (const [key, field] of Object.entries(value)) {
-				if ((key === "cache_control" || key === "cachePoint") && field && typeof field === "object") tiers.add((field as Record<string, unknown>).ttl === "1h" ? "long" : "short");
+				if ((key === "cache_control" || key === "cachePoint") && field && typeof field === "object")
+					tiers.add((field as Record<string, unknown>).ttl === "1h" ? "long" : "short");
 				visit(field);
 			}
 		}
@@ -112,9 +137,17 @@ function markerTiers(payload: unknown): Set<"short" | "long"> {
 function withoutSchemas(payload: unknown): unknown {
 	if (!payload || typeof payload !== "object" || Array.isArray(payload)) return payload;
 	const out: Record<string, unknown> = { ...(payload as Record<string, unknown>) };
-	const own = (tool: unknown) => (tool && typeof tool === "object" && "cache_control" in tool ? { cache_control: (tool as Record<string, unknown>).cache_control } : {});
+	const own = (tool: unknown) =>
+		tool && typeof tool === "object" && "cache_control" in tool
+			? { cache_control: (tool as Record<string, unknown>).cache_control }
+			: {};
 	if (Array.isArray(out.tools)) out.tools = out.tools.map(own);
-	if (Array.isArray(out.input)) out.input = out.input.map((item) => (item && typeof item === "object" && (item as Record<string, unknown>).type === "additional_tools" ? { ...(item as Record<string, unknown>), tools: [] } : item));
+	if (Array.isArray(out.input))
+		out.input = out.input.map((item) =>
+			item && typeof item === "object" && (item as Record<string, unknown>).type === "additional_tools"
+				? { ...(item as Record<string, unknown>), tools: [] }
+				: item,
+		);
 	return out;
 }
 // The APIs whose adapter in pi reports the 1-hour share of a cache write (cacheWrite1h).
@@ -124,9 +157,17 @@ const PROMPT = 600_000;
 const ANSWER_AT = 1_000;
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 const user = { role: "user", content: [{ type: "text", text: "Explain the changes in detail." }], timestamp: 500 };
-const tools = [{ name: "read", description: "Read a file", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } }];
+const tools = [
+	{
+		name: "read",
+		description: "Read a file",
+		parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+	},
+];
 // As Pi 1.5.2 sends it: the system prompt and the tools in a leading system message, then the conversation.
-const { normalizeContext } = (await import("@earendil-works/pi-ai/utils/transcript")) as { normalizeContext: (context: unknown) => { messages: unknown[] } };
+const { normalizeContext } = (await import("@earendil-works/pi-ai/utils/transcript")) as {
+	normalizeContext: (context: unknown) => { messages: unknown[] };
+};
 const transcript = normalizeContext({ systemPrompt: "You are pi.", messages: [user], tools }).messages;
 const context = { messages: transcript };
 
@@ -179,7 +220,12 @@ interface Outcome {
 }
 type Rule = "never uncapped" | "never late" | "owned or left alone" | "nothing throws";
 
-const comboKey = (c: { model: { provider: string; id: string; api: string }; retention: string; data: string; thinking: string }) =>
+const comboKey = (c: {
+	model: { provider: string; id: string; api: string };
+	retention: string;
+	data: string;
+	thinking: string;
+}) =>
 	`${c.model.provider}/${c.model.id} (${c.model.api}), ${c.retention} retention, ${c.data === "catalog" ? "no providers.dev data" : c.data === "providers.dev" ? "with providers.dev lifetimes" : `on a route whose ${c.data}`}, thinking ${c.thinking}`;
 
 function setRetention(retention: Retention) {
@@ -198,7 +244,9 @@ interface Variant {
 }
 
 async function runCombo(combo: Combo, variant: Variant = {}): Promise<Outcome> {
-	const runTranscript = variant.tools ? normalizeContext({ systemPrompt: "You are pi.", messages: [user], tools: variant.tools }).messages : transcript;
+	const runTranscript = variant.tools
+		? normalizeContext({ systemPrompt: "You are pi.", messages: [user], tools: variant.tools }).messages
+		: transcript;
 	const runContext = variant.tools ? { messages: runTranscript } : context;
 	const violations: Outcome["violations"] = [];
 	const fail = (rule: Rule, what: string) => violations.push({ rule, what });
@@ -225,8 +273,22 @@ async function runCombo(combo: Combo, variant: Variant = {}): Promise<Outcome> {
 	// rates): a published 0 would be a miss that costs nothing more, and nothing kept warm.
 	const withWrite = (rates: Record<string, any>) => ({ ...rates, cacheWrite: rates.cacheWrite || rates.input });
 	const cost = (model as { cost?: Record<string, any> }).cost;
-	const published = cost ? { ...withWrite(cost), ...(Array.isArray(cost.tiers) ? { tiers: cost.tiers.map(withWrite) } : {}) } : undefined;
-	writeStore(dir, combo.data === "catalog" ? store([]) : storeForModels([{ ...model, ...(published ? { cost: published } : {}), promptCache: variant.lifetimes ?? { short: dataOf(combo.data).short, long: dataOf(combo.data).long }, ...(variant.control ? { retention: variant.control } : {}) } as never]));
+	const published = cost
+		? { ...withWrite(cost), ...(Array.isArray(cost.tiers) ? { tiers: cost.tiers.map(withWrite) } : {}) }
+		: undefined;
+	writeStore(
+		dir,
+		combo.data === "catalog"
+			? store([])
+			: storeForModels([
+					{
+						...model,
+						...(published ? { cost: published } : {}),
+						promptCache: variant.lifetimes ?? { short: dataOf(combo.data).short, long: dataOf(combo.data).long },
+						...(variant.control ? { retention: variant.control } : {}),
+					} as never,
+				]),
+	);
 
 	const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
 	const commands = new Map<string, (args: string, ctx: unknown) => unknown>();
@@ -236,7 +298,8 @@ async function runCombo(combo: Combo, variant: Variant = {}): Promise<Outcome> {
 		on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => handlers.set(event, handler),
 		registerEntryRenderer: () => {},
 		events: { on: () => () => {}, emit: () => {} },
-		registerCommand: (name: string, command: { handler: (args: string, ctx: unknown) => unknown }) => commands.set(name, command.handler),
+		registerCommand: (name: string, command: { handler: (args: string, ctx: unknown) => unknown }) =>
+			commands.set(name, command.handler),
 		appendEntry: () => {},
 		getThinkingLevel: () => combo.thinking,
 	} as never);
@@ -247,7 +310,11 @@ async function runCombo(combo: Combo, variant: Variant = {}): Promise<Outcome> {
 	const ctx = {
 		hasUI: false,
 		mode: "print",
-		ui: { setStatus: () => {}, notify: (text: string) => notes.push(text), theme: { fg: (_color: string, text: string) => text } },
+		ui: {
+			setStatus: () => {},
+			notify: (text: string) => notes.push(text),
+			theme: { fg: (_color: string, text: string) => text },
+		},
 		cwd: dir,
 		model,
 		isIdle: () => true,
@@ -265,7 +332,11 @@ async function runCombo(combo: Combo, variant: Variant = {}): Promise<Outcome> {
 		modelRegistry: {
 			isUsingOAuth: () => false,
 			getProvider: () => undefined,
-			streamSimple: (m: CatalogModel, llmContext: unknown, options: Record<string, unknown> & { onPayload: (p: unknown) => unknown }) => {
+			streamSimple: (
+				m: CatalogModel,
+				llmContext: unknown,
+				options: Record<string, unknown> & { onPayload: (p: unknown) => unknown },
+			) => {
 				state.attempts++;
 				const stream = adapters.get(m.api)!.streamSimple(m, llmContext, {
 					...options,
@@ -283,11 +354,23 @@ async function runCombo(combo: Combo, variant: Variant = {}): Promise<Outcome> {
 		compact: () => {},
 	};
 	const emit = (event: string, payload: unknown = {}) => handlers.get(event)?.(payload, ctx);
-	const decide = (action: string) => emit("cache_warming_decision", { type: "cache_warming_decision", warmCost: 0.18, missCost: 2.07, continuationProbability: 0.15, action });
+	const decide = (action: string) =>
+		emit("cache_warming_decision", {
+			type: "cache_warming_decision",
+			warmCost: 0.18,
+			missCost: 2.07,
+			continuationProbability: 0.15,
+			action,
+		});
 	const keepWarmLine = async () => {
 		notes.length = 0;
 		await commands.get("cache-keeper")?.("", ctx);
-		return notes.join("\n").split("\n").find((line) => line.startsWith("keep warm while you are away:")) ?? "";
+		return (
+			notes
+				.join("\n")
+				.split("\n")
+				.find((line) => line.startsWith("keep warm while you are away:")) ?? ""
+		);
 	};
 	const traces = () =>
 		readFileSync(tracePath, "utf8")
@@ -324,9 +407,35 @@ async function runCombo(combo: Combo, variant: Variant = {}): Promise<Outcome> {
 		const tiers = markerTiers(withoutSchemas(sent));
 		const write = 2_000;
 		const routeBucket = combo.data in ROUTES ? ROUTES[combo.data as keyof typeof ROUTES].bucket : undefined;
-		const write1h = REPORTS_TIER.has(model.api) ? { cacheWrite1h: routeBucket === "1h" || tiers.has("long") ? (tiers.has("short") && routeBucket !== "1h" ? write / 2 : write) : 0 } : {};
-		const usage = { input: 2, output: 5, cacheRead: PROMPT - write - 2, cacheWrite: write, ...write1h, totalTokens: PROMPT + 5, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
-		const answer = { role: "assistant", content: [{ type: "text", text: "ok" }], api: model.api, provider: model.provider, model: model.id, usage, stopReason: "stop", timestamp: ANSWER_AT };
+		const write1h = REPORTS_TIER.has(model.api)
+			? {
+					cacheWrite1h:
+						routeBucket === "1h" || tiers.has("long")
+							? tiers.has("short") && routeBucket !== "1h"
+								? write / 2
+								: write
+							: 0,
+				}
+			: {};
+		const usage = {
+			input: 2,
+			output: 5,
+			cacheRead: PROMPT - write - 2,
+			cacheWrite: write,
+			...write1h,
+			totalTokens: PROMPT + 5,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		};
+		const answer = {
+			role: "assistant",
+			content: [{ type: "text", text: "ok" }],
+			api: model.api,
+			provider: model.provider,
+			model: model.id,
+			usage,
+			stopReason: "stop",
+			timestamp: ANSWER_AT,
+		};
 		emit("message_end", { type: "message_end", message: answer });
 		branch.push(
 			{ type: "message", id: "u", parentId: null, timestamp: new Date(500).toISOString(), message: user },
@@ -341,17 +450,26 @@ async function runCombo(combo: Combo, variant: Variant = {}): Promise<Outcome> {
 		const stopped = traces().find((r) => r.action === "pi-stopped");
 		const owned = JSON.stringify(onWarm) === JSON.stringify({ action: "stop" });
 		outcome.owned = owned;
-		const stated = statedLifetimes(withoutSchemas(captured), ((usage as { cacheWrite1h?: number }).cacheWrite1h ?? 0) > 0);
+		const stated = statedLifetimes(
+			withoutSchemas(captured),
+			((usage as { cacheWrite1h?: number }).cacheWrite1h ?? 0) > 0,
+		);
 		const earliest = stated.length ? Math.min(...stated) : Infinity;
 
 		if (owned) {
-			if (JSON.stringify(onStop) !== JSON.stringify({ action: "stop" })) fail("owned or left alone", `owned, but Pi's "stop" decision was answered ${JSON.stringify(onStop)}`);
-			if (/left to Pi's own warming/.test(line)) fail("owned or left alone", `owned, but /cache-keeper says: ${line}`);
+			if (JSON.stringify(onStop) !== JSON.stringify({ action: "stop" }))
+				fail("owned or left alone", `owned, but Pi's "stop" decision was answered ${JSON.stringify(onStop)}`);
+			if (/left to Pi's own warming/.test(line))
+				fail("owned or left alone", `owned, but /cache-keeper says: ${line}`);
 			const lifetime = Number(stopped?.lifetimeSeconds);
 			outcome.lifetime = lifetime;
 			outcome.source = String(stopped?.lifetimeSource);
 			if (!(lifetime > 0)) fail("never late", "owned without a lifetime the countdown can count");
-			if (lifetime * 1000 > earliest) fail("never late", `owned at ${lifetime} s, but the request states a cache lifetime of ${earliest / 1000} s`);
+			if (lifetime * 1000 > earliest)
+				fail(
+					"never late",
+					`owned at ${lifetime} s, but the request states a cache lifetime of ${earliest / 1000} s`,
+				);
 			// The idle hours pass: nothing happens before the warm lead (the time limit is past one lifetime), so the
 			// clock jumps to 30 s before it (the countdown's skipped ticks run at that time) and then runs second by second
 			// to the expiry.
@@ -374,11 +492,20 @@ async function runCombo(combo: Combo, variant: Variant = {}): Promise<Outcome> {
 				const out = refresh.payload as Record<string, unknown>;
 				const cap = API_CAPS[model.api];
 				const keys = LIMIT_KEYS.filter((key) => out && key in out);
-				if (!cap) fail("never uncapped", `a refresh reached the transport on ${model.api}, an API with no proven cap`);
-				else if (keys.length !== 1 || !cap.keys.includes(keys[0])) fail("never uncapped", `the refresh carries its output limit in ${JSON.stringify(keys)}, not one of ${JSON.stringify(cap.keys)}`);
+				if (!cap)
+					fail("never uncapped", `a refresh reached the transport on ${model.api}, an API with no proven cap`);
+				else if (keys.length !== 1 || !cap.keys.includes(keys[0]))
+					fail(
+						"never uncapped",
+						`the refresh carries its output limit in ${JSON.stringify(keys)}, not one of ${JSON.stringify(cap.keys)}`,
+					);
 				else {
 					const value = out[keys[0]];
-					if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > cap.max) fail("never uncapped", `the refresh asks for up to ${String(value)} output tokens (${keys[0]}), above ${cap.max}`);
+					if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > cap.max)
+						fail(
+							"never uncapped",
+							`the refresh asks for up to ${String(value)} output tokens (${keys[0]}), above ${cap.max}`,
+						);
 					const rest = { ...out };
 					const was = { ...captured };
 					delete rest[keys[0]];
@@ -386,26 +513,43 @@ async function runCombo(combo: Combo, variant: Variant = {}): Promise<Outcome> {
 					try {
 						assert.deepStrictEqual(rest, was);
 					} catch {
-						const differ = [...new Set([...Object.keys(rest), ...Object.keys(was)])].filter((k) => JSON.stringify(rest[k]) !== JSON.stringify(was[k]));
+						const differ = [...new Set([...Object.keys(rest), ...Object.keys(was)])].filter(
+							(k) => JSON.stringify(rest[k]) !== JSON.stringify(was[k]),
+						);
 						fail("never uncapped", `the refresh differs from the captured request in ${differ.join(", ")}`);
 					}
 					if (!(keys[0] in captured)) fail("never uncapped", `the captured request carried no ${keys[0]}`);
 				}
-				if (refresh.at >= expiresAt) fail("never late", `the refresh left at ${refresh.at - ANSWER_AT} ms, at or after the period's lifetime of ${lifetime} s`);
-				if (refresh.at >= ANSWER_AT + earliest) fail("never late", `the refresh left at ${refresh.at - ANSWER_AT} ms, after the request's own lifetime of ${earliest / 1000} s`);
-				if (refreshes.length > 1) fail("never uncapped", `${refreshes.length} refreshes reached the transport for one expiry`);
+				if (refresh.at >= expiresAt)
+					fail(
+						"never late",
+						`the refresh left at ${refresh.at - ANSWER_AT} ms, at or after the period's lifetime of ${lifetime} s`,
+					);
+				if (refresh.at >= ANSWER_AT + earliest)
+					fail(
+						"never late",
+						`the refresh left at ${refresh.at - ANSWER_AT} ms, after the request's own lifetime of ${earliest / 1000} s`,
+					);
+				if (refreshes.length > 1)
+					fail("never uncapped", `${refreshes.length} refreshes reached the transport for one expiry`);
 			} else {
 				// Owned or left alone, never in between: an owned period sends its refresh before the cache expires.
 				const end = traces().find((r) => r.stop);
 				if (end) outcome.ended = `${String(end.stop)}: ${String(end.reason)}`;
-				fail("owned or left alone", `owned, but no refresh left before the cache expired${end ? ` (warming ended: ${outcome.ended})` : ""}`);
+				fail(
+					"owned or left alone",
+					`owned, but no refresh left before the cache expired${end ? ` (warming ended: ${outcome.ended})` : ""}`,
+				);
 			}
 		} else {
-			if (onWarm !== undefined) fail("owned or left alone", `left to Pi, but Pi's "warm" decision was answered ${JSON.stringify(onWarm)}`);
-			if (onStop !== undefined) fail("owned or left alone", `left to Pi, but Pi's "stop" decision was answered ${JSON.stringify(onStop)}`);
+			if (onWarm !== undefined)
+				fail("owned or left alone", `left to Pi, but Pi's "warm" decision was answered ${JSON.stringify(onWarm)}`);
+			if (onStop !== undefined)
+				fail("owned or left alone", `left to Pi, but Pi's "stop" decision was answered ${JSON.stringify(onStop)}`);
 			const reason = /this session is left to Pi's own warming: (.+)$/.exec(line)?.[1]?.trim();
 			outcome.reason = reason;
-			if (!reason) fail("owned or left alone", `left to Pi, but /cache-keeper names no reason: ${JSON.stringify(line)}`);
+			if (!reason)
+				fail("owned or left alone", `left to Pi, but /cache-keeper names no reason: ${JSON.stringify(line)}`);
 			// Pi's idle hours: the countdown (where there is one) runs to its expiry; the extension sends nothing.
 			const lifetime = (() => {
 				const m = /lifetime (\d+(?:\.\d+)?) (s|min|h)\b/.exec(notes.join("\n"));
@@ -416,7 +560,8 @@ async function runCombo(combo: Combo, variant: Variant = {}): Promise<Outcome> {
 			mock.timers.setTime(Math.max(Date.now(), until - lead - 30_000));
 			while (Date.now() < until + 2_000) mock.timers.tick(1000);
 			await flush();
-			if (state.attempts > 0) fail("owned or left alone", `left to Pi, but the extension sent ${state.attempts} request(s)`);
+			if (state.attempts > 0)
+				fail("owned or left alone", `left to Pi, but the extension sent ${state.attempts} request(s)`);
 		}
 	} catch (error) {
 		fail("nothing throws", error instanceof Error ? `${error.message}` : String(error));
@@ -432,7 +577,20 @@ async function runCombo(combo: Combo, variant: Variant = {}): Promise<Outcome> {
 function combos(models: CatalogModel[]): Combo[] {
 	return models.flatMap((model) =>
 		(["short", "long"] as const).flatMap((retention) =>
-			(["catalog", "providers.dev", ...(RESENT.has(model.api) ? (Object.keys(ROUTES) as (keyof typeof ROUTES)[]) : [])] as const).flatMap((data) => (model.reasoning ? (["off", "high"] as const) : (["off"] as const)).map((thinking) => ({ model, retention, data, thinking }))),
+			(
+				[
+					"catalog",
+					"providers.dev",
+					...(RESENT.has(model.api) ? (Object.keys(ROUTES) as (keyof typeof ROUTES)[]) : []),
+				] as const
+			).flatMap((data) =>
+				(model.reasoning ? (["off", "high"] as const) : (["off"] as const)).map((thinking) => ({
+					model,
+					retention,
+					data,
+					thinking,
+				})),
+			),
 		),
 	);
 }
@@ -470,23 +628,49 @@ const LOOKALIKES: Record<string, unknown>[] = [
 ];
 const path = { path: { type: "string" } };
 const PLACES: Record<string, (lookalike: Record<string, unknown>) => Record<string, unknown>> = {
-	"a property's default": (x) => ({ type: "object", properties: { ...path, options: { type: "object", default: x } }, required: ["path"] }),
-	"a default three objects down": (x) => ({ type: "object", properties: { ...path, a: { type: "object", properties: { b: { type: "object", properties: { c: { type: "object", default: x } } } } } } }),
-	"an array's items and default": (x) => ({ type: "object", properties: { ...path, list: { type: "array", items: { type: "object", default: x }, default: [x] } } }),
-	"examples, const and enum": (x) => ({ type: "object", properties: { ...path, x: { type: "object", examples: [x], const: x }, e: { enum: [x] } } }),
+	"a property's default": (x) => ({
+		type: "object",
+		properties: { ...path, options: { type: "object", default: x } },
+		required: ["path"],
+	}),
+	"a default three objects down": (x) => ({
+		type: "object",
+		properties: {
+			...path,
+			a: {
+				type: "object",
+				properties: { b: { type: "object", properties: { c: { type: "object", default: x } } } },
+			},
+		},
+	}),
+	"an array's items and default": (x) => ({
+		type: "object",
+		properties: { ...path, list: { type: "array", items: { type: "object", default: x }, default: [x] } },
+	}),
+	"examples, const and enum": (x) => ({
+		type: "object",
+		properties: { ...path, x: { type: "object", examples: [x], const: x }, e: { enum: [x] } },
+	}),
 	"the schema's own fields": (x) => ({ type: "object", ...x, properties: path }),
-	"a property of that name": (x) => ({ type: "object", properties: { ...path, ...Object.fromEntries(Object.entries(x).map(([key, value]) => [key, { type: "object", default: value }])) } }),
+	"a property of that name": (x) => ({
+		type: "object",
+		properties: {
+			...path,
+			...Object.fromEntries(Object.entries(x).map(([key, value]) => [key, { type: "object", default: value }])),
+		},
+	}),
 };
-const DECOY_MODELS: { ref: string; control?: Record<string, unknown>; lifetimes?: { short: number; long: number } }[] = [
-	{ ref: "openai/gpt-6-astra-healthcare", lifetimes: OPENAI_LIFETIMES },
-	{ ref: "openai/gpt-6.1-sol-healthcare", lifetimes: OPENAI_LIFETIMES },
-	{ ref: "openai/gpt-6.2-astra", lifetimes: OPENAI_LIFETIMES },
-	{ ref: "openai/gpt-6.2-astra-healthcare", lifetimes: OPENAI_LIFETIMES },
-	{ ref: "openrouter/openai/gpt-6.1-sol", control: OPENAI_RETENTION, lifetimes: OPENAI_LIFETIMES },
-	{ ref: "openrouter/openai/gpt-6.1-terra", control: OPENAI_RETENTION, lifetimes: OPENAI_LIFETIMES },
-	{ ref: "anthropic/claude-opus-4-5" },
-	{ ref: "moonshotai/kimi-k3" },
-];
+const DECOY_MODELS: { ref: string; control?: Record<string, unknown>; lifetimes?: { short: number; long: number } }[] =
+	[
+		{ ref: "openai/gpt-6-astra-healthcare", lifetimes: OPENAI_LIFETIMES },
+		{ ref: "openai/gpt-6.1-sol-healthcare", lifetimes: OPENAI_LIFETIMES },
+		{ ref: "openai/gpt-6.2-astra", lifetimes: OPENAI_LIFETIMES },
+		{ ref: "openai/gpt-6.2-astra-healthcare", lifetimes: OPENAI_LIFETIMES },
+		{ ref: "openrouter/openai/gpt-6.1-sol", control: OPENAI_RETENTION, lifetimes: OPENAI_LIFETIMES },
+		{ ref: "openrouter/openai/gpt-6.1-terra", control: OPENAI_RETENTION, lifetimes: OPENAI_LIFETIMES },
+		{ ref: "anthropic/claude-opus-4-5" },
+		{ ref: "moonshotai/kimi-k3" },
+	];
 const toolWith = (parameters: Record<string, unknown>) => [{ name: "read", description: "Read a file", parameters }];
 /**
  * What a run decided, and the request outside its tools' definitions and its output limit (an adapter that sizes the
@@ -495,7 +679,16 @@ const toolWith = (parameters: Record<string, unknown>) => [{ name: "read", descr
 const decided = (o: Outcome) => {
 	const body = { ...(withoutSchemas(o.body) as Record<string, unknown>) };
 	for (const key of LIMIT_KEYS) delete body[key];
-	return { owned: o.owned, lifetime: o.lifetime, source: o.source, reason: o.reason, refreshed: o.refreshed, ended: o.ended, violations: o.violations, body };
+	return {
+		owned: o.owned,
+		lifetime: o.lifetime,
+		source: o.source,
+		reason: o.reason,
+		refreshed: o.refreshed,
+		ended: o.ended,
+		violations: o.violations,
+		body,
+	};
 };
 const lookalikeKey = (x: Record<string, unknown>) => Object.keys(x)[0] as string;
 const occurrences = (body: unknown, key: string) => JSON.stringify(body).split(`"${key}"`).length - 1;
@@ -513,11 +706,19 @@ for (const { ref, control, lifetimes } of DECOY_MODELS) {
 	if (!model) throw new Error(`${ref} is not in pi ${PI_VERSION}'s catalog`);
 	for (const retention of ["short", "long"] as const) {
 		const combo: Combo = { model, retention, data: "providers.dev", thinking: "off" };
-		const plain = await runCombo(combo, { tools, ...(control ? { control } : {}), ...(lifetimes ? { lifetimes } : {}) });
+		const plain = await runCombo(combo, {
+			tools,
+			...(control ? { control } : {}),
+			...(lifetimes ? { lifetimes } : {}),
+		});
 		plainRuns.set(comboKey(combo), plain);
 		for (const [place, schema] of Object.entries(PLACES)) {
 			for (const lookalike of LOOKALIKES) {
-				const decoy = await runCombo(combo, { tools: toolWith(schema(lookalike)), ...(control ? { control } : {}), ...(lifetimes ? { lifetimes } : {}) });
+				const decoy = await runCombo(combo, {
+					tools: toolWith(schema(lookalike)),
+					...(control ? { control } : {}),
+					...(lifetimes ? { lifetimes } : {}),
+				});
 				decoyRuns.push({ key: comboKey(combo), place, lookalike, plain, decoy });
 			}
 		}
@@ -536,8 +737,10 @@ test(`a tool's schema is data: ${decoyRuns.length} requests whose tool holds a c
 	for (const run of decoyRuns) {
 		const key = lookalikeKey(run.lookalike);
 		const pair = `${JSON.stringify(run.lookalike)} in ${run.place}`;
-		if (occurrences(run.decoy.body, key) > occurrences(run.plain.body, key)) reached.set(pair, (reached.get(pair) ?? 0) + 1);
-		else if (!(run.place === "the schema's own fields" && run.key.includes("(anthropic-messages)"))) differ.push(`${run.key}, ${pair}: the look-alike is not in the request`);
+		if (occurrences(run.decoy.body, key) > occurrences(run.plain.body, key))
+			reached.set(pair, (reached.get(pair) ?? 0) + 1);
+		else if (!(run.place === "the schema's own fields" && run.key.includes("(anthropic-messages)")))
+			differ.push(`${run.key}, ${pair}: the look-alike is not in the request`);
 	}
 	assert.equal(reached.size, Object.keys(PLACES).length * LOOKALIKES.length);
 	for (const run of decoyRuns) {
@@ -547,7 +750,9 @@ test(`a tool's schema is data: ${decoyRuns.length} requests whose tool holds a c
 		} catch {
 			const a = decided(run.decoy);
 			const b = decided(run.plain);
-			differ.push(`${what}: ${JSON.stringify({ ...a, body: undefined })} instead of ${JSON.stringify({ ...b, body: undefined })}${JSON.stringify(a.body) === JSON.stringify(b.body) ? "" : " (and the request outside its tools differs)"}`);
+			differ.push(
+				`${what}: ${JSON.stringify({ ...a, body: undefined })} instead of ${JSON.stringify({ ...b, body: undefined })}${JSON.stringify(a.body) === JSON.stringify(b.body) ? "" : " (and the request outside its tools differs)"}`,
+			);
 		}
 	}
 	assert.deepEqual(differ.slice(0, 20), [], `${differ.length} runs differ`);
@@ -555,7 +760,13 @@ test(`a tool's schema is data: ${decoyRuns.length} requests whose tool holds a c
 
 test("a tool's schema is data: the review's two requests (OpenRouter GPT-6.1 Sol short, GPT-6.1 Terra long)", () => {
 	const run = (ref: string, retention: string, lookalike: Record<string, unknown>) => {
-		const found = decoyRuns.find((r) => r.key.startsWith(`${ref} (`) && r.key.includes(`, ${retention} retention,`) && r.place === "a property's default" && JSON.stringify(r.lookalike) === JSON.stringify(lookalike));
+		const found = decoyRuns.find(
+			(r) =>
+				r.key.startsWith(`${ref} (`) &&
+				r.key.includes(`, ${retention} retention,`) &&
+				r.place === "a property's default" &&
+				JSON.stringify(r.lookalike) === JSON.stringify(lookalike),
+		);
 		assert.ok(found, ref);
 		return found.decoy;
 	};
@@ -577,8 +788,12 @@ test("a tool's schema is data: the review's two requests (OpenRouter GPT-6.1 Sol
 test("a tool's schema is data: with the sweep's tool, a request with no cache instruction is kept warm as 0.12.2 keeps it, and one asking for 24 hours on a short default is Pi's", () => {
 	for (const [key, o] of plainRuns) {
 		const body = o.body as Record<string, unknown>;
-		if (key.includes(", short retention,") && key.startsWith("openrouter/")) assert.ok(o.owned && o.refreshed && o.lifetime === OPENAI_LIFETIMES.short, key);
-		if (body.prompt_cache_retention === "24h" && !("prompt_cache_options" in body && body.prompt_cache_options !== undefined)) {
+		if (key.includes(", short retention,") && key.startsWith("openrouter/"))
+			assert.ok(o.owned && o.refreshed && o.lifetime === OPENAI_LIFETIMES.short, key);
+		if (
+			body.prompt_cache_retention === "24h" &&
+			!("prompt_cache_options" in body && body.prompt_cache_options !== undefined)
+		) {
 			assert.equal(o.owned, false, key);
 			assert.equal(o.reason, "the request's cache lifetime does not match the model data", key);
 		}
@@ -596,13 +811,32 @@ const outputRuns = new Map<string, Outcome>();
 	if (!model) throw new Error(`openai/gpt-6.1-sol is not in pi ${PI_VERSION}'s catalog`);
 	for (const ttl of ["12h", "30m"]) {
 		const edit = (payload: Record<string, unknown>) => {
-			payload.prompt_cache_options = { ...(payload.prompt_cache_options as Record<string, unknown> | undefined), mode: "explicit" };
+			payload.prompt_cache_options = {
+				...(payload.prompt_cache_options as Record<string, unknown> | undefined),
+				mode: "explicit",
+			};
 			(payload.input as unknown[]).push(
 				{ type: "function_call", name: "read", call_id: "call_read_1", arguments: '{"path":"file.txt"}' },
-				{ type: "function_call_output", call_id: "call_read_1", output: [{ type: "input_text", text: "A successfully read file.", prompt_cache_breakpoint: { mode: "explicit", ttl } }] },
+				{
+					type: "function_call_output",
+					call_id: "call_read_1",
+					output: [
+						{
+							type: "input_text",
+							text: "A successfully read file.",
+							prompt_cache_breakpoint: { mode: "explicit", ttl },
+						},
+					],
+				},
 			);
 		};
-		outputRuns.set(ttl, await runCombo({ model, retention: "short", data: "providers.dev", thinking: "off" }, { tools, lifetimes: { short: 1800, long: 43200 }, edit }));
+		outputRuns.set(
+			ttl,
+			await runCombo(
+				{ model, retention: "short", data: "providers.dev", thinking: "off" },
+				{ tools, lifetimes: { short: 1800, long: 43200 }, edit },
+			),
+		);
 	}
 	if (savedRetention === undefined) delete process.env.PI_CACHE_RETENTION;
 	else process.env.PI_CACHE_RETENTION = savedRetention;
@@ -610,7 +844,12 @@ const outputRuns = new Map<string, Outcome>();
 
 test("a breakpoint on a tool result's output block (Responses function_call_output) is the request's lifetime: 12 hours sends nothing in a 2-hour window, 30 minutes is refreshed at 1,710 s", () => {
 	const long = outputRuns.get("12h") as Outcome;
-	assert.equal((long.body as { input: { type?: string; output?: unknown }[] }).input.some((item) => item.type === "function_call_output" && Array.isArray(item.output)), true);
+	assert.equal(
+		(long.body as { input: { type?: string; output?: unknown }[] }).input.some(
+			(item) => item.type === "function_call_output" && Array.isArray(item.output),
+		),
+		true,
+	);
 	assert.equal(long.owned, true, long.reason);
 	assert.equal(long.lifetime, 43_200);
 	assert.equal(long.refreshed, false);
@@ -635,26 +874,38 @@ test("a breakpoint on a tool result's output block (Responses function_call_outp
  */
 const KNOWN_FAILURES: { key: string; rule: Rule; what: RegExp; note: string }[] = [];
 
-const isKnown = (o: Outcome, v: Outcome["violations"][number]) => KNOWN_FAILURES.some((k) => k.key === o.key && k.rule === v.rule && k.what.test(v.what));
+const isKnown = (o: Outcome, v: Outcome["violations"][number]) =>
+	KNOWN_FAILURES.some((k) => k.key === o.key && k.rule === v.rule && k.what.test(v.what));
 
 for (const rule of ["never uncapped", "never late", "owned or left alone", "nothing throws"] as Rule[]) {
 	test(`keep-warm matrix, ${rule}: every combination (${models.length} models of pi ${PI_VERSION}, ${all.length} combinations)`, () => {
 		assert.ok(all.length > 0);
-		const broken = outcomes.flatMap((o) => o.violations.filter((v) => v.rule === rule && !isKnown(o, v)).map((v) => `${o.key}: ${v.what}`));
+		const broken = outcomes.flatMap((o) =>
+			o.violations.filter((v) => v.rule === rule && !isKnown(o, v)).map((v) => `${o.key}: ${v.what}`),
+		);
 		assert.deepEqual(broken.slice(0, 40), [], `${broken.length} combinations break "${rule}"`);
 	});
 }
 for (const known of KNOWN_FAILURES) {
-	test(`KNOWN FAILURE (${known.rule}): ${known.key}`, { skip: !outcomes.some((o) => o.key === known.key), todo: known.note }, () => {
+	test(`KNOWN FAILURE (${known.rule}): ${known.key}`, {
+		skip: !outcomes.some((o) => o.key === known.key),
+		todo: known.note,
+	}, () => {
 		const o = outcomes.find((x) => x.key === known.key)!;
-		assert.ok(!o.violations.some((v) => v.rule === known.rule && known.what.test(v.what)), o.violations.map((v) => v.what).join("; "));
+		assert.ok(
+			!o.violations.some((v) => v.rule === known.rule && known.what.test(v.what)),
+			o.violations.map((v) => v.what).join("; "),
+		);
 	});
 }
 test("keep-warm matrix: known failures still fail (an entry that passes is taken out of KNOWN_FAILURES)", () => {
 	for (const known of KNOWN_FAILURES) {
 		const o = outcomes.find((x) => x.key === known.key);
 		assert.ok(o, `${known.key} is a combination of the sweep`);
-		assert.ok(o.violations.some((v) => v.rule === known.rule && known.what.test(v.what)), `${known.key} no longer breaks "${known.rule}"`);
+		assert.ok(
+			o.violations.some((v) => v.rule === known.rule && known.what.test(v.what)),
+			`${known.key} no longer breaks "${known.rule}"`,
+		);
 	}
 });
 
@@ -674,15 +925,24 @@ const SHORT: [RegExp, string][] = [
 	[/^the cache lifetime is unknown$/, "no lifetime"],
 	[/^providers\.dev publishes no complete price for this request/, "no price"],
 	[/^no providers\.dev entry serves the request$/, "no entry"],
-	[/^more than one (account|providers\.dev entry) can serve the request|^more than one providers\.dev entry may serve/, "several accounts"],
+	[
+		/^more than one (account|providers\.dev entry) can serve the request|^more than one providers\.dev entry may serve/,
+		"several accounts",
+	],
 	[/^model data from providers\.dev is off/, "model data off"],
 	[/^this API's requests are not re-sent/, "API not re-sent"],
 	[/^the request turns thinking on/, "thinking enabled"],
 	[/^at this model's prices a refresh costs as much as a miss$/, "refresh costs a miss"],
-	[/^providers\.dev publishes a cache-write price for this request that makes a miss cost nothing more than a read/, "a miss costs nothing"],
+	[
+		/^providers\.dev publishes a cache-write price for this request that makes a miss cost nothing more than a read/,
+		"a miss costs nothing",
+	],
 	[/^the request carries a cache marker the extension does not read/, "unread marker"],
 	[/^the request's cache lifetime does not match the model data$/, "stated lifetime ≠ data"],
-	[/^the request states no cache lifetime .* the answer did not report a cache write, all of it in that cache, that confirms it$/, "route's lifetime unconfirmed"],
+	[
+		/^the request states no cache lifetime .* the answer did not report a cache write, all of it in that cache, that confirms it$/,
+		"route's lifetime unconfirmed",
+	],
 	[/^an answer of this model reports a .* cache write; the request's cache lasts /, "write ≠ request's lifetime"],
 	[/^the answer reports cache writes in both tiers/, "both buckets written"],
 	[/^the request carries more than one cache lifetime$/, "two lifetimes"],
@@ -698,13 +958,15 @@ const SETUPS: [Retention, Data][] = [
 	["long", "catalog"],
 	["long", "providers.dev"],
 ];
-const setupLabel = ([retention, data]: [Retention, Data]) => `${retention}, ${data === "catalog" ? "no data" : "with lifetimes"}`;
+const setupLabel = ([retention, data]: [Retention, Data]) =>
+	`${retention}, ${data === "catalog" ? "no data" : "with lifetimes"}`;
 const n = (x: number) => x.toLocaleString("en-US");
 const sum = (list: Outcome[]) => {
 	const warm = list.filter((o) => o.owned);
 	const lifetimes = [...new Set(warm.map((o) => o.lifetime!))].sort((a, b) => a - b).map(duration);
 	const pi = new Map<string, number>();
-	for (const o of list.filter((x) => !x.owned)) pi.set(shortOf(reasonOf(o.reason ?? "")), (pi.get(shortOf(reasonOf(o.reason ?? ""))) ?? 0) + 1);
+	for (const o of list.filter((x) => !x.owned))
+		pi.set(shortOf(reasonOf(o.reason ?? "")), (pi.get(shortOf(reasonOf(o.reason ?? ""))) ?? 0) + 1);
 	return { warm: warm.length, lifetimes, pi: [...pi].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])) };
 };
 
@@ -734,7 +996,9 @@ function coverageDocument(): string {
 	for (const setup of SETUPS) {
 		const list = outcomes.filter((o) => o.retention === setup[0] && o.data === setup[1]);
 		const t = sum(list);
-		push(`| ${setupLabel(setup)} | ${n(list.length)} | ${n(t.warm)} (${t.lifetimes.join(", ") || "none"}) | ${n(list.length - t.warm)} |`);
+		push(
+			`| ${setupLabel(setup)} | ${n(list.length)} | ${n(t.warm)} (${t.lifetimes.join(", ") || "none"}) | ${n(list.length - t.warm)} |`,
+		);
 	}
 	const total = sum(outcomes);
 	push(`| all | ${n(outcomes.length)} | ${n(total.warm)} | ${n(outcomes.length - total.warm)} |`, "");
@@ -747,7 +1011,8 @@ function coverageDocument(): string {
 		`| --- | ${SETUPS.map(() => "---").join(" | ")} | --- |`,
 	);
 	const reasons = new Map<string, Outcome[]>();
-	for (const o of outcomes.filter((x) => !x.owned)) reasons.set(reasonOf(o.reason ?? ""), [...(reasons.get(reasonOf(o.reason ?? "")) ?? []), o]);
+	for (const o of outcomes.filter((x) => !x.owned))
+		reasons.set(reasonOf(o.reason ?? ""), [...(reasons.get(reasonOf(o.reason ?? "")) ?? []), o]);
 	for (const [reason, list] of [...reasons].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))) {
 		const per = SETUPS.map(([r, d]) => n(list.filter((o) => o.retention === r && o.data === d).length));
 		push(`| ${reason} (*${shortOf(reason)}*) | ${per.join(" | ")} | ${n(list.length)} |`);
@@ -762,13 +1027,16 @@ function coverageDocument(): string {
 		`| --- | --- | --- | ${SETUPS.map(() => "---").join(" | ")} |`,
 	);
 	const groups = new Map<string, Outcome[]>();
-	for (const o of outcomes) groups.set(`${o.provider}\u0000${o.api}`, [...(groups.get(`${o.provider}\u0000${o.api}`) ?? []), o]);
+	for (const o of outcomes)
+		groups.set(`${o.provider}\u0000${o.api}`, [...(groups.get(`${o.provider}\u0000${o.api}`) ?? []), o]);
 	for (const [group, list] of [...groups].sort((a, b) => a[0].localeCompare(b[0]))) {
 		const [provider, api] = group.split("\u0000");
 		const cells = SETUPS.map(([r, d]) => {
 			const t = sum(list.filter((o) => o.retention === r && o.data === d));
 			const warm = t.warm ? `warm ${t.warm} (${t.lifetimes.join(", ")})` : "";
-			const pi = t.pi.length ? `Pi ${t.pi.reduce((a, [, c]) => a + c, 0)} (${t.pi.map(([label, c]) => (t.pi.length > 1 ? `${label} ${c}` : label)).join(", ")})` : "";
+			const pi = t.pi.length
+				? `Pi ${t.pi.reduce((a, [, c]) => a + c, 0)} (${t.pi.map(([label, c]) => (t.pi.length > 1 ? `${label} ${c}` : label)).join(", ")})`
+				: "";
 			return [warm, pi].filter(Boolean).join(" · ");
 		});
 		push(`| ${provider} | ${api} | ${new Set(list.map((o) => o.id)).size} | ${cells.join(" | ")} |`);
@@ -780,7 +1048,9 @@ function coverageDocument(): string {
 
 // The two routes whose tiers last otherwise than their names suggest, in a section of their own.
 function routesSection(push: (...l: string[]) => number) {
-	const setups: [Retention, Data][] = Object.keys(ROUTES).flatMap((route) => (["short", "long"] as const).map((r): [Retention, Data] => [r, route as Data]));
+	const setups: [Retention, Data][] = Object.keys(ROUTES).flatMap((route) =>
+		(["short", "long"] as const).map((r): [Retention, Data] => [r, route as Data]),
+	);
 	const label = ([r, d]: [Retention, Data]) => `${r}, ${d}`;
 	const extra = outcomes.filter((o) => o.data in ROUTES);
 	push(
@@ -794,14 +1064,18 @@ function routesSection(push: (...l: string[]) => number) {
 	for (const setup of setups) {
 		const list = extra.filter((o) => o.retention === setup[0] && o.data === setup[1]);
 		const t = sum(list);
-		push(`| ${label(setup)} | ${n(list.length)} | ${n(t.warm)} (${t.lifetimes.join(", ") || "none"}) | ${n(list.length - t.warm)} |`);
+		push(
+			`| ${label(setup)} | ${n(list.length)} | ${n(t.warm)} (${t.lifetimes.join(", ") || "none"}) | ${n(list.length - t.warm)} |`,
+		);
 	}
 	push("", `| API | ${setups.map(label).join(" | ")} |`, `| --- | ${setups.map(() => "---").join(" | ")} |`);
 	for (const api of [...new Set(extra.map((o) => o.api))].sort()) {
 		const cells = setups.map(([r, d]) => {
 			const t = sum(extra.filter((o) => o.api === api && o.retention === r && o.data === d));
 			const warm = t.warm ? `warm ${t.warm} (${t.lifetimes.join(", ")})` : "";
-			const pi = t.pi.length ? `Pi ${t.pi.reduce((a, [, c]) => a + c, 0)} (${t.pi.map(([l, c]) => (t.pi.length > 1 ? `${l} ${c}` : l)).join(", ")})` : "";
+			const pi = t.pi.length
+				? `Pi ${t.pi.reduce((a, [, c]) => a + c, 0)} (${t.pi.map(([l, c]) => (t.pi.length > 1 ? `${l} ${c}` : l)).join(", ")})`
+				: "";
 			return [warm, pi].filter(Boolean).join(" · ");
 		});
 		push(`| ${api} | ${cells.join(" | ")} |`);
@@ -813,7 +1087,11 @@ test(`the coverage document (docs/keep-warm-coverage.md) is the one this sweep w
 	const written = coverageDocument();
 	if (process.env.CACHE_KEEPER_MATRIX === "update") writeFileSync(COVERAGE, written);
 	assert.ok(existsSync(COVERAGE), `docs/keep-warm-coverage.md is missing: ${REGENERATE}`);
-	assert.equal(readFileSync(COVERAGE, "utf8"), written, `docs/keep-warm-coverage.md is out of date (another pi version, or the extension changed): ${REGENERATE}`);
+	assert.equal(
+		readFileSync(COVERAGE, "utf8"),
+		written,
+		`docs/keep-warm-coverage.md is out of date (another pi version, or the extension changed): ${REGENERATE}`,
+	);
 });
 
 // The table "Which sessions it keeps warm" (docs/keep-warm.md), row by row, against the sweep.
@@ -832,11 +1110,20 @@ test("the table of who keeps a session warm (docs/keep-warm.md) holds for the mo
 	// budget-based thinking. Without them: Pi (a refresh is paid, and no price is published).
 	for (const o of where((x) => x.provider === "anthropic")) {
 		if (o.owned) assert.equal(o.lifetime, tierLifetime(o), o.key);
-		else assert.match(o.reason ?? "", withData(o) ? /^the request turns thinking on \(thinking: \{ type: "enabled" \} with a budget of \d+ tokens\)/ : /^(the cache lifetime is unknown|providers\.dev publishes no complete price|no providers\.dev entry serves the request|the request turns thinking on)/, o.key);
+		else
+			assert.match(
+				o.reason ?? "",
+				withData(o)
+					? /^the request turns thinking on \(thinking: \{ type: "enabled" \} with a budget of \d+ tokens\)/
+					: /^(the cache lifetime is unknown|providers\.dev publishes no complete price|no providers\.dev entry serves the request|the request turns thinking on)/,
+				o.key,
+			);
 		assert.ok(!o.owned || withData(o), o.key);
 	}
 	// Kimi K3 on Moonshot's API: providers.dev's lifetime for the tier; without data, Pi (its answers report no write).
-	for (const o of where((x) => (x.provider === "moonshotai" || x.provider === "moonshotai-cn") && x.id.startsWith("kimi-k3"))) {
+	for (const o of where(
+		(x) => (x.provider === "moonshotai" || x.provider === "moonshotai-cn") && x.id.startsWith("kimi-k3"),
+	)) {
 		assert.equal(o.owned, withData(o), o.key);
 		if (o.owned) assert.equal(o.lifetime, tierLifetime(o), o.key);
 	}
@@ -846,16 +1133,23 @@ test("the table of who keeps a session warm (docs/keep-warm.md) holds for the mo
 	// healthcare models without OpenAI's cache options in Pi's catalog, never kept warm at the short tier's lifetime).
 	// Without data, Pi: no lifetime is assumed for OpenAI.
 	const twoLifetimes = /^(gpt-5\.6-cyber|gpt-6-cyber|gpt-6\.2-(astra|sol)-healthcare|gpt-daybreak-)/;
-	for (const o of where((x) => x.provider === "openai" && x.api === "openai-responses" && /^gpt-(5\.([6-9])|[6-9]|daybreak)/.test(x.id))) {
+	for (const o of where(
+		(x) => x.provider === "openai" && x.api === "openai-responses" && /^gpt-(5\.([6-9])|[6-9]|daybreak)/.test(x.id),
+	)) {
 		if (!withData(o)) assert.equal(o.reason, "the cache lifetime is unknown", o.key);
-		else if (o.retention === "long" && twoLifetimes.test(o.id)) assert.match(o.reason ?? "", /more than one cache lifetime/, o.key);
+		else if (o.retention === "long" && twoLifetimes.test(o.id))
+			assert.match(o.reason ?? "", /more than one cache lifetime/, o.key);
 		else if (o.retention === "long") assert.match(o.reason ?? "", /does not match the model data/, o.key);
 		else assert.ok(o.owned, o.key);
 	}
 	// Codex, Google, Amazon Bedrock, Mistral and every other API: Pi.
-	for (const o of where((x) => !["anthropic-messages", "openai-completions", "openai-responses"].includes(x.api))) assert.ok(!o.owned, o.key);
+	for (const o of where((x) => !["anthropic-messages", "openai-completions", "openai-responses"].includes(x.api)))
+		assert.ok(!o.owned, o.key);
 	// Without providers.dev data nothing is kept warm: a refresh is paid, and neither its price nor the miss it avoids is
 	// published (not even where the request states the hour and the answer reports writing it).
-	assert.deepEqual(main.filter((x) => !withData(x) && x.owned).map((x) => x.key), []);
+	assert.deepEqual(
+		main.filter((x) => !withData(x) && x.owned).map((x) => x.key),
+		[],
+	);
 	for (const o of where((x) => !withData(x) && !x.owned)) assert.ok(o.reason, o.key);
 });

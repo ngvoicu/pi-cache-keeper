@@ -10,7 +10,10 @@ const dir = mkdtempSync(join(tmpdir(), "pcc-expiry-"));
 process.env.PI_CODING_AGENT_DIR = dir;
 const keeper = { keepWarmMinutes: 0, minContextTokens: 100_000 };
 const writeSettings = (autoCompaction: boolean) =>
-	writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheKeeper: keeper, ...(autoCompaction ? {} : { compaction: { enabled: false } }) }));
+	writeFileSync(
+		join(dir, "settings.json"),
+		JSON.stringify({ cacheKeeper: keeper, ...(autoCompaction ? {} : { compaction: { enabled: false } }) }),
+	);
 writeSettings(true);
 const { default: cacheKeeper } = await import("../index.ts");
 const { resetProcessModelData, storeForModels, writeStore } = await import("./data-fixture.ts");
@@ -30,7 +33,15 @@ function harness(promptCache = { short: 3600, long: 3600 }) {
 		getThinkingLevel: () => "high",
 	};
 	// A summary is paid: providers.dev publishes the model's whole price, as it does for Claude.
-	const model = { provider: "provimux", id: "sub/claude", api: "anthropic-messages", promptCache, contextWindow: 1_000_000, maxTokens: 64_000, cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 } };
+	const model = {
+		provider: "provimux",
+		id: "sub/claude",
+		api: "anthropic-messages",
+		promptCache,
+		contextWindow: 1_000_000,
+		maxTokens: 64_000,
+		cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
+	};
 	// providers.dev's values for the model: its own.
 	writeStore(dir, storeForModels([model]));
 	resetProcessModelData();
@@ -41,12 +52,26 @@ function harness(promptCache = { short: 3600, long: 3600 }) {
 	// before expiry needs), or in the 5-minute cache where the route declares 5 minutes for the tier asked.
 	const asked = process.env.PI_CACHE_RETENTION === "long" ? "long" : "short";
 	const hour = promptCache[asked] === 3600;
-	const reply = { role: "assistant", content: [{ type: "text", text: "hello" }], timestamp: 1_000, stopReason: "stop", provider: model.provider, model: model.id, usage: { input: 2, output: 5, cacheRead: 599_000, cacheWrite: 1_000, cacheWrite1h: hour ? 1_000 : 0 } };
+	const reply = {
+		role: "assistant",
+		content: [{ type: "text", text: "hello" }],
+		timestamp: 1_000,
+		stopReason: "stop",
+		provider: model.provider,
+		model: model.id,
+		usage: { input: 2, output: 5, cacheRead: 599_000, cacheWrite: 1_000, cacheWrite1h: hour ? 1_000 : 0 },
+	};
 	const branch: unknown[] = [
 		{ type: "message", id: "u", parentId: null, timestamp: new Date(0).toISOString(), message: user },
 		{ type: "message", id: "a", parentId: "u", timestamp: new Date(1_000).toISOString(), message: reply },
 	];
-	const sent = { model: model.id, max_tokens: 64_000, system: "s", messages: [{ role: "user", content: "hi" }], thinking: { type: "adaptive" } };
+	const sent = {
+		model: model.id,
+		max_tokens: 64_000,
+		system: "s",
+		messages: [{ role: "user", content: "hi" }],
+		thinking: { type: "adaptive" },
+	};
 	// `fail`: the compaction reports its failure at once; `held`: it keeps its callbacks, for the test to settle later.
 	const state = {
 		compacts: 0,
@@ -82,7 +107,13 @@ function harness(promptCache = { short: 3600, long: 3600 }) {
 	let warms = 0;
 	const piWarms = () => {
 		emit("cache_warming_decision", { action: "warm" });
-		branch.push({ type: "usage", id: `w${++warms}`, parentId: "a", timestamp: new Date(Date.now()).toISOString(), kind: "cache_warm" });
+		branch.push({
+			type: "usage",
+			id: `w${++warms}`,
+			parentId: "a",
+			timestamp: new Date(Date.now()).toISOString(),
+			kind: "cache_warm",
+		});
 	};
 	// One real request: Pi builds the context, sends the payload, the reply lands, and the run settles.
 	emit("context_with_system", { messages: [user] });
@@ -269,7 +300,12 @@ test("a run that sends nothing after a failed compaction does not give the same 
 	h.emit("agent_settled", { aborted: true });
 	h.to(EXPIRES - 15_000);
 	assert.equal(h.state.compacts, 1, "one try for this expiry");
-	assert.deepEqual(traces().filter((r) => r.action === "compact").map((r) => r.secondsLeft), [20]);
+	assert.deepEqual(
+		traces()
+			.filter((r) => r.action === "compact")
+			.map((r) => r.secondsLeft),
+		[20],
+	);
 	// The expiry Pi's refresh moves gets its own try.
 	h.piWarms();
 	h.to(EXPIRES + HOUR - 20_000);

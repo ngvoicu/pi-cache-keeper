@@ -182,7 +182,8 @@ export function planOverrides(
 	const changed: OverridePlan["changed"] = [];
 	const visit = (provider: string, id: string, wanted: ((owned: Written) => Written) | undefined) => {
 		const providerNode = isPlainObject(providers[provider]) ? providers[provider] : undefined;
-		const overrides = providerNode && isPlainObject(providerNode.modelOverrides) ? providerNode.modelOverrides : undefined;
+		const overrides =
+			providerNode && isPlainObject(providerNode.modelOverrides) ? providerNode.modelOverrides : undefined;
 		const existing = overrides && isPlainObject(overrides[id]) ? overrides[id] : undefined;
 		const owned = ownedIn(existing, written[provider]?.[id]);
 		const desired = wanted ? wanted(owned) : {};
@@ -338,15 +339,22 @@ export function parseStoredUpstreams(value: unknown): Upstream[] | undefined {
 		if (!provider) return [];
 		const model = item.model === undefined ? undefined : cleanReportedId(item.model);
 		if (item.model !== undefined && !model) return [];
-		const entry = item.entry === undefined ? undefined : item.entry === null ? null : (cleanEntryId(item.entry) ?? null);
+		const entry =
+			item.entry === undefined ? undefined : item.entry === null ? null : (cleanEntryId(item.entry) ?? null);
 		const billingMode =
-			item.billingMode === undefined ? undefined : item.billingMode === null ? null : cleanReportedId(item.billingMode) ?? null;
+			item.billingMode === undefined
+				? undefined
+				: item.billingMode === null
+					? null
+					: (cleanReportedId(item.billingMode) ?? null);
 		out.push({
 			provider,
 			...(model ? { model } : {}),
 			...(typeof item.subscription === "boolean" ? { subscription: item.subscription } : {}),
 			...(entry !== undefined ? { entry } : {}),
-			...(typeof item.account === "string" && cleanReportedId(item.account) === item.account ? { account: item.account } : {}),
+			...(typeof item.account === "string" && cleanReportedId(item.account) === item.account
+				? { account: item.account }
+				: {}),
 			...(billingMode !== undefined ? { billingMode } : {}),
 		});
 	}
@@ -355,4 +363,8 @@ export function parseStoredUpstreams(value: unknown): Upstream[] | undefined {
 
 /** A token count as the footer writes it: `"272k"`, `"1.5M"`. */
 export const tokenCount = (count: number) =>
-	count >= 1_000_000 ? `${Number((count / 1_000_000).toFixed(1))}M` : count >= 1000 ? `${Math.round(count / 1000)}k` : String(count);
+	count >= 1_000_000
+		? `${Number((count / 1_000_000).toFixed(1))}M`
+		: count >= 1000
+			? `${Math.round(count / 1000)}k`
+			: String(count);

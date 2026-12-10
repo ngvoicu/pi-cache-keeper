@@ -19,7 +19,11 @@ const OUTPUT_LIMIT_KEYS = ["max_tokens", "max_output_tokens", "max_completion_to
  * The refresh limit each re-sent API was proven to build for a one-token answer: the most a refresh payload may carry.
  * A payload with a higher limit, or none in a known key, never leaves (see `limitWithinCap`).
  */
-export const REFRESH_LIMITS: Readonly<Record<string, number>> = { "anthropic-messages": 1, "openai-completions": 1, "openai-responses": 16 };
+export const REFRESH_LIMITS: Readonly<Record<string, number>> = {
+	"anthropic-messages": 1,
+	"openai-completions": 1,
+	"openai-responses": 16,
+};
 export const REPLAYABLE_APIS: ReadonlySet<string> = new Set(Object.keys(REFRESH_LIMITS));
 
 /** The key the captured request carries its output limit in, or undefined when it has none the extension knows. */
@@ -35,18 +39,26 @@ export function limitWithinCap(api: string, payload: Payload): { ok: true } | { 
 	const cap = REFRESH_LIMITS[api];
 	if (cap === undefined) return { reason: `this API's requests are not re-sent by the extension (${api})` };
 	const keys = OUTPUT_LIMIT_KEYS.filter((key) => key in payload);
-	if (keys.length === 0) return { reason: "the refresh carries no output limit the extension knows, so it could generate a full answer" };
+	if (keys.length === 0)
+		return { reason: "the refresh carries no output limit the extension knows, so it could generate a full answer" };
 	for (const key of keys) {
 		const value = payload[key];
 		if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > cap) {
-			return { reason: `the refresh would ask for up to ${String(value)} output tokens (${key}), above the ${cap} a refresh of ${api} may` };
+			return {
+				reason: `the refresh would ask for up to ${String(value)} output tokens (${key}), above the ${cap} a refresh of ${api} may`,
+			};
 		}
 	}
 	return { ok: true };
 }
 
 /** The APIs whose requests are in OpenAI's formats (Responses, Chat Completions). */
-const OPENAI_FORMAT_APIS: ReadonlySet<string> = new Set(["openai-completions", "openai-responses", "openai-codex-responses", "azure-openai-responses"]);
+const OPENAI_FORMAT_APIS: ReadonlySet<string> = new Set([
+	"openai-completions",
+	"openai-responses",
+	"openai-codex-responses",
+	"azure-openai-responses",
+]);
 
 /**
  * The cache tier a payload shows it was sent for, or undefined where it does not show one: Anthropic's `cache_control`
@@ -65,12 +77,14 @@ export function payloadTier(api: string, payload: Payload): "short" | "long" | u
 		let found: "short" | "long" | undefined;
 		// The system blocks, the messages and their blocks, the tool definitions (cache-sites.ts), not the request itself.
 		for (const { key, value: control, scope } of cacheInstructions(payload)) {
-			if (key === "cache_control" && scope !== "request" && isPlainObject(control)) found = control.ttl === "1h" ? "long" : (found ?? "short");
+			if (key === "cache_control" && scope !== "request" && isPlainObject(control))
+				found = control.ttl === "1h" ? "long" : (found ?? "short");
 		}
 		return found;
 	}
 	const options = payload.prompt_cache_options;
-	if (OPENAI_FORMAT_APIS.has(api) || Array.isArray(payload.input) || typeof payload.prompt_cache_key === "string") return requestCache(payload).tier;
+	if (OPENAI_FORMAT_APIS.has(api) || Array.isArray(payload.input) || typeof payload.prompt_cache_key === "string")
+		return requestCache(payload).tier;
 	if (payload.prompt_cache_retention === "24h" || (isPlainObject(options) && options.ttl === "1h")) return "long";
 	return undefined;
 }
@@ -119,7 +133,12 @@ export interface CacheMarker {
 /** The cache modes OpenAI's explicit prompt cache and Kimi's option are known to take; absent is fine. */
 const knownMode = (mode: unknown) => mode === undefined || mode === "implicit" || mode === "explicit";
 
-export function requestCache(payload: Payload): { tier: "short" | "long"; markers: CacheMarker[]; unreadable?: string; mixed: boolean } {
+export function requestCache(payload: Payload): {
+	tier: "short" | "long";
+	markers: CacheMarker[];
+	unreadable?: string;
+	mixed: boolean;
+} {
 	const markers: CacheMarker[] = [];
 	let unreadable: string | undefined;
 	const bad = (at: string, value: unknown) => (unreadable ??= `${at}: ${JSON.stringify(value)}`);
@@ -161,7 +180,8 @@ export function requestCache(payload: Payload): { tier: "short" | "long"; marker
 }
 
 const THINKING_LEVELS: ReadonlySet<string> = new Set(["minimal", "low", "medium", "high", "xhigh"]);
-const level = (value: unknown): ThinkingLevel => (typeof value === "string" && THINKING_LEVELS.has(value) ? (value as ThinkingLevel) : "off");
+const level = (value: unknown): ThinkingLevel =>
+	typeof value === "string" && THINKING_LEVELS.has(value) ? (value as ThinkingLevel) : "off";
 
 /**
  * The thinking level a refresh is built with, read from the captured payload as it was sent rather than from Pi's state
@@ -176,7 +196,9 @@ export function payloadThinking(api: string, payload: Payload): ThinkingLevel {
 	if (api === "anthropic-messages") {
 		const thinking = payload.thinking;
 		const config = payload.output_config;
-		return isPlainObject(thinking) && thinking.type === "adaptive" && isPlainObject(config) ? level(config.effort) : "off";
+		return isPlainObject(thinking) && thinking.type === "adaptive" && isPlainObject(config)
+			? level(config.effort)
+			: "off";
 	}
 	if (api === "openai-completions") return level(payload.reasoning_effort);
 	if (api === "openai-responses") return isPlainObject(payload.reasoning) ? level(payload.reasoning.effort) : "off";
@@ -219,7 +241,8 @@ export function canReplay(captured: Payload): boolean {
 export function whyNotReplayable(captured: Payload): string | undefined {
 	const thinking = captured.thinking;
 	if (!(isPlainObject(thinking) && thinking.type === "enabled")) return undefined;
-	const budget = typeof thinking.budget_tokens === "number" ? ` with a budget of ${thinking.budget_tokens} tokens` : "";
+	const budget =
+		typeof thinking.budget_tokens === "number" ? ` with a budget of ${thinking.budget_tokens} tokens` : "";
 	return `the request turns thinking on (thinking: { type: "enabled" }${budget}), which a refresh capped at one output token cannot re-send as it was`;
 }
 
@@ -264,7 +287,10 @@ export interface WarmBudget {
 	writeLimit: number;
 }
 
-function price(model: Model<Api>, tokens: Partial<Pick<Usage, "input" | "output" | "cacheRead" | "cacheWrite">>): number {
+function price(
+	model: Model<Api>,
+	tokens: Partial<Pick<Usage, "input" | "output" | "cacheRead" | "cacheWrite">>,
+): number {
 	const usage: Usage = {
 		input: 0,
 		output: 0,
@@ -278,9 +304,24 @@ function price(model: Model<Api>, tokens: Partial<Pick<Usage, "input" | "output"
 }
 
 export function warmBudget(model: Model<Api>, promptTokens: number, readPriceUnknown = false): WarmBudget {
-	if (!model.cost) return { priced: false, refreshCost: 0, missCost: 0, refreshLimit: MAX_UNPRICED_REFRESHES, writeLimit: promptTokens / 10 };
+	if (!model.cost)
+		return {
+			priced: false,
+			refreshCost: 0,
+			missCost: 0,
+			refreshLimit: MAX_UNPRICED_REFRESHES,
+			writeLimit: promptTokens / 10,
+		};
 	// A cache price nobody publishes is not free: no dollar budget is built on it.
-	if (readPriceUnknown && hasPrices(model)) return { priced: false, readPriceUnknown: true, refreshCost: 0, missCost: 0, refreshLimit: MAX_UNPRICED_REFRESHES, writeLimit: promptTokens / 10 };
+	if (readPriceUnknown && hasPrices(model))
+		return {
+			priced: false,
+			readPriceUnknown: true,
+			refreshCost: 0,
+			missCost: 0,
+			refreshLimit: MAX_UNPRICED_REFRESHES,
+			writeLimit: promptTokens / 10,
+		};
 	const hit = price(model, { cacheRead: promptTokens });
 	// At the rates for the request's size, as Pi prices it: a price tier above a number of input tokens replaces the base.
 	const rates = ratesFor(model, promptTokens);
@@ -292,7 +333,11 @@ export function warmBudget(model: Model<Api>, promptTokens: number, readPriceUnk
 		priced,
 		refreshCost,
 		missCost,
-		refreshLimit: priced ? (refreshCost > 0 && missCost > refreshCost ? Math.floor(missCost / refreshCost) : 0) : MAX_UNPRICED_REFRESHES,
+		refreshLimit: priced
+			? refreshCost > 0 && missCost > refreshCost
+				? Math.floor(missCost / refreshCost)
+				: 0
+			: MAX_UNPRICED_REFRESHES,
 		writeLimit: promptTokens / 10,
 	};
 }
@@ -363,7 +408,9 @@ export function formatUsd(amount: number): string {
 
 /** The ledger's estimate, as the texts say it: "$0.08 spent (estimated at providers.dev's published prices)". */
 export function estimatedText(spending: Pick<WarmSpending, "spent" | "unknown">): string {
-	return spending.unknown ? "cost unknown (a refresh reported no usage, or a price it needs is not published)" : `${formatUsd(spending.spent)} spent (estimated at providers.dev's published prices)`;
+	return spending.unknown
+		? "cost unknown (a refresh reported no usage, or a price it needs is not published)"
+		: `${formatUsd(spending.spent)} spent (estimated at providers.dev's published prices)`;
 }
 
 /** The amounts as the footer, /cache-keeper and the log say them: "2 of 23 refreshes, $0.08 spent (estimated ...), a miss costs $0.96". */
@@ -381,7 +428,9 @@ export function keepWarmRule(minutes: number, priced: boolean, readPriceUnknown 
 	// The gateway says what it adds on the account is unknown: the lifetime and the write price are unknown for that reason.
 	const why = gatewayRule
 		? "the gateway says a payload rule set up for its account can change a request's cache settings, so how long the cache lasts and what a refresh or a miss costs are not known"
-		: readPriceUnknown ? "providers.dev publishes no cache-read or cache-write price for this model, so what a refresh or a miss costs is unknown" : "providers.dev publishes no price for this model, so the cost of a miss is unknown";
+		: readPriceUnknown
+			? "providers.dev publishes no cache-read or cache-write price for this model, so what a refresh or a miss costs is unknown"
+			: "providers.dev publishes no price for this model, so the cost of a miss is unknown";
 	// A refresh is paid: without every price published, the extension sends none (keeping warm is left to Pi).
 	const cap = priced ? WARM_LIMIT_RULE : `sends none for this model and leaves keeping it warm to Pi (${why})`;
 	return `re-sends your last request with a one-token answer shortly before the cache expires, for up to ${keepWarmLabel(minutes)} after Pi goes idle; ${cap}`;

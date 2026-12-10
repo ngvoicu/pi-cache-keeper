@@ -50,11 +50,7 @@ export interface CacheKeeperExtensionOptions {
 /** Create an isolated `pi-cache-keeper` extension factory pinned to one canonical `(agentDir, instanceScope)`. */
 export function createCacheKeeperExtension(options?: CacheKeeperExtensionOptions): ExtensionFactory {
 	return function cacheKeeperExtension(pi: ExtensionAPI): void {
-		const agentDir = resolveCanonicalAgentDir(
-			options?.agentDir,
-			(pi as { agentDir?: string }).agentDir,
-			getAgentDir,
-		);
+		const agentDir = resolveCanonicalAgentDir(options?.agentDir, (pi as { agentDir?: string }).agentDir, getAgentDir);
 		const instanceScope = options?.instanceScope;
 		const profile = getProfileRuntime(agentDir, instanceScope);
 		rememberLoad(agentDir, instanceScope);

@@ -23,7 +23,7 @@ import type { WarmStop } from "./trace.ts";
  */
 export type WarmPhase =
 	| { readonly phase: "waiting" }
-	| { readonly phase: "out"; readonly id: number; /** When it passed the last gate. */ readonly sentAt: number }
+	| { readonly phase: "out"; readonly id: number /** When it passed the last gate. */; readonly sentAt: number }
 	| {
 			readonly phase: "ended";
 			readonly stop: WarmStop;
@@ -53,17 +53,29 @@ export function leave(state: WarmPhase, id: number, at: number): WarmPhase {
  * (`hitSentAt`: the clock is told by the same call); anything else ends warming. A settlement of another refresh, or in
  * another state, changes nothing.
  */
-export function settle(state: WarmPhase, id: number, outcome: WarmSettlement): { state: WarmPhase; hitSentAt?: number } {
+export function settle(
+	state: WarmPhase,
+	id: number,
+	outcome: WarmSettlement,
+): { state: WarmPhase; hitSentAt?: number } {
 	// Ended while it was out (the budget, say): it stays ended, but the cache its hit renewed is counted from it.
-	if (state.phase === "ended") return state.out?.id === id && outcome.hit ? { state, hitSentAt: state.out.sentAt } : { state };
+	if (state.phase === "ended")
+		return state.out?.id === id && outcome.hit ? { state, hitSentAt: state.out.sentAt } : { state };
 	if (state.phase !== "out" || state.id !== id) return { state };
-	return outcome.hit ? { state: WAITING, hitSentAt: state.sentAt } : { state: { phase: "ended", stop: outcome.stop, reason: outcome.reason } };
+	return outcome.hit
+		? { state: WAITING, hitSentAt: state.sentAt }
+		: { state: { phase: "ended", stop: outcome.stop, reason: outcome.reason } };
 }
 
 /** waiting or out → ended (budget, time limit, unable; from waiting also a failure before the refresh left). Once ended, it stays. */
 export function end(state: WarmPhase, stop: WarmStop, reason: string): WarmPhase {
 	if (state.phase === "ended") return state;
-	return { phase: "ended", stop, reason, ...(state.phase === "out" ? { out: { id: state.id, sentAt: state.sentAt } } : {}) };
+	return {
+		phase: "ended",
+		stop,
+		reason,
+		...(state.phase === "out" ? { out: { id: state.id, sentAt: state.sentAt } } : {}),
+	};
 }
 
 /**
@@ -77,7 +89,14 @@ export function end(state: WarmPhase, stop: WarmStop, reason: string): WarmPhase
  * - the extension: otherwise (waiting, or a refresh out).
  */
 export type Warmer = "the extension" | "nobody" | "nobody, stopped" | "Pi" | "Pi, handed over";
-export function warmer(p: { stopped: boolean; taken: boolean; on: boolean; fellBack: boolean; handedOver: boolean; warm: WarmPhase }): Warmer {
+export function warmer(p: {
+	stopped: boolean;
+	taken: boolean;
+	on: boolean;
+	fellBack: boolean;
+	handedOver: boolean;
+	warm: WarmPhase;
+}): Warmer {
 	if (p.stopped) return "nobody, stopped";
 	if (!p.taken || !p.on || p.fellBack) return "Pi";
 	if (p.handedOver) return "Pi, handed over";
@@ -92,7 +111,8 @@ export function warmer(p: { stopped: boolean; taken: boolean; on: boolean; fellB
  */
 export function onAgainst(w: Warmer, state: WarmPhase): "end and hand over" | "hand over" | "stays" {
 	if (w === "the extension") return "end and hand over";
-	if (w === "nobody" && state.phase === "ended" && (state.stop === "limit" || state.stop === "unable")) return "hand over";
+	if (w === "nobody" && state.phase === "ended" && (state.stop === "limit" || state.stop === "unable"))
+		return "hand over";
 	return "stays";
 }
 
@@ -102,7 +122,12 @@ export function onAgainst(w: Warmer, state: WarmPhase): "end and hand over" | "h
  * included) says the cache can be alive; nothing where no lifetime can be read (`goneBy` undefined), and nothing for a
  * period that is Pi's. The only place "stop" is written.
  */
-export function answerToPi(o: { warmer: Warmer; idle: boolean; goneBy: number | undefined; now: number }): "stop" | undefined {
+export function answerToPi(o: {
+	warmer: Warmer;
+	idle: boolean;
+	goneBy: number | undefined;
+	now: number;
+}): "stop" | undefined {
 	if (!o.idle || o.warmer === "Pi") return undefined;
 	if (o.warmer === "Pi, handed over") return o.goneBy !== undefined && o.now >= o.goneBy ? "stop" : undefined;
 	return "stop";

@@ -29,19 +29,41 @@ const MATCH: PiProviderMatch = Object.fromEntries(
 const SITUATION = { input_tokens: 0, lifetime: null, service_tier: null, at: "2026-12-01T00:00:00.000Z" };
 
 const at = (provider: string, subscription: boolean, match: PiProviderMatch | undefined) => {
-	if (!match) return shownValues(R.createReadingsCatalog(null, [], true), piRoute({ provider, id: "m" }, subscription), SITUATION).entries;
-	const ids = new Set([provider, ...Object.values(match).flatMap((one) => [...(one.apiKey ?? []), ...(one.login ?? [])])]);
-	const snap: R.Snapshot = { contract_version: 2, dataset_version: "fixture", generated_at: "1970-01-01T00:00:00.000Z" };
+	if (!match)
+		return shownValues(
+			R.createReadingsCatalog(null, [], true),
+			piRoute({ provider, id: "m" }, subscription),
+			SITUATION,
+		).entries;
+	const ids = new Set([
+		provider,
+		...Object.values(match).flatMap((one) => [...(one.apiKey ?? []), ...(one.login ?? [])]),
+	]);
+	const snap: R.Snapshot = {
+		contract_version: 2,
+		dataset_version: "fixture",
+		generated_at: "1970-01-01T00:00:00.000Z",
+	};
 	const meta: R.Meta = {
 		...snap,
 		directory: {
 			providers: [...ids].sort(),
-			pi_routes: Object.entries(match).map(([pi_provider, m]) => ({ pi_provider, api_key: m.apiKey, login: m.login })),
+			pi_routes: Object.entries(match).map(([pi_provider, m]) => ({
+				pi_provider,
+				api_key: m.apiKey,
+				login: m.login,
+			})),
 		},
 	};
-	const shards: R.ProviderReadings[] = [...ids].map((id) => ({ provider: id, listing: null, readings: [summary(`${id}/m`, { piRef: null })] }));
+	const shards: R.ProviderReadings[] = [...ids].map((id) => ({
+		provider: id,
+		listing: null,
+		readings: [summary(`${id}/m`, { piRef: null })],
+	}));
 	const data = R.createReadingsCatalog(meta, shards, true);
-	return shownValues(data, piRoute({ provider, id: "m" }, subscription), SITUATION).entries.map((ref) => ref.slice(0, ref.indexOf("/")));
+	return shownValues(data, piRoute({ provider, id: "m" }, subscription), SITUATION).entries.map((ref) =>
+		ref.slice(0, ref.indexOf("/")),
+	);
 };
 
 test("directory pi_routes holds all Pi catalog providers and distinguishes null vs empty list", () => {
@@ -72,7 +94,18 @@ test("Pi providers mapped to distinct or multiple providers.dev providers resolv
 });
 
 test("same-id, aliased, and subscription login routes resolve strictly from meta.directory.pi_routes", () => {
-	for (const provider of ["anthropic", "openai", "openrouter", "google", "deepseek", "github-copilot", "meta", "xai", "mistral", "amazon-bedrock"]) {
+	for (const provider of [
+		"anthropic",
+		"openai",
+		"openrouter",
+		"google",
+		"deepseek",
+		"github-copilot",
+		"meta",
+		"xai",
+		"mistral",
+		"amazon-bedrock",
+	]) {
 		assert.deepEqual(at(provider, false, MATCH), [provider], provider);
 	}
 	assert.deepEqual(at("fireworks", false, MATCH), ["fireworks-ai"]);
@@ -99,7 +132,12 @@ test("same-id, aliased, and subscription login routes resolve strictly from meta
 test("a key reaching two providers takes smallest window and lifetime; price is unknown when one lacks a price", () => {
 	const data = catalogOf(
 		[
-			summary("minimax/MiniMax-M3.1-Flash", { window: 1_000_000, short: 300, cost: { input: 0.3, output: 1.2, cacheRead: 0.03, cacheWrite: 0.375 }, piRef: null }),
+			summary("minimax/MiniMax-M3.1-Flash", {
+				window: 1_000_000,
+				short: 300,
+				cost: { input: 0.3, output: 1.2, cacheRead: 0.03, cacheWrite: 0.375 },
+				piRef: null,
+			}),
 			summary("minimax-coding-plan/MiniMax-M3.1-Flash", { window: 900_000, short: 300, piRef: null }),
 		],
 		{ piProviders: MATCH },
@@ -117,7 +155,10 @@ test("v2 meta validation rejects malformed pi_routes and ReadingsClient persists
 			contract_version: 2,
 			dataset_version: "d1",
 			generated_at: "2026-12-01T00:00:00.000Z",
-			directory: { providers: ["zai-coding-plan"], pi_routes: [{ pi_provider: "zai", api_key: ["Bad Id"], login: null }] },
+			directory: {
+				providers: ["zai-coding-plan"],
+				pi_routes: [{ pi_provider: "zai", api_key: ["Bad Id"], login: null }],
+			},
 		}),
 	);
 	const dir = mkdtempSync(join(tmpdir(), "pck-match-"));
@@ -133,11 +174,23 @@ test("v2 meta validation rejects malformed pi_routes and ReadingsClient persists
 		const fetchImpl = (async (input: string | URL | Request) => {
 			const url = String(input);
 			if (url.endsWith("/meta")) return new Response(JSON.stringify(meta), { status: 200 });
-			return new Response(JSON.stringify({ meta: snap, data: { provider: "zai-coding-plan", listing: null, readings: [] } }), { status: 200 });
+			return new Response(
+				JSON.stringify({ meta: snap, data: { provider: "zai-coding-plan", listing: null, readings: [] } }),
+				{ status: 200 },
+			);
 		}) as typeof fetch;
-		const client = new R.ReadingsClient({ agentDir: dir, fetch: fetchImpl, now: () => Date.parse(snap.generated_at), offline: () => false });
+		const client = new R.ReadingsClient({
+			agentDir: dir,
+			fetch: fetchImpl,
+			now: () => Date.parse(snap.generated_at),
+			offline: () => false,
+		});
 		await client.ensureProviders(["zai-coding-plan"]);
-		const reloaded = new R.ReadingsClient({ agentDir: dir, offline: () => true, now: () => Date.parse(snap.generated_at) });
+		const reloaded = new R.ReadingsClient({
+			agentDir: dir,
+			offline: () => true,
+			now: () => Date.parse(snap.generated_at),
+		});
 		assert.deepEqual(piRouteProviders(reloaded.getCatalog(), "zai", false), ["zai-coding-plan"]);
 		assert.deepEqual(piRouteProviders(reloaded.getCatalog(), "zai", true), null);
 	} finally {

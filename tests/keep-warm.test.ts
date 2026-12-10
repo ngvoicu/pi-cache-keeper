@@ -30,11 +30,16 @@ import {
 test("the extension refreshes after Pi's own warming would (10% of the lifetime) and before compacting before expiry", () => {
 	assert.equal(warmLeadMs(3_600_000, 20_000), 180_000, "1-hour cache: 3 min before expiry; Pi refreshes at 6 min");
 	assert.equal(warmLeadMs(1_800_000, 20_000), 90_000);
-	assert.equal(warmLeadMs(300_000, 20_000), 25_000, "5-minute cache: 25 s before expiry; Pi refreshes at 30 s, compaction runs at 20 s");
+	assert.equal(
+		warmLeadMs(300_000, 20_000),
+		25_000,
+		"5-minute cache: 25 s before expiry; Pi refreshes at 30 s, compaction runs at 20 s",
+	);
 });
 
 // Per million tokens: Claude-like with a cache-write price, GPT-like without one, and a subscription login.
-const model = (cost: { input: number; output: number; cacheRead: number; cacheWrite: number }) => ({ provider: "p", id: "m", api: "anthropic-messages", cost }) as never;
+const model = (cost: { input: number; output: number; cacheRead: number; cacheWrite: number }) =>
+	({ provider: "p", id: "m", api: "anthropic-messages", cost }) as never;
 const WITH_WRITE = model({ input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 });
 const WITHOUT_WRITE = model({ input: 2, output: 8, cacheRead: 0.2, cacheWrite: 0 });
 const NO_PRICES = model({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
@@ -42,24 +47,43 @@ const NO_PRICES = model({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
 test("the budget is one cache miss, worked out as Pi's own warming does", () => {
 	const claude = warmBudget(WITH_WRITE, 1_000_000);
 	assert.equal(claude.priced, true);
-	assert.ok(Math.abs(claude.refreshCost - (0.3 + 15 / 1e6)) < 1e-12, "the prompt at the cache-read price plus one output token");
+	assert.ok(
+		Math.abs(claude.refreshCost - (0.3 + 15 / 1e6)) < 1e-12,
+		"the prompt at the cache-read price plus one output token",
+	);
 	assert.ok(Math.abs(claude.missCost - (3.75 - 0.3)) < 1e-12, "the prompt at the cache-write price, less the read");
 	const gpt = warmBudget(WITHOUT_WRITE, 1_000_000);
 	assert.ok(Math.abs(gpt.missCost - (2 - 0.2)) < 1e-12, "without a cache-write price: the input price, less the read");
-	assert.deepEqual(warmBudget(NO_PRICES, 1_000_000), { priced: false, refreshCost: 0, missCost: 0, refreshLimit: 10, writeLimit: 100_000 });
+	assert.deepEqual(warmBudget(NO_PRICES, 1_000_000), {
+		priced: false,
+		refreshCost: 0,
+		missCost: 0,
+		refreshLimit: 10,
+		writeLimit: 100_000,
+	});
 	assert.equal(warmBudget(WITH_WRITE, 0).priced, false, "an unknown prompt size");
 	const cheaperWrite = warmBudget(model({ input: 3, output: 15, cacheRead: 0.3, cacheWrite: 0.1 }), 1_000_000);
 	assert.equal(cheaperWrite.missCost, 0, "never below 0");
 });
 
 test("the budget matches Pi's own evaluateCacheWarming", () => {
-	const tiered = model({ input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75, tiers: [{ inputTokensAbove: 200_000, input: 6, output: 22.5, cacheRead: 0.6, cacheWrite: 7.5 }] } as never);
+	const tiered = model({
+		input: 3,
+		output: 15,
+		cacheRead: 0.3,
+		cacheWrite: 3.75,
+		tiers: [{ inputTokensAbove: 200_000, input: 6, output: 22.5, cacheRead: 0.6, cacheWrite: 7.5 }],
+	} as never);
 	const cheaperWrite = model({ input: 3, output: 15, cacheRead: 0.3, cacheWrite: 0.1 });
 	for (const m of [WITH_WRITE, WITHOUT_WRITE, NO_PRICES, tiered, cheaperWrite]) {
 		for (const tokens of [0, 1, 20_000, 600_002, 1_000_000]) {
 			const pi = evaluateCacheWarming(m, tokens, "idle");
 			const own = warmBudget(m, tokens);
-			assert.deepEqual([own.refreshCost, own.missCost, own.priced], [pi.warmCost, pi.missCost, pi.economicsAvailable], `${tokens} tokens`);
+			assert.deepEqual(
+				[own.refreshCost, own.missCost, own.priced],
+				[pi.warmCost, pi.missCost, pi.economicsAvailable],
+				`${tokens} tokens`,
+			);
 		}
 	}
 });
@@ -87,17 +111,32 @@ test("the gate: as many refreshes as one miss pays for, and a tenth of the conte
 	assert.equal(budgetReached(budget, { spent: 0, refreshes: 10, written: 0 }), false);
 	assert.equal(budgetReached(budget, { spent: 0, refreshes: 11, written: 0 }), true);
 	assert.equal(budgetReached(budget, { spent: 0, refreshes: 1, written: 60_000 }), true);
-	assert.equal(spendingText(budget, { spent: 1.98, refreshes: 11, written: 0 }), "11 of 11 refreshes, $1.98 spent (estimated at providers.dev's published prices), a miss costs $2.07");
-	assert.equal(spendingText(budget, { spent: 0.5, unknown: true, refreshes: 3, written: 0 }), "3 of 11 refreshes, cost unknown (a refresh reported no usage, or a price it needs is not published), a miss costs $2.07");
+	assert.equal(
+		spendingText(budget, { spent: 1.98, refreshes: 11, written: 0 }),
+		"11 of 11 refreshes, $1.98 spent (estimated at providers.dev's published prices), a miss costs $2.07",
+	);
+	assert.equal(
+		spendingText(budget, { spent: 0.5, unknown: true, refreshes: 3, written: 0 }),
+		"3 of 11 refreshes, cost unknown (a refresh reported no usage, or a price it needs is not published), a miss costs $2.07",
+	);
 });
 
 test("the rule as the settings say it", () => {
-	assert.equal(keepWarmRule(120, true), `re-sends your last request with a one-token answer shortly before the cache expires, for up to 2 h after Pi goes idle; ${WARM_LIMIT_RULE}`);
+	assert.equal(
+		keepWarmRule(120, true),
+		`re-sends your last request with a one-token answer shortly before the cache expires, for up to 2 h after Pi goes idle; ${WARM_LIMIT_RULE}`,
+	);
 	assert.match(WARM_LIMIT_RULE, /how many refreshes one cache miss pays for .* a tenth of the context/);
-	assert.equal(keepWarmRule(120, false), "re-sends your last request with a one-token answer shortly before the cache expires, for up to 2 h after Pi goes idle; sends none for this model and leaves keeping it warm to Pi (providers.dev publishes no price for this model, so the cost of a miss is unknown)");
+	assert.equal(
+		keepWarmRule(120, false),
+		"re-sends your last request with a one-token answer shortly before the cache expires, for up to 2 h after Pi goes idle; sends none for this model and leaves keeping it warm to Pi (providers.dev publishes no price for this model, so the cost of a miss is unknown)",
+	);
 	assert.equal(keepWarmRule(0, true), "off");
 	// The gateway says what it adds on the account is unknown (`adds` null): that is why, not providers.dev's prices.
-	assert.match(keepWarmRule(120, false, false, true), /sends none for this model and leaves keeping it warm to Pi \(the gateway says a payload rule set up for its account can change a request's cache settings, so how long the cache lasts and what a refresh or a miss costs are not known\)$/);
+	assert.match(
+		keepWarmRule(120, false, false, true),
+		/sends none for this model and leaves keeping it warm to Pi \(the gateway says a payload rule set up for its account can change a request's cache settings, so how long the cache lasts and what a refresh or a miss costs are not known\)$/,
+	);
 	assert.deepEqual([0, 0.0031, 0.14, 2.0700069].map(formatUsd), ["$0", "$0.0031", "$0.14", "$2.07"]);
 });
 
@@ -116,13 +155,25 @@ test("a request with Claude's budget-based thinking cannot be re-sent with a one
 });
 
 test("the warm-up re-sends the captured request unchanged except for the output limit the provider built", () => {
-	const captured = { model: "claude", max_tokens: 64_000, system: "s", messages: [{ role: "user", content: "hi" }], thinking: { type: "adaptive" } };
+	const captured = {
+		model: "claude",
+		max_tokens: 64_000,
+		system: "s",
+		messages: [{ role: "user", content: "hi" }],
+		thinking: { type: "adaptive" },
+	};
 	const built = warmPayload({ model: "other", max_tokens: 1, messages: [] }, captured);
 	assert.deepEqual(built, { payload: { ...captured, max_tokens: 1 } });
 	assert.equal(captured.max_tokens, 64_000, "the captured request is not changed");
 	// Building takes the provider's limit keys as they are; whether they may leave is the last gate's check.
-	assert.deepEqual(warmPayload({ input: [] }, { input: ["x"], max_output_tokens: 32_000 }), { payload: { input: ["x"] } }, "a limit the provider leaves out is dropped");
-	assert.deepEqual(warmPayload({ max_output_tokens: 16 }, { input: ["x"] }), { payload: { input: ["x"], max_output_tokens: 16 } });
+	assert.deepEqual(
+		warmPayload({ input: [] }, { input: ["x"], max_output_tokens: 32_000 }),
+		{ payload: { input: ["x"] } },
+		"a limit the provider leaves out is dropped",
+	);
+	assert.deepEqual(warmPayload({ max_output_tokens: 16 }, { input: ["x"] }), {
+		payload: { input: ["x"], max_output_tokens: 16 },
+	});
 	assert.deepEqual(warmPayload("nope", captured), { reason: "the provider payload is not an object" });
 });
 
@@ -130,116 +181,312 @@ test("the absolute cap: a refresh payload carries its limit in a known key, at m
 	assert.deepEqual(REFRESH_LIMITS, { "anthropic-messages": 1, "openai-completions": 1, "openai-responses": 16 });
 	assert.deepEqual(limitWithinCap("anthropic-messages", { max_tokens: 1 }), { ok: true });
 	assert.deepEqual(limitWithinCap("openai-completions", { max_completion_tokens: 1 }), { ok: true });
-	assert.deepEqual(limitWithinCap("openai-responses", { max_output_tokens: 16 }), { ok: true }, "16 is the minimum OpenAI Responses accepts");
-	assert.deepEqual(limitWithinCap("anthropic-messages", { max_tokens: 1025 }), { reason: "the refresh would ask for up to 1025 output tokens (max_tokens), above the 1 a refresh of anthropic-messages may" });
+	assert.deepEqual(
+		limitWithinCap("openai-responses", { max_output_tokens: 16 }),
+		{ ok: true },
+		"16 is the minimum OpenAI Responses accepts",
+	);
+	assert.deepEqual(limitWithinCap("anthropic-messages", { max_tokens: 1025 }), {
+		reason:
+			"the refresh would ask for up to 1025 output tokens (max_tokens), above the 1 a refresh of anthropic-messages may",
+	});
 	assert.match((limitWithinCap("anthropic-messages", { max_tokens: 16_385 }) as { reason: string }).reason, /16385/);
-	assert.match((limitWithinCap("openai-responses", { max_output_tokens: 17 }) as { reason: string }).reason, /above the 16/);
-	assert.match((limitWithinCap("openai-completions", { max_tokens: 1, max_completion_tokens: 8192 }) as { reason: string }).reason, /8192/, "every known key");
-	assert.match((limitWithinCap("anthropic-messages", { max_tokens: "1" }) as { reason: string }).reason, /above the 1/, "not a number");
-	for (const value of [-1, 0, 0.5]) assert.ok("reason" in limitWithinCap("anthropic-messages", { max_tokens: value }), `${value}: a positive integer only`);
-	assert.deepEqual(limitWithinCap("anthropic-messages", { inferenceConfig: { maxTokens: 1 } }), { reason: "the refresh carries no output limit the extension knows, so it could generate a full answer" });
-	assert.deepEqual(limitWithinCap("bedrock-converse-stream", { max_tokens: 1 }), { reason: "this API's requests are not re-sent by the extension (bedrock-converse-stream)" });
+	assert.match(
+		(limitWithinCap("openai-responses", { max_output_tokens: 17 }) as { reason: string }).reason,
+		/above the 16/,
+	);
+	assert.match(
+		(limitWithinCap("openai-completions", { max_tokens: 1, max_completion_tokens: 8192 }) as { reason: string })
+			.reason,
+		/8192/,
+		"every known key",
+	);
+	assert.match(
+		(limitWithinCap("anthropic-messages", { max_tokens: "1" }) as { reason: string }).reason,
+		/above the 1/,
+		"not a number",
+	);
+	for (const value of [-1, 0, 0.5])
+		assert.ok(
+			"reason" in limitWithinCap("anthropic-messages", { max_tokens: value }),
+			`${value}: a positive integer only`,
+		);
+	assert.deepEqual(limitWithinCap("anthropic-messages", { inferenceConfig: { maxTokens: 1 } }), {
+		reason: "the refresh carries no output limit the extension knows, so it could generate a full answer",
+	});
+	assert.deepEqual(limitWithinCap("bedrock-converse-stream", { max_tokens: 1 }), {
+		reason: "this API's requests are not re-sent by the extension (bedrock-converse-stream)",
+	});
 });
 
 test("the thinking level of a refresh is read from the captured payload", () => {
 	assert.equal(payloadThinking("anthropic-messages", { thinking: { type: "disabled" }, max_tokens: 64_000 }), "off");
 	assert.equal(payloadThinking("anthropic-messages", { max_tokens: 64_000 }), "off");
-	assert.equal(payloadThinking("anthropic-messages", { thinking: { type: "adaptive" }, output_config: { effort: "high" } }), "high");
-	assert.equal(payloadThinking("anthropic-messages", { thinking: { type: "adaptive" }, output_config: { effort: "max" } }), "off", "no Pi level: off, the smallest limit");
+	assert.equal(
+		payloadThinking("anthropic-messages", { thinking: { type: "adaptive" }, output_config: { effort: "high" } }),
+		"high",
+	);
+	assert.equal(
+		payloadThinking("anthropic-messages", { thinking: { type: "adaptive" }, output_config: { effort: "max" } }),
+		"off",
+		"no Pi level: off, the smallest limit",
+	);
 	assert.equal(payloadThinking("openai-completions", { reasoning_effort: "low" }), "low");
 	assert.equal(payloadThinking("openai-completions", {}), "off");
 	assert.equal(payloadThinking("openai-responses", { reasoning: { effort: "medium" } }), "medium");
 });
 
 test("the cache a request asks for, from every marker wherever it sits (R8)", () => {
-	assert.deepEqual([ttlMs("30m"), ttlMs("1h"), ttlMs("12h"), ttlMs("300s"), ttlMs("1d"), ttlMs(30)], [1_800_000, 3_600_000, 43_200_000, 300_000, null, null]);
+	assert.deepEqual(
+		[ttlMs("30m"), ttlMs("1h"), ttlMs("12h"), ttlMs("300s"), ttlMs("1d"), ttlMs(30)],
+		[1_800_000, 3_600_000, 43_200_000, 300_000, null, null],
+	);
 	const read = (payload: Record<string, unknown>) => {
 		const r = requestCache(payload);
-		return { tier: r.tier, mixed: r.mixed, unreadable: r.unreadable, markers: r.markers.map((m) => `${m.at}=${m.tier ?? "-"}/${m.ms ?? "-"}`) };
+		return {
+			tier: r.tier,
+			mixed: r.mixed,
+			unreadable: r.unreadable,
+			markers: r.markers.map((m) => `${m.at}=${m.tier ?? "-"}/${m.ms ?? "-"}`),
+		};
 	};
 	const one = { type: "ephemeral", ttl: "1h" };
 	const five = { type: "ephemeral" };
-	assert.deepEqual(read({ input: [] }), { tier: "short", mixed: false, unreadable: undefined, markers: [] }, "no marker: the default cache");
+	assert.deepEqual(
+		read({ input: [] }),
+		{ tier: "short", mixed: false, unreadable: undefined, markers: [] },
+		"no marker: the default cache",
+	);
 	// Anthropic: top level, system, tools, message content; without ttl it states no lifetime: the route's default holds
 	// (providers.dev's), which this reading does not know.
 	assert.deepEqual(read({ cache_control: five }).markers, ["cache_control=short/-"]);
 	assert.deepEqual(read({ cache_control: { type: "ephemeral", ttl: "5m" } }).markers, ["cache_control=short/300000"]);
-	const stock = { system: [{ type: "text", text: "s", cache_control: one }], tools: [{ name: "t", cache_control: one }], messages: [{ role: "user", content: [{ type: "text", text: "x", cache_control: one }] }] };
+	const stock = {
+		system: [{ type: "text", text: "s", cache_control: one }],
+		tools: [{ name: "t", cache_control: one }],
+		messages: [{ role: "user", content: [{ type: "text", text: "x", cache_control: one }] }],
+	};
 	assert.deepEqual(read(stock), {
 		tier: "long",
 		mixed: false,
 		unreadable: undefined,
-		markers: ["system[0].cache_control=long/3600000", "tools[0].cache_control=long/3600000", "messages[0].content[0].cache_control=long/3600000"],
+		markers: [
+			"system[0].cache_control=long/3600000",
+			"tools[0].cache_control=long/3600000",
+			"messages[0].content[0].cache_control=long/3600000",
+		],
 	});
-	const mixed = read({ system: [{ type: "text", text: "s", cache_control: one }], messages: [{ role: "user", content: [{ type: "text", text: "x", cache_control: five }] }] });
-	assert.deepEqual([mixed.mixed, mixed.markers.length], [true, 2], "the reviewer's request: 1 h on the system prompt, the default on the conversation");
-	assert.equal(read({ tools: [{ name: "t", cache_control: five }], cache_control: one }).mixed, true, "a tools marker counts");
+	const mixed = read({
+		system: [{ type: "text", text: "s", cache_control: one }],
+		messages: [{ role: "user", content: [{ type: "text", text: "x", cache_control: five }] }],
+	});
+	assert.deepEqual(
+		[mixed.mixed, mixed.markers.length],
+		[true, 2],
+		"the reviewer's request: 1 h on the system prompt, the default on the conversation",
+	);
+	assert.equal(
+		read({ tools: [{ name: "t", cache_control: five }], cache_control: one }).mixed,
+		true,
+		"a tools marker counts",
+	);
 	assert.match(read({ cache_control: { type: "ephemeral", ttl: "2h" } }).unreadable ?? "", /cache_control/);
 	assert.match(read({ cache_control: "ephemeral" }).unreadable ?? "", /cache_control/);
 	// OpenAI and Kimi.
 	assert.deepEqual(read({ prompt_cache_retention: "24h" }).markers, ["prompt_cache_retention=long/-"]);
 	assert.deepEqual(read({ prompt_cache_retention: "in_memory" }).tier, "short");
 	assert.match(read({ prompt_cache_retention: "7d" }).unreadable ?? "", /prompt_cache_retention/);
-	assert.deepEqual(read({ prompt_cache_retention: "24h", prompt_cache_options: { mode: "implicit", ttl: "1h" } }), {
-		tier: "long",
-		mixed: false,
-		unreadable: undefined,
-		markers: ["prompt_cache_retention=long/-", "prompt_cache_options.ttl=long/3600000"],
-	}, "Kimi's long option");
-	assert.deepEqual(read({ prompt_cache_options: { ttl: "30m" } }).markers, ["prompt_cache_options.ttl=short/1800000"], "OpenAI's explicit mode: the default cache, 30 minutes");
-	const gpt = read({ prompt_cache_options: { ttl: "30m" }, input: [{ role: "developer", content: [{ type: "input_text", text: "s", prompt_cache_breakpoint: { mode: "explicit", ttl: "12h" } }] }] });
-	assert.deepEqual([gpt.mixed, gpt.markers], [true, ["prompt_cache_options.ttl=short/1800000", "input[0].content[0].prompt_cache_breakpoint=-/43200000"]]);
-	assert.deepEqual(read({ input: [{ prompt_cache_breakpoint: { mode: "explicit" } }] }).markers, [], "a breakpoint without its own ttl states nothing");
+	assert.deepEqual(
+		read({ prompt_cache_retention: "24h", prompt_cache_options: { mode: "implicit", ttl: "1h" } }),
+		{
+			tier: "long",
+			mixed: false,
+			unreadable: undefined,
+			markers: ["prompt_cache_retention=long/-", "prompt_cache_options.ttl=long/3600000"],
+		},
+		"Kimi's long option",
+	);
+	assert.deepEqual(
+		read({ prompt_cache_options: { ttl: "30m" } }).markers,
+		["prompt_cache_options.ttl=short/1800000"],
+		"OpenAI's explicit mode: the default cache, 30 minutes",
+	);
+	const gpt = read({
+		prompt_cache_options: { ttl: "30m" },
+		input: [
+			{
+				role: "developer",
+				content: [{ type: "input_text", text: "s", prompt_cache_breakpoint: { mode: "explicit", ttl: "12h" } }],
+			},
+		],
+	});
+	assert.deepEqual(
+		[gpt.mixed, gpt.markers],
+		[true, ["prompt_cache_options.ttl=short/1800000", "input[0].content[0].prompt_cache_breakpoint=-/43200000"]],
+	);
+	assert.deepEqual(
+		read({ input: [{ prompt_cache_breakpoint: { mode: "explicit" } }] }).markers,
+		[],
+		"a breakpoint without its own ttl states nothing",
+	);
 	assert.match(read({ prompt_cache_options: { ttl: "1d" } }).unreadable ?? "", /prompt_cache_options/);
-	assert.equal(read({ prompt_cache_retention: "24h", cache_control: five }).mixed, true, "an extended and a default marker");
+	assert.equal(
+		read({ prompt_cache_retention: "24h", cache_control: five }).mixed,
+		true,
+		"an extended and a default marker",
+	);
 	// An unknown type or mode is not read as the default cache.
 	assert.match(read({ cache_control: { type: "future-type" } }).unreadable ?? "", /future-type/);
 	assert.match(read({ cache_control: { type: "future-type", ttl: "1h" } }).unreadable ?? "", /future-type/);
 	assert.match(read({ prompt_cache_options: { mode: "future-mode" } }).unreadable ?? "", /future-mode/);
-	assert.match(read({ input: [{ prompt_cache_breakpoint: { mode: "future-mode" } }] }).unreadable ?? "", /future-mode/);
-	assert.deepEqual(read({ prompt_cache_options: { mode: "explicit" } }).markers, [], "a known mode without a ttl states nothing");
+	assert.match(
+		read({ input: [{ prompt_cache_breakpoint: { mode: "future-mode" } }] }).unreadable ?? "",
+		/future-mode/,
+	);
+	assert.deepEqual(
+		read({ prompt_cache_options: { mode: "explicit" } }).markers,
+		[],
+		"a known mode without a ttl states nothing",
+	);
 });
 
 test("a refresh that cannot pay for itself; a reason for thinking by what the request carries", () => {
 	const limits = { refreshLimit: 0, writeLimit: 100 };
 	assert.equal(refreshCanPay({ priced: true, refreshCost: 0.18, missCost: 2.07, ...limits, refreshLimit: 11 }), true);
-	assert.equal(refreshCanPay(warmBudget({ cost: { input: 2.07, output: 0, cacheRead: 2.07, cacheWrite: 4.14 } } as never, 1_000_000)), false, "as much as a miss");
-	assert.equal(refreshCanPay(warmBudget({ cost: { input: 0.6, output: 0, cacheRead: 0.6, cacheWrite: 0 } } as never, 1_000_000)), false, "no discount at all");
-	assert.equal(refreshCanPay({ priced: false, refreshCost: 0, missCost: 0, ...limits, refreshLimit: 10 }), true, "without prices the budget counts refreshes");
+	assert.equal(
+		refreshCanPay(
+			warmBudget({ cost: { input: 2.07, output: 0, cacheRead: 2.07, cacheWrite: 4.14 } } as never, 1_000_000),
+		),
+		false,
+		"as much as a miss",
+	);
+	assert.equal(
+		refreshCanPay(warmBudget({ cost: { input: 0.6, output: 0, cacheRead: 0.6, cacheWrite: 0 } } as never, 1_000_000)),
+		false,
+		"no discount at all",
+	);
+	assert.equal(
+		refreshCanPay({ priced: false, refreshCost: 0, missCost: 0, ...limits, refreshLimit: 10 }),
+		true,
+		"without prices the budget counts refreshes",
+	);
 	const model = (cost: Record<string, number>) => ({ cost }) as never;
-	assert.equal(warmBudget(model({ input: 0, output: 15, cacheRead: 0, cacheWrite: 0 }), 1000).priced, true, "an output price is a price");
-	assert.equal(warmBudget(model({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }), 1000).priced, false, "no price at all");
-	assert.equal(refreshCanPay(warmBudget(model({ input: 0, output: 15, cacheRead: 0, cacheWrite: 0 }), 1000)), false, "a refresh costs output, a miss nothing");
-	const tiered = (cacheRead: number) => model({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, tiers: [{ inputTokensAbove: 100_000, input: 1, output: 15, cacheRead, cacheWrite: 1 }] } as never);
+	assert.equal(
+		warmBudget(model({ input: 0, output: 15, cacheRead: 0, cacheWrite: 0 }), 1000).priced,
+		true,
+		"an output price is a price",
+	);
+	assert.equal(
+		warmBudget(model({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }), 1000).priced,
+		false,
+		"no price at all",
+	);
+	assert.equal(
+		refreshCanPay(warmBudget(model({ input: 0, output: 15, cacheRead: 0, cacheWrite: 0 }), 1000)),
+		false,
+		"a refresh costs output, a miss nothing",
+	);
+	const tiered = (cacheRead: number) =>
+		model({
+			input: 0,
+			output: 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+			tiers: [{ inputTokensAbove: 100_000, input: 1, output: 15, cacheRead, cacheWrite: 1 }],
+		} as never);
 	assert.equal(hasPrices(tiered(1)), true, "a paid tier is a price");
-	assert.equal(hasPrices(model({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, tiers: [{ inputTokensAbove: 100_000, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }] } as never)), false, "every rate in every tier zero");
-	assert.deepEqual(warmBudget(tiered(1), 120_000), { priced: true, refreshCost: 0.120015, missCost: 0, refreshLimit: 0, writeLimit: 12_000 }, "at the tier's rates: a miss costs nothing more");
+	assert.equal(
+		hasPrices(
+			model({
+				input: 0,
+				output: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+				tiers: [{ inputTokensAbove: 100_000, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }],
+			} as never),
+		),
+		false,
+		"every rate in every tier zero",
+	);
+	assert.deepEqual(
+		warmBudget(tiered(1), 120_000),
+		{ priced: true, refreshCost: 0.120015, missCost: 0, refreshLimit: 0, writeLimit: 12_000 },
+		"at the tier's rates: a miss costs nothing more",
+	);
 	assert.equal(refreshCanPay(warmBudget(tiered(1), 120_000)), false);
 	const below = warmBudget(tiered(1), 50_000);
-	assert.deepEqual([below.priced, below.refreshCost, below.missCost], [true, 0, 0], "below the tier: free, but still priced");
+	assert.deepEqual(
+		[below.priced, below.refreshCost, below.missCost],
+		[true, 0, 0],
+		"below the tier: free, but still priced",
+	);
 	assert.equal(whyNotReplayable({ thinking: { type: "adaptive" } }), undefined);
 	assert.equal(whyNotReplayable({ messages: [] }), undefined);
-	assert.equal(whyNotReplayable({ thinking: { type: "enabled" } }), 'the request turns thinking on (thinking: { type: "enabled" }), which a refresh capped at one output token cannot re-send as it was');
-	assert.match(whyNotReplayable({ thinking: { type: "enabled", budget_tokens: 1024 } }) ?? "", /with a budget of 1024 tokens/);
+	assert.equal(
+		whyNotReplayable({ thinking: { type: "enabled" } }),
+		'the request turns thinking on (thinking: { type: "enabled" }), which a refresh capped at one output token cannot re-send as it was',
+	);
+	assert.match(
+		whyNotReplayable({ thinking: { type: "enabled", budget_tokens: 1024 } }) ?? "",
+		/with a budget of 1024 tokens/,
+	);
 });
 
 test("the cache tier a payload shows it was sent for", () => {
-	const block = (ttl?: string) => ({ type: "text", text: "s", cache_control: { type: "ephemeral", ...(ttl ? { ttl } : {}) } });
+	const block = (ttl?: string) => ({
+		type: "text",
+		text: "s",
+		cache_control: { type: "ephemeral", ...(ttl ? { ttl } : {}) },
+	});
 	assert.equal(payloadTier("anthropic-messages", { system: [block("1h")], messages: [] }), "long");
-	assert.equal(payloadTier("anthropic-messages", { system: [block()], messages: [{ role: "user", content: [block()] }] }), "short");
+	assert.equal(
+		payloadTier("anthropic-messages", { system: [block()], messages: [{ role: "user", content: [block()] }] }),
+		"short",
+	);
 	assert.equal(payloadTier("anthropic-messages", { messages: [] }), undefined, "no cache_control: not shown");
 	assert.equal(payloadTier("openai-completions", { prompt_cache_retention: "24h" }), "long");
-	assert.equal(payloadTier("openai-completions", { prompt_cache_options: { mode: "implicit", ttl: "1h" } }), "long", "Kimi's long cache");
+	assert.equal(
+		payloadTier("openai-completions", { prompt_cache_options: { mode: "implicit", ttl: "1h" } }),
+		"long",
+		"Kimi's long cache",
+	);
 	// A request in OpenAI's formats that asks for no longer cache asks for the default (short) tier, whatever Pi's retention.
 	assert.equal(payloadTier("openai-completions", { messages: [] }), "short");
-	assert.equal(payloadTier("openai-codex-responses", { model: "gpt-6.2-astra", input: [], prompt_cache_key: "s" }), "short", "Pi's ChatGPT sign-in sends no lifetime");
-	assert.equal(payloadTier("provimux-codex-responses", { model: "gpt-6.2-astra", input: [], prompt_cache_key: "s" }), "short", "a proxy's own API on the Responses format");
-	const developer = { role: "developer", content: [{ type: "input_text", text: "s", prompt_cache_breakpoint: { mode: "explicit", ttl: "12h" } }] };
-	assert.equal(payloadTier("openai-responses", { input: [developer], prompt_cache_options: { ttl: "30m" } }), "short", "the conversation's 30 minutes; the 12 hours are the prefix's");
+	assert.equal(
+		payloadTier("openai-codex-responses", { model: "gpt-6.2-astra", input: [], prompt_cache_key: "s" }),
+		"short",
+		"Pi's ChatGPT sign-in sends no lifetime",
+	);
+	assert.equal(
+		payloadTier("provimux-codex-responses", { model: "gpt-6.2-astra", input: [], prompt_cache_key: "s" }),
+		"short",
+		"a proxy's own API on the Responses format",
+	);
+	const developer = {
+		role: "developer",
+		content: [{ type: "input_text", text: "s", prompt_cache_breakpoint: { mode: "explicit", ttl: "12h" } }],
+	};
+	assert.equal(
+		payloadTier("openai-responses", { input: [developer], prompt_cache_options: { ttl: "30m" } }),
+		"short",
+		"the conversation's 30 minutes; the 12 hours are the prefix's",
+	);
 	// Which tier "12h" names is the route's data (the profile of the option with that value), not this reading: by its
 	// markers alone it is the short tier.
-	assert.equal(payloadTier("openai-responses", { input: [], prompt_cache_options: { ttl: "12h" } }), "short", "the markers alone");
-	assert.equal(payloadTier("openai-completions", { messages: [{ role: "user", content: [{ type: "text", text: "hi", cache_control: { type: "ephemeral", ttl: "1h" } }] }] }), "long", "Claude through Chat Completions");
+	assert.equal(
+		payloadTier("openai-responses", { input: [], prompt_cache_options: { ttl: "12h" } }),
+		"short",
+		"the markers alone",
+	);
+	assert.equal(
+		payloadTier("openai-completions", {
+			messages: [
+				{ role: "user", content: [{ type: "text", text: "hi", cache_control: { type: "ephemeral", ttl: "1h" } }] },
+			],
+		}),
+		"long",
+		"Claude through Chat Completions",
+	);
 	// Other formats show no tier without a marker the extension reads.
 	assert.equal(payloadTier("google-generative-ai", { contents: [] }), undefined);
 });
@@ -249,7 +496,18 @@ test("cached share and labels", () => {
 	assert.equal(cachedShare({ input: 0, cacheRead: 0, cacheWrite: 692_000 }), 0);
 	assert.equal(cachedShare({ input: 0, cacheRead: 0, cacheWrite: 0 }), 0);
 	assert.deepEqual([0, 30, 60, 90, 120, 480].map(keepWarmLabel), ["off", "30 min", "1 h", "1.5 h", "2 h", "8 h"]);
-	assert.deepEqual(KEEP_WARM_CHOICES.map(keepWarmLabel), ["off", "30 min", "1 h", "2 h", "3 h", "4 h", "6 h", "8 h", "12 h", "24 h"]);
+	assert.deepEqual(KEEP_WARM_CHOICES.map(keepWarmLabel), [
+		"off",
+		"30 min",
+		"1 h",
+		"2 h",
+		"3 h",
+		"4 h",
+		"6 h",
+		"8 h",
+		"12 h",
+		"24 h",
+	]);
 	// A value from the settings file that is not offered takes its place in the cycle, as the menu builds it.
 	const withOwn = [...new Set([...KEEP_WARM_CHOICES, 90])].sort((a, b) => a - b).map(keepWarmLabel);
 	assert.deepEqual(withOwn.slice(0, 5), ["off", "30 min", "1 h", "1.5 h", "2 h"]);
@@ -257,12 +515,27 @@ test("cached share and labels", () => {
 });
 
 test("an unknown cache-read rate gives no dollar budget: the model is unpriced, the extension sends no refresh for it, and the rule says why", () => {
-	const groq = { provider: "groq", id: "qwen/qwen3.8-27b", api: "openai-completions", cost: { input: 0.8, output: 4, cacheRead: 0, cacheWrite: 0 } } as unknown as Parameters<typeof warmBudget>[0];
+	const groq = {
+		provider: "groq",
+		id: "qwen/qwen3.8-27b",
+		api: "openai-completions",
+		cost: { input: 0.8, output: 4, cacheRead: 0, cacheWrite: 0 },
+	} as unknown as Parameters<typeof warmBudget>[0];
 	// 0.11.4: priced, a refresh at a free read (one output token), 26 refreshes in two hours.
 	assert.equal(warmBudget(groq, 140_000).priced, true, "a rate Pi has stays Pi's");
 	const budget = warmBudget(groq, 140_000, true);
-	assert.deepEqual(budget, { priced: false, readPriceUnknown: true, refreshCost: 0, missCost: 0, refreshLimit: 10, writeLimit: 14_000 });
+	assert.deepEqual(budget, {
+		priced: false,
+		readPriceUnknown: true,
+		refreshCost: 0,
+		missCost: 0,
+		refreshLimit: 10,
+		writeLimit: 14_000,
+	});
 	assert.equal(gateAllows(budget, { spent: 9, refreshes: 9, written: 0 }), true);
 	assert.equal(gateAllows(budget, { spent: 10, refreshes: 10, written: 0 }), false, "the eleventh is refused");
-	assert.match(keepWarmRule(120, false, true), /sends none for this model and leaves keeping it warm to Pi \(providers.dev publishes no cache-read or cache-write price for this model, so what a refresh or a miss costs is unknown\)$/);
+	assert.match(
+		keepWarmRule(120, false, true),
+		/sends none for this model and leaves keeping it warm to Pi \(providers.dev publishes no cache-read or cache-write price for this model, so what a refresh or a miss costs is unknown\)$/,
+	);
 });

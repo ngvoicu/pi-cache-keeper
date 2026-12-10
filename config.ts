@@ -84,7 +84,15 @@ export function loadConfig(agentDir: string): CacheKeeperConfig {
 		keepWarmMinutes = DEFAULTS.keepWarmMinutes,
 		modelData = DEFAULTS.modelData,
 	} = saved;
-	const values = { cacheRetention, compactBeforeExpiry, minContextTokens, compactAtPercent, compactAtTokens, keepWarmMinutes, modelData };
+	const values = {
+		cacheRetention,
+		compactBeforeExpiry,
+		minContextTokens,
+		compactAtPercent,
+		compactAtTokens,
+		keepWarmMinutes,
+		modelData,
+	};
 	for (const name of Object.keys(DEFAULTS) as (keyof CacheKeeperConfig)[]) {
 		const problem = valueProblem(name, values[name]);
 		if (problem) throw new Error(`${SETTINGS_KEY}.${name} in ${path} ${problem}`);
@@ -92,7 +100,8 @@ export function loadConfig(agentDir: string): CacheKeeperConfig {
 	return values as CacheKeeperConfig;
 }
 
-const wholeNumber = (value: unknown, max = Infinity): boolean => typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= max;
+const wholeNumber = (value: unknown, max = Infinity): boolean =>
+	typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= max;
 
 /** What is wrong with a value of a setting ("must be …"), or undefined when it is valid. */
 function valueProblem(name: keyof CacheKeeperConfig, value: unknown): string | undefined {
@@ -119,7 +128,13 @@ function valueProblem(name: keyof CacheKeeperConfig, value: unknown): string | u
  * process-wide PI_CACHE_RETENTION) and modelData (Pi's models.json) are folder-level defaults shared by every session
  * in that agent folder.
  */
-export const SESSION_KEYS = ["compactAtPercent", "compactAtTokens", "compactBeforeExpiry", "minContextTokens", "keepWarmMinutes"] as const;
+export const SESSION_KEYS = [
+	"compactAtPercent",
+	"compactAtTokens",
+	"compactBeforeExpiry",
+	"minContextTokens",
+	"keepWarmMinutes",
+] as const;
 export type SessionKey = (typeof SESSION_KEYS)[number];
 export type SessionSettings = Partial<Pick<CacheKeeperConfig, SessionKey>>;
 /** The settings that stay the same for every session. */
@@ -159,7 +174,8 @@ interface BranchEntry {
 export function sessionSettingsOn(branch: readonly BranchEntry[]): SessionSettings {
 	for (let i = branch.length - 1; i >= 0; i--) {
 		const entry = branch[i];
-		if (entry?.type === "custom" && entry.customType === SESSION_SETTINGS_TYPE) return readSessionSettings(entry.data).settings;
+		if (entry?.type === "custom" && entry.customType === SESSION_SETTINGS_TYPE)
+			return readSessionSettings(entry.data).settings;
 	}
 	return {};
 }
@@ -176,7 +192,8 @@ export function settingsInEffect(defaults: CacheKeeperConfig, own: SessionSettin
  * a bad value, throws, and nothing changes.
  */
 export function withSessionValue(own: SessionSettings, name: string, value: unknown): SessionSettings {
-	if ((GLOBAL_ONLY_KEYS as readonly string[]).includes(name)) throw new Error(`${name} is the same for every session: change it in the defaults`);
+	if ((GLOBAL_ONLY_KEYS as readonly string[]).includes(name))
+		throw new Error(`${name} is the same for every session: change it in the defaults`);
 	if (!isSessionKey(name)) throw new Error(`${name} is not a setting a session can set`);
 	const next: SessionSettings = { ...own };
 	if (value === undefined) {
@@ -227,7 +244,8 @@ export function withSettingsLock<T>(path: string, fn: () => T): T {
 				}
 				continue;
 			}
-			if (Date.now() >= deadline) throw new Error(`${path} is being saved by another Pi window (its lock ${lock} is held); try again`);
+			if (Date.now() >= deadline)
+				throw new Error(`${path} is being saved by another Pi window (its lock ${lock} is held); try again`);
 			const until = Date.now() + 20;
 			while (Date.now() < until) {
 				// Wait synchronously, as Pi's own settings lock does.
@@ -265,7 +283,8 @@ export function saveConfig(patch: Partial<CacheKeeperConfig>, agentDir: string):
 
 export function autoCompactionEnabled(trustedProjectDir: string | undefined, agentDir: string): boolean {
 	const enabled = (path: string) => (readSettings(path).compaction as { enabled?: unknown } | undefined)?.enabled;
-	const project = trustedProjectDir === undefined ? undefined : enabled(join(trustedProjectDir, CONFIG_DIR_NAME, "settings.json"));
+	const project =
+		trustedProjectDir === undefined ? undefined : enabled(join(trustedProjectDir, CONFIG_DIR_NAME, "settings.json"));
 	return (project ?? enabled(settingsPath(agentDir))) !== false;
 }
 

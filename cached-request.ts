@@ -34,7 +34,8 @@ export function messageArrayKey(payload: Payload): string | undefined {
 
 function sameMessage(a: AgentMessage, b: AgentMessage): boolean {
 	// Pi stamps a custom message's entry when it saves it, which can be after it was sent.
-	if (a.role === "custom" && b.role === "custom") return a.customType === b.customType && JSON.stringify(a.content) === JSON.stringify(b.content);
+	if (a.role === "custom" && b.role === "custom")
+		return a.customType === b.customType && JSON.stringify(a.content) === JSON.stringify(b.content);
 	if (a.role !== b.role || a.timestamp !== b.timestamp) return false;
 	return a.role !== "toolResult" || b.role !== "toolResult" || a.toolCallId === b.toolCallId;
 }
@@ -45,19 +46,33 @@ function entryMessage(entry: SessionEntry): AgentMessage | undefined {
 	return undefined;
 }
 
-export function trailingMessages(entries: SessionEntry[], transcript: AgentMessage[]): { messages: AgentMessage[] } | { reason: string } {
+export function trailingMessages(
+	entries: SessionEntry[],
+	transcript: AgentMessage[],
+): { messages: AgentMessage[] } | { reason: string } {
 	const last = transcript.findLast((message) => message.role !== "system");
 	const index = !last
 		? -1
 		: last.role === "custom"
-			? entries.findIndex((entry) => entry.type === "custom_message" && Date.parse(entry.timestamp) >= last.timestamp && sameMessage(sessionEntryToContextMessages(entry)[0], last))
+			? entries.findIndex(
+					(entry) =>
+						entry.type === "custom_message" &&
+						Date.parse(entry.timestamp) >= last.timestamp &&
+						sameMessage(sessionEntryToContextMessages(entry)[0], last),
+				)
 			: entries.findLastIndex((entry) => entry.type === "message" && sameMessage(entry.message, last));
 	if (index === -1) return { reason: "its last message is no longer on this branch" };
 	const messages: AgentMessage[] = [];
 	for (const entry of entries.slice(index + 1)) {
 		const message = entryMessage(entry);
 		if (message) messages.push(message);
-		else if (entry.type === "compaction" && transcript.some((message) => message.role === "compactionSummary" && message.timestamp === Date.parse(entry.timestamp))) continue;
+		else if (
+			entry.type === "compaction" &&
+			transcript.some(
+				(message) => message.role === "compactionSummary" && message.timestamp === Date.parse(entry.timestamp),
+			)
+		)
+			continue;
 		else if (!CONTEXT_FREE_ENTRY_TYPES.has(entry.type)) return { reason: `a ${entry.type} entry came after it` };
 	}
 	return { messages };
@@ -81,7 +96,12 @@ function difference(reason: string, captured: string, rebuilt: string): PrefixMi
 	return { reason, captured: captured.slice(from, at + 160), rebuilt: rebuilt.slice(from, at + 160) };
 }
 
-function prefixMismatch(captured: Payload, rebuilt: Payload, key: string, cacheNeutral: ReadonlySet<string>): PrefixMismatch | undefined {
+function prefixMismatch(
+	captured: Payload,
+	rebuilt: Payload,
+	key: string,
+	cacheNeutral: ReadonlySet<string>,
+): PrefixMismatch | undefined {
 	for (const field of new Set([...Object.keys(captured), ...Object.keys(rebuilt)])) {
 		if (field === key || OUTPUT_LIMIT_KEYS.has(field) || cacheNeutral.has(field)) continue;
 		const [was, now] = [canonical(captured[field]), canonical(rebuilt[field])];
@@ -113,7 +133,12 @@ function isTrailingEffort(item: unknown): boolean {
  */
 export function withSharedPrefixCache(payload: Payload, cacheKey: string, ttl: string): Payload {
 	const input = payload.input;
-	if (typeof payload.prompt_cache_key !== "string" || !isPlainObject(payload.prompt_cache_options) || !Array.isArray(input)) return payload;
+	if (
+		typeof payload.prompt_cache_key !== "string" ||
+		!isPlainObject(payload.prompt_cache_options) ||
+		!Array.isArray(input)
+	)
+		return payload;
 	const [first, ...rest] = input;
 	if (!isPlainObject(first) || first.role !== "developer" || typeof first.content !== "string") return payload;
 	const content = [{ type: "input_text", text: first.content, prompt_cache_breakpoint: { mode: "explicit", ttl } }];
@@ -126,8 +151,16 @@ export function withSharedPrefixCache(payload: Payload, cacheKey: string, ttl: s
  * states them, row 15): those fields added as stated. Only settings of the whole request, and only where the request
  * carries none of the fields they set; otherwise it is left as it is.
  */
-export function withLongSettings(payload: Payload, settings: ReadonlyArray<{ path: string; scope: string; value: unknown }>): Payload {
-	if (payload.prompt_cache_retention !== "24h" || settings.length === 0 || settings.some((one) => one.scope !== "request")) return payload;
+export function withLongSettings(
+	payload: Payload,
+	settings: ReadonlyArray<{ path: string; scope: string; value: unknown }>,
+): Payload {
+	if (
+		payload.prompt_cache_retention !== "24h" ||
+		settings.length === 0 ||
+		settings.some((one) => one.scope !== "request")
+	)
+		return payload;
 	const paths = settings.map((one) => one.path.split("/").slice(1));
 	if (paths.some((path) => path.length === 0 || path[0] in payload)) return payload;
 	const out: Payload = { ...payload };
@@ -164,7 +197,13 @@ function messagePreview(message: Message): string | undefined {
 		text = contentText(message.content);
 	} else if (message.role === "assistant") {
 		text = message.content
-			.flatMap((block) => (block.type === "text" ? [block.text] : block.type === "toolCall" ? [`[tool call: ${block.name} ${JSON.stringify(block.arguments)}]`] : []))
+			.flatMap((block) =>
+				block.type === "text"
+					? [block.text]
+					: block.type === "toolCall"
+						? [`[tool call: ${block.name} ${JSON.stringify(block.arguments)}]`]
+						: [],
+			)
 			.join("\n");
 	}
 	text = text?.trim();
@@ -178,7 +217,11 @@ export interface KeptStart {
 	count: number;
 }
 
-export function keptStart(entries: SessionEntry[], firstKeptEntryId: string, conversation: AgentMessage[]): KeptStart | undefined {
+export function keptStart(
+	entries: SessionEntry[],
+	firstKeptEntryId: string,
+	conversation: AgentMessage[],
+): KeptStart | undefined {
 	const projected = buildSessionProjection(entries).entries;
 	const start = projected.findIndex((entry) => entry.sourceEntry.id === firstKeptEntryId);
 	if (start === -1) return undefined;
@@ -191,12 +234,19 @@ export function keptStart(entries: SessionEntry[], firstKeptEntryId: string, con
 	if (at === -1) return undefined;
 	const previews = convertToLlm(sent.slice(at)).map(messagePreview);
 	const text = previews[0];
-	return text ? { text, fromEnd: previews.filter((preview) => preview === text).length, count: previews.length } : undefined;
+	return text
+		? { text, fromEnd: previews.filter((preview) => preview === text).length, count: previews.length }
+		: undefined;
 }
 
 export function summaryInstruction(kept: KeptStart, customInstructions: string | undefined): string {
-	const repeated = kept.fromEnd > 1 ? ` Several kept messages begin with this text: it is number ${kept.fromEnd} of them, counting back from the end.` : "";
-	const toolCalls = kept.text.includes("[tool call: ") ? " Tool calls are written as [tool call: name arguments]." : "";
+	const repeated =
+		kept.fromEnd > 1
+			? ` Several kept messages begin with this text: it is number ${kept.fromEnd} of them, counting back from the end.`
+			: "";
+	const toolCalls = kept.text.includes("[tool call: ")
+		? " Tool calls are written as [tool call: name arguments]."
+		: "";
 	const focus = customInstructions?.trim() ? `\n\nAdditional focus: ${customInstructions.trim()}` : "";
 	return `Stop working on the task and do not call any tools. Write a structured context checkpoint summary of the earlier part of the conversation above. Another LLM will continue the work from your summary, followed by the last ${kept.count} messages of the conversation, which stay in context verbatim.
 
@@ -248,22 +298,29 @@ export function piCompactionInput(
 	sent: AgentMessage[],
 	sentTokens: number,
 ): number {
-	const requestChars = (messages: AgentMessage[]) => serializeConversation(convertToLlm(messages)).length + PI_PROMPT_CHARS;
+	const requestChars = (messages: AgentMessage[]) =>
+		serializeConversation(convertToLlm(messages)).length + PI_PROMPT_CHARS;
 	const splitTurn = isSplitTurn && turnPrefixMessages.length > 0;
 	let chars = splitTurn ? requestChars(turnPrefixMessages) : 0;
-	if (!splitTurn || messagesToSummarize.length > 0) chars += requestChars(messagesToSummarize) + (previousSummary?.length ?? 0);
+	if (!splitTurn || messagesToSummarize.length > 0)
+		chars += requestChars(messagesToSummarize) + (previousSummary?.length ?? 0);
 	const estimated = sent.reduce((sum, message) => sum + estimateTokens(message), 0);
 	return Math.ceil((chars / 4) * (sentTokens / estimated));
 }
 
 // Pi carries file lists forward only from its own compactions, so this merges the previous `details`.
-export function checkpointSummary(text: string, fileOps: FileOperations, previousDetails: unknown): { summary: string; readFiles: string[]; modifiedFiles: string[] } {
+export function checkpointSummary(
+	text: string,
+	fileOps: FileOperations,
+	previousDetails: unknown,
+): { summary: string; readFiles: string[]; modifiedFiles: string[] } {
 	const read = new Set(fileOps.read);
 	const modified = new Set([...fileOps.written, ...fileOps.edited]);
 	if (isPlainObject(previousDetails)) {
 		const { readFiles, modifiedFiles } = previousDetails;
 		if (Array.isArray(readFiles)) for (const file of readFiles) if (typeof file === "string") read.add(file);
-		if (Array.isArray(modifiedFiles)) for (const file of modifiedFiles) if (typeof file === "string") modified.add(file);
+		if (Array.isArray(modifiedFiles))
+			for (const file of modifiedFiles) if (typeof file === "string") modified.add(file);
 	}
 	const readFiles = [...read].filter((file) => !modified.has(file)).sort();
 	const modifiedFiles = [...modified].sort();

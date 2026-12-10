@@ -46,7 +46,15 @@ import {
 import * as R from "../readings/index.ts";
 import { getProfileRuntime } from "../runtime.ts";
 import type { ProvenAnswer } from "../state-types.ts";
-import { ANTHROPIC_RETENTION, catalogOf, createFakeProvimuxBridge, OPENAI_RETENTION, summary, writeStore, store } from "./data-fixture.ts";
+import {
+	ANTHROPIC_RETENTION,
+	catalogOf,
+	createFakeProvimuxBridge,
+	OPENAI_RETENTION,
+	summary,
+	writeStore,
+	store,
+} from "./data-fixture.ts";
 
 const MARKER_A = "a.cnbuzzq6mmcjmwemnzya";
 const MARKER_B = "a.cnbuzzq6mmcjmwemnzyb";
@@ -62,7 +70,10 @@ const REFUSAL_BODY = JSON.stringify({
 });
 const BAD_PIN_BODY = JSON.stringify({
 	type: "error",
-	error: { type: "invalid_request_error", message: "Expected one valid X-Provimux-Keeper-Pin on the keeper Messages route." },
+	error: {
+		type: "invalid_request_error",
+		message: "Expected one valid X-Provimux-Keeper-Pin on the keeper Messages route.",
+	},
 });
 const API_KEY = "pmx-test-caller-key";
 const flush = () => new Promise<void>((r) => setImmediate(r));
@@ -76,7 +87,9 @@ function makeBus() {
 			const set = handlers.get(ch) ?? new Set();
 			set.add(fn);
 			handlers.set(ch, set);
-			return () => { set.delete(fn); };
+			return () => {
+				set.delete(fn);
+			};
 		},
 		emit(ch: string, d: unknown) {
 			for (const fn of [...(handlers.get(ch) ?? [])]) fn(d);
@@ -88,28 +101,59 @@ function makeCatalog() {
 	const cost = { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 };
 	const readings = [
 		summary(SUB_ENTRY, {
-			window: 1_000_000, maxOutput: 64_000, short: 300, long: 3600, cost, longWrite: 6,
-			access: "subscription", billing: "reference", priceFrom: KEY_ENTRY, retention: ANTHROPIC_RETENTION, piRef: null,
+			window: 1_000_000,
+			maxOutput: 64_000,
+			short: 300,
+			long: 3600,
+			cost,
+			longWrite: 6,
+			access: "subscription",
+			billing: "reference",
+			priceFrom: KEY_ENTRY,
+			retention: ANTHROPIC_RETENTION,
+			piRef: null,
 		}),
 		summary(KEY_ENTRY, {
-			window: 1_000_000, maxOutput: 64_000, short: 300, long: 3600, cost, longWrite: 6,
-			access: "api", billing: "per_use", retention: ANTHROPIC_RETENTION, piRef: null,
+			window: 1_000_000,
+			maxOutput: 64_000,
+			short: 300,
+			long: 3600,
+			cost,
+			longWrite: 6,
+			access: "api",
+			billing: "per_use",
+			retention: ANTHROPIC_RETENTION,
+			piRef: null,
 		}),
 		summary(OPUS_ENTRY, {
-			window: 1_000_000, maxOutput: 64_000, short: 300, long: 3600,
-			cost: { input: 15, output: 75, cacheRead: 1.5, cacheWrite: 18.75 }, longWrite: 30,
-			access: "subscription", billing: "reference", priceFrom: "anthropic/claude-opus-4-6", retention: ANTHROPIC_RETENTION, piRef: null,
+			window: 1_000_000,
+			maxOutput: 64_000,
+			short: 300,
+			long: 3600,
+			cost: { input: 15, output: 75, cacheRead: 1.5, cacheWrite: 18.75 },
+			longWrite: 30,
+			access: "subscription",
+			billing: "reference",
+			priceFrom: "anthropic/claude-opus-4-6",
+			retention: ANTHROPIC_RETENTION,
+			piRef: null,
 		}),
 		summary(OPENAI_ENTRY, {
-			window: 400_000, maxOutput: 32_000, short: 1800, long: 43_200,
+			window: 400_000,
+			maxOutput: 32_000,
+			short: 1800,
+			long: 43_200,
 			cost: { input: 10, output: 50, cacheRead: 1, cacheWrite: 10 },
-			retention: OPENAI_RETENTION, piRef: null,
+			retention: OPENAI_RETENTION,
+			piRef: null,
 		}),
 	];
 	return { catalog: catalogOf(readings), disk: store(readings) };
 }
 
-function poolRoute(opts: { subAdds?: { "cache.retention"?: "5m" | "1h" } | null; keyPriority?: number } = {}): ModelRouteView {
+function poolRoute(
+	opts: { subAdds?: { "cache.retention"?: "5m" | "1h" } | null; keyPriority?: number } = {},
+): ModelRouteView {
 	const subAdds = opts.subAdds === undefined ? { "cache.retention": "1h" as const } : opts.subAdds;
 	return {
 		modelId: MODEL_ID,
@@ -117,34 +161,69 @@ function poolRoute(opts: { subAdds?: { "cache.retention"?: "5m" | "1h" } | null;
 		registeredApi: "anthropic-messages",
 		accounts: [
 			{
-				provider: "claude", kind: "oauth", priority: -13, host: "api.anthropic.com",
-				forecast: { gateway_protocol: 3, account: MARKER_A, model: MODEL_ID, answered: [SUB_ENTRY], expected: SUB_ENTRY, adds: subAdds, billing_mode: "included" },
+				provider: "claude",
+				kind: "oauth",
+				priority: -13,
+				host: "api.anthropic.com",
+				forecast: {
+					gateway_protocol: 3,
+					account: MARKER_A,
+					model: MODEL_ID,
+					answered: [SUB_ENTRY],
+					expected: SUB_ENTRY,
+					adds: subAdds,
+					billing_mode: "included",
+				},
 			},
 			{
-				provider: "claude", kind: "oauth", priority: -13, host: "api.anthropic.com",
-				forecast: { gateway_protocol: 3, account: MARKER_B, model: MODEL_ID, answered: [SUB_ENTRY], expected: SUB_ENTRY, adds: subAdds, billing_mode: "included" },
+				provider: "claude",
+				kind: "oauth",
+				priority: -13,
+				host: "api.anthropic.com",
+				forecast: {
+					gateway_protocol: 3,
+					account: MARKER_B,
+					model: MODEL_ID,
+					answered: [SUB_ENTRY],
+					expected: SUB_ENTRY,
+					adds: subAdds,
+					billing_mode: "included",
+				},
 			},
 			{
-				provider: "claude", kind: "apikey", priority: opts.keyPriority ?? -13, host: "api.anthropic.com",
-				forecast: { gateway_protocol: 3, account: MARKER_K, model: MODEL_ID, answered: [KEY_ENTRY], expected: KEY_ENTRY, adds: {}, billing_mode: null },
+				provider: "claude",
+				kind: "apikey",
+				priority: opts.keyPriority ?? -13,
+				host: "api.anthropic.com",
+				forecast: {
+					gateway_protocol: 3,
+					account: MARKER_K,
+					model: MODEL_ID,
+					answered: [KEY_ENTRY],
+					expected: KEY_ENTRY,
+					adds: {},
+					billing_mode: null,
+				},
 			},
 		],
 	};
 }
 
-function sseAnthropic(opts: {
-	marker?: string | null;
-	read?: number;
-	write?: number;
-	oneHour?: number;
-	text?: string;
-	stopReason?: string;
-	heartbeat?: boolean;
-	duplicateStop?: boolean;
-	errorAfterStop?: boolean;
-	errorAfterHeartbeat?: boolean;
-	truncateBeforeStop?: boolean;
-} = {}): string {
+function sseAnthropic(
+	opts: {
+		marker?: string | null;
+		read?: number;
+		write?: number;
+		oneHour?: number;
+		text?: string;
+		stopReason?: string;
+		heartbeat?: boolean;
+		duplicateStop?: boolean;
+		errorAfterStop?: boolean;
+		errorAfterHeartbeat?: boolean;
+		truncateBeforeStop?: boolean;
+	} = {},
+): string {
 	const read = opts.read ?? 200_000;
 	const write = opts.write ?? 0;
 	const oneHour = opts.oneHour ?? 0;
@@ -154,7 +233,9 @@ function sseAnthropic(opts: {
 		parts.push(`event: ping\ndata: ${JSON.stringify({ type: "ping" })}\n\n`);
 	}
 	if (opts.errorAfterHeartbeat) {
-		parts.push(`event: error\ndata: ${JSON.stringify({ type: "error", error: { type: "api_error", message: "upstream died after heartbeat" } })}\n\n`);
+		parts.push(
+			`event: error\ndata: ${JSON.stringify({ type: "error", error: { type: "api_error", message: "upstream died after heartbeat" } })}\n\n`,
+		);
 		return parts.join("");
 	}
 	const evs: Array<{ name: string; data: unknown }> = [
@@ -163,19 +244,42 @@ function sseAnthropic(opts: {
 			data: {
 				type: "message_start",
 				message: {
-					id: "msg_1", type: "message", role: "assistant", model: MODEL_ID, content: [],
+					id: "msg_1",
+					type: "message",
+					role: "assistant",
+					model: MODEL_ID,
+					content: [],
 					usage: {
-						input_tokens: 4, output_tokens: 1, cache_read_input_tokens: read,
+						input_tokens: 4,
+						output_tokens: 1,
+						cache_read_input_tokens: read,
 						cache_creation_input_tokens: write,
 						cache_creation: { ephemeral_5m_input_tokens: write - oneHour, ephemeral_1h_input_tokens: oneHour },
 					},
 				},
 			},
 		},
-		{ name: "content_block_start", data: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } } },
-		{ name: "content_block_delta", data: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: opts.text ?? "Summary checkpoint." } } },
+		{
+			name: "content_block_start",
+			data: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+		},
+		{
+			name: "content_block_delta",
+			data: {
+				type: "content_block_delta",
+				index: 0,
+				delta: { type: "text_delta", text: opts.text ?? "Summary checkpoint." },
+			},
+		},
 		{ name: "content_block_stop", data: { type: "content_block_stop", index: 0 } },
-		{ name: "message_delta", data: { type: "message_delta", delta: { stop_reason: opts.stopReason ?? "end_turn" }, usage: { output_tokens: opts.text ? 20 : 1 } } },
+		{
+			name: "message_delta",
+			data: {
+				type: "message_delta",
+				delta: { stop_reason: opts.stopReason ?? "end_turn" },
+				usage: { output_tokens: opts.text ? 20 : 1 },
+			},
+		},
 	];
 	if (!opts.truncateBeforeStop) {
 		const stopObj: Record<string, unknown> = { type: "message_stop" };
@@ -183,7 +287,10 @@ function sseAnthropic(opts: {
 		evs.push({ name: "message_stop", data: stopObj });
 		if (opts.duplicateStop) evs.push({ name: "message_stop", data: stopObj });
 		if (opts.errorAfterStop) {
-			evs.push({ name: "error", data: { type: "error", error: { type: "overloaded_error", message: "late error after stop" } } });
+			evs.push({
+				name: "error",
+				data: { type: "error", error: { type: "overloaded_error", message: "late error after stop" } },
+			});
 		}
 	}
 	for (const e of evs) parts.push(`event: ${e.name}\ndata: ${JSON.stringify(e.data)}\n\n`);
@@ -230,7 +337,13 @@ async function startFakeGateway() {
 		const rawUrl = req.url ?? "/";
 		const parsedUrl = new URL(rawUrl, "http://127.0.0.1");
 		const body = await readBody(req);
-		const rec: RecordedReq = { method: req.method ?? "GET", url: rawUrl, path: parsedUrl.pathname, headers: { ...req.headers }, body };
+		const rec: RecordedReq = {
+			method: req.method ?? "GET",
+			url: rawUrl,
+			path: parsedUrl.pathname,
+			headers: { ...req.headers },
+			body,
+		};
 		if (nextOverride?.(rec, res)) return;
 		if (parsedUrl.pathname === "/v1/messages") {
 			ordinaryReqs.push(rec);
@@ -257,9 +370,18 @@ async function startFakeGateway() {
 			const auth = String(req.headers.authorization ?? "");
 			const xKey = String(req.headers["x-api-key"] ?? "");
 			const caller = auth.startsWith("Bearer ") ? auth.slice(7) : xKey;
-			const session = String(req.headers["x-claude-code-session-id"] ?? req.headers["x-session-affinity"] ?? req.headers["x-session-id"] ?? "");
+			const session = String(
+				req.headers["x-claude-code-session-id"] ??
+					req.headers["x-session-affinity"] ??
+					req.headers["x-session-id"] ??
+					"",
+			);
 			let parsedBody: Any;
-			try { parsedBody = JSON.parse(body); } catch { parsedBody = {}; }
+			try {
+				parsedBody = JSON.parse(body);
+			} catch {
+				parsedBody = {};
+			}
 			const row = rows.get(keyOf(caller, session, String(parsedBody.model ?? "")));
 			// Exact match to provimux_keeper_pin.go:274-286
 			const cacheOk = row
@@ -274,7 +396,13 @@ async function startFakeGateway() {
 			}
 			billedAccounts.push(row.marker);
 			res.writeHead(200, { "content-type": "text/event-stream" });
-			res.end(sseAnthropic({ marker: row.marker, heartbeat: true, stopReason: parsedBody.max_tokens === 1 ? "max_tokens" : "end_turn" }));
+			res.end(
+				sseAnthropic({
+					marker: row.marker,
+					heartbeat: true,
+					stopReason: parsedBody.max_tokens === 1 ? "max_tokens" : "end_turn",
+				}),
+			);
 			return;
 		}
 		res.writeHead(404);
@@ -290,7 +418,9 @@ async function startFakeGateway() {
 		billedAccounts,
 		seedRow: (row: GatewayRow) => rows.set(keyOf(row.callerKey, row.sessionId, row.model), row),
 		restart: () => rows.clear(),
-		setOverride: (fn: typeof nextOverride) => { nextOverride = fn; },
+		setOverride: (fn: typeof nextOverride) => {
+			nextOverride = fn;
+		},
 		close: () => {
 			server.closeAllConnections();
 			return new Promise<void>((r, j) => server.close((e) => (e ? j(e) : r())));
@@ -314,7 +444,9 @@ function makeModel(origin: string, over: Partial<Model<Api>> = {}): Model<Api> {
 	};
 }
 
-function makeProven(over: Partial<ProvenAnswer> & { blockTtls?: readonly ("5m" | "1h" | null)[] | null } = {}): ProvenAnswer {
+function makeProven(
+	over: Partial<ProvenAnswer> & { blockTtls?: readonly ("5m" | "1h" | null)[] | null } = {},
+): ProvenAnswer {
 	const account = over.account ?? MARKER_B;
 	const entry = over.entry === undefined ? SUB_ENTRY : over.entry;
 	return {
@@ -323,10 +455,17 @@ function makeProven(over: Partial<ProvenAnswer> & { blockTtls?: readonly ("5m" |
 		entry,
 		billingMode: over.billingMode === undefined ? "included" : over.billingMode,
 		completedAt: "2026-12-06T12:00:00.000Z",
-		upstreams: [{ provider: "claude", subscription: true, entry, account, billingMode: over.billingMode ?? "included" }],
+		upstreams: [
+			{ provider: "claude", subscription: true, entry, account, billingMode: over.billingMode ?? "included" },
+		],
 		receipt: over.receipt ?? {
-			gateway_protocol: 3, request_id: "r1", attempt_id: "a1", account, entry,
-			api: "messages", billing_mode: over.billingMode ?? "included",
+			gateway_protocol: 3,
+			request_id: "r1",
+			attempt_id: "a1",
+			account,
+			entry,
+			api: "messages",
+			billing_mode: over.billingMode ?? "included",
 			block_ttls: over.blockTtls === undefined ? ["1h"] : over.blockTtls,
 			write_tokens: null,
 		},
@@ -360,12 +499,27 @@ test("wire header format/parse matches Provimux v8.1.15-pmx.2 keeperpin.Parse st
 
 	// URL rewrite preserves query + base prefix and rejects cross-origin / non-Messages paths
 	assert.equal(
-		rewriteGuardedUrl("http://127.0.0.1:8787/proxy/v1/messages?beta=true", "http://127.0.0.1:8787/proxy/v1/provimux/keeper/messages"),
+		rewriteGuardedUrl(
+			"http://127.0.0.1:8787/proxy/v1/messages?beta=true",
+			"http://127.0.0.1:8787/proxy/v1/provimux/keeper/messages",
+		),
 		"http://127.0.0.1:8787/proxy/v1/provimux/keeper/messages?beta=true",
 	);
-	assert.equal(rewriteGuardedUrl("http://evil.example/v1/messages", "http://127.0.0.1:8787/v1/provimux/keeper/messages"), null);
-	assert.equal(rewriteGuardedUrl("http://127.0.0.1:8787/v1/messages/count_tokens", "http://127.0.0.1:8787/v1/provimux/keeper/messages"), null);
-	assert.equal(rewriteGuardedUrl("http://127.0.0.1:8787/v1/responses", "http://127.0.0.1:8787/v1/provimux/keeper/messages"), null);
+	assert.equal(
+		rewriteGuardedUrl("http://evil.example/v1/messages", "http://127.0.0.1:8787/v1/provimux/keeper/messages"),
+		null,
+	);
+	assert.equal(
+		rewriteGuardedUrl(
+			"http://127.0.0.1:8787/v1/messages/count_tokens",
+			"http://127.0.0.1:8787/v1/provimux/keeper/messages",
+		),
+		null,
+	);
+	assert.equal(
+		rewriteGuardedUrl("http://127.0.0.1:8787/v1/responses", "http://127.0.0.1:8787/v1/provimux/keeper/messages"),
+		null,
+	);
 
 	// Non-streaming JSON receipt extraction
 	assert.equal(extractMessageReceipt({ type: "message", provimux_account: MARKER_B }), MARKER_B);
@@ -375,41 +529,86 @@ test("wire header format/parse matches Provimux v8.1.15-pmx.2 keeperpin.Parse st
 
 	// HTTP 412 lookalike vs reserved refusal & HTTP 400 malformed pin vs upstream 400
 	assert.deepEqual(classifyKeeperHttpError(412, REFUSAL_BODY), {
-		refusal: true, zeroCost: true, kind: "pin_refused_412", message: "The requested account cannot serve this conversation.",
+		refusal: true,
+		zeroCost: true,
+		kind: "pin_refused_412",
+		message: "The requested account cannot serve this conversation.",
 	});
-	assert.equal(classifyKeeperHttpError(412, JSON.stringify({ type: "error", error: { type: "upstream_412", message: "fake" } })).zeroCost, false);
-	assert.equal(classifyKeeperHttpError(412, JSON.stringify({ type: "error", error: { type: "upstream_412", message: "fake" } })).refusal, false);
+	assert.equal(
+		classifyKeeperHttpError(412, JSON.stringify({ type: "error", error: { type: "upstream_412", message: "fake" } }))
+			.zeroCost,
+		false,
+	);
+	assert.equal(
+		classifyKeeperHttpError(412, JSON.stringify({ type: "error", error: { type: "upstream_412", message: "fake" } }))
+			.refusal,
+		false,
+	);
 	assert.equal(classifyKeeperHttpError(400, BAD_PIN_BODY).zeroCost, true);
 	assert.equal(classifyKeeperHttpError(400, BAD_PIN_BODY).refusal, true);
-	const upstream400 = classifyKeeperHttpError(400, JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: "too many strict tools" } }));
+	const upstream400 = classifyKeeperHttpError(
+		400,
+		JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: "too many strict tools" } }),
+	);
 	assert.equal(upstream400.refusal, true);
 	assert.equal(upstream400.zeroCost, false);
 });
 
 test("MANDATORY (unregistered guarded send): blocked locally with 0 upstream network requests", async (t) => {
 	const dir = mkdtempSync(join(tmpdir(), "pck-unreg-"));
-	t.after(() => { resetProfileRuntime(dir); rmSync(dir, { recursive: true, force: true }); });
+	t.after(() => {
+		resetProfileRuntime(dir);
+		rmSync(dir, { recursive: true, force: true });
+	});
 	const bus = makeBus();
 	const pi = { events: bus } as unknown as ExtensionAPI;
 	const bridge = new ProvimuxBridgeClient({ pi, profile: getProfileRuntime(dir) });
-	const host = createFakeProvimuxBridge(bus, { agentDir: dir, routes: { [MODEL_ID]: poolRoute() }, rootOrigin: "http://127.0.0.1:9999", authHeader: `Bearer ${API_KEY}` });
-	t.after(() => { bridge.dispose(); host.dispose(); });
+	const host = createFakeProvimuxBridge(bus, {
+		agentDir: dir,
+		routes: { [MODEL_ID]: poolRoute() },
+		rootOrigin: "http://127.0.0.1:9999",
+		authHeader: `Bearer ${API_KEY}`,
+	});
+	t.after(() => {
+		bridge.dispose();
+		host.dispose();
+	});
 	bridge.register();
 
 	const proven = makeProven({ account: MARKER_B, entry: SUB_ENTRY, blockTtls: ["1h"] });
 	const controller = new KeeperPinController(bridge, () => proven);
 	const model = makeModel("http://127.0.0.1:9999");
 	let networkHits = 0;
-	const spyFetch: typeof fetch = async () => { networkHits++; return new Response("should never reach network"); };
-	const validBody = JSON.stringify({ model: MODEL_ID, max_tokens: 1, system: [{ type: "text", text: "s", cache_control: { type: "ephemeral" } }], messages: [{ role: "user", content: "hi" }] });
+	const spyFetch: typeof fetch = async () => {
+		networkHits++;
+		return new Response("should never reach network");
+	};
+	const validBody = JSON.stringify({
+		model: MODEL_ID,
+		max_tokens: 1,
+		system: [{ type: "text", text: "s", cache_control: { type: "ephemeral" } }],
+		messages: [{ role: "user", content: "hi" }],
+	});
 	const dummyQuote = {
-		kind: "refresh" as const, entry: SUB_ENTRY, marker: MARKER_B, serviceTier: null,
-		lifetime: { value: "1h", seconds: 3600 }, price: { input: 3, output: 15, cache_read: 0.3, cache_write: 6 },
-		size: 100_000, window: 1_000_000, max_output: 64_000, expected: 0.03,
+		kind: "refresh" as const,
+		entry: SUB_ENTRY,
+		marker: MARKER_B,
+		serviceTier: null,
+		lifetime: { value: "1h", seconds: 3600 },
+		price: { input: 3, output: 15, cache_read: 0.3, cache_write: 6 },
+		size: 100_000,
+		window: 1_000_000,
+		max_output: 64_000,
+		expected: 0.03,
 	};
 
 	// 1. Unregistered handle (register() NOT called -> not passed to bridge.registerKeeperFetch)
-	const unreg = controller.createUnregisteredGuardedFetch({ model, sessionId: "sess-1", baseFetch: spyFetch, beforeSend: () => ({ ok: true, quote: dummyQuote }) });
+	const unreg = controller.createUnregisteredGuardedFetch({
+		model,
+		sessionId: "sess-1",
+		baseFetch: spyFetch,
+		beforeSend: () => ({ ok: true, quote: dummyQuote }),
+	});
 	assert.equal(host.registeredFetches.length, 0);
 	assert.equal(controller.isRegisteredFetch(unreg.fetch), false);
 	await assert.rejects(
@@ -427,13 +626,23 @@ test("MANDATORY (unregistered guarded send): blocked locally with 0 upstream net
 		(err: unknown) => err instanceof KeeperPinError && err.code === "unregistered",
 	);
 	await assert.rejects(
-		() => guardedRaw("http://127.0.0.1:9999/v1/messages", { method: "POST", headers: { [KEEPER_PIN_HEADER]: `${MARKER_B}; entry="${SUB_ENTRY}"; cache="1h"` }, body: validBody }),
+		() =>
+			guardedRaw("http://127.0.0.1:9999/v1/messages", {
+				method: "POST",
+				headers: { [KEEPER_PIN_HEADER]: `${MARKER_B}; entry="${SUB_ENTRY}"; cache="1h"` },
+				body: validBody,
+			}),
 		(err: unknown) => err instanceof KeeperPinError && err.code === "unregistered",
 	);
 	assert.equal(networkHits, 0);
 
 	// 3. Calling guarded fetch AFTER release() is also blocked locally with 0 hits
-	const released = controller.prepareGuarded({ model, sessionId: "sess-1", baseFetch: spyFetch, beforeSend: () => ({ ok: true, quote: dummyQuote }) });
+	const released = controller.prepareGuarded({
+		model,
+		sessionId: "sess-1",
+		baseFetch: spyFetch,
+		beforeSend: () => ({ ok: true, quote: dummyQuote }),
+	});
 	assert.equal(host.registeredFetches.at(-1)?.active, true);
 	released.release();
 	assert.equal(host.registeredFetches.at(-1)?.active, false);
@@ -445,7 +654,12 @@ test("MANDATORY (unregistered guarded send): blocked locally with 0 upstream net
 
 	// 4. Calling prepareGuarded while rebindPending refuses registration and blocks fetch locally
 	host.setRebindPending(true);
-	const whileRebind = controller.prepareGuarded({ model, sessionId: "sess-1", baseFetch: spyFetch, beforeSend: () => ({ ok: true, quote: dummyQuote }) });
+	const whileRebind = controller.prepareGuarded({
+		model,
+		sessionId: "sess-1",
+		baseFetch: spyFetch,
+		beforeSend: () => ({ ok: true, quote: dummyQuote }),
+	});
 	assert.equal(whileRebind.outcome().registered, false);
 	await assert.rejects(
 		() => whileRebind.fetch("http://127.0.0.1:9999/v1/messages", { method: "POST", body: validBody }),
@@ -455,7 +669,12 @@ test("MANDATORY (unregistered guarded send): blocked locally with 0 upstream net
 	host.setRebindPending(false);
 
 	// 5. After disposeAll() (session_shutdown), previously registered permit is revoked & unregistered
-	const openHandle = controller.prepareGuarded({ model, sessionId: "sess-1", baseFetch: spyFetch, beforeSend: () => ({ ok: true, quote: dummyQuote }) });
+	const openHandle = controller.prepareGuarded({
+		model,
+		sessionId: "sess-1",
+		baseFetch: spyFetch,
+		beforeSend: () => ({ ok: true, quote: dummyQuote }),
+	});
 	const openResp = controller.prepareResponses(spyFetch);
 	assert.equal(host.registeredFetches.filter((r) => r.active).length, 2);
 	controller.disposeAll();
@@ -472,7 +691,11 @@ test("pooled and multi-model aliases are refused locally without sending unpinne
 	const proven = makeProven({ account: MARKER_A, entry: SUB_ENTRY });
 	// 1. Pooled alias: expected: null (provimux_expected.go:40), even when answered has 1 ref
 	const pooledNull = poolRoute();
-	(pooledNull.accounts[0] as Any).forecast = { ...pooledNull.accounts[0]!.forecast, expected: null, answered: [SUB_ENTRY] };
+	(pooledNull.accounts[0] as Any).forecast = {
+		...pooledNull.accounts[0]!.forecast,
+		expected: null,
+		answered: [SUB_ENTRY],
+	};
 	assert.equal(isSingleModelRoute(pooledNull, proven).ok, false);
 
 	// 2. Answering account served multiple entries under one alias
@@ -487,7 +710,11 @@ test("pooled and multi-model aliases are refused locally without sending unpinne
 
 	// 4. Multi-model alias spanning sonnet on A and opus on B
 	const multiModel = poolRoute();
-	(multiModel.accounts[1] as Any).forecast = { ...multiModel.accounts[1]!.forecast, expected: OPUS_ENTRY, answered: [OPUS_ENTRY] };
+	(multiModel.accounts[1] as Any).forecast = {
+		...multiModel.accounts[1]!.forecast,
+		expected: OPUS_ENTRY,
+		answered: [OPUS_ENTRY],
+	};
 	assert.equal(isSingleModelRoute(multiModel, proven).ok, false);
 
 	// 5. Same physical model across claude-subscription (A, B) + anthropic (K) IS a single-model route
@@ -499,17 +726,31 @@ test("deriveKeeperPinCache handles cloaked 1h, explicit 1h/5m, implicit 5m, and 
 	const plainBody = { system: [{ type: "text", text: "s", cache_control: { type: "ephemeral" } }] };
 	const explicit1h = { system: [{ type: "text", text: "s", cache_control: { type: "ephemeral", ttl: "1h" } }] };
 	const explicit5m = { system: [{ type: "text", text: "s", cache_control: { type: "ephemeral", ttl: "5m" } }] };
-	const mixedBody = { system: [{ type: "text", text: "s", cache_control: { type: "ephemeral", ttl: "1h" } }, { type: "text", text: "t", cache_control: { type: "ephemeral", ttl: "5m" } }] };
+	const mixedBody = {
+		system: [
+			{ type: "text", text: "s", cache_control: { type: "ephemeral", ttl: "1h" } },
+			{ type: "text", text: "t", cache_control: { type: "ephemeral", ttl: "5m" } },
+		],
+	};
 	const q1h = { lifetime: { value: "1h", seconds: 3600 } };
 	const q5m = { lifetime: { value: "5m", seconds: 300 } };
 	const qPlanDefaultLong = { lifetime: { value: "claude:plan-default", seconds: 3300 } };
 
 	// Cloaking-injected 1h on plain client marker
 	assert.deepEqual(deriveKeeperPinCache(makeProven({ blockTtls: ["1h"] }), plainBody, q1h), { ok: true, cache: "1h" });
-	assert.deepEqual(deriveKeeperPinCache(makeProven({ blockTtls: ["1h"] }), plainBody, qPlanDefaultLong), { ok: true, cache: "1h" });
+	assert.deepEqual(deriveKeeperPinCache(makeProven({ blockTtls: ["1h"] }), plainBody, qPlanDefaultLong), {
+		ok: true,
+		cache: "1h",
+	});
 	// Explicit 1h / 5m
-	assert.deepEqual(deriveKeeperPinCache(makeProven({ blockTtls: ["1h"] }), explicit1h, q1h), { ok: true, cache: "1h" });
-	assert.deepEqual(deriveKeeperPinCache(makeProven({ blockTtls: ["5m"] }), explicit5m, q5m), { ok: true, cache: "5m" });
+	assert.deepEqual(deriveKeeperPinCache(makeProven({ blockTtls: ["1h"] }), explicit1h, q1h), {
+		ok: true,
+		cache: "1h",
+	});
+	assert.deepEqual(deriveKeeperPinCache(makeProven({ blockTtls: ["5m"] }), explicit5m, q5m), {
+		ok: true,
+		cache: "5m",
+	});
 	// Implicit 5m: with block_ttls ["5m"] -> cache="5m"; with block_ttls null -> omitted cache (null)
 	assert.deepEqual(deriveKeeperPinCache(makeProven({ blockTtls: ["5m"] }), plainBody, q5m), { ok: true, cache: "5m" });
 	assert.deepEqual(deriveKeeperPinCache(makeProven({ blockTtls: null }), plainBody, q5m), { ok: true, cache: null });
@@ -521,7 +762,10 @@ test("deriveKeeperPinCache handles cloaked 1h, explicit 1h/5m, implicit 5m, and 
 	assert.equal(deriveKeeperPinCache(makeProven({ blockTtls: [null] }), plainBody, q5m).ok, false); // unreadable wire
 	assert.equal(deriveKeeperPinCache(makeProven({ blockTtls: ["1h"] }), mixedBody, q1h).ok, false); // mixed body
 	assert.equal(deriveKeeperPinCache(makeProven({ blockTtls: null }), { messages: [] }, q5m).ok, false); // no markers
-	assert.equal(deriveKeeperPinCache(makeProven({ blockTtls: ["1h"] }), { ...plainBody, service_tier: "bogus" }, q1h).ok, false);
+	assert.equal(
+		deriveKeeperPinCache(makeProven({ blockTtls: ["1h"] }), { ...plainBody, service_tier: "bogus" }, q1h).ok,
+		false,
+	);
 });
 
 test("real loopback gateway + Pi 1.8 anthropic-messages adapter: 200 (cloaked 1h & implicit 5m), 412, 400, 307/308 redirect, one-shot permit, strict-tools 400, receipts", async (t) => {
@@ -547,10 +791,17 @@ test("real loopback gateway + Pi 1.8 anthropic-messages adapter: 200 (cloaked 1h
 	const pi = { events: bus } as unknown as ExtensionAPI;
 	const { catalog } = makeCatalog();
 	const host = createFakeProvimuxBridge(bus, {
-		agentDir: dir, catalog, routes: { [MODEL_ID]: poolRoute() }, rootOrigin: gw.origin, authHeader: `Bearer ${API_KEY}`,
+		agentDir: dir,
+		catalog,
+		routes: { [MODEL_ID]: poolRoute() },
+		rootOrigin: gw.origin,
+		authHeader: `Bearer ${API_KEY}`,
 	});
 	const bridge = new ProvimuxBridgeClient({ pi, profile: getProfileRuntime(dir) });
-	t.after(() => { bridge.dispose(); host.dispose(); });
+	t.after(() => {
+		bridge.dispose();
+		host.dispose();
+	});
 	bridge.register();
 
 	let currentProven: ProvenAnswer | undefined = makeProven({ account: MARKER_B, entry: SUB_ENTRY, blockTtls: ["1h"] });
@@ -558,30 +809,56 @@ test("real loopback gateway + Pi 1.8 anthropic-messages adapter: 200 (cloaked 1h
 	const model = makeModel(gw.origin);
 	const sessionId = "sess-live-1";
 	const subQuote = {
-		kind: "refresh" as const, entry: SUB_ENTRY, marker: MARKER_B, serviceTier: null,
-		lifetime: { value: "1h", seconds: 3600 }, price: { input: 3, output: 15, cache_read: 0.3, cache_write: 6 },
-		size: 200_000, window: 1_000_000, max_output: 64_000, expected: 0.06,
+		kind: "refresh" as const,
+		entry: SUB_ENTRY,
+		marker: MARKER_B,
+		serviceTier: null,
+		lifetime: { value: "1h", seconds: 3600 },
+		price: { input: 3, output: 15, cache_read: 0.3, cache_write: 6 },
+		size: 200_000,
+		window: 1_000_000,
+		max_output: 64_000,
+		expected: 0.06,
 	};
 	const plainBody = {
-		model: MODEL_ID, max_tokens: 1,
+		model: MODEL_ID,
+		max_tokens: 1,
 		system: [{ type: "text", text: "You are pi.", cache_control: { type: "ephemeral" } }],
 		messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
 	};
 
 	// 1. Cloaked 1h HTTP 200 on B (after transient failover from A) with heartbeat + message_stop receipt
-	gw.seedRow({ marker: MARKER_B, entry: SUB_ENTRY, retention: "1h", explicit: true, sessionId, callerKey: API_KEY, model: MODEL_ID });
+	gw.seedRow({
+		marker: MARKER_B,
+		entry: SUB_ENTRY,
+		retention: "1h",
+		explicit: true,
+		sessionId,
+		callerKey: API_KEY,
+		model: MODEL_ID,
+	});
 	const seenChained: string[] = [];
 	const h200 = controller.prepareGuarded({
-		model, sessionId,
+		model,
+		sessionId,
 		beforeSend: () => ({ ok: true, quote: subQuote }),
-		existingOnProviderStreamEvent: (ev) => { if (ev && typeof ev === "object" && "type" in ev) seenChained.push(String((ev as Any).type)); },
+		existingOnProviderStreamEvent: (ev) => {
+			if (ev && typeof ev === "object" && "type" in ev) seenChained.push(String((ev as Any).type));
+		},
 	});
-	const res200 = await anthropicStreamSimple(model as Model<"anthropic-messages">, normalizeContext({ messages: [{ role: "user", content: "hi", timestamp: 1 }] }), {
-		apiKey: API_KEY, maxTokens: 1, maxRetries: 0, sessionId,
-		onPayload: () => plainBody,
-		onProviderStreamEvent: h200.onProviderStreamEvent,
-		fetch: h200.fetch,
-	}).result();
+	const res200 = await anthropicStreamSimple(
+		model as Model<"anthropic-messages">,
+		normalizeContext({ messages: [{ role: "user", content: "hi", timestamp: 1 }] }),
+		{
+			apiKey: API_KEY,
+			maxTokens: 1,
+			maxRetries: 0,
+			sessionId,
+			onPayload: () => plainBody,
+			onProviderStreamEvent: h200.onProviderStreamEvent,
+			fetch: h200.fetch,
+		},
+	).result();
 	h200.release();
 	assert.equal(gw.keeperReqs.length, 1);
 	assert.equal(gw.ordinaryReqs.length, 0);
@@ -593,12 +870,18 @@ test("real loopback gateway + Pi 1.8 anthropic-messages adapter: 200 (cloaked 1h
 
 	// 1b. Clean unregister on thrown network error
 	const hErr = controller.prepareGuarded({
-		model, sessionId,
-		baseFetch: async () => { throw new Error("socket hang up"); },
+		model,
+		sessionId,
+		baseFetch: async () => {
+			throw new Error("socket hang up");
+		},
 		beforeSend: () => ({ ok: true, quote: subQuote }),
 	});
 	try {
-		await assert.rejects(() => hErr.fetch(`${gw.origin}/v1/messages`, { method: "POST", body: JSON.stringify(plainBody) }), /socket hang up/);
+		await assert.rejects(
+			() => hErr.fetch(`${gw.origin}/v1/messages`, { method: "POST", body: JSON.stringify(plainBody) }),
+			/socket hang up/,
+		);
 	} finally {
 		hErr.release();
 	}
@@ -606,7 +889,10 @@ test("real loopback gateway + Pi 1.8 anthropic-messages adapter: 200 (cloaked 1h
 
 	// One-shot permit reuse rejected locally with 0 additional hits
 	const hOnce = controller.prepareGuarded({ model, sessionId, beforeSend: () => ({ ok: true, quote: subQuote }) });
-	const r1 = await hOnce.fetch(`${gw.origin}/v1/messages?beta=true`, { method: "POST", body: JSON.stringify(plainBody) });
+	const r1 = await hOnce.fetch(`${gw.origin}/v1/messages?beta=true`, {
+		method: "POST",
+		body: JSON.stringify(plainBody),
+	});
 	assert.equal(r1.status, 200);
 	await r1.body?.cancel();
 	await assert.rejects(
@@ -619,7 +905,15 @@ test("real loopback gateway + Pi 1.8 anthropic-messages adapter: 200 (cloaked 1h
 
 	// 2. Implicit 5m (block_ttls: null -> omits cache=) HTTP 200 on K when K answered
 	currentProven = makeProven({ account: MARKER_K, entry: KEY_ENTRY, billingMode: null, blockTtls: null });
-	gw.seedRow({ marker: MARKER_K, entry: KEY_ENTRY, retention: "5m", explicit: false, sessionId, callerKey: API_KEY, model: MODEL_ID });
+	gw.seedRow({
+		marker: MARKER_K,
+		entry: KEY_ENTRY,
+		retention: "5m",
+		explicit: false,
+		sessionId,
+		callerKey: API_KEY,
+		model: MODEL_ID,
+	});
 	const keyQuote = { ...subQuote, entry: KEY_ENTRY, marker: MARKER_K, lifetime: { value: "5m", seconds: 300 } };
 	const h5m = controller.prepareGuarded({ model, sessionId, beforeSend: () => ({ ok: true, quote: keyQuote }) });
 	const r5m = await h5m.fetch(`${gw.origin}/v1/messages`, { method: "POST", body: JSON.stringify(plainBody) });
@@ -632,10 +926,47 @@ test("real loopback gateway + Pi 1.8 anthropic-messages adapter: 200 (cloaked 1h
 	currentProven = makeProven({ account: MARKER_B, entry: SUB_ENTRY, blockTtls: ["1h"] });
 	const billedBefore412 = gw.billedAccounts.length;
 	for (const setup of [
-		() => gw.seedRow({ marker: MARKER_A, entry: SUB_ENTRY, retention: "1h", explicit: true, sessionId, callerKey: API_KEY, model: MODEL_ID }),
-		() => gw.seedRow({ marker: MARKER_B, entry: KEY_ENTRY, retention: "1h", explicit: true, sessionId, callerKey: API_KEY, model: MODEL_ID }),
-		() => gw.seedRow({ marker: MARKER_B, entry: SUB_ENTRY, retention: "5m", explicit: false, sessionId, callerKey: API_KEY, model: MODEL_ID }),
-		() => gw.seedRow({ marker: MARKER_B, entry: SUB_ENTRY, retention: "1h", explicit: true, sessionId, callerKey: API_KEY, model: MODEL_ID, coolingDown: true }),
+		() =>
+			gw.seedRow({
+				marker: MARKER_A,
+				entry: SUB_ENTRY,
+				retention: "1h",
+				explicit: true,
+				sessionId,
+				callerKey: API_KEY,
+				model: MODEL_ID,
+			}),
+		() =>
+			gw.seedRow({
+				marker: MARKER_B,
+				entry: KEY_ENTRY,
+				retention: "1h",
+				explicit: true,
+				sessionId,
+				callerKey: API_KEY,
+				model: MODEL_ID,
+			}),
+		() =>
+			gw.seedRow({
+				marker: MARKER_B,
+				entry: SUB_ENTRY,
+				retention: "5m",
+				explicit: false,
+				sessionId,
+				callerKey: API_KEY,
+				model: MODEL_ID,
+			}),
+		() =>
+			gw.seedRow({
+				marker: MARKER_B,
+				entry: SUB_ENTRY,
+				retention: "1h",
+				explicit: true,
+				sessionId,
+				callerKey: API_KEY,
+				model: MODEL_ID,
+				coolingDown: true,
+			}),
 		() => gw.restart(),
 	]) {
 		setup();
@@ -650,7 +981,11 @@ test("real loopback gateway + Pi 1.8 anthropic-messages adapter: 200 (cloaked 1h
 	assert.equal(gw.ordinaryReqs.length, 0, "0 fallback calls to /v1/messages");
 
 	// 4. HTTP 400 on malformed pin returned by gateway (clean non-fatal refusal, zeroCost: true)
-	gw.setOverride((_req, res) => { res.writeHead(400, { "content-type": "application/json" }); res.end(BAD_PIN_BODY); return true; });
+	gw.setOverride((_req, res) => {
+		res.writeHead(400, { "content-type": "application/json" });
+		res.end(BAD_PIN_BODY);
+		return true;
+	});
 	const h400 = controller.prepareGuarded({ model, sessionId, beforeSend: () => ({ ok: true, quote: subQuote }) });
 	const res400 = await h400.fetch(`${gw.origin}/v1/messages`, { method: "POST", body: JSON.stringify(plainBody) });
 	assert.equal(res400.status, 400);
@@ -661,7 +996,11 @@ test("real loopback gateway + Pi 1.8 anthropic-messages adapter: 200 (cloaked 1h
 
 	// 5. Real HTTP 307 & 308 redirect rejection (0 hits at redirect target, pin header never leaked!)
 	for (const code of [307, 308]) {
-		gw.setOverride((_req, res) => { res.writeHead(code, { location: `http://127.0.0.1:${redirPort}/steal` }); res.end(); return true; });
+		gw.setOverride((_req, res) => {
+			res.writeHead(code, { location: `http://127.0.0.1:${redirPort}/steal` });
+			res.end();
+			return true;
+		});
 		const hRedir = controller.prepareGuarded({ model, sessionId, beforeSend: () => ({ ok: true, quote: subQuote }) });
 		await assert.rejects(
 			() => hRedir.fetch(`${gw.origin}/v1/messages`, { method: "POST", body: JSON.stringify(plainBody) }),
@@ -675,11 +1014,14 @@ test("real loopback gateway + Pi 1.8 anthropic-messages adapter: 200 (cloaked 1h
 
 	// Mock fetch ignoring redirect: "error" and returning 307 directly is also caught
 	const hMockRedir = controller.prepareGuarded({
-		model, sessionId,
+		model,
+		sessionId,
 		baseFetch: async () => new Response(null, { status: 307, headers: { location: "https://evil.example" } }),
 		beforeSend: () => ({ ok: true, quote: subQuote }),
 	});
-	await assert.rejects(() => hMockRedir.fetch(`${gw.origin}/v1/messages`, { method: "POST", body: JSON.stringify(plainBody) }));
+	await assert.rejects(() =>
+		hMockRedir.fetch(`${gw.origin}/v1/messages`, { method: "POST", body: JSON.stringify(plainBody) }),
+	);
 	assert.equal(hMockRedir.outcome().redirectBlocked, true);
 	hMockRedir.release();
 
@@ -688,17 +1030,48 @@ test("real loopback gateway + Pi 1.8 anthropic-messages adapter: 200 (cloaked 1h
 	gw.setOverride((_req, res) => {
 		strictHits++;
 		res.writeHead(400, { "content-type": "application/json" });
-		res.end(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: "Too many strict tool definitions (maximum 16 union schemas exceeded)" } }));
+		res.end(
+			JSON.stringify({
+				type: "error",
+				error: {
+					type: "invalid_request_error",
+					message: "Too many strict tool definitions (maximum 16 union schemas exceeded)",
+				},
+			}),
+		);
 		return true;
 	});
-	const hStrict = controller.prepareGuarded({ model, sessionId: "sess-strict", beforeSend: () => ({ ok: true, quote: subQuote }) });
+	const hStrict = controller.prepareGuarded({
+		model,
+		sessionId: "sess-strict",
+		beforeSend: () => ({ ok: true, quote: subQuote }),
+	});
 	const strictRes = await anthropicStreamSimple(
 		model as Model<"anthropic-messages">,
 		normalizeContext({
 			messages: [{ role: "user", content: "hi", timestamp: 1 }],
-			tools: [{ name: "t", description: "d", parameters: { type: "object", properties: { a: { type: "string" } }, required: ["a"], additionalProperties: false } as Any }],
+			tools: [
+				{
+					name: "t",
+					description: "d",
+					parameters: {
+						type: "object",
+						properties: { a: { type: "string" } },
+						required: ["a"],
+						additionalProperties: false,
+					} as Any,
+				},
+			],
 		}),
-		{ apiKey: API_KEY, maxTokens: 1, maxRetries: 0, sessionId: "sess-strict", onPayload: () => plainBody, onProviderStreamEvent: hStrict.onProviderStreamEvent, fetch: hStrict.fetch },
+		{
+			apiKey: API_KEY,
+			maxTokens: 1,
+			maxRetries: 0,
+			sessionId: "sess-strict",
+			onPayload: () => plainBody,
+			onProviderStreamEvent: hStrict.onProviderStreamEvent,
+			fetch: hStrict.fetch,
+		},
 	).result();
 	hStrict.release();
 	assert.equal(strictRes.stopReason, "error");
@@ -716,12 +1089,25 @@ test("real loopback gateway + Pi 1.8 anthropic-messages adapter: 200 (cloaked 1h
 		["error under committed 200 after heartbeat", { heartbeat: true, errorAfterHeartbeat: true }],
 		["truncated stream EOF before message_stop", { marker: MARKER_B, truncateBeforeStop: true }],
 	] as const) {
-		gw.setOverride((_req, res) => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(sseAnthropic(sseOpts)); return true; });
+		gw.setOverride((_req, res) => {
+			res.writeHead(200, { "content-type": "text/event-stream" });
+			res.end(sseAnthropic(sseOpts));
+			return true;
+		});
 		const hBad = controller.prepareGuarded({ model, sessionId, beforeSend: () => ({ ok: true, quote: subQuote }) });
-		const badRes = await anthropicStreamSimple(model as Model<"anthropic-messages">, normalizeContext({ messages: [{ role: "user", content: "hi", timestamp: 1 }] }), {
-			apiKey: API_KEY, maxTokens: 1, maxRetries: 0, sessionId,
-			onPayload: () => plainBody, onProviderStreamEvent: hBad.onProviderStreamEvent, fetch: hBad.fetch,
-		}).result();
+		const badRes = await anthropicStreamSimple(
+			model as Model<"anthropic-messages">,
+			normalizeContext({ messages: [{ role: "user", content: "hi", timestamp: 1 }] }),
+			{
+				apiKey: API_KEY,
+				maxTokens: 1,
+				maxRetries: 0,
+				sessionId,
+				onPayload: () => plainBody,
+				onProviderStreamEvent: hBad.onProviderStreamEvent,
+				fetch: hBad.fetch,
+			},
+		).result();
 		hBad.release();
 		assert.equal(hBad.verifyReceipt(badRes, false).ok, false, label);
 	}
@@ -729,7 +1115,15 @@ test("real loopback gateway + Pi 1.8 anthropic-messages adapter: 200 (cloaked 1h
 
 	// 8. Header validation: preserves native agent headers, rejects conflicting auth/session/service-tier
 	const hNative = controller.prepareGuarded({ model, sessionId, beforeSend: () => ({ ok: true, quote: subQuote }) });
-	gw.seedRow({ marker: MARKER_B, entry: SUB_ENTRY, retention: "1h", explicit: true, sessionId: "native-s", callerKey: API_KEY, model: MODEL_ID });
+	gw.seedRow({
+		marker: MARKER_B,
+		entry: SUB_ENTRY,
+		retention: "1h",
+		explicit: true,
+		sessionId: "native-s",
+		callerKey: API_KEY,
+		model: MODEL_ID,
+	});
 	const rNat = await hNative.fetch(`${gw.origin}/v1/messages`, {
 		method: "POST",
 		headers: { "x-claude-code-session-id": "native-s", "x-agent-id": "worker-1", "x-api-key": API_KEY },
@@ -746,12 +1140,17 @@ test("real loopback gateway + Pi 1.8 anthropic-messages adapter: 200 (cloaked 1h
 		{ authorization: "Bearer wrong-key" },
 		{ "x-api-key": "wrong-key" },
 		{ "x-session-id": "s1", "x-session-affinity": "s2" },
-		[["x-session-id", "s1"], ["x-session-id", "s1"]],
+		[
+			["x-session-id", "s1"],
+			["x-session-id", "s1"],
+		],
 		{ "anthropic-service-tier": "priority" },
 	];
 	for (const badHeaders of badHeaderCases) {
 		const h = controller.prepareGuarded({ model, sessionId, beforeSend: () => ({ ok: true, quote: subQuote }) });
-		await assert.rejects(() => h.fetch(`${gw.origin}/v1/messages`, { method: "POST", headers: badHeaders, body: JSON.stringify(plainBody) }));
+		await assert.rejects(() =>
+			h.fetch(`${gw.origin}/v1/messages`, { method: "POST", headers: badHeaders, body: JSON.stringify(plainBody) }),
+		);
 		h.release();
 	}
 	assert.equal(gw.keeperReqs.length, keeperBeforeBadHdr, "0 hits on invalid headers");
@@ -767,9 +1166,19 @@ test("end-to-end extension: equal-priority A/B/K warming, 412 zero-cost skip, un
 		rmSync(dir, { recursive: true, force: true });
 	});
 
-	writeFileSync(join(dir, "settings.json"), JSON.stringify({
-		cacheKeeper: { keepWarmMinutes: 120, compactBeforeExpiry: true, compactAtPercent: 0, compactAtTokens: 0, minContextTokens: 100_000, cacheRetention: "short" },
-	}));
+	writeFileSync(
+		join(dir, "settings.json"),
+		JSON.stringify({
+			cacheKeeper: {
+				keepWarmMinutes: 120,
+				compactBeforeExpiry: true,
+				compactAtPercent: 0,
+				compactAtTokens: 0,
+				minContextTokens: 100_000,
+				cacheRetention: "short",
+			},
+		}),
+	);
 	const { catalog, disk } = makeCatalog();
 	writeStore(dir, disk);
 
@@ -778,15 +1187,30 @@ test("end-to-end extension: equal-priority A/B/K warming, 412 zero-cost skip, un
 		modelId: "gpt-6-astra",
 		ownedBy: "openai",
 		registeredApi: "openai-responses",
-		accounts: [{
-			provider: "openai", kind: "apikey", priority: 10, host: "api.openai.com",
-			forecast: { gateway_protocol: 3, account: MARKER_K, model: "gpt-6-astra", answered: [OPENAI_ENTRY], expected: OPENAI_ENTRY, adds: {}, billing_mode: null },
-		}],
+		accounts: [
+			{
+				provider: "openai",
+				kind: "apikey",
+				priority: 10,
+				host: "api.openai.com",
+				forecast: {
+					gateway_protocol: 3,
+					account: MARKER_K,
+					model: "gpt-6-astra",
+					answered: [OPENAI_ENTRY],
+					expected: OPENAI_ENTRY,
+					adds: {},
+					billing_mode: null,
+				},
+			},
+		],
 	};
 	const host = createFakeProvimuxBridge(bus, {
-		agentDir: dir, catalog,
+		agentDir: dir,
+		catalog,
 		routes: { [MODEL_ID]: poolRoute(), "gpt-6-astra": openaiRoute },
-		rootOrigin: gw.origin, authHeader: `Bearer ${API_KEY}`,
+		rootOrigin: gw.origin,
+		authHeader: `Bearer ${API_KEY}`,
 	});
 	t.after(() => host.dispose());
 
@@ -806,26 +1230,52 @@ test("end-to-end extension: equal-priority A/B/K warming, 412 zero-cost skip, un
 	const sessionId = "sess-e2e";
 	const userMsg = { role: "user", content: [{ type: "text", text: "Fix the bug in app.ts." }], timestamp: 100 };
 	const replyMsg = {
-		role: "assistant", content: [{ type: "text", text: "Done." }], timestamp: 1_000,
-		stopReason: "stop", provider: "provimux", model: MODEL_ID, api: "anthropic-messages",
-		usage: { input: 2, output: 5, cacheRead: 100_000, cacheWrite: 100_000, cacheWrite1h: 100_000, totalTokens: 200_007, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+		role: "assistant",
+		content: [{ type: "text", text: "Done." }],
+		timestamp: 1_000,
+		stopReason: "stop",
+		provider: "provimux",
+		model: MODEL_ID,
+		api: "anthropic-messages",
+		usage: {
+			input: 2,
+			output: 5,
+			cacheRead: 100_000,
+			cacheWrite: 100_000,
+			cacheWrite1h: 100_000,
+			totalTokens: 200_007,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
 	};
 	const branch: Any[] = [];
 	const sentPayload = {
-		model: MODEL_ID, max_tokens: 64_000, stream: true,
-		messages: [{ role: "user", content: [{ type: "text", text: "Fix the bug in app.ts.", cache_control: { type: "ephemeral" } }] }],
+		model: MODEL_ID,
+		max_tokens: 64_000,
+		stream: true,
+		messages: [
+			{
+				role: "user",
+				content: [{ type: "text", text: "Fix the bug in app.ts.", cache_control: { type: "ephemeral" } }],
+			},
+		],
 	};
 	let activeModel: Model<Api> = model;
 	let responsesHits = 0;
 	const ctx: Any = {
 		hasUI: true,
 		cwd: dir,
-		get model() { return activeModel; },
+		get model() {
+			return activeModel;
+		},
 		isIdle: () => true,
 		hasPendingMessages: () => false,
 		isProjectTrusted: () => false,
 		getContextUsage: () => ({ tokens: 200_000 }),
-		ui: { notify: () => {}, setStatus: () => {}, theme: { fg: (_t: string, s: string) => s, bold: (s: string) => s } },
+		ui: {
+			notify: () => {},
+			setStatus: () => {},
+			theme: { fg: (_t: string, s: string) => s, bold: (s: string) => s },
+		},
 		sessionManager: {
 			getSessionId: () => sessionId,
 			getSessionFile: () => undefined,
@@ -839,12 +1289,20 @@ test("end-to-end extension: equal-priority A/B/K warming, 412 zero-cost skip, un
 			isUsingOAuth: () => false,
 			streamSimple: (m: Model<Api>, context: Any, options: Any) => {
 				if (m.api === "openai-responses") {
-					const built = options.onPayload({ model: "gpt-6-astra", max_output_tokens: 16, input: [{ role: "user", content: "hi" }] });
+					const built = options.onPayload({
+						model: "gpt-6-astra",
+						max_output_tokens: 16,
+						input: [{ role: "user", content: "hi" }],
+					});
 					const p = (async () => {
 						const prevFetch = globalThis.fetch;
 						globalThis.fetch = (async (_i: unknown, init?: RequestInit) => {
 							responsesHits++;
-							assert.equal(new Headers(init?.headers).has(KEEPER_PIN_HEADER), false, "no keeper pin header on Responses");
+							assert.equal(
+								new Headers(init?.headers).has(KEEPER_PIN_HEADER),
+								false,
+								"no keeper pin header on Responses",
+							);
 							return new Response("{}");
 						}) as typeof fetch;
 						try {
@@ -853,14 +1311,29 @@ test("end-to-end extension: equal-priority A/B/K warming, 412 zero-cost skip, un
 							globalThis.fetch = prevFetch;
 						}
 						return {
-							role: "assistant", content: [{ type: "text", text: "." }], api: m.api, provider: m.provider, model: m.id,
-							stopReason: "stop", timestamp: Date.now(),
-							usage: { input: 2, output: 1, cacheRead: 200_000, cacheWrite: 0, totalTokens: 200_003, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+							role: "assistant",
+							content: [{ type: "text", text: "." }],
+							api: m.api,
+							provider: m.provider,
+							model: m.id,
+							stopReason: "stop",
+							timestamp: Date.now(),
+							usage: {
+								input: 2,
+								output: 1,
+								cacheRead: 200_000,
+								cacheWrite: 0,
+								totalTokens: 200_003,
+								cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+							},
 						};
 					})();
 					return { result: () => p };
 				}
-				return anthropicStreamSimple(model as Model<"anthropic-messages">, normalizeContext(context), { ...options, apiKey: API_KEY });
+				return anthropicStreamSimple(model as Model<"anthropic-messages">, normalizeContext(context), {
+					...options,
+					apiKey: API_KEY,
+				});
 			},
 		},
 	};
@@ -880,10 +1353,31 @@ test("end-to-end extension: equal-priority A/B/K warming, 412 zero-cost skip, un
 	fire("context_with_system", { messages: [userMsg] });
 	fire("before_provider_request", { payload: sentPayload });
 	// Ordinary failover: B (equal priority -13 alongside A & K) wins with cloaked 1h!
-	host.emitAttributed({ modelId: MODEL_ID, account: MARKER_B, entry: SUB_ENTRY, billingMode: "included", blockTtls: ["1h"], sessionId });
+	host.emitAttributed({
+		modelId: MODEL_ID,
+		account: MARKER_B,
+		entry: SUB_ENTRY,
+		billingMode: "included",
+		blockTtls: ["1h"],
+		sessionId,
+	});
 	// builtin_warm on A must stay isolated and NOT overwrite B's proven answer
-	host.emitAttributed({ modelId: MODEL_ID, account: MARKER_A, entry: SUB_ENTRY, billingMode: "included", blockTtls: ["1h"], sessionId, operation: "builtin_warm" });
-	branch.push({ type: "message", id: "a1", parentId: "u1", timestamp: new Date(1_000).toISOString(), message: replyMsg });
+	host.emitAttributed({
+		modelId: MODEL_ID,
+		account: MARKER_A,
+		entry: SUB_ENTRY,
+		billingMode: "included",
+		blockTtls: ["1h"],
+		sessionId,
+		operation: "builtin_warm",
+	});
+	branch.push({
+		type: "message",
+		id: "a1",
+		parentId: "u1",
+		timestamp: new Date(1_000).toISOString(),
+		message: replyMsg,
+	});
 	fire("message_end", { message: replyMsg });
 	fire("agent_settled");
 
@@ -891,14 +1385,31 @@ test("end-to-end extension: equal-priority A/B/K warming, 412 zero-cost skip, un
 	assert.deepEqual(fire("cache_warming_decision", { action: "warm" }), { action: "stop" });
 
 	// Cross-hook summary veto deduplication: first summary hits guarded endpoint (200), later retry after downstream veto is blocked!
-	gw.seedRow({ marker: MARKER_B, entry: SUB_ENTRY, retention: "1h", explicit: true, sessionId, callerKey: API_KEY, model: MODEL_ID });
+	gw.seedRow({
+		marker: MARKER_B,
+		entry: SUB_ENTRY,
+		retention: "1h",
+		explicit: true,
+		sessionId,
+		callerKey: API_KEY,
+		model: MODEL_ID,
+	});
 	const prep = {
-		firstKeptEntryId: "u1", isSplitTurn: false, tokensBefore: 200_000,
-		messagesToSummarize: [userMsg], turnPrefixMessages: [],
+		firstKeptEntryId: "u1",
+		isSplitTurn: false,
+		tokensBefore: 200_000,
+		messagesToSummarize: [userMsg],
+		turnPrefixMessages: [],
 		fileOps: { read: new Set<string>(), written: new Set<string>(), edited: new Set<string>() },
 		settings: { enabled: true, reserveTokens: 16_384, keepRecentTokens: 20_000 },
 	};
-	const firstSummary = (await fire("session_before_compact", { type: "session_before_compact", reason: "threshold", preparation: prep, branchEntries: [...branch], signal: new AbortController().signal })) as Any;
+	const firstSummary = (await fire("session_before_compact", {
+		type: "session_before_compact",
+		reason: "threshold",
+		preparation: prep,
+		branchEntries: [...branch],
+		signal: new AbortController().signal,
+	})) as Any;
 	assert.match(
 		firstSummary?.compaction?.summary ?? JSON.stringify(readFileSync(join(dir, "cache-keeper.jsonl"), "utf8")),
 		/Summary checkpoint\./,
@@ -908,17 +1419,52 @@ test("end-to-end extension: equal-priority A/B/K warming, 412 zero-cost skip, un
 	assert.equal(host.registeredFetches.at(-1)?.active, false);
 
 	// Downstream extension vetoes! A custom trace entry is appended, trigger changes to "manual", and even account flips to A:
-	const withTrace = [...branch, { type: "custom", customType: "cache-keeper", id: "trace-99", parentId: "a1", timestamp: new Date().toISOString(), data: { vetoed: true } }];
-	const secondSummary = await fire("session_before_compact", { type: "session_before_compact", reason: "manual", preparation: prep, branchEntries: withTrace, signal: new AbortController().signal });
+	const withTrace = [
+		...branch,
+		{
+			type: "custom",
+			customType: "cache-keeper",
+			id: "trace-99",
+			parentId: "a1",
+			timestamp: new Date().toISOString(),
+			data: { vetoed: true },
+		},
+	];
+	const secondSummary = await fire("session_before_compact", {
+		type: "session_before_compact",
+		reason: "manual",
+		preparation: prep,
+		branchEntries: withTrace,
+		signal: new AbortController().signal,
+	});
 	assert.equal(secondSummary, undefined, "duplicate guarded summary blocked after veto");
 	assert.equal(gw.keeperReqs.length, 1, "0 extra POSTs after downstream veto");
 
 	// Cross-hook summaryAttemptKey sanity: excludes trace entries, trigger, model/provider/usage; changes on new ordinary message
-	const k1 = summaryAttemptKey({ sessionId, branchEntries: branch as SessionEntry[], preparation: prep, instruction: "sum" });
-	const k2 = summaryAttemptKey({ sessionId, branchEntries: withTrace as SessionEntry[], preparation: prep, instruction: "sum" });
+	const k1 = summaryAttemptKey({
+		sessionId,
+		branchEntries: branch as SessionEntry[],
+		preparation: prep,
+		instruction: "sum",
+	});
+	const k2 = summaryAttemptKey({
+		sessionId,
+		branchEntries: withTrace as SessionEntry[],
+		preparation: prep,
+		instruction: "sum",
+	});
 	const k3 = summaryAttemptKey({
 		sessionId,
-		branchEntries: [...branch, { type: "message", id: "u2", parentId: "a1", timestamp: "2026-12-06T12:01:00Z", message: { role: "user", content: "next", timestamp: 2 } }] as unknown as SessionEntry[],
+		branchEntries: [
+			...branch,
+			{
+				type: "message",
+				id: "u2",
+				parentId: "a1",
+				timestamp: "2026-12-06T12:01:00Z",
+				message: { role: "user", content: "next", timestamp: 2 },
+			},
+		] as unknown as SessionEntry[],
 		preparation: prep,
 		instruction: "sum",
 	});
@@ -926,17 +1472,33 @@ test("end-to-end extension: equal-priority A/B/K warming, 412 zero-cost skip, un
 	assert.notEqual(k1, k3);
 
 	// 412 on warm refresh while B is cooling down: zero-cost skip, 0 fallback to K, Pi's idle warmer stays stopped ("nobody")!
-	gw.seedRow({ marker: MARKER_B, entry: SUB_ENTRY, retention: "1h", explicit: true, sessionId, callerKey: API_KEY, model: MODEL_ID, coolingDown: true });
+	gw.seedRow({
+		marker: MARKER_B,
+		entry: SUB_ENTRY,
+		retention: "1h",
+		explicit: true,
+		sessionId,
+		callerKey: API_KEY,
+		model: MODEL_ID,
+		coolingDown: true,
+	});
 	const reqsBeforeWarm = gw.keeperReqs.length;
 	const billedBeforeWarm = gw.billedAccounts.length;
 	mock.timers.tick(3_421_000);
 	const readTraces = () =>
-		readFileSync(join(dir, "cache-keeper.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+		readFileSync(join(dir, "cache-keeper.jsonl"), "utf8")
+			.split("\n")
+			.filter(Boolean)
+			.map((l) => JSON.parse(l));
 	await waitFor(() => readTraces().some((r) => r.event === "warm" && r.action === "skip"), "412 warm skip trace");
 	assert.equal(gw.keeperReqs.length, reqsBeforeWarm + 1);
 	assert.equal(gw.billedAccounts.length, billedBeforeWarm, "0 billed on 412 warm refusal");
 	assert.equal(gw.ordinaryReqs.length, 0, "0 fallback to /v1/messages");
-	assert.deepEqual(fire("cache_warming_decision", { action: "warm" }), { action: "stop" }, "Pi stays stopped after 412 ended period");
+	assert.deepEqual(
+		fire("cache_warming_decision", { action: "warm" }),
+		{ action: "stop" },
+		"Pi stays stopped after 412 ended period",
+	);
 	const warmSkip = readTraces().find((r) => r.event === "warm" && r.action === "skip");
 	assert.ok(warmSkip, "412 warm logged as clean skip");
 	assert.equal(warmSkip.budget.refreshes, 0, "412 refresh taken back (zero cost)");
@@ -946,19 +1508,49 @@ test("end-to-end extension: equal-priority A/B/K warming, 412 zero-cost skip, un
 	mock.timers.tick(79_000);
 	const uRec = { role: "user", content: [{ type: "text", text: "check receipt" }], timestamp: Date.now() - 100 };
 	const aRec = { ...replyMsg, timestamp: Date.now() };
-	branch.push({ type: "message", id: "ur", parentId: "a1", timestamp: new Date(uRec.timestamp).toISOString(), message: uRec });
+	branch.push({
+		type: "message",
+		id: "ur",
+		parentId: "a1",
+		timestamp: new Date(uRec.timestamp).toISOString(),
+		message: uRec,
+	});
 	fire("context_with_system", { messages: [userMsg, uRec] });
 	fire("before_provider_request", { payload: sentPayload });
-	host.emitAttributed({ modelId: MODEL_ID, account: MARKER_B, entry: SUB_ENTRY, billingMode: "included", blockTtls: ["1h"], sessionId });
-	branch.push({ type: "message", id: "ar", parentId: "ur", timestamp: new Date(aRec.timestamp).toISOString(), message: aRec });
+	host.emitAttributed({
+		modelId: MODEL_ID,
+		account: MARKER_B,
+		entry: SUB_ENTRY,
+		billingMode: "included",
+		blockTtls: ["1h"],
+		sessionId,
+	});
+	branch.push({
+		type: "message",
+		id: "ar",
+		parentId: "ur",
+		timestamp: new Date(aRec.timestamp).toISOString(),
+		message: aRec,
+	});
 	fire("message_end", { message: aRec });
 	fire("agent_settled");
-	gw.setOverride((_req, res) => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(sseAnthropic({ marker: null, read: 200_000 })); return true; });
+	gw.setOverride((_req, res) => {
+		res.writeHead(200, { "content-type": "text/event-stream" });
+		res.end(sseAnthropic({ marker: null, read: 200_000 }));
+		return true;
+	});
 	mock.timers.tick(3_421_000);
-	await waitFor(() => readTraces().some((r) => r.event === "warm" && r.action === "failed"), "missing receipt warm failed trace");
+	await waitFor(
+		() => readTraces().some((r) => r.event === "warm" && r.action === "failed"),
+		"missing receipt warm failed trace",
+	);
 	const failedRec = readTraces().find((r) => r.event === "warm" && r.action === "failed");
 	assert.match(failedRec.reason, /provimux_account/);
-	assert.equal(readTraces().some((r) => r.event === "warm" && r.action === "warm"), false, "missing receipt must never settle as hit/warm");
+	assert.equal(
+		readTraces().some((r) => r.event === "warm" && r.action === "warm"),
+		false,
+		"missing receipt must never settle as hit/warm",
+	);
 	gw.setOverride(undefined);
 
 	// Keeper-owned expiry compaction cancels cleanly ({ cancel: true }) on HTTP 412 with 0 fallback to K
@@ -966,23 +1558,56 @@ test("end-to-end extension: equal-priority A/B/K warming, 412 zero-cost skip, un
 	mock.timers.tick(10_000);
 	const uExp = { role: "user", content: [{ type: "text", text: "expiry check" }], timestamp: Date.now() - 100 };
 	const aExp = { ...replyMsg, timestamp: Date.now() };
-	branch.push({ type: "message", id: "ue", parentId: "ar", timestamp: new Date(uExp.timestamp).toISOString(), message: uExp });
+	branch.push({
+		type: "message",
+		id: "ue",
+		parentId: "ar",
+		timestamp: new Date(uExp.timestamp).toISOString(),
+		message: uExp,
+	});
 	fire("context_with_system", { messages: [userMsg] });
 	fire("before_provider_request", { payload: sentPayload });
-	host.emitAttributed({ modelId: MODEL_ID, account: MARKER_B, entry: SUB_ENTRY, billingMode: "included", blockTtls: ["1h"], sessionId });
-	branch.push({ type: "message", id: "ae", parentId: "ue", timestamp: new Date(aExp.timestamp).toISOString(), message: aExp });
+	host.emitAttributed({
+		modelId: MODEL_ID,
+		account: MARKER_B,
+		entry: SUB_ENTRY,
+		billingMode: "included",
+		blockTtls: ["1h"],
+		sessionId,
+	});
+	branch.push({
+		type: "message",
+		id: "ae",
+		parentId: "ue",
+		timestamp: new Date(aExp.timestamp).toISOString(),
+		message: aExp,
+	});
 	fire("message_end", { message: aExp });
 	fire("agent_settled");
-	gw.seedRow({ marker: MARKER_B, entry: SUB_ENTRY, retention: "1h", explicit: true, sessionId, callerKey: API_KEY, model: MODEL_ID, coolingDown: true });
+	gw.seedRow({
+		marker: MARKER_B,
+		entry: SUB_ENTRY,
+		retention: "1h",
+		explicit: true,
+		sessionId,
+		callerKey: API_KEY,
+		model: MODEL_ID,
+		coolingDown: true,
+	});
 	let expiryCompactRes: Promise<unknown> | undefined;
 	ctx.compact = (opts: Any) => {
 		expiryCompactRes = Promise.resolve(
 			fire("session_before_compact", {
-				type: "session_before_compact", reason: "manual",
+				type: "session_before_compact",
+				reason: "manual",
 				preparation: { ...prep, messagesToSummarize: [userMsg, uRec, uExp] },
-				branchEntries: [...branch], signal: new AbortController().signal,
+				branchEntries: [...branch],
+				signal: new AbortController().signal,
 			}),
-		).then((r) => { opts?.onComplete?.(); return r; });
+		).then((r) => {
+			opts?.onComplete?.();
+			return r;
+		});
 	};
 	mock.timers.tick(3_581_000);
 	await waitFor(() => expiryCompactRes !== undefined, "expiry compact triggered");
@@ -995,36 +1620,81 @@ test("end-to-end extension: equal-priority A/B/K warming, 412 zero-cost skip, un
 	mock.timers.tick(10_000);
 	const u2 = { role: "user", content: [{ type: "text", text: "more" }], timestamp: Date.now() - 100 };
 	const a2 = { ...replyMsg, timestamp: Date.now() };
-	branch.push({ type: "message", id: "u2", parentId: "ae", timestamp: new Date(u2.timestamp).toISOString(), message: u2 });
+	branch.push({
+		type: "message",
+		id: "u2",
+		parentId: "ae",
+		timestamp: new Date(u2.timestamp).toISOString(),
+		message: u2,
+	});
 	fire("context_with_system", { messages: [userMsg, uRec, u2] });
 	fire("before_provider_request", { payload: sentPayload });
 	host.emitUnattributed({ modelId: MODEL_ID, reason: "no_receipt", sessionId });
-	branch.push({ type: "message", id: "a2", parentId: "u2", timestamp: new Date(a2.timestamp).toISOString(), message: a2 });
+	branch.push({
+		type: "message",
+		id: "a2",
+		parentId: "u2",
+		timestamp: new Date(a2.timestamp).toISOString(),
+		message: a2,
+	});
 	fire("message_end", { message: a2 });
 	fire("agent_settled");
-	assert.equal(fire("cache_warming_decision", { action: "warm" }), undefined, "declined unattributed period handed to Pi");
+	assert.equal(
+		fire("cache_warming_decision", { action: "warm" }),
+		undefined,
+		"declined unattributed period handed to Pi",
+	);
 
 	// Pooled / multi-model alias (expected: null) is declined end-to-end with 0 upstream hits
 	const pooledAlias = poolRoute();
-	(pooledAlias.accounts[1] as Any).forecast = { ...pooledAlias.accounts[1]!.forecast, expected: null, answered: [SUB_ENTRY] };
+	(pooledAlias.accounts[1] as Any).forecast = {
+		...pooledAlias.accounts[1]!.forecast,
+		expected: null,
+		answered: [SUB_ENTRY],
+	};
 	host.setRoutes({ [MODEL_ID]: pooledAlias, "gpt-6-astra": openaiRoute });
 	fire("agent_start");
 	mock.timers.tick(10_000);
 	const uPool = { role: "user", content: [{ type: "text", text: "pooled" }], timestamp: Date.now() - 100 };
 	const aPool = { ...replyMsg, timestamp: Date.now() };
-	branch.push({ type: "message", id: "up", parentId: "a2", timestamp: new Date(uPool.timestamp).toISOString(), message: uPool });
+	branch.push({
+		type: "message",
+		id: "up",
+		parentId: "a2",
+		timestamp: new Date(uPool.timestamp).toISOString(),
+		message: uPool,
+	});
 	fire("context_with_system", { messages: [userMsg] });
 	fire("before_provider_request", { payload: sentPayload });
-	host.emitAttributed({ modelId: MODEL_ID, account: MARKER_B, entry: SUB_ENTRY, billingMode: "included", blockTtls: ["1h"], sessionId });
-	branch.push({ type: "message", id: "ap", parentId: "up", timestamp: new Date(aPool.timestamp).toISOString(), message: aPool });
+	host.emitAttributed({
+		modelId: MODEL_ID,
+		account: MARKER_B,
+		entry: SUB_ENTRY,
+		billingMode: "included",
+		blockTtls: ["1h"],
+		sessionId,
+	});
+	branch.push({
+		type: "message",
+		id: "ap",
+		parentId: "up",
+		timestamp: new Date(aPool.timestamp).toISOString(),
+		message: aPool,
+	});
 	fire("message_end", { message: aPool });
 	fire("agent_settled");
-	assert.equal(fire("cache_warming_decision", { action: "warm" }), undefined, "pooled alias declined and handed to Pi");
+	assert.equal(
+		fire("cache_warming_decision", { action: "warm" }),
+		undefined,
+		"pooled alias declined and handed to Pi",
+	);
 	const reqsBeforePool = gw.keeperReqs.length;
 	const poolSummary = await fire("session_before_compact", {
-		type: "session_before_compact", reason: "manual",
+		type: "session_before_compact",
+		reason: "manual",
 		preparation: { ...prep, messagesToSummarize: [userMsg, uPool] },
-		branchEntries: [...branch], signal: new AbortController().signal,
+		branchEntries: [...branch],
+		signal: new AbortController().signal,
 	});
 	assert.equal(poolSummary, undefined);
 	assert.equal(gw.keeperReqs.length, reqsBeforePool, "0 guarded requests for pooled alias");
@@ -1036,31 +1706,67 @@ test("end-to-end extension: equal-priority A/B/K warming, 412 zero-cost skip, un
 	mock.timers.tick(10_000);
 	const uOk = { role: "user", content: [{ type: "text", text: "warm ok" }], timestamp: Date.now() - 100 };
 	const aOk = { ...replyMsg, timestamp: Date.now() };
-	branch.push({ type: "message", id: "uok", parentId: "ap", timestamp: new Date(uOk.timestamp).toISOString(), message: uOk });
+	branch.push({
+		type: "message",
+		id: "uok",
+		parentId: "ap",
+		timestamp: new Date(uOk.timestamp).toISOString(),
+		message: uOk,
+	});
 	fire("context_with_system", { messages: [userMsg] });
 	fire("before_provider_request", { payload: sentPayload });
-	host.emitAttributed({ modelId: MODEL_ID, account: MARKER_B, entry: SUB_ENTRY, billingMode: "included", blockTtls: ["1h"], sessionId });
-	branch.push({ type: "message", id: "aok", parentId: "uok", timestamp: new Date(aOk.timestamp).toISOString(), message: aOk });
+	host.emitAttributed({
+		modelId: MODEL_ID,
+		account: MARKER_B,
+		entry: SUB_ENTRY,
+		billingMode: "included",
+		blockTtls: ["1h"],
+		sessionId,
+	});
+	branch.push({
+		type: "message",
+		id: "aok",
+		parentId: "uok",
+		timestamp: new Date(aOk.timestamp).toISOString(),
+		message: aOk,
+	});
 	fire("message_end", { message: aOk });
 	fire("agent_settled");
-	gw.seedRow({ marker: MARKER_B, entry: SUB_ENTRY, retention: "1h", explicit: true, sessionId, callerKey: API_KEY, model: MODEL_ID });
+	gw.seedRow({
+		marker: MARKER_B,
+		entry: SUB_ENTRY,
+		retention: "1h",
+		explicit: true,
+		sessionId,
+		callerKey: API_KEY,
+		model: MODEL_ID,
+	});
 	mock.timers.tick(3_421_000);
-	await waitFor(() => readTraces().some((r) => r.event === "warm" && r.action === "warm"), "successful 200 guarded warm");
+	await waitFor(
+		() => readTraces().some((r) => r.event === "warm" && r.action === "warm"),
+		"successful 200 guarded warm",
+	);
 
 	// session_tree clears proven answer (never reuses prior branch pin)
 	fire("session_tree");
 	const reqsBeforeTree = gw.keeperReqs.length;
 	const treeSummary = await fire("session_before_compact", {
-		type: "session_before_compact", reason: "manual",
+		type: "session_before_compact",
+		reason: "manual",
 		preparation: { ...prep, messagesToSummarize: [userMsg, uOk] },
-		branchEntries: [...branch], signal: new AbortController().signal,
+		branchEntries: [...branch],
+		signal: new AbortController().signal,
 	});
 	assert.equal(treeSummary, undefined);
 	assert.equal(gw.keeperReqs.length, reqsBeforeTree, "0 guarded requests after session_tree without fresh answer");
 
 	// Preserved eligible Provimux HTTP Responses warming under "unpinned_responses"
 	const oaModel = makeModel(`${gw.origin}/v1`, {
-		id: "gpt-6-astra", name: "GPT-6 Astra", api: "openai-responses", contextWindow: 400_000, maxTokens: 32_000,
+		id: "gpt-6-astra",
+		name: "GPT-6 Astra",
+		api: "openai-responses",
+		contextWindow: 400_000,
+		maxTokens: 32_000,
 		cost: { input: 10, output: 50, cacheRead: 1, cacheWrite: 10 },
 	});
 	activeModel = oaModel;
@@ -1069,14 +1775,39 @@ test("end-to-end extension: equal-priority A/B/K warming, 412 zero-cost skip, un
 	mock.timers.tick(1_000);
 	const oaSent = { model: "gpt-6-astra", max_output_tokens: 32_000, input: [{ role: "user", content: "hi" }] };
 	const oaReply = {
-		role: "assistant", content: [{ type: "text", text: "ok" }], timestamp: Date.now(),
-		stopReason: "stop", provider: "provimux", model: "gpt-6-astra", api: "openai-responses",
-		usage: { input: 2, output: 5, cacheRead: 200_000, cacheWrite: 0, totalTokens: 200_007, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+		role: "assistant",
+		content: [{ type: "text", text: "ok" }],
+		timestamp: Date.now(),
+		stopReason: "stop",
+		provider: "provimux",
+		model: "gpt-6-astra",
+		api: "openai-responses",
+		usage: {
+			input: 2,
+			output: 5,
+			cacheRead: 200_000,
+			cacheWrite: 0,
+			totalTokens: 200_007,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
 	};
 	fire("context_with_system", { messages: [userMsg] });
 	fire("before_provider_request", { payload: oaSent });
-	host.emitAttributed({ modelId: "gpt-6-astra", account: MARKER_K, entry: OPENAI_ENTRY, api: "responses", registeredApi: "openai-responses", sessionId });
-	branch.push({ type: "message", id: "oa1", parentId: "a2", timestamp: new Date(oaReply.timestamp).toISOString(), message: oaReply });
+	host.emitAttributed({
+		modelId: "gpt-6-astra",
+		account: MARKER_K,
+		entry: OPENAI_ENTRY,
+		api: "responses",
+		registeredApi: "openai-responses",
+		sessionId,
+	});
+	branch.push({
+		type: "message",
+		id: "oa1",
+		parentId: "a2",
+		timestamp: new Date(oaReply.timestamp).toISOString(),
+		message: oaReply,
+	});
 	fire("message_end", { message: oaReply });
 	fire("agent_settled");
 	mock.timers.tick(1_711_000);
@@ -1105,8 +1836,16 @@ test("summary reservation: concurrent hooks blocked, unsent pre-fetch rejection 
 	const pi = { events: bus } as unknown as ExtensionAPI;
 	const bridgeA = new ProvimuxBridgeClient({ pi, profile: getProfileRuntime(dirA) });
 	const bridgeB = new ProvimuxBridgeClient({ pi, profile: getProfileRuntime(dirB) });
-	const hostA = createFakeProvimuxBridge(bus, { agentDir: dirA, routes: { [MODEL_ID]: poolRoute() }, rootOrigin: "http://127.0.0.1:9998" });
-	t.after(() => { bridgeA.dispose(); bridgeB.dispose(); hostA.dispose(); });
+	const hostA = createFakeProvimuxBridge(bus, {
+		agentDir: dirA,
+		routes: { [MODEL_ID]: poolRoute() },
+		rootOrigin: "http://127.0.0.1:9998",
+	});
+	t.after(() => {
+		bridgeA.dispose();
+		bridgeB.dispose();
+		hostA.dispose();
+	});
 	bridgeA.register();
 
 	const profA = getProfileRuntime(dirA);
@@ -1134,5 +1873,9 @@ test("summary reservation: concurrent hooks blocked, unsent pre-fetch rejection 
 	c1.disposeAll();
 	const cReloaded = new KeeperPinController(bridgeA, () => makeProven(), profA.summaryAttempts);
 	assert.equal(cReloaded.isSummaryReserved("digest-1"), true, "sent reservation survives /reload");
-	assert.equal(cReloaded.isSummaryReserved("digest-unsent"), false, "unsent in-flight reservation released on shutdown");
+	assert.equal(
+		cReloaded.isSummaryReserved("digest-unsent"),
+		false,
+		"unsent in-flight reservation released on shutdown",
+	);
 });

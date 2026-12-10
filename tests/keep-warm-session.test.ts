@@ -33,7 +33,13 @@ const anthropic = await load("pi-ai/dist/api/anthropic-messages.js");
 const transcript = await load("pi-ai/dist/utils/transcript.js");
 const warmerModule = await load("pi-coding-agent/dist/core/cache-warmer.js");
 
-const tools = [{ name: "read", description: "Read a file", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } }];
+const tools = [
+	{
+		name: "read",
+		description: "Read a file",
+		parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+	},
+];
 const { getProfileRuntime, resetProfileRuntime } = await import("../runtime.ts");
 const store = () => getProfileRuntime(dir).warmMisses;
 const flush = () => new Promise((resolve) => setImmediate(resolve));
@@ -47,10 +53,27 @@ const usage = (read: number, write: number, tier: "short" | "long" = "short") =>
 	cache_read_input_tokens: read,
 	cache_creation_input_tokens: write,
 	output_tokens: 1,
-	cache_creation: { ephemeral_5m_input_tokens: tier === "short" ? write : 0, ephemeral_1h_input_tokens: tier === "long" ? write : 0 },
+	cache_creation: {
+		ephemeral_5m_input_tokens: tier === "short" ? write : 0,
+		ephemeral_1h_input_tokens: tier === "long" ? write : 0,
+	},
 });
-const messageStart = (read: number, write: number, tier: "short" | "long" = "short") => ({ type: "message_start", message: { id: "m", type: "message", role: "assistant", model: "claude-sonnet-4-6", content: [], stop_reason: null, usage: usage(read, write, tier) } });
-const end = [{ type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 1 } }, { type: "message_stop" }];
+const messageStart = (read: number, write: number, tier: "short" | "long" = "short") => ({
+	type: "message_start",
+	message: {
+		id: "m",
+		type: "message",
+		role: "assistant",
+		model: "claude-sonnet-4-6",
+		content: [],
+		stop_reason: null,
+		usage: usage(read, write, tier),
+	},
+});
+const end = [
+	{ type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 1 } },
+	{ type: "message_stop" },
+];
 const sse = (body: ReadableStream) => new Response(body, { headers: { "content-type": "text/event-stream" } });
 const closed = (events: { type: string }[]) =>
 	sse(
@@ -95,7 +118,17 @@ async function inRuntime(
 	const tier = o.tier ?? "short";
 	writeFileSync(
 		join(dir, "settings.json"),
-		JSON.stringify({ cacheKeeper: { modelData: true, keepWarmMinutes: o.keepWarmMinutes ?? 120, cacheRetention: tier, compactBeforeExpiry: false, compactAtPercent: 0 }, cacheWarming: "idle", packages: [] }),
+		JSON.stringify({
+			cacheKeeper: {
+				modelData: true,
+				keepWarmMinutes: o.keepWarmMinutes ?? 120,
+				cacheRetention: tier,
+				compactBeforeExpiry: false,
+				compactAtPercent: 0,
+			},
+			cacheWarming: "idle",
+			packages: [],
+		}),
 	);
 	// Saved model data in the current format, showing the model's published cache-read price (keep-warm counts dollars
 	// only on that evidence); fetching it again fails here (no network), so it stays as saved.
@@ -113,14 +146,25 @@ async function inRuntime(
 		systemPrompt: "Review code.",
 	};
 	const factory = async ({ sessionManager, sessionStartEvent }: Any) => {
-		const services = await servicesModule.createAgentSessionServices({ cwd, agentDir: dir, resourceLoaderOptions: loader });
-		const { session } = await servicesModule.createAgentSessionFromServices({ services, sessionManager, sessionStartEvent, model });
+		const services = await servicesModule.createAgentSessionServices({
+			cwd,
+			agentDir: dir,
+			resourceLoaderOptions: loader,
+		});
+		const { session } = await servicesModule.createAgentSessionFromServices({
+			services,
+			sessionManager,
+			sessionStartEvent,
+			model,
+		});
 		return { session, services, diagnostics: services.diagnostics };
 	};
 	const runtime = await runtimeModule.createAgentSessionRuntime(factory, {
 		cwd,
 		agentDir: dir,
-		sessionManager: o.persisted ? sessionModule.SessionManager.create(cwd, join(dir, "sessions")) : sessionModule.SessionManager.inMemory(cwd),
+		sessionManager: o.persisted
+			? sessionModule.SessionManager.create(cwd, join(dir, "sessions"))
+			: sessionModule.SessionManager.inMemory(cwd),
 	});
 	const thrown: unknown[] = [];
 	const onThrow = (error: unknown) => thrown.push(error);
@@ -129,14 +173,27 @@ async function inRuntime(
 	const runner = runtime.session.extensionRunner;
 	let lastStatus: string | undefined;
 	if (o.ui) {
-		const uiContext = { ...runner.getUIContext(), theme: { fg: (_tone: string, text: string) => text }, notify: () => {}, setStatus: (_key: string, text: string | undefined) => (lastStatus = text) };
+		const uiContext = {
+			...runner.getUIContext(),
+			theme: { fg: (_tone: string, text: string) => text },
+			notify: () => {},
+			setStatus: (_key: string, text: string | undefined) => (lastStatus = text),
+		};
 		await runtime.session.bindExtensions({ mode: "tui", uiContext, onError: () => {} });
 	} else await runtime.session.bindExtensions({ onError: () => {} });
 	const ctx = runner.createContext();
 	const sessions = runtime.session.sessionManager;
 	let refreshes = 0;
 	ctx.modelRegistry.streamSimple = (m: Any, context: Any, options: Any) =>
-		anthropic.streamSimple(m, context, { ...options, apiKey: "sk-fixture", maxRetries: 0, cacheRetention: tier, fetch: viaCaller(options.fetch, async (_input: unknown, init?: { body?: unknown }) => refresh(++refreshes, options.signal, JSON.parse(String(init?.body)))) });
+		anthropic.streamSimple(m, context, {
+			...options,
+			apiKey: "sk-fixture",
+			maxRetries: 0,
+			cacheRetention: tier,
+			fetch: viaCaller(options.fetch, async (_input: unknown, init?: { body?: unknown }) =>
+				refresh(++refreshes, options.signal, JSON.parse(String(init?.body))),
+			),
+		});
 	mock.timers.reset();
 	mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"], now: 100_000_000 });
 	const prior: unknown[] = [];
@@ -146,19 +203,33 @@ async function inRuntime(
 		runner,
 		answer: async () => {
 			await runner.emit({ type: "agent_start" });
-			const ask = { role: "user", timestamp: Date.now(), content: [{ type: "text", text: prior.length ? "Continue." : "Read the change." }] };
+			const ask = {
+				role: "user",
+				timestamp: Date.now(),
+				content: [{ type: "text", text: prior.length ? "Continue." : "Read the change." }],
+			};
 			prior.push(ask);
 			sessions.appendMessage(ask);
-			const messages = await runner.emitContext(transcript.normalizeContext({ systemPrompt: "Review code.", messages: prior, tools }).messages);
-			lastRequest = { model, context: { messages }, options: { apiKey: "sk-fixture", maxTokens: 8192, cacheRetention: tier } };
+			const messages = await runner.emitContext(
+				transcript.normalizeContext({ systemPrompt: "Review code.", messages: prior, tools }).messages,
+			);
+			lastRequest = {
+				model,
+				context: { messages },
+				options: { apiKey: "sk-fixture", maxTokens: 8192, cacheRetention: tier },
+			};
 			const answer = await anthropic
-				.streamSimple(model, { messages }, {
-					apiKey: "sk-fixture",
-					maxTokens: 8192,
-					cacheRetention: tier,
-					onPayload: (payload: unknown) => runner.emitBeforeProviderRequest(payload),
-					fetch: async () => closed([messageStart(o.prompt ?? 120_000, 0, tier), ...end]),
-				})
+				.streamSimple(
+					model,
+					{ messages },
+					{
+						apiKey: "sk-fixture",
+						maxTokens: 8192,
+						cacheRetention: tier,
+						onPayload: (payload: unknown) => runner.emitBeforeProviderRequest(payload),
+						fetch: async () => closed([messageStart(o.prompt ?? 120_000, 0, tier), ...end]),
+					},
+				)
 				.result();
 			assert.equal(answer.stopReason, "stop");
 			await runner.emitMessageEnd({ type: "message_end", message: answer });
@@ -172,7 +243,8 @@ async function inRuntime(
 				await flush();
 			}
 		},
-		decide: () => runner.emitCacheWarmingDecision({ type: "cache_warming_decision", action: "warm", timestamp: Date.now() }),
+		decide: () =>
+			runner.emitCacheWarmingDecision({ type: "cache_warming_decision", action: "warm", timestamp: Date.now() }),
 		request: () => lastRequest!,
 		footer: () => lastStatus,
 	};
@@ -184,7 +256,12 @@ async function inRuntime(
 		process.off("uncaughtException", onThrow);
 		process.off("unhandledRejection", onThrow);
 	}
-	return { thrown, refreshes, counts: Object.fromEntries(store()?.counts ?? []), fallback: [...(store()?.fallback.keys() ?? [])] };
+	return {
+		thrown,
+		refreshes,
+		counts: Object.fromEntries(store()?.counts ?? []),
+		fallback: [...(store()?.fallback.keys() ?? [])],
+	};
 }
 
 for (const replace of ["new", "reload"] as const) {
@@ -296,7 +373,10 @@ test("a refresh that reported a hit, then cancelled by a run that sent nothing: 
 			{
 				streamSimple: (m: Any, context: Any, options: Any) => {
 					piSent.push(Date.now());
-					return anthropic.streamSimple(m, context, { ...options, fetch: async () => closed([messageStart(120_000, 0), ...end]) });
+					return anthropic.streamSimple(m, context, {
+						...options,
+						fetch: async () => closed([messageStart(120_000, 0), ...end]),
+					});
 				},
 			},
 			s.runtime.session.sessionManager,
@@ -319,7 +399,11 @@ test("a refresh that reported a hit, then cancelled by a run that sent nothing: 
 	assert.deepEqual(result.thrown, []);
 	const seconds = sentAt.map((at) => Math.round((at - answeredAt) / 1000));
 	assert.equal(seconds[0], 275, "the first refresh, 25 s before the 5-minute expiry");
-	assert.equal(seconds[1], 550, "the next one 275 s after the cancelled hit, before the entry it refreshed expires at 575 s");
+	assert.equal(
+		seconds[1],
+		550,
+		"the next one 275 s after the cancelled hit, before the entry it refreshed expires at 575 s",
+	);
 	assert.deepEqual(piSent, [], "Pi's warming sent nothing: told to stop");
 	// At this harness's 120k-token prompt Pi's own economics propose "stop" too; the extension's answer is "stop" either way.
 	assert.deepEqual(
@@ -340,7 +424,11 @@ for (const tier of ["short", "long"] as const) {
 	const step = tier === "short" ? 275 : 3420;
 	const N = 600_000;
 	// The refreshes' send times in seconds after the first answer, and their output limits.
-	const run = async (respond: (n: number) => Response, scenario: (s: Session, answered: () => number) => Promise<void>, keepWarmMinutes: number) => {
+	const run = async (
+		respond: (n: number) => Response,
+		scenario: (s: Session, answered: () => number) => Promise<void>,
+		keepWarmMinutes: number,
+	) => {
 		const sent: { at: number; cap: number }[] = [];
 		let first = 0;
 		const result = await inRuntime(
@@ -362,45 +450,74 @@ for (const tier of ["short", "long"] as const) {
 	const miss = () => closed([messageStart(0, N, tier), ...end]);
 
 	test(`direct Anthropic, ${tier} tier: the first refresh ${step} s after the answer, capped at one token`, async () => {
-		const { sent } = await run(hit, async (s) => {
-			assert.equal(await s.decide(), "stop", "owned: Pi's warming is told to stop");
-			await s.ticks(step + 2);
-		}, 120);
+		const { sent } = await run(
+			hit,
+			async (s) => {
+				assert.equal(await s.decide(), "stop", "owned: Pi's warming is told to stop");
+				await s.ticks(step + 2);
+			},
+			120,
+		);
 		assert.deepEqual(sent, [{ at: step, cap: 1 }]);
 	});
 
 	test(`direct Anthropic, ${tier} tier: the budget is spent after eleven capped reads`, async () => {
 		let decided: unknown;
-		const { sent } = await run(hit, async (s) => {
-			await s.ticks(13 * step + 2);
-			decided = await s.decide();
-		}, 1440);
-		assert.deepEqual(sent, Array.from({ length: 11 }, (_, i) => ({ at: (i + 1) * step, cap: 1 })));
+		const { sent } = await run(
+			hit,
+			async (s) => {
+				await s.ticks(13 * step + 2);
+				decided = await s.decide();
+			},
+			1440,
+		);
+		assert.deepEqual(
+			sent,
+			Array.from({ length: 11 }, (_, i) => ({ at: (i + 1) * step, cap: 1 })),
+		);
 		assert.equal(decided, "stop", "ended on its budget: Pi's warming stays stopped");
 	});
 
 	test(`direct Anthropic, ${tier} tier: after two misses in a row the third period is Pi's`, async () => {
 		const decisions: unknown[] = [];
-		const { sent, result } = await run(miss, async (s) => {
-			await s.ticks(step + 2);
-			await s.answer();
-			await s.ticks(step + 2);
-			await s.answer();
-			decisions.push(await s.decide());
-			await s.ticks(step + 2);
-		}, 1440);
-		assert.deepEqual(sent, [{ at: step, cap: 1 }, { at: 2 * step + 2, cap: 1 }], "two misses, no third refresh");
+		const { sent, result } = await run(
+			miss,
+			async (s) => {
+				await s.ticks(step + 2);
+				await s.answer();
+				await s.ticks(step + 2);
+				await s.answer();
+				decisions.push(await s.decide());
+				await s.ticks(step + 2);
+			},
+			1440,
+		);
+		assert.deepEqual(
+			sent,
+			[
+				{ at: step, cap: 1 },
+				{ at: 2 * step + 2, cap: 1 },
+			],
+			"two misses, no third refresh",
+		);
 		assert.deepEqual(result.fallback, [MODEL_KEY]);
 		assert.deepEqual(decisions, ["warm"], "the third period is Pi's: its proposal stands");
 	});
 
 	const goal = tier === "short" ? 15 : 120;
 	test(`direct Anthropic, ${tier} tier: a ${goal}-minute goal sends ${tier === "short" ? "three refreshes" : "two refreshes"}, then the time limit`, async () => {
-		const { sent } = await run(hit, async (s) => {
-			await s.ticks(goal * 60 + lifetime + 60);
-		}, goal);
+		const { sent } = await run(
+			hit,
+			async (s) => {
+				await s.ticks(goal * 60 + lifetime + 60);
+			},
+			goal,
+		);
 		const times = tier === "short" ? [275, 550, 825] : [3420, 6840];
-		assert.deepEqual(sent, times.map((at) => ({ at, cap: 1 })));
+		assert.deepEqual(
+			sent,
+			times.map((at) => ({ at, cap: 1 })),
+		);
 	});
 }
 
@@ -432,7 +549,11 @@ test("a stop through Pi's real runtime: Pi's warming is told to stop; an input f
 				await s.ticks(1);
 				await s.answer(); // an answer no message of the user's brought: stopped from its start
 				assert.equal(await s.decide(), "stop", `${what}: stopped`);
-				assert.deepEqual(await s.runner.emitInput("Go on.", undefined, source, streamingBehavior), { action: "continue" }, `${what}: unchanged`);
+				assert.deepEqual(
+					await s.runner.emitInput("Go on.", undefined, source, streamingBehavior),
+					{ action: "continue" },
+					`${what}: unchanged`,
+				);
 				await s.ticks(1);
 				await s.answer();
 				assert.equal(await s.decide(), "warm", `${what}: its answer's period is warmed as usual`);
@@ -443,7 +564,15 @@ test("a stop through Pi's real runtime: Pi's warming is told to stop; an input f
 			assert.equal(await s.decide(), "stop");
 			await s.runtime.session.reload();
 			const runner = s.runtime.session.extensionRunner;
-			assert.equal(await runner.emitCacheWarmingDecision({ type: "cache_warming_decision", action: "warm", timestamp: Date.now() }), "stop", "after /reload: still stopped");
+			assert.equal(
+				await runner.emitCacheWarmingDecision({
+					type: "cache_warming_decision",
+					action: "warm",
+					timestamp: Date.now(),
+				}),
+				"stop",
+				"after /reload: still stopped",
+			);
 		},
 		{ keepWarmMinutes: 0 },
 	);
@@ -456,8 +585,16 @@ test("Pi starts its own warming in one place, for a request that carries the ses
 	const text = readFileSync(sdk, "utf8");
 	assert.equal(text.split("cacheWarmer.start(").length - 1, 1, "one call");
 	const at = text.indexOf("cacheWarmer.start(");
-	assert.match(text.slice(Math.max(0, at - 200), at), /if \(options\?\.sessionId === sessionManager\.getSessionId\(\)\) \{\s*$/, "under the session's own id");
-	assert.match(text.slice(text.lastIndexOf("streamFn:", at), at), /streamFn: async \(model, context, options\) => \{/, "inside the session's stream function");
+	assert.match(
+		text.slice(Math.max(0, at - 200), at),
+		/if \(options\?\.sessionId === sessionManager\.getSessionId\(\)\) \{\s*$/,
+		"under the session's own id",
+	);
+	assert.match(
+		text.slice(text.lastIndexOf("streamFn:", at), at),
+		/streamFn: async \(model, context, options\) => \{/,
+		"inside the session's stream function",
+	);
 });
 
 // The review's probe: in an interactive session saved to a file, a refresh goes out at 276 s and settles before or after
@@ -497,9 +634,14 @@ for (const reloadFirst of [false, true]) {
 				release?.();
 				await s.ticks(2);
 				if (!reloadFirst) await s.runtime.session.reload();
-				const file = readFileSync(manager.getSessionFile(), "utf8").split("\n").filter(Boolean).map((line: string) => JSON.parse(line));
+				const file = readFileSync(manager.getSessionFile(), "utf8")
+					.split("\n")
+					.filter(Boolean)
+					.map((line: string) => JSON.parse(line));
 				seen = {
-					onBranch: manager.getBranch().filter((e: Any) => e.type === "custom" && e.customType === "cache-keeper-refresh").length,
+					onBranch: manager
+						.getBranch()
+						.filter((e: Any) => e.type === "custom" && e.customType === "cache-keeper-refresh").length,
 					inFile: file.filter((e: Any) => e.customType === "cache-keeper-refresh"),
 					aborted: sent?.aborted,
 				};
@@ -511,6 +653,11 @@ for (const reloadFirst of [false, true]) {
 		assert.equal(seen.aborted, reloadFirst, "the reload cancels a refresh still on its way");
 		assert.equal(seen.inFile.length, 1, "one line in the session file");
 		assert.equal(seen.onBranch, 1);
-		assert.match(seen.inFile[0].data.text, reloadFirst ? /^Cache warmed \(pi-cache-keeper, refresh 1\): .*\. It was then cancelled by a new request or a change of session\.$/ : /^Cache warmed \(pi-cache-keeper, refresh 1\): /);
+		assert.match(
+			seen.inFile[0].data.text,
+			reloadFirst
+				? /^Cache warmed \(pi-cache-keeper, refresh 1\): .*\. It was then cancelled by a new request or a change of session\.$/
+				: /^Cache warmed \(pi-cache-keeper, refresh 1\): /,
+		);
 	});
 }

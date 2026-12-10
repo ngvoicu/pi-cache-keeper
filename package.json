@@ -48,9 +48,10 @@
     "LICENSE"
   ],
   "scripts": {
+    "format:check": "biome format .",
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
-    "check": "npm run typecheck && npm test"
+    "check": "npm run format:check && npm run typecheck && npm test"
   },
   "pi": {
     "extensions": [
@@ -65,6 +66,7 @@
     "@earendil-works/pi-tui": ">=1.8.0"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.5.3",
     "@earendil-works/pi-agent-core": "1.9.0",
     "@earendil-works/pi-ai": "1.9.0",
     "@earendil-works/pi-coding-agent": "1.9.0",

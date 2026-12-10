@@ -66,7 +66,11 @@ const toPriceCard = (tuple: readonly [number | null, number | null, number | nul
 const hasAnyRate = (p: PriceCard): boolean =>
 	p.input !== null || p.output !== null || p.cache_read !== null || p.cache_write !== null;
 
-function buildFacts(situation: Situation, api: string | undefined, region: string | undefined): Record<string, unknown> {
+function buildFacts(
+	situation: Situation,
+	api: string | undefined,
+	region: string | undefined,
+): Record<string, unknown> {
 	return {
 		at: situation.at,
 		batch: false,
@@ -80,7 +84,10 @@ function buildFacts(situation: Situation, api: string | undefined, region: strin
 	};
 }
 
-function toRouteAccounts(route: Extract<Route, { kind: "provimux" }>, situationBilling?: string | null): R.RouteAccount[] {
+function toRouteAccounts(
+	route: Extract<Route, { kind: "provimux" }>,
+	situationBilling?: string | null,
+): R.RouteAccount[] {
 	return route.accounts.map((a, idx) => ({
 		forecast: {
 			gateway_protocol: 3,
@@ -111,7 +118,9 @@ function resolveReferenceCard(
 		input: pAt((c) => c?.input ?? null),
 		output: pAt((c) => c?.output ?? null),
 		cache_read: pAt((c) => c?.cache_read ?? null),
-		cache_write: unknownRewrite ? null : pAt((c) => (pid === null ? (c?.cache_write["*"] ?? null) : R.writePrice(c, pid))),
+		cache_write: unknownRewrite
+			? null
+			: pAt((c) => (pid === null ? (c?.cache_write["*"] ?? null) : R.writePrice(c, pid))),
 	};
 	return hasAnyRate(card) ? card : null;
 }
@@ -195,20 +204,30 @@ export function shownValues(catalog: R.ReadingsCatalog, route: Route, situation:
 				billing_mode: situation.billing_mode ?? null,
 			},
 		}));
-		est = R.combineRoute(catalog, fakeAccounts, { facts: buildFacts(situation, resolvedApi, resolvedRegion), client: null });
+		est = R.combineRoute(catalog, fakeAccounts, {
+			facts: buildFacts(situation, resolvedApi, resolvedRegion),
+			client: null,
+		});
 	}
 
 	const price = toPriceCard(est.price);
 	const effectiveRef =
 		est.reference ??
-		(readings.length === 1 && readings[0]!.pricing.reference?.status === "known" ? readings[0]!.pricing.reference : null);
+		(readings.length === 1 && readings[0]!.pricing.reference?.status === "known"
+			? readings[0]!.pricing.reference
+			: null);
 	let refPrice: PriceCard | null = null;
 	if (effectiveRef?.status === "known") {
 		if (hasAnyRate(price)) refPrice = { ...price };
 		else if (readings.length === 1) {
 			const unk = addsUnknown(route, situation.claude_block);
 			const f = buildFacts(situation, resolvedApi, resolvedRegion);
-			if (route.kind === "provimux" && route.accounts.length === 1 && route.accounts[0]!.adds?.["cache.retention"] && (f.cache_hint === null || f.cache_hint === "none")) {
+			if (
+				route.kind === "provimux" &&
+				route.accounts.length === 1 &&
+				route.accounts[0]!.adds?.["cache.retention"] &&
+				(f.cache_hint === null || f.cache_hint === "none")
+			) {
 				f.cache_hint = route.accounts[0]!.adds["cache.retention"];
 			}
 			refPrice = resolveReferenceCard(catalog, readings[0]!, f, genAt, unk);
@@ -235,14 +254,12 @@ export function shownValues(catalog: R.ReadingsCatalog, route: Route, situation:
 
 /** Price card used for compaction/warming savings display (falls back to inherited subscription reference rates). */
 export function savingsPrice(values: Pick<ShownValues, "price" | "reference_price">): PriceCard {
-	return values.price.input !== null && values.price.output !== null ? values.price : (values.reference_price ?? values.price);
+	return values.price.input !== null && values.price.output !== null
+		? values.price
+		: (values.reference_price ?? values.price);
 }
 
-function relyOnForRoute(
-	catalog: R.ReadingsCatalog,
-	route: Route,
-	situation: Situation,
-): number | null {
+function relyOnForRoute(catalog: R.ReadingsCatalog, route: Route, situation: Situation): number | null {
 	if (route.kind === "provimux") {
 		return shownValues(catalog, route, situation).lifetime_s;
 	}
@@ -267,12 +284,21 @@ export function tierLifetimes(
 	route: Route,
 	at: string,
 	carried?: { tier: "short" | "long"; value: string | null },
-	opts: { api?: string; billing_mode?: string | null; region?: string | null; payload_region?: string | null; claude_block?: R.ClaudeBlock } = {},
+	opts: {
+		api?: string;
+		billing_mode?: string | null;
+		region?: string | null;
+		payload_region?: string | null;
+		claude_block?: R.ClaudeBlock;
+	} = {},
 ): TierLifetimes {
 	if (addsUnknown(route, opts.claude_block)) return { short: null, long: null };
 	const clean = withoutAdds(route);
 	const lifetime = (tier: "short" | "long"): number | null => {
-		const value = carried?.tier === tier && carried.value !== null ? carried.value : profileValue(catalog, clean, tier, opts.api);
+		const value =
+			carried?.tier === tier && carried.value !== null
+				? carried.value
+				: profileValue(catalog, clean, tier, opts.api);
 		if (tier === "long" && value === null) return null;
 		return relyOnForRoute(catalog, clean, {
 			input_tokens: 0,
@@ -337,7 +363,15 @@ export function priceSizes(catalog: R.ReadingsCatalog, route: Route, serviceTier
 	}
 	if (sizes.size === 0 && serviceTier === null) {
 		return R.priceSizeThresholds(readings).filter(
-			(n) => n > 0 && readings.some((r) => r.pricing.rates.text.some((row) => row.when.context_tokens_gt === n && (row.when.service_tier === undefined || row.when.service_tier === tier))),
+			(n) =>
+				n > 0 &&
+				readings.some((r) =>
+					r.pricing.rates.text.some(
+						(row) =>
+							row.when.context_tokens_gt === n &&
+							(row.when.service_tier === undefined || row.when.service_tier === tier),
+					),
+				),
 		);
 	}
 	return [...sizes].sort((a, b) => a - b);
@@ -346,7 +380,13 @@ export function priceSizes(catalog: R.ReadingsCatalog, route: Route, serviceTier
 /** Build the `models.json` override object for a direct Pi model from `providers.dev` v2 readings. */
 export function publishedOverride(catalog: R.ReadingsCatalog, route: Route, at: string, api?: string): Written {
 	const when = at || BASE_AT;
-	const base = shownValues(catalog, route, { input_tokens: 0, lifetime: null, service_tier: null, at: when, ...(api ? { api } : {}) });
+	const base = shownValues(catalog, route, {
+		input_tokens: 0,
+		lifetime: null,
+		service_tier: null,
+		at: when,
+		...(api ? { api } : {}),
+	});
 	if (base.entries.length === 0 && base.window === null && base.max_output === null) return {};
 	const want: Written = {};
 	if (base.window !== null) want.contextWindow = base.window;
@@ -354,11 +394,22 @@ export function publishedOverride(catalog: R.ReadingsCatalog, route: Route, at: 
 	const lifetimes = tierLifetimes(catalog, route, when, undefined, api ? { api } : {});
 	if (lifetimes.short !== null) (want.promptCache ??= {}).short = lifetimes.short;
 	if (longGains(lifetimes)) (want.promptCache ??= {}).long = lifetimes.long as number;
-	const piCost = (p: PriceCard) => ({ input: p.input as number, output: p.output as number, cacheRead: p.cache_read as number, cacheWrite: p.cache_write as number });
+	const piCost = (p: PriceCard) => ({
+		input: p.input as number,
+		output: p.output as number,
+		cacheRead: p.cache_read as number,
+		cacheWrite: p.cache_write as number,
+	});
 	if (fullyPriced(base.price)) {
 		const cost: Cost = piCost(base.price);
 		const tiers: CostTier[] = priceSizes(catalog, route).flatMap((above) => {
-			const p = shownValues(catalog, route, { input_tokens: above + 1, lifetime: null, service_tier: null, at: when, ...(api ? { api } : {}) }).price;
+			const p = shownValues(catalog, route, {
+				input_tokens: above + 1,
+				lifetime: null,
+				service_tier: null,
+				at: when,
+				...(api ? { api } : {}),
+			}).price;
 			return fullyPriced(p) ? [{ inputTokensAbove: above, ...piCost(p) }] : [];
 		});
 		if (tiers.length > 0) cost.tiers = tiers;
@@ -380,7 +431,10 @@ export function lowerBounds(catalog: R.ReadingsCatalog, route: Route, values: Sh
 		const giving = readings.filter((r) => r.limits[key] === value);
 		return giving.length > 0 && giving.every((r) => r.limit_notes[key].at_least === true);
 	};
-	return { ...(bound("window", "input_window") ? { window: true } : {}), ...(bound("max_output", "max_output") ? { max_output: true } : {}) };
+	return {
+		...(bound("window", "input_window") ? { window: true } : {}),
+		...(bound("max_output", "max_output") ? { max_output: true } : {}),
+	};
 }
 
 /** Format `ShownValues` for `/cache-keeper` and `/cache-keeper-refresh`. */
@@ -392,7 +446,8 @@ export function describeValues(values: ShownValues, bounds: LowerBounds = {}): s
 		].filter(Boolean);
 		return `no providers.dev entry for this model: its cache lifetimes and price are unknown${listed.length > 0 ? `; the provider's listing gives ${listed.join(", ")}` : ", and so are its window and output limit"}`;
 	}
-	const listed = (field: "window" | "max_output") => (values.from_listing.includes(field) ? " (the provider's listing)" : "");
+	const listed = (field: "window" | "max_output") =>
+		values.from_listing.includes(field) ? " (the provider's listing)" : "";
 	const { price } = values;
 	const rates =
 		price.input === null || price.output === null
@@ -409,9 +464,17 @@ export function describeValues(values: ShownValues, bounds: LowerBounds = {}): s
 						? `${rates}, billing not established`
 						: rates;
 	const parts = [
-		values.access === null ? "subscription or API unknown" : values.access === "subscription" ? "subscription" : "API",
-		values.window === null ? "window unknown" : `window ${bounds.window ? "at least " : ""}${values.window.toLocaleString("en-US")}${listed("window")}`,
-		values.max_output === null ? "output limit unknown" : `output ${bounds.max_output ? "at least " : ""}${values.max_output.toLocaleString("en-US")}${listed("max_output")}`,
+		values.access === null
+			? "subscription or API unknown"
+			: values.access === "subscription"
+				? "subscription"
+				: "API",
+		values.window === null
+			? "window unknown"
+			: `window ${bounds.window ? "at least " : ""}${values.window.toLocaleString("en-US")}${listed("window")}`,
+		values.max_output === null
+			? "output limit unknown"
+			: `output ${bounds.max_output ? "at least " : ""}${values.max_output.toLocaleString("en-US")}${listed("max_output")}`,
 		values.lifetime_s === null ? "cache lifetime unknown" : `cache ${lifetimeWords(values.lifetime_s)}`,
 		values.long_retention ? `long option ${values.long_retention.value}` : undefined,
 		priceText,

@@ -81,8 +81,22 @@ function buildIncompleteSse(opts: {
 				status: "incomplete",
 				model: "gpt-5",
 				incomplete_details: { reason: opts.reason },
-				output: [{ type: "message", id: "msg_1", role: "assistant", status: "incomplete", content: [{ type: "output_text", text: "ok", annotations: [] }] }],
-				usage: { input_tokens: 100_040, input_tokens_details: { cached_tokens: 100_000 }, output_tokens: 16, output_tokens_details: { reasoning_tokens: 0 }, total_tokens: 100_056 },
+				output: [
+					{
+						type: "message",
+						id: "msg_1",
+						role: "assistant",
+						status: "incomplete",
+						content: [{ type: "output_text", text: "ok", annotations: [] }],
+					},
+				],
+				usage: {
+					input_tokens: 100_040,
+					input_tokens_details: { cached_tokens: 100_000 },
+					output_tokens: 16,
+					output_tokens_details: { reasoning_tokens: 0 },
+					total_tokens: 100_056,
+				},
 			},
 		})}\n\n`;
 	return new Response(body, {
@@ -101,7 +115,10 @@ async function runPairedIncompleteScenario(
 		protocol3?: boolean;
 		reason?: string;
 		receiptMode: "primary" | "fallback" | "none" | "invalid" | "uncorrelated";
-		mutateBeforeResponse?: (state: { setRoutes: (next: Map<string, unknown>) => void; setRebindPending: (v: boolean) => void }) => void;
+		mutateBeforeResponse?: (state: {
+			setRoutes: (next: Map<string, unknown>) => void;
+			setRebindPending: (v: boolean) => void;
+		}) => void;
 		untilSec?: number;
 		compactAfter?: boolean;
 	},
@@ -112,7 +129,14 @@ async function runPairedIncompleteScenario(
 	writeFileSync(
 		join(dir, "settings.json"),
 		JSON.stringify({
-			cacheKeeper: { cacheRetention: "short", compactAtPercent: 0, minContextTokens: 1000, keepWarmMinutes: 30, modelData: true, compactBeforeExpiry: false },
+			cacheKeeper: {
+				cacheRetention: "short",
+				compactAtPercent: 0,
+				minContextTokens: 1000,
+				keepWarmMinutes: 30,
+				modelData: true,
+				compactBeforeExpiry: false,
+			},
 		}),
 	);
 	writeFileSync(join(dir, "cache-keeper.jsonl"), "");
@@ -125,8 +149,18 @@ async function runPairedIncompleteScenario(
 	const transportMod = await import(siblingTransportUrl.href);
 
 	const catalog = catalogOf([
-		summary(ENTRY_A, { short: 300, cost: { input: 2.5, output: 10, cacheRead: 0.25, cacheWrite: 2.5 }, window: 400_000, maxOutput: 32_000 }),
-		summary(ENTRY_B, { short: 300, cost: { input: 2.5, output: 10, cacheRead: 0.25, cacheWrite: 2.5 }, window: 400_000, maxOutput: 32_000 }),
+		summary(ENTRY_A, {
+			short: 300,
+			cost: { input: 2.5, output: 10, cacheRead: 0.25, cacheWrite: 2.5 },
+			window: 400_000,
+			maxOutput: 32_000,
+		}),
+		summary(ENTRY_B, {
+			short: 300,
+			cost: { input: 2.5, output: 10, cacheRead: 0.25, cacheWrite: 2.5 },
+			window: 400_000,
+			maxOutput: 32_000,
+		}),
 	]);
 	let rebindPending = false;
 	let routePresent = true;
@@ -211,13 +245,43 @@ async function runPairedIncompleteScenario(
 		let receipt: Record<string, unknown> | null = null;
 		let rawReceiptLine: string | undefined;
 		if (opts.receiptMode === "primary") {
-			receipt = { gateway_protocol: 3, request_id: reqId, attempt_id: `att-${sends}`, account: ACCT_A, entry: ENTRY_A, api: "responses", billing_mode: "per_use", block_ttls: null, write_tokens: null };
+			receipt = {
+				gateway_protocol: 3,
+				request_id: reqId,
+				attempt_id: `att-${sends}`,
+				account: ACCT_A,
+				entry: ENTRY_A,
+				api: "responses",
+				billing_mode: "per_use",
+				block_ttls: null,
+				write_tokens: null,
+			};
 		} else if (opts.receiptMode === "fallback") {
-			receipt = { gateway_protocol: 3, request_id: reqId, attempt_id: `att-${sends}`, account: ACCT_B, entry: ENTRY_B, api: "responses", billing_mode: "per_use", block_ttls: null, write_tokens: null };
+			receipt = {
+				gateway_protocol: 3,
+				request_id: reqId,
+				attempt_id: `att-${sends}`,
+				account: ACCT_B,
+				entry: ENTRY_B,
+				api: "responses",
+				billing_mode: "per_use",
+				block_ttls: null,
+				write_tokens: null,
+			};
 		} else if (opts.receiptMode === "invalid") {
-			rawReceiptLine = "event: provimux.answered_attempt\ndata: {\"gateway_protocol\":3,\"broken\":true}\n\n";
+			rawReceiptLine = 'event: provimux.answered_attempt\ndata: {"gateway_protocol":3,"broken":true}\n\n';
 		} else if (opts.receiptMode === "uncorrelated") {
-			receipt = { gateway_protocol: 3, request_id: "req-wrong-id", attempt_id: `att-${sends}`, account: ACCT_A, entry: ENTRY_A, api: "responses", billing_mode: "per_use", block_ttls: null, write_tokens: null };
+			receipt = {
+				gateway_protocol: 3,
+				request_id: "req-wrong-id",
+				attempt_id: `att-${sends}`,
+				account: ACCT_A,
+				entry: ENTRY_A,
+				api: "responses",
+				billing_mode: "per_use",
+				block_ttls: null,
+				write_tokens: null,
+			};
 		}
 		if (sends === 1 && opts.mutateBeforeResponse) {
 			opts.mutateBeforeResponse({
@@ -226,12 +290,16 @@ async function runPairedIncompleteScenario(
 					routePresent = row !== undefined;
 					currentAccounts = row?.accounts ?? [];
 				},
-				setRebindPending: (v) => { rebindPending = v; },
+				setRebindPending: (v) => {
+					rebindPending = v;
+				},
 			});
 		}
 		return buildIncompleteSse({ reqId, reason, receipt, rawReceiptLine });
 	}) as typeof fetch;
-	t.after(() => { globalThis.fetch = prevFetch; });
+	t.after(() => {
+		globalThis.fetch = prevFetch;
+	});
 
 	const handlers = new Map<string, (ev: unknown, ctx: unknown) => unknown>();
 	const appended: Array<{ customType: string; data: unknown }> = [];
@@ -244,7 +312,11 @@ async function runPairedIncompleteScenario(
 		getThinkingLevel: () => "off",
 	} as never);
 
-	const userMsg = { role: "user", content: [{ type: "text", text: "Explain module layout." }], timestamp: start - 100 };
+	const userMsg = {
+		role: "user",
+		content: [{ type: "text", text: "Explain module layout." }],
+		timestamp: start - 100,
+	};
 	const replyMsg = {
 		role: "assistant",
 		content: [{ type: "text", text: "Layout ok." }],
@@ -253,7 +325,15 @@ async function runPairedIncompleteScenario(
 		model: "gpt-5",
 		timestamp: start,
 		stopReason: "stop",
-		usage: { input: 40, output: 10, cacheRead: 0, cacheWrite: 100_000, cacheWrite1h: 0, totalTokens: 100_050, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+		usage: {
+			input: 40,
+			output: 10,
+			cacheRead: 0,
+			cacheWrite: 100_000,
+			cacheWrite1h: 0,
+			totalTokens: 100_050,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
 	};
 	const branch: SessionEntry[] = [];
 	const ctx: any = {
@@ -265,7 +345,11 @@ async function runPairedIncompleteScenario(
 		hasPendingMessages: () => false,
 		isProjectTrusted: () => false,
 		getContextUsage: () => ({ tokens: 100_100 }),
-		ui: { setStatus: () => {}, notify: () => {}, theme: { fg: (_c: string, s: string) => s, bold: (s: string) => s } },
+		ui: {
+			setStatus: () => {},
+			notify: () => {},
+			theme: { fg: (_c: string, s: string) => s, bold: (s: string) => s },
+		},
 		sessionManager: {
 			getBranch: () => branch,
 			getEntries: () => branch,
@@ -287,7 +371,14 @@ async function runPairedIncompleteScenario(
 	emit("session_start");
 	emit("agent_start");
 	emit("context_with_system", { messages: [userMsg] });
-	emit("before_provider_request", { payload: { model: "gpt-5", stream: true, max_output_tokens: 32_000, input: [{ role: "user", content: "Explain module layout." }] } });
+	emit("before_provider_request", {
+		payload: {
+			model: "gpt-5",
+			stream: true,
+			max_output_tokens: 32_000,
+			input: [{ role: "user", content: "Explain module layout." }],
+		},
+	});
 	t.mock.timers.setTime(start);
 	host.onTurnOutcome({
 		kind: "attributed",
@@ -301,18 +392,50 @@ async function runPairedIncompleteScenario(
 			protocolNegotiated: true,
 			dispatchAt: new Date(start - 50).toISOString(),
 			completedAt: new Date(start).toISOString(),
-			receipt: { gateway_protocol: 3, request_id: "req-turn-1", attempt_id: "att-turn-1", account: ACCT_A, entry: ENTRY_A, api: "responses", billing_mode: "per_use", block_ttls: null, write_tokens: null },
+			receipt: {
+				gateway_protocol: 3,
+				request_id: "req-turn-1",
+				attempt_id: "att-turn-1",
+				account: ACCT_A,
+				entry: ENTRY_A,
+				api: "responses",
+				billing_mode: "per_use",
+				block_ttls: null,
+				write_tokens: null,
+			},
 			auth: null,
 			sentBody: { model: "gpt-5" },
 			sentServiceTier: null,
 			usage: { input: 40, output: 10, cacheRead: 0, cacheWrite: 100_000 },
 			stopReason: "stop",
 		},
-		receipt: { gateway_protocol: 3, request_id: "req-turn-1", attempt_id: "att-turn-1", account: ACCT_A, entry: ENTRY_A, api: "responses", billing_mode: "per_use", block_ttls: null, write_tokens: null },
+		receipt: {
+			gateway_protocol: 3,
+			request_id: "req-turn-1",
+			attempt_id: "att-turn-1",
+			account: ACCT_A,
+			entry: ENTRY_A,
+			api: "responses",
+			billing_mode: "per_use",
+			block_ttls: null,
+			write_tokens: null,
+		},
 	});
 	seenOrdinaryOutcomes.length = 0;
-	branch.push({ type: "message", id: "u1", parentId: null, timestamp: new Date(start - 100).toISOString(), message: userMsg } as SessionEntry);
-	branch.push({ type: "message", id: "a1", parentId: "u1", timestamp: new Date(start).toISOString(), message: replyMsg } as SessionEntry);
+	branch.push({
+		type: "message",
+		id: "u1",
+		parentId: null,
+		timestamp: new Date(start - 100).toISOString(),
+		message: userMsg,
+	} as SessionEntry);
+	branch.push({
+		type: "message",
+		id: "a1",
+		parentId: "u1",
+		timestamp: new Date(start).toISOString(),
+		message: replyMsg,
+	} as SessionEntry);
 	emit("message_end", { message: replyMsg });
 	emit("agent_settled", { aborted: false });
 
@@ -323,12 +446,22 @@ async function runPairedIncompleteScenario(
 	}
 	const compactOut = opts.compactAfter
 		? await emit("session_before_compact", {
-				preparation: { messagesToSummarize: [userMsg, replyMsg], turnPrefixMessages: [], firstKeptEntryId: "a1", tokensBefore: 100_100, fileOps: { read: new Set(), written: new Set(), edited: new Set() }, previousSummary: undefined },
+				preparation: {
+					messagesToSummarize: [userMsg, replyMsg],
+					turnPrefixMessages: [],
+					firstKeptEntryId: "a1",
+					tokensBefore: 100_100,
+					fileOps: { read: new Set(), written: new Set(), edited: new Set() },
+					previousSummary: undefined,
+				},
 				branchEntries: [...branch],
 				signal: new AbortController().signal,
 			})
 		: undefined;
-	const traces = readFileSync(join(dir, "cache-keeper.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+	const traces = readFileSync(join(dir, "cache-keeper.jsonl"), "utf8")
+		.split("\n")
+		.filter(Boolean)
+		.map((l) => JSON.parse(l));
 	emit("session_shutdown");
 	host.dispose();
 	globalThis.fetch = prevFetch;
@@ -336,7 +469,9 @@ async function runPairedIncompleteScenario(
 	return { sends, maxOutputTokensSeen, seenKeeperOutcomes, seenOrdinaryOutcomes, traces, appended, compactOut };
 }
 
-test("(a) paired real pi-ai SSE response.incomplete (max_output_tokens) with attributed primary receipt continues keep-warm", { skip: !HAS_SIBLING_PIPMX }, async (t) => {
+test("(a) paired real pi-ai SSE response.incomplete (max_output_tokens) with attributed primary receipt continues keep-warm", {
+	skip: !HAS_SIBLING_PIPMX,
+}, async (t) => {
 	const res = await runPairedIncompleteScenario(t, {
 		accounts: [mkAccount(ACCT_A, 10, "apikey", ENTRY_A), mkAccount(ACCT_B, 5, "apikey", ENTRY_B)],
 		receiptMode: "primary",
@@ -351,7 +486,9 @@ test("(a) paired real pi-ai SSE response.incomplete (max_output_tokens) with att
 	assert.ok(res.traces.some((r) => r.action === "warm" && r.verdict === "hit"));
 });
 
-test("(b) paired real pi-ai SSE response.incomplete (max_output_tokens) served by fallback B fails closed", { skip: !HAS_SIBLING_PIPMX }, async (t) => {
+test("(b) paired real pi-ai SSE response.incomplete (max_output_tokens) served by fallback B fails closed", {
+	skip: !HAS_SIBLING_PIPMX,
+}, async (t) => {
 	const res = await runPairedIncompleteScenario(t, {
 		accounts: [mkAccount(ACCT_A, 10, "apikey", ENTRY_A), mkAccount(ACCT_B, 5, "apikey", ENTRY_B)],
 		receiptMode: "fallback",
@@ -364,7 +501,9 @@ test("(b) paired real pi-ai SSE response.incomplete (max_output_tokens) served b
 	assert.ok(res.traces.some((r) => r.outcome === "fallback" && String(r.reason).includes(ACCT_B)));
 });
 
-test("(c) paired real pi-ai older gateway (no_receipt) on stopReason=length allows strictly 1-account route matching primary A without fabricating receipts", { skip: !HAS_SIBLING_PIPMX }, async (t) => {
+test("(c) paired real pi-ai older gateway (no_receipt) on stopReason=length allows strictly 1-account route matching primary A without fabricating receipts", {
+	skip: !HAS_SIBLING_PIPMX,
+}, async (t) => {
 	const res = await runPairedIncompleteScenario(t, {
 		accounts: [mkAccount(ACCT_A, 10, "apikey", ENTRY_A)],
 		receiptMode: "none",
@@ -383,7 +522,9 @@ test("(c) paired real pi-ai older gateway (no_receipt) on stopReason=length allo
 	assert.equal(answerEntries.length, 1, "must not fabricate extra persisted answer entries");
 });
 
-test("(d) paired real pi-ai older gateway (no_receipt) on stopReason=length fails closed on 2-account route", { skip: !HAS_SIBLING_PIPMX }, async (t) => {
+test("(d) paired real pi-ai older gateway (no_receipt) on stopReason=length fails closed on 2-account route", {
+	skip: !HAS_SIBLING_PIPMX,
+}, async (t) => {
 	const res = await runPairedIncompleteScenario(t, {
 		accounts: [mkAccount(ACCT_A, 10, "apikey", ENTRY_A), mkAccount(ACCT_B, 5, "apikey", ENTRY_B)],
 		receiptMode: "none",
@@ -396,7 +537,9 @@ test("(d) paired real pi-ai older gateway (no_receipt) on stopReason=length fail
 	assert.ok(res.traces.some((r) => r.outcome === "fallback"));
 });
 
-test("(e) paired real pi-ai older gateway (no_receipt) on stopReason=length fails closed when route snapshot missing, rebindPending, or swapped to B", { skip: !HAS_SIBLING_PIPMX }, async (t) => {
+test("(e) paired real pi-ai older gateway (no_receipt) on stopReason=length fails closed when route snapshot missing, rebindPending, or swapped to B", {
+	skip: !HAS_SIBLING_PIPMX,
+}, async (t) => {
 	for (const mode of ["missing", "rebind", "swapped"] as const) {
 		const res = await runPairedIncompleteScenario(t, {
 			accounts: [mkAccount(ACCT_A, 10, "apikey", ENTRY_A)],
@@ -404,17 +547,35 @@ test("(e) paired real pi-ai older gateway (no_receipt) on stopReason=length fail
 			mutateBeforeResponse: ({ setRoutes, setRebindPending }) => {
 				if (mode === "missing") setRoutes(new Map());
 				else if (mode === "rebind") setRebindPending(true);
-				else setRoutes(new Map([["gpt-5", { modelId: "gpt-5", ownedBy: "openai", registeredApi: "openai-responses", accounts: [mkAccount(ACCT_B, 10, "apikey", ENTRY_B)] }]]));
+				else
+					setRoutes(
+						new Map([
+							[
+								"gpt-5",
+								{
+									modelId: "gpt-5",
+									ownedBy: "openai",
+									registeredApi: "openai-responses",
+									accounts: [mkAccount(ACCT_B, 10, "apikey", ENTRY_B)],
+								},
+							],
+						]),
+					);
 			},
 			untilSec: 600,
 			compactAfter: true,
 		});
 		assert.equal(res.sends, 1, `mode=${mode} must stop after 1 refresh`);
-		assert.ok(res.traces.some((r) => r.action === "failed"), `mode=${mode} must fail closed`);
+		assert.ok(
+			res.traces.some((r) => r.action === "failed"),
+			`mode=${mode} must fail closed`,
+		);
 	}
 });
 
-test("(f) paired real pi-ai invalid_receipt, uncorrelated, and protocol_unnegotiated fail closed on stopReason=length even on 1-account route", { skip: !HAS_SIBLING_PIPMX }, async (t) => {
+test("(f) paired real pi-ai invalid_receipt, uncorrelated, and protocol_unnegotiated fail closed on stopReason=length even on 1-account route", {
+	skip: !HAS_SIBLING_PIPMX,
+}, async (t) => {
 	const cases = [
 		{ name: "invalid_receipt", receiptMode: "invalid" as const, protocol3: true },
 		{ name: "uncorrelated", receiptMode: "uncorrelated" as const, protocol3: true },
@@ -435,7 +596,9 @@ test("(f) paired real pi-ai invalid_receipt, uncorrelated, and protocol_unnegoti
 	}
 });
 
-test("(g) paired real pi-ai response.incomplete with content_filter resets cleanly without attributed continuation", { skip: !HAS_SIBLING_PIPMX }, async (t) => {
+test("(g) paired real pi-ai response.incomplete with content_filter resets cleanly without attributed continuation", {
+	skip: !HAS_SIBLING_PIPMX,
+}, async (t) => {
 	const res = await runPairedIncompleteScenario(t, {
 		accounts: [mkAccount(ACCT_A, 10, "apikey", ENTRY_A)],
 		reason: "content_filter",
@@ -454,8 +617,17 @@ test("(h) early onConfirmedTurnOutcome for turn n does not stamp liveNamed onto 
 	const bridge = createFakeProvimuxBridge(bus, {
 		agentDir: dir,
 		rootOrigin: "http://127.0.0.1:19119",
-		catalog: catalogOf([summary(entry, { short: 300, long: 3600, cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 } })]),
-		routes: { "claude-5": { modelId: "claude-5", ownedBy: "anthropic", registeredApi: "anthropic-messages", accounts: [mkAccount(ACCT_A, 10, "apikey", entry)] } },
+		catalog: catalogOf([
+			summary(entry, { short: 300, long: 3600, cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 } }),
+		]),
+		routes: {
+			"claude-5": {
+				modelId: "claude-5",
+				ownedBy: "anthropic",
+				registeredApi: "anthropic-messages",
+				accounts: [mkAccount(ACCT_A, 10, "apikey", entry)],
+			},
+		},
 	});
 	t.after(() => bridge.dispose());
 	const handlers = new Map<string, (ev: unknown, ctx: unknown) => unknown>();
@@ -469,23 +641,57 @@ test("(h) early onConfirmedTurnOutcome for turn n does not stamp liveNamed onto 
 		getThinkingLevel: () => "off",
 	} as never);
 	const model: Model<Api> = {
-		id: "claude-5", name: "C5", api: "anthropic-messages", provider: "provimux",
-		baseUrl: "http://127.0.0.1:19119", reasoning: false, input: ["text"],
-		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 200_000, maxTokens: 16_000,
+		id: "claude-5",
+		name: "C5",
+		api: "anthropic-messages",
+		provider: "provimux",
+		baseUrl: "http://127.0.0.1:19119",
+		reasoning: false,
+		input: ["text"],
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		contextWindow: 200_000,
+		maxTokens: 16_000,
 	};
 	const branch: SessionEntry[] = [];
 	const ctx: any = {
-		hasUI: true, cwd: dir, model, isIdle: () => true, hasPendingMessages: () => false, isProjectTrusted: () => false,
+		hasUI: true,
+		cwd: dir,
+		model,
+		isIdle: () => true,
+		hasPendingMessages: () => false,
+		isProjectTrusted: () => false,
 		getContextUsage: () => ({ tokens: 1000 }),
-		ui: { setStatus: () => {}, notify: () => {}, theme: { fg: (_c: string, s: string) => s, bold: (s: string) => s } },
-		sessionManager: { getBranch: () => branch, getEntries: () => branch, getSessionId: () => "s-seq", getSessionFile: () => undefined },
+		ui: {
+			setStatus: () => {},
+			notify: () => {},
+			theme: { fg: (_c: string, s: string) => s, bold: (s: string) => s },
+		},
+		sessionManager: {
+			getBranch: () => branch,
+			getEntries: () => branch,
+			getSessionId: () => "s-seq",
+			getSessionFile: () => undefined,
+		},
 		compact: () => {},
 		modelRegistry: { isUsingOAuth: () => false, getProvider: () => undefined, getAvailable: () => [model] },
 	};
 	const mkAssistant = (timestamp: number) => ({
-		role: "assistant", content: [{ type: "text", text: "ok" }], timestamp, stopReason: "stop",
-		provider: "provimux", model: "claude-5", api: "anthropic-messages",
-		usage: { input: 10, output: 1, cacheRead: 0, cacheWrite: 100, cacheWrite1h: 100, totalTokens: 111, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+		role: "assistant",
+		content: [{ type: "text", text: "ok" }],
+		timestamp,
+		stopReason: "stop",
+		provider: "provimux",
+		model: "claude-5",
+		api: "anthropic-messages",
+		usage: {
+			input: 10,
+			output: 1,
+			cacheRead: 0,
+			cacheWrite: 100,
+			cacheWrite1h: 100,
+			totalTokens: 111,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
 	});
 	handlers.get("session_start")?.({}, ctx);
 
@@ -494,19 +700,42 @@ test("(h) early onConfirmedTurnOutcome for turn n does not stamp liveNamed onto 
 	handlers.get("before_provider_request")?.({ payload: { model: "claude-5" } }, ctx);
 	bridge.emitUnattributed({ modelId: "claude-5", reason: "no_receipt", sessionId: "s-seq" });
 	const t1 = mkAssistant(5000);
-	branch.push({ type: "message", id: "m1", parentId: null, timestamp: new Date(5000).toISOString(), message: t1 } as SessionEntry);
+	branch.push({
+		type: "message",
+		id: "m1",
+		parentId: null,
+		timestamp: new Date(5000).toISOString(),
+		message: t1,
+	} as SessionEntry);
 	handlers.get("message_end")?.({ message: t1 }, ctx);
 
 	// Turn 2 starts and its attributed outcome arrives BEFORE turn 2's message_end.
 	handlers.get("context_with_system")?.({ messages: [{ role: "user", content: "2", timestamp: 5900 }] }, ctx);
 	handlers.get("before_provider_request")?.({ payload: { model: "claude-5" } }, ctx);
-	bridge.emitAttributed({ modelId: "claude-5", account: ACCT_A, entry, writeTokens: { "5m": 0, "1h": 100 }, billingMode: "usage_credits", sessionId: "s-seq" });
+	bridge.emitAttributed({
+		modelId: "claude-5",
+		account: ACCT_A,
+		entry,
+		writeTokens: { "5m": 0, "1h": 100 },
+		billingMode: "usage_credits",
+		sessionId: "s-seq",
+	});
 	handlers.get("agent_settled")?.({ aborted: false }, ctx);
-	assert.equal(appended.filter((e) => e.customType === ANSWER_ROUTE_TYPE && e.data?.at === 5000).length, 0, "must not stamp turn 2 outcome onto unattributed turn 1");
+	assert.equal(
+		appended.filter((e) => e.customType === ANSWER_ROUTE_TYPE && e.data?.at === 5000).length,
+		0,
+		"must not stamp turn 2 outcome onto unattributed turn 1",
+	);
 
 	// Turn 2's message_end records turn 2's receipt normally.
 	const t2 = mkAssistant(6000);
-	branch.push({ type: "message", id: "m2", parentId: "m1", timestamp: new Date(6000).toISOString(), message: t2 } as SessionEntry);
+	branch.push({
+		type: "message",
+		id: "m2",
+		parentId: "m1",
+		timestamp: new Date(6000).toISOString(),
+		message: t2,
+	} as SessionEntry);
 	handlers.get("message_end")?.({ message: t2 }, ctx);
 	handlers.get("agent_settled")?.({ aborted: false }, ctx);
 	assert.equal(appended.filter((e) => e.customType === ANSWER_ROUTE_TYPE && e.data?.at === 5000).length, 0);
@@ -516,9 +745,22 @@ test("(h) early onConfirmedTurnOutcome for turn n does not stamp liveNamed onto 
 	handlers.get("context_with_system")?.({ messages: [{ role: "user", content: "3", timestamp: 6900 }] }, ctx);
 	handlers.get("before_provider_request")?.({ payload: { model: "claude-5" } }, ctx);
 	const t3 = mkAssistant(7000);
-	branch.push({ type: "message", id: "m3", parentId: "m2", timestamp: new Date(7000).toISOString(), message: t3 } as SessionEntry);
+	branch.push({
+		type: "message",
+		id: "m3",
+		parentId: "m2",
+		timestamp: new Date(7000).toISOString(),
+		message: t3,
+	} as SessionEntry);
 	handlers.get("message_end")?.({ message: t3 }, ctx);
-	bridge.emitAttributed({ modelId: "claude-5", account: ACCT_A, entry, writeTokens: { "5m": 50, "1h": 0 }, billingMode: "included", sessionId: "s-seq" });
+	bridge.emitAttributed({
+		modelId: "claude-5",
+		account: ACCT_A,
+		entry,
+		writeTokens: { "5m": 50, "1h": 0 },
+		billingMode: "included",
+		sessionId: "s-seq",
+	});
 	handlers.get("agent_settled")?.({ aborted: false }, ctx);
 	assert.equal(appended.filter((e) => e.customType === ANSWER_ROUTE_TYPE && e.data?.at === 7000).length, 1);
 	handlers.get("session_shutdown")?.({}, ctx);

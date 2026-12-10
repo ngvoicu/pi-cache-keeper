@@ -17,7 +17,9 @@ writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry:
 import type { ModelRouteView } from "../index.ts";
 import * as R from "../readings/index.ts";
 const { createCacheKeeperExtension, PROVIMUX_BRIDGE_CHANNEL } = await import("../index.ts");
-const { createFakeProvimuxBridge, OPENAI_RETENTION, resetProcessModelData, summary } = await import("./data-fixture.ts");
+const { createFakeProvimuxBridge, OPENAI_RETENTION, resetProcessModelData, summary } = await import(
+	"./data-fixture.ts"
+);
 const cachePath = R.readingsCachePath(dir);
 
 interface FakeModel {
@@ -32,17 +34,81 @@ interface FakeModel {
 }
 const priced = { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 };
 const catalog: FakeModel[] = [
-	{ provider: "openai-codex", id: "gpt-6.1-sol", api: "openai-codex-responses", baseUrl: "https://chatgpt.com/backend-api", contextWindow: 500_000, maxTokens: 128_000, cost: priced },
-	{ provider: "anthropic", id: "claude-opus-5-5", api: "anthropic-messages", baseUrl: "https://api.anthropic.com", contextWindow: 1_000_000, maxTokens: 128_000, promptCache: { short: 300, long: 3600 }, cost: priced },
-	{ provider: "provimux", id: "gpt-6.1-sol", api: "provimux-codex-responses", baseUrl: "http://127.0.0.1:18517/backend-api/", contextWindow: 500_000, maxTokens: 128_000, cost: priced },
-	{ provider: "provimux", id: "claude-opus-5-5", api: "anthropic-messages", baseUrl: "http://127.0.0.1:18517/backend-api/", contextWindow: 1_000_000, maxTokens: 128_000, cost: priced },
+	{
+		provider: "openai-codex",
+		id: "gpt-6.1-sol",
+		api: "openai-codex-responses",
+		baseUrl: "https://chatgpt.com/backend-api",
+		contextWindow: 500_000,
+		maxTokens: 128_000,
+		cost: priced,
+	},
+	{
+		provider: "anthropic",
+		id: "claude-opus-5-5",
+		api: "anthropic-messages",
+		baseUrl: "https://api.anthropic.com",
+		contextWindow: 1_000_000,
+		maxTokens: 128_000,
+		promptCache: { short: 300, long: 3600 },
+		cost: priced,
+	},
+	{
+		provider: "provimux",
+		id: "gpt-6.1-sol",
+		api: "provimux-codex-responses",
+		baseUrl: "http://127.0.0.1:18517/backend-api/",
+		contextWindow: 500_000,
+		maxTokens: 128_000,
+		cost: priced,
+	},
+	{
+		provider: "provimux",
+		id: "claude-opus-5-5",
+		api: "anthropic-messages",
+		baseUrl: "http://127.0.0.1:18517/backend-api/",
+		contextWindow: 1_000_000,
+		maxTokens: 128_000,
+		cost: priced,
+	},
 ];
 
 const ENTRIES = [
-	summary("anthropic/claude-opus-5-5", { window: 1_000_000, maxOutput: 128_000, short: 300, long: 3600, cost: priced }),
-	summary("claude-subscription/claude-opus-5-5", { window: 1_000_000, maxOutput: 128_000, short: 3600, long: 3600, cost: priced, access: "subscription", billing: "reference", priceFrom: "anthropic/claude-opus-5-5", piRef: null }),
-	summary("openai-codex/gpt-6.1-sol", { window: 922_000, short: 300, cost: priced, access: "subscription", billing: "reference", priceFrom: "openai/gpt-6.1-sol", retention: null }),
-	summary("openai/gpt-6.1-sol", { window: 922_000, maxOutput: 128_000, short: 1800, long: 43_200, cost: priced, retention: OPENAI_RETENTION }),
+	summary("anthropic/claude-opus-5-5", {
+		window: 1_000_000,
+		maxOutput: 128_000,
+		short: 300,
+		long: 3600,
+		cost: priced,
+	}),
+	summary("claude-subscription/claude-opus-5-5", {
+		window: 1_000_000,
+		maxOutput: 128_000,
+		short: 3600,
+		long: 3600,
+		cost: priced,
+		access: "subscription",
+		billing: "reference",
+		priceFrom: "anthropic/claude-opus-5-5",
+		piRef: null,
+	}),
+	summary("openai-codex/gpt-6.1-sol", {
+		window: 922_000,
+		short: 300,
+		cost: priced,
+		access: "subscription",
+		billing: "reference",
+		priceFrom: "openai/gpt-6.1-sol",
+		retention: null,
+	}),
+	summary("openai/gpt-6.1-sol", {
+		window: 922_000,
+		maxOutput: 128_000,
+		short: 1800,
+		long: 43_200,
+		cost: priced,
+		retention: OPENAI_RETENTION,
+	}),
 ];
 const SNAP: R.Snapshot = { contract_version: 2, dataset_version: "d1", generated_at: "2026-01-01T00:00:00.000Z" };
 const META: R.Meta = {
@@ -68,14 +134,30 @@ const ROUTES: Record<string, ModelRouteView> = {
 				kind: "oauth",
 				priority: 10,
 				host: null,
-				forecast: { gateway_protocol: 3, account: "a.codex", model: "gpt-6.1-sol", answered: ["openai-codex/gpt-6.1-sol"], expected: "openai-codex/gpt-6.1-sol", adds: {}, billing_mode: null },
+				forecast: {
+					gateway_protocol: 3,
+					account: "a.codex",
+					model: "gpt-6.1-sol",
+					answered: ["openai-codex/gpt-6.1-sol"],
+					expected: "openai-codex/gpt-6.1-sol",
+					adds: {},
+					billing_mode: null,
+				},
 			},
 			{
 				provider: "openai",
 				kind: "apikey",
 				priority: 1,
 				host: null,
-				forecast: { gateway_protocol: 3, account: "a.openai", model: "gpt-6.1-sol", answered: ["openai/gpt-6.1-sol"], expected: "openai/gpt-6.1-sol", adds: {}, billing_mode: null },
+				forecast: {
+					gateway_protocol: 3,
+					account: "a.openai",
+					model: "gpt-6.1-sol",
+					answered: ["openai/gpt-6.1-sol"],
+					expected: "openai/gpt-6.1-sol",
+					adds: {},
+					billing_mode: null,
+				},
 			},
 		],
 	},
@@ -95,7 +177,12 @@ function harness(options: { instanceScope?: string; withBridge?: boolean } = {})
 		} catch {}
 		return catalog.map((model) => {
 			const override = file.providers?.[model.provider]?.modelOverrides?.[model.id] ?? {};
-			return { ...model, ...override, promptCache: override.promptCache ? { ...model.promptCache, ...override.promptCache } : model.promptCache, cost: { ...model.cost, ...override.cost } };
+			return {
+				...model,
+				...override,
+				promptCache: override.promptCache ? { ...model.promptCache, ...override.promptCache } : model.promptCache,
+				cost: { ...model.cost, ...override.cost },
+			};
 		});
 	};
 	let registered = effective();
@@ -110,7 +197,10 @@ function harness(options: { instanceScope?: string; withBridge?: boolean } = {})
 			if (url === "https://providers.dev/api/v2/meta") return new Response(JSON.stringify(META), { status: 200 });
 			const prov = decodeURIComponent(url.slice("https://providers.dev/api/v2/readings/".length));
 			return new Response(
-				JSON.stringify({ meta: SNAP, data: { provider: prov, listing: null, readings: ENTRIES.filter((e) => e.provider === prov) } }),
+				JSON.stringify({
+					meta: SNAP,
+					data: { provider: prov, listing: null, readings: ENTRIES.filter((e) => e.provider === prov) },
+				}),
 				{ status: 200 },
 			);
 		}) as typeof fetch;
@@ -122,7 +212,10 @@ function harness(options: { instanceScope?: string; withBridge?: boolean } = {})
 		on: (channel: string, handler: (data: unknown) => void) => {
 			listeners.set(channel, [...(listeners.get(channel) ?? []), handler]);
 			return () => {
-				listeners.set(channel, (listeners.get(channel) ?? []).filter((fn) => fn !== handler));
+				listeners.set(
+					channel,
+					(listeners.get(channel) ?? []).filter((fn) => fn !== handler),
+				);
 			};
 		},
 		emit: (channel: string, data: unknown) => {
@@ -131,17 +224,28 @@ function harness(options: { instanceScope?: string; withBridge?: boolean } = {})
 		},
 	};
 	const hostClient = options.withBridge
-		? new R.ReadingsClient({ agentDir: dir, cachePath: R.readingsCachePath(dir, "providers-dev-readings-v2.json"), fetch: (i, init) => globalThis.fetch(i, init), offline: () => false })
+		? new R.ReadingsClient({
+				agentDir: dir,
+				cachePath: R.readingsCachePath(dir, "providers-dev-readings-v2.json"),
+				fetch: (i, init) => globalThis.fetch(i, init),
+				offline: () => false,
+			})
 		: undefined;
 	const bridge = options.withBridge
-		? createFakeProvimuxBridge(events, { agentDir: dir, instanceScope: options.instanceScope, routes: ROUTES, client: hostClient })
+		? createFakeProvimuxBridge(events, {
+				agentDir: dir,
+				instanceScope: options.instanceScope,
+				routes: ROUTES,
+				client: hostClient,
+			})
 		: undefined;
 
 	const pi = {
 		events,
 		on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => handlers.set(event, handler),
 		registerEntryRenderer: () => {},
-		registerCommand: (name: string, command: { handler: (args: string, ctx: unknown) => Promise<unknown> }) => commands.set(name, command.handler),
+		registerCommand: (name: string, command: { handler: (args: string, ctx: unknown) => Promise<unknown> }) =>
+			commands.set(name, command.handler),
 		appendEntry: () => {},
 		getThinkingLevel: () => "high",
 		setThinkingLevel: () => {},
@@ -172,10 +276,13 @@ function harness(options: { instanceScope?: string; withBridge?: boolean } = {})
 		},
 		modelRegistry: {
 			getAvailable: () => registered,
-			find: (provider: string, id: string) => registered.find((model) => model.provider === provider && model.id === id),
+			find: (provider: string, id: string) =>
+				registered.find((model) => model.provider === provider && model.id === id),
 			getProviderDisplayName: (provider: string) => (provider === "provimux" ? "Provimux" : provider),
 			isUsingOAuth: () => true,
-			getProvider: (provider: string) => ({ auth: { oauth: { isSubscription: provider === "anthropic" || provider === "openai-codex" } } }),
+			getProvider: (provider: string) => ({
+				auth: { oauth: { isSubscription: provider === "anthropic" || provider === "openai-codex" } },
+			}),
 			getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "proxy-key" }),
 			refresh: async () => {
 				registered = effective();
@@ -196,13 +303,23 @@ theme.initTheme("dark", false);
 type Menu = { render: (width: number) => string[]; handleInput: (key: string) => void };
 async function switchModelData(h: ReturnType<typeof harness>) {
 	let menu: Menu | undefined;
-	(h.ctx.ui as Record<string, unknown>).custom = async (build: (tui: unknown, theme: unknown, keys: unknown, done: () => void) => Menu) => {
-		menu = build({ requestRender: () => {} }, { fg: (_c: string, text: string) => text, bold: (text: string) => text }, null, () => {});
+	(h.ctx.ui as Record<string, unknown>).custom = async (
+		build: (tui: unknown, theme: unknown, keys: unknown, done: () => void) => Menu,
+	) => {
+		menu = build(
+			{ requestRender: () => {} },
+			{ fg: (_c: string, text: string) => text, bold: (text: string) => text },
+			null,
+			() => {},
+		);
 	};
 	await h.commands.get("cache-keeper-settings")!("", h.ctx);
 	assert.ok(menu, "Pi's settings menu");
 	for (let i = 0; i < 24; i++) {
-		const lines = menu.render(200).join("\n").replace(/\x1b\[[0-9;]*m/g, "");
+		const lines = menu
+			.render(200)
+			.join("\n")
+			.replace(/\x1b\[[0-9;]*m/g, "");
 		if (lines.split("\n").some((line) => line.includes("→") && line.includes("Model data"))) {
 			menu.handleInput(" ");
 			return;
@@ -221,7 +338,14 @@ test("the ownership record is merged under the settings lock across windows, and
 	const b = harness({ instanceScope: "win-b" });
 	for (const w of [a, b]) w.handlers.get("session_start")!({}, w.ctx);
 	delete process.env.PI_OFFLINE;
-	const user = { providers: { anthropic: { models: [{ id: "claude-opus-5-5", contextWindow: 333_333, maxTokens: 4096 }], modelOverrides: { "claude-opus-5-5": { maxTokens: 9000 } } } } };
+	const user = {
+		providers: {
+			anthropic: {
+				models: [{ id: "claude-opus-5-5", contextWindow: 333_333, maxTokens: 4096 }],
+				modelOverrides: { "claude-opus-5-5": { maxTokens: 9000 } },
+			},
+		},
+	};
 	writeFileSync(modelsPath, JSON.stringify(user));
 	await a.commands.get("cache-keeper-refresh")!("", a.ctx);
 	const afterA = read(overridesPath).written;
@@ -259,7 +383,10 @@ test("turning model data on in the menu fetches via shared provimux:bridge:v3 an
 	assert.ok(h.emitted.includes(PROVIMUX_BRIDGE_CHANNEL));
 	assert.ok(h.requests.length > 0);
 	assert.equal(existsSync(cachePath), false, "paired mode writes zero cache-keeper-readings-v2.json");
-	assert.equal(h.statuses.get("cache-keeper"), "short 5m · long unknown · sub or api $2/$10 per M, billing not established");
+	assert.equal(
+		h.statuses.get("cache-keeper"),
+		"short 5m · long unknown · sub or api $2/$10 per M, billing not established",
+	);
 	h.handlers.get("session_shutdown")!({}, h.ctx);
 	writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
 });
@@ -305,7 +432,9 @@ test("off then on before the first refresh settles: aborted refresh is not repor
 		if (String(url).endsWith("/meta") && metas++ === 0) {
 			await Promise.race([
 				held,
-				new Promise((_, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true })),
+				new Promise((_, reject) =>
+					init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true }),
+				),
 			]);
 		}
 		return served(url, init);
@@ -318,7 +447,10 @@ test("off then on before the first refresh settles: aborted refresh is not repor
 	assert.equal(read(settingsPath).cacheKeeper.modelData, true);
 	release();
 	await h.settle();
-	assert.deepEqual(h.notices.filter((one) => /could not fetch/.test(one)), []);
+	assert.deepEqual(
+		h.notices.filter((one) => /could not fetch/.test(one)),
+		[],
+	);
 	assert.ok(existsSync(cachePath), "v2 cache saved by new refresh");
 	assert.ok(h.requests.some((r) => r.url.includes("/api/v2/readings/")));
 	assert.doesNotMatch(h.statuses.get("cache-keeper") ?? "", /fetch failed/);

@@ -151,8 +151,7 @@ export class CatalogSync {
 		return describeValues(values, lowerBounds(catalog, route, values));
 	};
 
-	canRefreshData = (ctx: ExtensionContext): boolean =>
-		this.state.config.modelData && ctx.hasUI && !isOfflineEnv();
+	canRefreshData = (ctx: ExtensionContext): boolean => this.state.config.modelData && ctx.hasUI && !isOfflineEnv();
 
 	missingProviders = (ctx: ExtensionContext, catalog: R.ReadingsCatalog): string[] => {
 		const needed = this.neededProviders(this.catalogModels(ctx), catalog, this.routes.gatewayRoutes());
@@ -213,7 +212,9 @@ export class CatalogSync {
 			}
 
 			const at = new Date().toISOString();
-			const hadStandaloneHeld = this.state.profile.start.heldCatalog?.snapshot !== null && this.state.profile.start.heldCatalog !== undefined;
+			const hadStandaloneHeld =
+				this.state.profile.start.heldCatalog?.snapshot !== null &&
+				this.state.profile.start.heldCatalog !== undefined;
 			if (!this.bridge.isConnected() && !hadStandaloneHeld && nextCatalog.snapshot !== null) {
 				this.state.profile.start.heldCatalog = nextCatalog;
 				this.state.profile.start.at = at;
@@ -231,12 +232,7 @@ export class CatalogSync {
 			const changedSnap =
 				beforeSnap?.dataset_version !== nextCatalog.snapshot?.dataset_version ||
 				beforeSnap?.generated_at !== nextCatalog.snapshot?.generated_at;
-			const allProviders = [
-				...new Set([
-					...initialNeeded,
-					...followUpNeeded,
-				]),
-			].sort();
+			const allProviders = [...new Set([...initialNeeded, ...followUpNeeded])].sort();
 			const providers = allProviders.filter(
 				(p) => nextCatalog.hasProvider(p) && (!beforeCatalog.hasProvider(p) || changedSnap),
 			);

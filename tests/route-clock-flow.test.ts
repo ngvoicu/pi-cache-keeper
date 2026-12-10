@@ -13,7 +13,15 @@ process.env.PI_CODING_AGENT_DIR = dir;
 process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
 const { default: cacheKeeper } = await import("../index.ts");
 const { createReadingsCatalog } = await import("../readings/index.ts");
-const { createFakeProvimuxBridge, resetProcessModelData, store: storeOf, summary, valuesOfModel, viaCaller, writeStore } = await import("./data-fixture.ts");
+const {
+	createFakeProvimuxBridge,
+	resetProcessModelData,
+	store: storeOf,
+	summary,
+	valuesOfModel,
+	viaCaller,
+	writeStore,
+} = await import("./data-fixture.ts");
 const { formatRemaining } = await import("../trace.ts");
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async () => {
@@ -23,48 +31,132 @@ process.on("exit", () => (globalThis.fetch = realFetch));
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 const catalogFile = new URL("../node_modules/@earendil-works/pi-ai/dist/models.generated.js", import.meta.url);
-const warmerFile = new URL("../node_modules/@earendil-works/pi-coding-agent/dist/core/cache-warmer.js", import.meta.url);
+const warmerFile = new URL(
+	"../node_modules/@earendil-works/pi-coding-agent/dist/core/cache-warmer.js",
+	import.meta.url,
+);
 const { MODELS } = await import(catalogFile.href);
 const { CacheWarmer } = await import(warmerFile.href);
 // Pi's settings menu draws with Pi's theme.
-const themeFile = new URL("../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js", import.meta.url);
+const themeFile = new URL(
+	"../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js",
+	import.meta.url,
+);
 (await import(themeFile.href)).initTheme("dark", false);
-const { normalizeContext } = (await import("@earendil-works/pi-ai/utils/transcript")) as { normalizeContext: (context: unknown) => { messages: unknown[] } };
-const adapter = async (api: string) => (await import(`@earendil-works/pi-ai/api/${api}`)) as { streamSimple: (model: unknown, context: unknown, options: unknown) => { result: () => Promise<Any> } };
+const { normalizeContext } = (await import("@earendil-works/pi-ai/utils/transcript")) as {
+	normalizeContext: (context: unknown) => { messages: unknown[] };
+};
+const adapter = async (api: string) =>
+	(await import(`@earendil-works/pi-ai/api/${api}`)) as {
+		streamSimple: (model: unknown, context: unknown, options: unknown) => { result: () => Promise<Any> };
+	};
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 const START = 10_000;
 let sessions = 0;
 const sec = () => (Date.now() - START) / 1000;
-const user = { role: "user", content: [{ type: "text", text: "Explain the changes in detail." }], timestamp: START - 100 };
-const tools = [{ name: "read", description: "Read a file", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } }];
+const user = {
+	role: "user",
+	content: [{ type: "text", text: "Explain the changes in detail." }],
+	timestamp: START - 100,
+};
+const tools = [
+	{
+		name: "read",
+		description: "Read a file",
+		parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+	},
+];
 const transcript = normalizeContext({ systemPrompt: "You are pi.", messages: [user], tools }).messages;
 
 // A provider's answer, as its stream reports it: what was read from the cache, what was written and into which cache
 // (Anthropic reports the 1-hour part; Chat Completions only what was read).
-function answer(api: string, prompt: number, read: number, write: number, oneHour: number, output: number, toolCall = false): Response {
+function answer(
+	api: string,
+	prompt: number,
+	read: number,
+	write: number,
+	oneHour: number,
+	output: number,
+	toolCall = false,
+): Response {
 	const events: unknown[] =
 		api === "anthropic-messages"
 			? [
-					{ type: "message_start", message: { id: "m", type: "message", role: "assistant", model: "m", content: [], usage: { input_tokens: prompt - read - write, output_tokens: 1, cache_read_input_tokens: read, cache_creation_input_tokens: write, cache_creation: { ephemeral_5m_input_tokens: write - oneHour, ephemeral_1h_input_tokens: oneHour } } } },
+					{
+						type: "message_start",
+						message: {
+							id: "m",
+							type: "message",
+							role: "assistant",
+							model: "m",
+							content: [],
+							usage: {
+								input_tokens: prompt - read - write,
+								output_tokens: 1,
+								cache_read_input_tokens: read,
+								cache_creation_input_tokens: write,
+								cache_creation: {
+									ephemeral_5m_input_tokens: write - oneHour,
+									ephemeral_1h_input_tokens: oneHour,
+								},
+							},
+						},
+					},
 					...(toolCall
 						? [
-								{ type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "toolu_1", name: "read", input: {} } },
-								{ type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: '{"path":"a.ts"}' } },
+								{
+									type: "content_block_start",
+									index: 0,
+									content_block: { type: "tool_use", id: "toolu_1", name: "read", input: {} },
+								},
+								{
+									type: "content_block_delta",
+									index: 0,
+									delta: { type: "input_json_delta", partial_json: '{"path":"a.ts"}' },
+								},
 							]
 						: [
 								{ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
 								{ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Checkpoint." } },
 							]),
 					{ type: "content_block_stop", index: 0 },
-					{ type: "message_delta", delta: { stop_reason: toolCall ? "tool_use" : "end_turn" }, usage: { output_tokens: output } },
+					{
+						type: "message_delta",
+						delta: { stop_reason: toolCall ? "tool_use" : "end_turn" },
+						usage: { output_tokens: output },
+					},
 					{ type: "message_stop" },
 				]
 			: [
-					{ id: "c", model: "m", object: "chat.completion.chunk", created: 0, choices: [{ index: 0, delta: { role: "assistant", content: "Checkpoint." }, finish_reason: "stop" }] },
-					{ id: "c", model: "m", object: "chat.completion.chunk", created: 0, choices: [], usage: { prompt_tokens: prompt, completion_tokens: output, total_tokens: prompt + output, prompt_tokens_details: { cached_tokens: read } } },
+					{
+						id: "c",
+						model: "m",
+						object: "chat.completion.chunk",
+						created: 0,
+						choices: [{ index: 0, delta: { role: "assistant", content: "Checkpoint." }, finish_reason: "stop" }],
+					},
+					{
+						id: "c",
+						model: "m",
+						object: "chat.completion.chunk",
+						created: 0,
+						choices: [],
+						usage: {
+							prompt_tokens: prompt,
+							completion_tokens: output,
+							total_tokens: prompt + output,
+							prompt_tokens_details: { cached_tokens: read },
+						},
+					},
 				];
-	const text = events.map((e) => `${api === "anthropic-messages" ? `event: ${(e as { type: string }).type}\n` : ""}data: ${JSON.stringify(e)}\n\n`).join("") + (api === "anthropic-messages" ? "" : "data: [DONE]\n\n");
+	const text =
+		events
+			.map(
+				(e) =>
+					`${api === "anthropic-messages" ? `event: ${(e as { type: string }).type}\n` : ""}data: ${JSON.stringify(e)}\n\n`,
+			)
+			.join("") + (api === "anthropic-messages" ? "" : "data: [DONE]\n\n");
 	return new Response(text, { headers: { "content-type": "text/event-stream" } });
 }
 
@@ -104,15 +196,26 @@ interface Setup {
 	/** The period's answer goes unreported (by default a gateway's answer names the account the gateway tries first). */
 	unreported?: boolean;
 	/** What happens in the period's run after its answer, before Pi goes idle (a proxy's reports, say). */
-	afterAnswer?: (run: { announce: (upstreams: readonly unknown[]) => void; until: (at: number) => Promise<void> }) => Promise<void> | void;
+	afterAnswer?: (run: {
+		announce: (upstreams: readonly unknown[]) => void;
+		until: (at: number) => Promise<void>;
+	}) => Promise<void> | void;
 }
 
 // An upstream as pi-provimux names it: the providers.dev entry of its provider and model (the model's own id by default),
 // and the marker of its account (one account per provider, model and way in, as Provimux would mark it).
-const markerOf = (upstream: Any, modelId: string) => `a.${upstream.provider}.${upstream.model ?? modelId}.${upstream.subscription === true ? "login" : "key"}`.replace(/[^A-Za-z0-9._-]/g, "_");
+const markerOf = (upstream: Any, modelId: string) =>
+	`a.${upstream.provider}.${upstream.model ?? modelId}.${upstream.subscription === true ? "login" : "key"}`.replace(
+		/[^A-Za-z0-9._-]/g,
+		"_",
+	);
 const named = (upstream: Any, modelId: string) =>
 	upstream && typeof upstream === "object" && typeof upstream.provider === "string"
-		? { ...upstream, ...(upstream.entry === undefined ? { entry: `${upstream.provider}/${upstream.model ?? modelId}` } : {}), ...(upstream.account === undefined ? { account: markerOf(upstream, modelId) } : {}) }
+		? {
+				...upstream,
+				...(upstream.entry === undefined ? { entry: `${upstream.provider}/${upstream.model ?? modelId}` } : {}),
+				...(upstream.account === undefined ? { account: markerOf(upstream, modelId) } : {}),
+			}
 		: upstream;
 /**
  * The saved data a case describes, as the extension saves it: each upstream naming its entry; each provider's values
@@ -121,14 +224,25 @@ const named = (upstream: Any, modelId: string) =>
  * entries a configured route names that the case gives no values for publish the model's own (what models.json held for
  * the configured route); and the model, on its own provider, its own.
  */
-function storeFor(old: Any, model: Any): { disk: ReturnType<typeof storeOf>; upstreams: Record<string, Record<string, Any>> } {
+function storeFor(
+	old: Any,
+	model: Any,
+): { disk: ReturnType<typeof storeOf>; upstreams: Record<string, Record<string, Any>> } {
 	const upstreams: Record<string, Record<string, Any>> = {};
 	const logins = new Set<string>();
 	const configured = new Set<string>();
 	for (const [provider, models] of Object.entries((old.upstreams ?? {}) as Record<string, Record<string, Any>>)) {
 		for (const [id, route] of Object.entries(models)) {
 			const all = (list: Any[] | undefined) => (list ?? []).map((one) => named(one, id));
-			const row = (one: Any, priority: number) => ({ provider: one.provider, account: one.account, priority, subscription: one.subscription === true, answered: [], expected: one.entry ?? null, adds: {} });
+			const row = (one: Any, priority: number) => ({
+				provider: one.provider,
+				account: one.account,
+				priority,
+				subscription: one.subscription === true,
+				answered: [],
+				expected: one.entry ?? null,
+				adds: {},
+			});
 			const fixed = {
 				...route,
 				upstreams: all(route.upstreams),
@@ -139,8 +253,17 @@ function storeFor(old: Any, model: Any): { disk: ReturnType<typeof storeOf>; ups
 							...all(route.upstreams).map((one) => row(one, 1)),
 							...all(route.fallbacks).map((one) => row(one, 0)),
 							...Object.keys(old.providers ?? {})
-								.filter((other) => ![...(route.upstreams ?? []), ...(route.fallbacks ?? [])].some((one: Any) => one.provider === other))
-								.flatMap((other) => [true, false].map((subscription) => row(named({ provider: other, model: id, subscription }, id), 0))),
+								.filter(
+									(other) =>
+										![...(route.upstreams ?? []), ...(route.fallbacks ?? [])].some(
+											(one: Any) => one.provider === other,
+										),
+								)
+								.flatMap((other) =>
+									[true, false].map((subscription) =>
+										row(named({ provider: other, model: id, subscription }, id), 0),
+									),
+								),
 						],
 			};
 			(upstreams[provider] ??= {})[id] = fixed;
@@ -154,22 +277,47 @@ function storeFor(old: Any, model: Any): { disk: ReturnType<typeof storeOf>; ups
 	const add = (ref: string, values: Any) => {
 		const login = logins.has(ref);
 		const priced = values.cost && (values.cost.input > 0 || values.cost.output > 0);
-		summaries.set(ref, summary(ref, { ...values, piRef: null, ...(login ? { access: "subscription", billing: priced ? "reference" : "not_applicable" } : {}) }));
+		summaries.set(
+			ref,
+			summary(ref, {
+				...values,
+				piRef: null,
+				...(login ? { access: "subscription", billing: priced ? "reference" : "not_applicable" } : {}),
+			}),
+		);
 	};
 	for (const [provider, models] of Object.entries((old.providers ?? {}) as Record<string, Record<string, Any>>)) {
-		for (const [id, facts] of Object.entries(models)) add(`${provider}/${id}`, { window: facts.window ?? model.contextWindow, maxOutput: facts.maxOutput ?? model.maxTokens, short: facts.short, long: facts.long, cost: facts.cost ?? model.cost });
+		for (const [id, facts] of Object.entries(models))
+			add(`${provider}/${id}`, {
+				window: facts.window ?? model.contextWindow,
+				maxOutput: facts.maxOutput ?? model.maxTokens,
+				short: facts.short,
+				long: facts.long,
+				cost: facts.cost ?? model.cost,
+			});
 	}
 	const own = valuesOfModel(model);
 	for (const ref of configured) if (!summaries.has(ref)) add(ref, own);
 	const ownRef = `${model.provider}/${model.id}`;
 	if (!summaries.has(ownRef)) summaries.set(ownRef, summary(ownRef, own));
-	else summaries.set(ownRef, { ...summaries.get(ownRef)!, ...summary(ownRef, { ...own, ...(old.providers?.[model.provider]?.[model.id] ?? {}) }) });
-	const disk = storeOf([...summaries.values()], { piProviders: { [model.provider]: { apiKey: [model.provider], login: [model.provider] } } });
+	else
+		summaries.set(ownRef, {
+			...summaries.get(ownRef)!,
+			...summary(ownRef, { ...own, ...(old.providers?.[model.provider]?.[model.id] ?? {}) }),
+		});
+	const disk = storeOf([...summaries.values()], {
+		piProviders: { [model.provider]: { apiKey: [model.provider], login: [model.provider] } },
+	});
 	return { disk, upstreams };
 }
 
 async function session(s: Setup) {
-	writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheKeeper: { cacheRetention: "short", compactAtPercent: 0, minContextTokens: 140_000, ...s.settings } }));
+	writeFileSync(
+		join(dir, "settings.json"),
+		JSON.stringify({
+			cacheKeeper: { cacheRetention: "short", compactAtPercent: 0, minContextTokens: 140_000, ...s.settings },
+		}),
+	);
 	const built = storeFor(s.store, s.model);
 	writeStore(dir, built.disk);
 	writeFileSync(join(dir, "cache-keeper.jsonl"), "");
@@ -183,7 +331,10 @@ async function session(s: Setup) {
 		on: (name: string, handler: (payload: unknown) => void) => {
 			listeners.set(name, [...(listeners.get(name) ?? []), handler]);
 			return () => {
-				listeners.set(name, (listeners.get(name) ?? []).filter((fn) => fn !== handler));
+				listeners.set(
+					name,
+					(listeners.get(name) ?? []).filter((fn) => fn !== handler),
+				);
 			};
 		},
 		emit: (name: string, payload: unknown) => {
@@ -197,7 +348,11 @@ async function session(s: Setup) {
 				agentDir: dir,
 				providerId: s.model.provider,
 				keeperPinSupported: false,
-				catalog: createReadingsCatalog(built.disk.meta.body, Object.values(built.disk.providers).map((p) => p.body.data), true),
+				catalog: createReadingsCatalog(
+					built.disk.meta.body,
+					Object.values(built.disk.providers).map((p) => p.body.data),
+					true,
+				),
 				routes: Object.fromEntries(
 					Object.entries(provRoutes).map(([id, r]) => [
 						id,
@@ -229,7 +384,8 @@ async function session(s: Setup) {
 		on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => handlers.set(event, handler),
 		registerEntryRenderer: () => {},
 		events,
-		registerCommand: (name: string, command: { handler: (args: string, ctx: unknown) => unknown }) => commands.set(name, command.handler),
+		registerCommand: (name: string, command: { handler: (args: string, ctx: unknown) => unknown }) =>
+			commands.set(name, command.handler),
 		appendEntry: () => {},
 		getThinkingLevel: () => "off",
 	} as never);
@@ -249,14 +405,27 @@ async function session(s: Setup) {
 		const cap = body.max_tokens ?? body.max_completion_tokens;
 		if ("reject" in used) {
 			wires.push({ at: sec(), kind, read: 0, write: 0, cap, rejected: true });
-			return new Response(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: used.reject } }), { status: 400, headers: { "content-type": "application/json" } });
+			return new Response(
+				JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: used.reject } }),
+				{ status: 400, headers: { "content-type": "application/json" } },
+			);
 		}
 		wires.push({ at: sec(), kind, read: used.read, write: used.write, cap });
-		return answer(s.model.api, s.prompt + 4, used.read, used.write, used.oneHour, kind === "summary" ? 20 : 1, used.toolCall);
+		return answer(
+			s.model.api,
+			s.prompt + 4,
+			used.read,
+			used.write,
+			used.oneHour,
+			kind === "summary" ? 20 : 1,
+			used.toolCall,
+		);
 	};
 	// The session's id, for Pi's adapter: it remembers per session that strict tools were rejected.
 	const sessionId = `route-clock-${++sessions}`;
-	const sent = s.tools ? normalizeContext({ systemPrompt: "You are pi.", messages: [user], tools: s.tools }).messages : transcript;
+	const sent = s.tools
+		? normalizeContext({ systemPrompt: "You are pi.", messages: [user], tools: s.tools }).messages
+		: transcript;
 	const ctx: Any = {
 		hasUI: true,
 		mode: "tui",
@@ -271,7 +440,12 @@ async function session(s: Setup) {
 			notify: (text: string) => notes.push(text),
 			theme: { fg: (_c: string, text: string) => text, bold: (text: string) => text },
 			custom: async (build: Any) => {
-				menu = build({ requestRender() {} }, { fg: (_c: string, text: string) => text, bold: (text: string) => text }, null, () => {});
+				menu = build(
+					{ requestRender() {} },
+					{ fg: (_c: string, text: string) => text, bold: (text: string) => text },
+					null,
+					() => {},
+				);
 			},
 		},
 		sessionManager: {
@@ -279,7 +453,16 @@ async function session(s: Setup) {
 			getSessionId: () => "s1",
 			getSessionFile: () => undefined,
 			appendUsage: (kind: string, provider: string, model: string, usage: unknown) => {
-				const entry = { type: "usage", id: `w${branch.length}`, parentId: branch.at(-1)?.id ?? null, kind, provider, model, usage, timestamp: new Date().toISOString() };
+				const entry = {
+					type: "usage",
+					id: `w${branch.length}`,
+					parentId: branch.at(-1)?.id ?? null,
+					kind,
+					provider,
+					model,
+					usage,
+					timestamp: new Date().toISOString(),
+				};
 				branch.push(entry);
 				return entry;
 			},
@@ -310,7 +493,15 @@ async function session(s: Setup) {
 				reason: "manual",
 				branchEntries: [...branch],
 				signal: new AbortController().signal,
-				preparation: { tokensBefore: s.prompt, firstKeptEntryId: "u", messagesToSummarize: [], turnPrefixMessages: [], isSplitTurn: false, fileOps: { read: new Set(), written: new Set(), edited: new Set() }, settings: { reserveTokens: 16_384, keepRecentTokens: 20_000 } },
+				preparation: {
+					tokensBefore: s.prompt,
+					firstKeptEntryId: "u",
+					messagesToSummarize: [],
+					turnPrefixMessages: [],
+					isSplitTurn: false,
+					fileOps: { read: new Set(), written: new Set(), edited: new Set() },
+					settings: { reserveTokens: 16_384, keepRecentTokens: 20_000 },
+				},
 			}) as Promise<unknown>;
 		},
 	};
@@ -329,7 +520,8 @@ async function session(s: Setup) {
 	const announce = (upstreams: readonly unknown[]) => announceFor(s.model.id, upstreams);
 	// pi-provimux names the account of every answer (its marker): by default the one the gateway tries first.
 	const first = (s.store.upstreams as Any)?.[s.model.provider]?.[s.model.id]?.upstreams?.[0];
-	const reportFirst = first && !s.unreported ? (report: (upstreams: readonly unknown[]) => void) => report([first]) : undefined;
+	const reportFirst =
+		first && !s.unreported ? (report: (upstreams: readonly unknown[]) => void) => report([first]) : undefined;
 	const until = async (at: number, each?: () => void | Promise<void>) => {
 		while (sec() < at) {
 			mock.timers.tick(1000);
@@ -344,76 +536,167 @@ async function session(s: Setup) {
 	const decisions: { at: number; answer: string | undefined }[] = [];
 	const warmer =
 		s.piWarmer && CacheWarmer
-			? new CacheWarmer({ streamSimple: (m: Any, context: unknown, options: Any) => streamSimple(m, context, { ...options, apiKey: "sk-fixture", maxRetries: 0, sessionId, fetch: transport("pi") }) }, ctx.sessionManager, () => "idle", async (event: { action: string }) => {
-					const result = emit("cache_warming_decision", event) as { action?: string } | undefined;
-					decisions.push({ at: Math.round(sec()), answer: result?.action });
-					return result?.action ?? event.action;
-				})
+			? new CacheWarmer(
+					{
+						streamSimple: (m: Any, context: unknown, options: Any) =>
+							streamSimple(m, context, {
+								...options,
+								apiKey: "sk-fixture",
+								maxRetries: 0,
+								sessionId,
+								fetch: transport("pi"),
+							}),
+					},
+					ctx.sessionManager,
+					() => "idle",
+					async (event: { action: string }) => {
+						const result = emit("cache_warming_decision", event) as { action?: string } | undefined;
+						decisions.push({ at: Math.round(sec()), answer: result?.action });
+						return result?.action ?? event.action;
+					},
+				)
 			: undefined;
 	// The period's run: its request, as Pi sends it, and its answer at 0 s.
 	emit("agent_start");
 	emit("context_with_system", { messages: sent });
 	// A request of Pi's, through its adapter and the extension's payload hook (each form the adapter builds).
 	const ask = (messages: unknown[], kind: Kind) =>
-		streamSimple(s.model, { messages }, {
-			apiKey: "sk-fixture",
-			maxTokens: 8192,
-			cacheRetention: "short",
-			maxRetries: 0,
-			sessionId,
-			onPayload: async (payload: Record<string, unknown>) => (await emit("before_provider_request", { payload })) ?? payload,
-			fetch: transport(kind),
-		}).result();
+		streamSimple(
+			s.model,
+			{ messages },
+			{
+				apiKey: "sk-fixture",
+				maxTokens: 8192,
+				cacheRetention: "short",
+				maxRetries: 0,
+				sessionId,
+				onPayload: async (payload: Record<string, unknown>) =>
+					(await emit("before_provider_request", { payload })) ?? payload,
+				fetch: transport(kind),
+			},
+		).result();
 	if (s.send) {
 		mock.timers.setTime(START);
-		branch.push({ type: "message", id: "u", parentId: null, timestamp: new Date(START - 100).toISOString(), message: user });
+		branch.push({
+			type: "message",
+			id: "u",
+			parentId: null,
+			timestamp: new Date(START - 100).toISOString(),
+			message: user,
+		});
 		let messages: unknown[] = sent;
 		for (let leg = 1; leg <= s.send.legs; leg++) {
 			const reply = await ask(messages, "answer");
 			assert.notEqual(reply.stopReason, "error", reply.errorMessage);
 			if (leg === s.send.legs) (s.whileOut ?? reportFirst)?.(announce);
 			emit("message_end", { message: reply });
-			branch.push({ type: "message", id: leg === s.send.legs ? "a" : `a${leg}`, parentId: branch.at(-1).id, timestamp: new Date(START).toISOString(), message: reply });
+			branch.push({
+				type: "message",
+				id: leg === s.send.legs ? "a" : `a${leg}`,
+				parentId: branch.at(-1).id,
+				timestamp: new Date(START).toISOString(),
+				message: reply,
+			});
 			if (leg === s.send.legs) break;
-			const result = { role: "toolResult", toolCallId: "toolu_1", toolName: "read", content: [{ type: "text", text: "export {};" }], isError: false, timestamp: START };
-			branch.push({ type: "message", id: `r${leg}`, parentId: branch.at(-1).id, timestamp: new Date(START).toISOString(), message: result });
+			const result = {
+				role: "toolResult",
+				toolCallId: "toolu_1",
+				toolName: "read",
+				content: [{ type: "text", text: "export {};" }],
+				isError: false,
+				timestamp: START,
+			};
+			branch.push({
+				type: "message",
+				id: `r${leg}`,
+				parentId: branch.at(-1).id,
+				timestamp: new Date(START).toISOString(),
+				message: result,
+			});
 			messages = [...messages, reply, result];
 			emit("context_with_system", { messages });
 		}
-		warmer?.start({ model: s.model, context: { messages: sent }, options: { cacheRetention: "short", sessionId } }, () => true);
+		warmer?.start(
+			{ model: s.model, context: { messages: sent }, options: { cacheRetention: "short", sessionId } },
+			() => true,
+		);
 	} else {
 		let original: unknown;
-		await streamSimple(s.model, { messages: sent }, {
-			apiKey: "sk-fixture",
-			maxTokens: 8192,
-			cacheRetention: "short",
-			maxRetries: 0,
-			onPayload: async (payload: Record<string, unknown>) => {
-				original = (await emit("before_provider_request", { payload })) ?? payload;
-				throw new Error("captured without transport");
+		await streamSimple(
+			s.model,
+			{ messages: sent },
+			{
+				apiKey: "sk-fixture",
+				maxTokens: 8192,
+				cacheRetention: "short",
+				maxRetries: 0,
+				onPayload: async (payload: Record<string, unknown>) => {
+					original = (await emit("before_provider_request", { payload })) ?? payload;
+					throw new Error("captured without transport");
+				},
 			},
-		}).result();
+		).result();
 		assert.ok(original, "the adapter built the period's request");
 		warmer?.start({ model: s.model, context: { messages: sent }, options: { cacheRetention: "short" } }, () => true);
 		mock.timers.setTime(START);
 		const { read, write, oneHour } = s.answered;
-		const usage = { input: s.prompt - read - write, output: 5, cacheRead: read, cacheWrite: write, ...(s.model.api === "anthropic-messages" ? { cacheWrite1h: oneHour } : {}), totalTokens: s.prompt + 5, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, total: 0 } };
-		const reply = { role: "assistant", content: [{ type: "text", text: "Here are the changes." }], api: s.model.api, provider: s.model.provider, model: s.model.id, timestamp: START, stopReason: "stop", usage };
+		const usage = {
+			input: s.prompt - read - write,
+			output: 5,
+			cacheRead: read,
+			cacheWrite: write,
+			...(s.model.api === "anthropic-messages" ? { cacheWrite1h: oneHour } : {}),
+			totalTokens: s.prompt + 5,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, total: 0 },
+		};
+		const reply = {
+			role: "assistant",
+			content: [{ type: "text", text: "Here are the changes." }],
+			api: s.model.api,
+			provider: s.model.provider,
+			model: s.model.id,
+			timestamp: START,
+			stopReason: "stop",
+			usage,
+		};
 		(s.whileOut ?? reportFirst)?.(announce);
 		emit("message_end", { message: reply });
-		branch.push({ type: "message", id: "u", parentId: null, timestamp: new Date(START - 100).toISOString(), message: user });
-		branch.push({ type: "message", id: "a", parentId: "u", timestamp: new Date(START).toISOString(), message: reply });
+		branch.push({
+			type: "message",
+			id: "u",
+			parentId: null,
+			timestamp: new Date(START - 100).toISOString(),
+			message: user,
+		});
+		branch.push({
+			type: "message",
+			id: "a",
+			parentId: "u",
+			timestamp: new Date(START).toISOString(),
+			message: reply,
+		});
 	}
 	await s.afterAnswer?.({ announce, until });
 	emit("agent_settled", { aborted: false });
 	warmer?.onAgentSettled();
-	const decide = () => emit("cache_warming_decision", { type: "cache_warming_decision", warmCost: 0.18, missCost: 2.07, continuationProbability: 0.15, action: "warm" }) as { action?: string } | undefined;
+	const decide = () =>
+		emit("cache_warming_decision", {
+			type: "cache_warming_decision",
+			warmCost: 0.18,
+			missCost: 2.07,
+			continuationProbability: 0.15,
+			action: "warm",
+		}) as { action?: string } | undefined;
 	const command = async () => {
 		notes.length = 0;
 		await commands.get("cache-keeper")?.("", ctx);
 		return notes.join("\n");
 	};
-	const traces = () => readFileSync(join(dir, "cache-keeper.jsonl"), "utf8").split("\n").filter(Boolean).map((line: string) => JSON.parse(line));
+	const traces = () =>
+		readFileSync(join(dir, "cache-keeper.jsonl"), "utf8")
+			.split("\n")
+			.filter(Boolean)
+			.map((line: string) => JSON.parse(line));
 	// Keep-warm switched off in this window's settings menu: down to it, then through its values to off.
 	const switchOffInMenu = async () => {
 		await commands.get("cache-keeper-settings")?.("", ctx);
@@ -422,25 +705,71 @@ async function session(s: Setup) {
 		menu.handleInput(" ");
 		// Past compacting when full, its cap and compacting before expiry.
 		for (let i = 0; i < 4; i++) menu.handleInput("\x1b[B");
-		for (let i = 0; i < 24 && JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")).cacheKeeper.keepWarmMinutes !== 0; i++) menu.handleInput(" ");
+		for (
+			let i = 0;
+			i < 24 && JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")).cacheKeeper.keepWarmMinutes !== 0;
+			i++
+		)
+			menu.handleInput(" ");
 		assert.equal(JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")).cacheKeeper.keepWarmMinutes, 0);
 	};
 	// The next real message at `at`: what the provider reads for it (sent through Pi's adapter, outside the extension).
 	const continueAt = async (at: number) => {
 		await until(at);
-		return streamSimple(s.model, { messages: sent }, { apiKey: "sk-fixture", maxTokens: 8192, cacheRetention: "short", maxRetries: 0, sessionId, fetch: transport("answer") }).result();
+		return streamSimple(
+			s.model,
+			{ messages: sent },
+			{
+				apiKey: "sk-fixture",
+				maxTokens: 8192,
+				cacheRetention: "short",
+				maxRetries: 0,
+				sessionId,
+				fetch: transport("answer"),
+			},
+		).result();
 	};
-	return { ctx, emit, wires, decisions, announceFor, switchOffInMenu, statuses, compactions, branch, until, decide, command, announce, traces, streamSimple, continueAt, compaction: () => compaction, done: () => (warmer?.cancel(), emit("session_shutdown"), mock.timers.reset()) };
+	return {
+		ctx,
+		emit,
+		wires,
+		decisions,
+		announceFor,
+		switchOffInMenu,
+		statuses,
+		compactions,
+		branch,
+		until,
+		decide,
+		command,
+		announce,
+		traces,
+		streamSimple,
+		continueAt,
+		compaction: () => compaction,
+		done: () => (warmer?.cancel(), emit("session_shutdown"), mock.timers.reset()),
+	};
 }
 
-const claudeGateway = (promptCache = { short: 3600, long: 3600 }) => ({ ...MODELS.anthropic["claude-sonnet-4-6"], provider: "gateway-fixture", baseUrl: "https://fixture.invalid", promptCache });
+const claudeGateway = (promptCache = { short: 3600, long: 3600 }) => ({
+	...MODELS.anthropic["claude-sonnet-4-6"],
+	provider: "gateway-fixture",
+	baseUrl: "https://fixture.invalid",
+	promptCache,
+});
 // The values models.json holds for a proxy configured with an API key: the key's.
 const keyValues = { short: 300, long: 3600 };
 // Its write price as providers.dev publishes one (the input price), where Pi's catalog has none: a published 0 would be a
 // miss that costs nothing more, and nothing kept warm.
 const deepseek = (provider: string, promptCache: { short: number; long: number }, cost?: Record<string, number>) => {
 	const real = MODELS.openrouter["deepseek/deepseek-v4-pro"];
-	return { ...real, provider, baseUrl: "https://gateway.invalid/v1", promptCache, cost: cost ?? { ...real.cost, cacheWrite: real.cost.cacheWrite || real.cost.input } };
+	return {
+		...real,
+		provider,
+		baseUrl: "https://gateway.invalid/v1",
+		promptCache,
+		cost: cost ?? { ...real.cost, cacheWrite: real.cost.cacheWrite || real.cost.input },
+	};
 };
 // The prices (dollars per million tokens) Pi 1.5.2's catalog gave this model, which the sequences with Pi's own warmer
 // were written for: Pi's warmer weighs a refresh by them, so they are stated here and no later catalog change moves them.
@@ -461,7 +790,12 @@ for (const on of [11, 1]) {
 		const s = await session({
 			model: claudeGateway(),
 			// Current-format model data showing the route's published cache-read price: the budget is in dollars.
-			store: { providers: { "gateway-fixture": { [CLAUDE_ID]: { cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 } } } }, upstreams: {} },
+			store: {
+				providers: {
+					"gateway-fixture": { [CLAUDE_ID]: { cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 } } },
+				},
+				upstreams: {},
+			},
 			settings: { keepWarmMinutes: 720, compactBeforeExpiry: true, modelData: true },
 			prompt: N,
 			answered: { read: 0, write: N, oneHour: N },
@@ -481,31 +815,70 @@ for (const on of [11, 1]) {
 		const refreshedAt = Array.from({ length: on }, (_, i) => (i + 1) * step);
 		const last = refreshedAt.at(-1)!;
 		await s.until(last + 30);
-		assert.deepEqual(s.wires.map((w) => [w.kind, w.at, w.cap]), refreshedAt.map((at) => ["refresh", at, 1]), "every refresh capped at one token");
+		assert.deepEqual(
+			s.wires.map((w) => [w.kind, w.at, w.cap]),
+			refreshedAt.map((at) => ["refresh", at, 1]),
+			"every refresh capped at one token",
+		);
 		const stops = s.traces().filter((r: Any) => r.stop);
 		if (on === 11) {
-			assert.deepEqual(stops.map((r: Any) => r.stop), ["budget"], "warming ended on its budget");
+			assert.deepEqual(
+				stops.map((r: Any) => r.stop),
+				["budget"],
+				"warming ended on its budget",
+			);
 			assert.deepEqual(s.decide(), { action: "stop" }, "Pi's warming stays stopped");
 		} else {
-			assert.deepEqual(stops.map((r: Any) => [r.stop, r.reason]), [["unable", "the extension's refresh reports a cache write partly in the 5-minute and partly in the 1-hour cache; the request's cache lasts 60 min by the route's data"]], "handed over");
+			assert.deepEqual(
+				stops.map((r: Any) => [r.stop, r.reason]),
+				[
+					[
+						"unable",
+						"the extension's refresh reports a cache write partly in the 5-minute and partly in the 1-hour cache; the request's cache lasts 60 min by the route's data",
+					],
+				],
+				"handed over",
+			);
 			assert.equal(s.decide(), undefined, "Pi's warming decides");
 		}
 		// The countdown runs to five minutes after that refresh left.
 		const expiry = last + 300;
-		assert.ok(s.statuses.at(-1)?.startsWith(`cache warm · ${formatRemaining((expiry - sec()) * 1000)} left`), s.statuses.at(-1));
-		assert.match(await s.command(), new RegExp(`cache: ${formatRemaining((expiry - sec()) * 1000)} left \\(lifetime 5 min, the shortest lifetime read since\\)`));
+		assert.ok(
+			s.statuses.at(-1)?.startsWith(`cache warm · ${formatRemaining((expiry - sec()) * 1000)} left`),
+			s.statuses.at(-1),
+		);
+		assert.match(
+			await s.command(),
+			new RegExp(
+				`cache: ${formatRemaining((expiry - sec()) * 1000)} left \\(lifetime 5 min, the shortest lifetime read since\\)`,
+			),
+		);
 		await s.until(41_300);
 		const summaries = s.wires.filter((w) => w.kind === "summary");
-		assert.deepEqual(summaries.map((w) => [w.at, w.read, w.write]), [[expiry - 20, N, 0]], "the summary leaves 20 s before that expiry and reads the whole prompt");
-		assert.ok(s.wires.every((w) => w.at < expiry), "nothing leaves at or after it (41,200 s on the second review)");
+		assert.deepEqual(
+			summaries.map((w) => [w.at, w.read, w.write]),
+			[[expiry - 20, N, 0]],
+			"the summary leaves 20 s before that expiry and reads the whole prompt",
+		);
+		assert.ok(
+			s.wires.every((w) => w.at < expiry),
+			"nothing leaves at or after it (41,200 s on the second review)",
+		);
 		assert.deepEqual(s.wires.filter((w) => w.kind === "refresh").length, on, `no refresh after it (6,840 s)`);
 	});
 }
 
 // A Chat Completions gateway whose period runs on the private account's hour; its public fallback's cache lasts 150 s.
 const chatStore = (fallbackShort: number) => ({
-	upstreams: { "switchable-gateway": { [DEEPSEEK_ID]: { upstreams: [{ provider: "private-account", model: DEEPSEEK_ID, subscription: false }] } } },
-	providers: { "private-account": { [DEEPSEEK_ID]: { short: 3600, long: 3600 } }, openrouter: { [DEEPSEEK_ID]: { short: fallbackShort } } },
+	upstreams: {
+		"switchable-gateway": {
+			[DEEPSEEK_ID]: { upstreams: [{ provider: "private-account", model: DEEPSEEK_ID, subscription: false }] },
+		},
+	},
+	providers: {
+		"private-account": { [DEEPSEEK_ID]: { short: 3600, long: 3600 } },
+		openrouter: { [DEEPSEEK_ID]: { short: fallbackShort } },
+	},
 });
 const FALLBACK = [{ provider: "openrouter", model: DEEPSEEK_ID, subscription: false }];
 
@@ -534,13 +907,23 @@ test("a refresh that misses while the gateway announces its 150-second route: no
 	});
 	t.after(() => s.done());
 	await s.until(4000);
-	assert.deepEqual(s.wires.map((w) => [w.kind, w.at, w.read]), [["refresh", 3420, 0]], "the refresh missed; nothing after it");
+	assert.deepEqual(
+		s.wires.map((w) => [w.kind, w.at, w.read]),
+		[["refresh", 3420, 0]],
+		"the refresh missed; nothing after it",
+	);
 	assert.deepEqual(s.compactions, [], "no summary: the route changed, so the cache's expiry is unknown");
-	assert.match(await s.command(), /cache: expiry not known \(lifetime 3 min, the shortest lifetime read since\): the route changed/);
+	assert.match(
+		await s.command(),
+		/cache: expiry not known \(lifetime 3 min, the shortest lifetime read since\): the route changed/,
+	);
 	assert.match(s.statuses.at(-1) ?? "", /^cache cold/);
 });
 
-for (const route of ["the 150-second route is announced just before the summary's payload hook", "the route stays"] as const) {
+for (const route of [
+	"the 150-second route is announced just before the summary's payload hook",
+	"the route stays",
+] as const) {
 	test(`a covered period at 3,580 s, its answer reporting no cache write: no summary, ${route}`, async (t) => {
 		const N = 180_000;
 		let expires = 3600;
@@ -568,12 +951,29 @@ for (const route of ["the 150-second route is announced just before the summary'
 		});
 		t.after(() => s.done());
 		await s.until(4000);
-		assert.deepEqual(s.traces().filter((r: Any) => r.stop).map((r: Any) => r.stop), ["limit"], "the hour covers the 30 minutes");
+		assert.deepEqual(
+			s
+				.traces()
+				.filter((r: Any) => r.stop)
+				.map((r: Any) => r.stop),
+			["limit"],
+			"the hour covers the 30 minutes",
+		);
 		// Chat Completions answers report no cache write: no lifetime is evidenced, so compacting before expiry is Pi's
 		// and nothing starts at 3,580 s, whether the route changes or stays.
 		assert.deepEqual(s.compactions, []);
-		assert.deepEqual(s.wires.filter((w) => w.kind === "summary"), [], "nothing reaches the transport");
-		assert.deepEqual(s.traces().filter((r: Any) => r.event === "expiry").map((r: Any) => [r.action, r.reason]), [["skip", "the last answer wrote nothing to the cache, so it reported no lifetime: compacting is left to Pi"]]);
+		assert.deepEqual(
+			s.wires.filter((w) => w.kind === "summary"),
+			[],
+			"nothing reaches the transport",
+		);
+		assert.deepEqual(
+			s
+				.traces()
+				.filter((r: Any) => r.event === "expiry")
+				.map((r: Any) => [r.action, r.reason]),
+			[["skip", "the last answer wrote nothing to the cache, so it reported no lifetime: compacting is left to Pi"]],
+		);
 	});
 }
 
@@ -586,7 +986,10 @@ const A = { provider: "account-a", model: CLAUDE_ID, subscription: true };
 const B = { provider: "account-b", model: CLAUDE_ID, subscription: false };
 const accounts = (bShort: number) => ({
 	upstreams: { "gateway-fixture": { [CLAUDE_ID]: { upstreams: [A] } } },
-	providers: { "account-a": { [CLAUDE_ID]: { short: 3600, long: 3600 } }, "account-b": { [CLAUDE_ID]: { short: bShort, long: 3600 } } },
+	providers: {
+		"account-a": { [CLAUDE_ID]: { short: 3600, long: 3600 } },
+		"account-b": { [CLAUDE_ID]: { short: bShort, long: 3600 } },
+	},
 });
 for (const variant of ["reads everything", "reads 570,000 and writes 30,000 into the five-minute cache"] as const) {
 	test(`a route that returns: the refresh at 3,420 s on route B ${variant}, route A is reported again at 3,450 s: no summary, no refresh, cold`, async (t) => {
@@ -617,10 +1020,21 @@ for (const variant of ["reads everything", "reads 570,000 and writes 30,000 into
 		active = "a";
 		s.announce([A]);
 		await s.until(7100);
-		assert.deepEqual(s.wires.map((w) => [w.kind, w.at]), [["refresh", 3420]], "no summary at 3,700 s or 7,000 s, no refresh at 6,840 s");
+		assert.deepEqual(
+			s.wires.map((w) => [w.kind, w.at]),
+			[["refresh", 3420]],
+			"no summary at 3,700 s or 7,000 s, no refresh at 6,840 s",
+		);
 		assert.deepEqual(s.compactions, []);
-		assert.match(s.statuses.at(-1) ?? "", /^cache cold · next message full price · keep-warm: Pi's \(/, "cold, and the period is Pi's");
-		assert.match(await s.command(), /\ncache: expiry not known \(lifetime 5 min, the shortest lifetime read since\): the route changed \(the proxy's report of what answered differs from its report for the answer that wrote this cache, so the next request may not read this cache\); this extension counts it as expired and sends no refresh or summary on it\n/);
+		assert.match(
+			s.statuses.at(-1) ?? "",
+			/^cache cold · next message full price · keep-warm: Pi's \(/,
+			"cold, and the period is Pi's",
+		);
+		assert.match(
+			await s.command(),
+			/\ncache: expiry not known \(lifetime 5 min, the shortest lifetime read since\): the route changed \(the proxy's report of what answered differs from its report for the answer that wrote this cache, so the next request may not read this cache\); this extension counts it as expired and sends no refresh or summary on it\n/,
+		);
 	});
 }
 
@@ -644,11 +1058,23 @@ test("another route with the same hour announced at 100 s, the first again at 13
 	assert.deepEqual(s.wires, [], "no refresh, no summary");
 	assert.deepEqual(s.compactions, []);
 	const stops = s.traces().filter((r: Any) => r.stop);
-	assert.deepEqual(stops.map((r: Any) => r.stop), ["unable"]);
+	assert.deepEqual(
+		stops.map((r: Any) => r.stop),
+		["unable"],
+	);
 	// The two reports, whole, as the proxy sent them.
-	assert.match(stops[0].reason, /^the period's answer was served by \{.*"account":"a\.account-a\.claude-sonnet-4-6\.login".*"entry":"account-a\/claude-sonnet-4-6".*\}( account [^ ,]+)?, and a request of the model was served by \{.*"account":"a\.account-b\.claude-sonnet-4-6\.key".*"entry":"account-b\/claude-sonnet-4-6".*\}( account [^ ]+)? since: a cache on one route says nothing about the other's$/);
-	assert.match(s.statuses.at(-1) ?? "", /^cache cold · next message full price · keep-warm: Pi's \(the route changed\)/);
-	assert.match(await s.command(), /\ncache: expiry not known \(lifetime 60 min, providers.dev\): the route changed \(the proxy's report of what answered differs from its report for the answer that wrote this cache, so the next request may not read this cache\); this extension counts it as expired and sends no refresh or summary on it\n/);
+	assert.match(
+		stops[0].reason,
+		/^the period's answer was served by \{.*"account":"a\.account-a\.claude-sonnet-4-6\.login".*"entry":"account-a\/claude-sonnet-4-6".*\}( account [^ ,]+)?, and a request of the model was served by \{.*"account":"a\.account-b\.claude-sonnet-4-6\.key".*"entry":"account-b\/claude-sonnet-4-6".*\}( account [^ ]+)? since: a cache on one route says nothing about the other's$/,
+	);
+	assert.match(
+		s.statuses.at(-1) ?? "",
+		/^cache cold · next message full price · keep-warm: Pi's \(the route changed\)/,
+	);
+	assert.match(
+		await s.command(),
+		/\ncache: expiry not known \(lifetime 60 min, providers.dev\): the route changed \(the proxy's report of what answered differs from its report for the answer that wrote this cache, so the next request may not read this cache\); this extension counts it as expired and sends no refresh or summary on it\n/,
+	);
 });
 
 // ------------------------------------------------------------------------------- the third review's finding 3: Pi's question
@@ -656,15 +1082,27 @@ test("another route with the same hour announced at 100 s, the first again at 13
 // A Chat Completions gateway whose 300-second route gives way at 100 s to another, announced, with a 150-second or a
 // 600-second cache; a 1,000,000-token prompt. Pi's own warmer keeps the 270-second cadence of the first route. The
 // period is Pi's from the announcement; Pi is stopped only once nothing seen says the cache is alive.
-for (const [label, ttl] of [["150-second", 150], ["600-second", 600]] as const) {
+for (const [label, ttl] of [
+	["150-second", 150],
+	["600-second", 600],
+] as const) {
 	test(`Pi's real warmer after a hand-over: the ${label} route announced at 100 s`, async (t) => {
 		const N = 1_000_000;
 		let expires = 300;
 		const s = await session({
 			model: deepseek("test-gateway", { short: 300, long: 300 }, DEEPSEEK_PRICES),
 			store: {
-				upstreams: { "test-gateway": { [DEEPSEEK_ID]: { upstreams: [{ provider: "ordinary-account", model: DEEPSEEK_ID, subscription: false }] } } },
-				providers: { "ordinary-account": { [DEEPSEEK_ID]: { short: 300 } }, openrouter: { [DEEPSEEK_ID]: { short: ttl } } },
+				upstreams: {
+					"test-gateway": {
+						[DEEPSEEK_ID]: {
+							upstreams: [{ provider: "ordinary-account", model: DEEPSEEK_ID, subscription: false }],
+						},
+					},
+				},
+				providers: {
+					"ordinary-account": { [DEEPSEEK_ID]: { short: 300 } },
+					openrouter: { [DEEPSEEK_ID]: { short: ttl } },
+				},
 			},
 			settings: { keepWarmMinutes: 120, compactBeforeExpiry: false },
 			prompt: N,
@@ -681,7 +1119,11 @@ for (const [label, ttl] of [["150-second", 150], ["600-second", 600]] as const) 
 		expires = 100 + ttl;
 		s.announce([{ provider: "openrouter", model: DEEPSEEK_ID, subscription: false }]);
 		await s.until(1850);
-		assert.deepEqual(s.wires.filter((w) => w.kind !== "pi"), [], "the extension sends nothing");
+		assert.deepEqual(
+			s.wires.filter((w) => w.kind !== "pi"),
+			[],
+			"the extension sends nothing",
+		);
 		const pi = s.wires.filter((w) => w.kind === "pi");
 		if (ttl === 150) {
 			// Gone by 150 s: Pi's six full-price refreshes ($5.73 on the third review) are stopped at the first.
@@ -689,8 +1131,14 @@ for (const [label, ttl] of [["150-second", 150], ["600-second", 600]] as const) 
 			assert.deepEqual(pi, []);
 		} else {
 			// Gone by 300 s, then by 300 s after each of Pi's own refreshes: none is stopped, and each reads the cache.
-			assert.deepEqual(s.decisions, [270, 540, 810, 1080, 1350, 1620].map((at) => ({ at, answer: undefined })));
-			assert.deepEqual(pi.map((w) => [Math.round(w.at), w.read]), [270, 540, 810, 1080, 1350, 1620].map((at) => [at, N]));
+			assert.deepEqual(
+				s.decisions,
+				[270, 540, 810, 1080, 1350, 1620].map((at) => ({ at, answer: undefined })),
+			);
+			assert.deepEqual(
+				pi.map((w) => [Math.round(w.at), w.read]),
+				[270, 540, 810, 1080, 1350, 1620].map((at) => [at, N]),
+			);
 		}
 	});
 }
@@ -704,8 +1152,15 @@ test("a covered period handed over: Pi's question at 543 s is not stopped, its o
 	const s = await session({
 		model: claudeGateway(),
 		store: {
-			upstreams: { "gateway-fixture": { [CLAUDE_ID]: { upstreams: [{ provider: "claude-subscription", model: CLAUDE_ID, subscription: true }] } } },
-			providers: { "claude-subscription": { [CLAUDE_ID]: { short: 3600, long: 3600 } }, anthropic: { [CLAUDE_ID]: { short: 300, long: 3600 } } },
+			upstreams: {
+				"gateway-fixture": {
+					[CLAUDE_ID]: { upstreams: [{ provider: "claude-subscription", model: CLAUDE_ID, subscription: true }] },
+				},
+			},
+			providers: {
+				"claude-subscription": { [CLAUDE_ID]: { short: 3600, long: 3600 } },
+				anthropic: { [CLAUDE_ID]: { short: 300, long: 3600 } },
+			},
 		},
 		settings: { keepWarmMinutes: 30, compactBeforeExpiry: false },
 		prompt: N,
@@ -713,9 +1168,25 @@ test("a covered period handed over: Pi's question at 543 s is not stopped, its o
 		serve: () => ({ read: N, write: 0, oneHour: 0 }),
 	});
 	t.after(() => s.done());
-	const receipt = (fields: Record<string, number>) => s.ctx.sessionManager.appendUsage("cache_warm", s.ctx.model.provider, s.ctx.model.id, { input: 5, output: 1, cacheRead: N, cacheWrite: 0, cacheWrite1h: 0, totalTokens: N + 6, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }, ...fields });
+	const receipt = (fields: Record<string, number>) =>
+		s.ctx.sessionManager.appendUsage("cache_warm", s.ctx.model.provider, s.ctx.model.id, {
+			input: 5,
+			output: 1,
+			cacheRead: N,
+			cacheWrite: 0,
+			cacheWrite1h: 0,
+			totalTokens: N + 6,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			...fields,
+		});
 	await s.until(10);
-	assert.deepEqual(s.traces().filter((r: Any) => r.stop).map((r: Any) => r.stop), ["limit"]);
+	assert.deepEqual(
+		s
+			.traces()
+			.filter((r: Any) => r.stop)
+			.map((r: Any) => r.stop),
+		["limit"],
+	);
 	assert.deepEqual(s.decide(), { action: "stop" }, "Pi stays stopped while the period holds");
 	await s.until(273);
 	receipt({ cacheRead: 570_000, cacheWrite: 30_000 });
@@ -739,8 +1210,21 @@ const LOGIN = { provider: "claude-subscription", model: CLAUDE_ID, subscription:
 const KEY = { provider: "anthropic", model: CLAUDE_ID, subscription: false };
 const loginOverKey = () => ({
 	// The gateway lists the login over the key (the login's priority higher): the login serves, the key is its fallback.
-	upstreams: { "gateway-fixture": { [CLAUDE_ID]: { upstreams: [KEY], accounts: [[LOGIN, 1], [KEY, 0]] } } },
-	providers: { anthropic: { [CLAUDE_ID]: { short: 300, long: 3600 } }, "claude-subscription": { [CLAUDE_ID]: { short: 3600, long: 3600 } } },
+	upstreams: {
+		"gateway-fixture": {
+			[CLAUDE_ID]: {
+				upstreams: [KEY],
+				accounts: [
+					[LOGIN, 1],
+					[KEY, 0],
+				],
+			},
+		},
+	},
+	providers: {
+		anthropic: { [CLAUDE_ID]: { short: 300, long: 3600 } },
+		"claude-subscription": { [CLAUDE_ID]: { short: 3600, long: 3600 } },
+	},
 });
 // A provider, each account with a cache of its own; `account` says which one serves now.
 const accountCaches = (N: number) => {
@@ -776,7 +1260,11 @@ test("a report about another model never touches the period: a helper's request 
 	await s.until(615);
 	assert.match(await s.command(), /\ncache: 49m left \(lifetime 60 min, /, "the hour cache, 49 minutes left");
 	await s.until(3500);
-	assert.deepEqual(s.wires.map((w) => [w.kind, w.at, w.read]), [["refresh", 3420, N]], "the refresh reads the whole prompt (on the third review it was not sent; the next turn paid $3.60)");
+	assert.deepEqual(
+		s.wires.map((w) => [w.kind, w.at, w.read]),
+		[["refresh", 3420, N]],
+		"the refresh reads the whole prompt (on the third review it was not sent; the next turn paid $3.60)",
+	);
 });
 
 test("a reported switch from a subscription to an API key of one upstream is a change of route: no refresh into the key's empty cache", async (t) => {
@@ -787,7 +1275,20 @@ test("a reported switch from a subscription to an API key of one upstream is a c
 	const s = await session({
 		model: claudeGateway(),
 		// The login over the key, one upstream: the login serves, the key is its fallback.
-		store: { upstreams: { "gateway-fixture": { [CLAUDE_ID]: { upstreams: [key], accounts: [[login, 1], [key, 0]] } } }, providers: { "compat-upstream": { [CLAUDE_ID]: { short: 3600, long: 3600 } } } },
+		store: {
+			upstreams: {
+				"gateway-fixture": {
+					[CLAUDE_ID]: {
+						upstreams: [key],
+						accounts: [
+							[login, 1],
+							[key, 0],
+						],
+					},
+				},
+			},
+			providers: { "compat-upstream": { [CLAUDE_ID]: { short: 3600, long: 3600 } } },
+		},
 		settings: { keepWarmMinutes: 120, compactBeforeExpiry: false },
 		prompt: N,
 		answered: { read: 0, write: N, oneHour: N },
@@ -802,14 +1303,23 @@ test("a reported switch from a subscription to an API key of one upstream is a c
 	assert.equal(s.decide(), undefined, "the period is Pi's");
 	// Nothing is known of the key's cache: cold, whatever Pi sent (it read "49m left by Pi's own warming").
 	assert.match(s.statuses.at(-1) ?? "", /^cache cold · /);
-	assert.match(await s.command(), /\ncache: expiry not known \(lifetime 60 min, [^)]*\): the route changed \(the proxy's report of what answered differs from its report for the answer that wrote this cache, so the next request may not read this cache\); this extension counts it as expired and sends no refresh or summary on it\n/);
+	assert.match(
+		await s.command(),
+		/\ncache: expiry not known \(lifetime 60 min, [^)]*\): the route changed \(the proxy's report of what answered differs from its report for the answer that wrote this cache, so the next request may not read this cache\); this extension counts it as expired and sends no refresh or summary on it\n/,
+	);
 	await s.until(3700);
 	assert.deepEqual(s.wires, [], "no refresh (on the third review one wrote 600,000 into the key's cache for $3.60)");
 });
 
 for (const [label, later] of [
 	["the API key is reported at 10 s, before Pi goes idle", [[10, KEY]]],
-	["the API key at 1 s, then the login again at 2 s, before Pi goes idle", [[1, KEY], [2, LOGIN]]],
+	[
+		"the API key at 1 s, then the login again at 2 s, before Pi goes idle",
+		[
+			[1, KEY],
+			[2, LOGIN],
+		],
+	],
 ] as const) {
 	test(`the answer's own report is the login's, then ${label}: the period is Pi's, the route changed`, async (t) => {
 		const N = 600_000;
@@ -832,7 +1342,10 @@ for (const [label, later] of [
 		t.after(() => s.done());
 		await s.until(270);
 		assert.equal(s.decide(), undefined, "not taken: Pi's warming decides");
-		assert.match(await s.command(), /left to Pi's own warming: the proxy reported a route for this model after the last answer ended that is not the answer's own/);
+		assert.match(
+			await s.command(),
+			/left to Pi's own warming: the proxy reported a route for this model after the last answer ended that is not the answer's own/,
+		);
 		await s.until(3700);
 		assert.deepEqual(s.wires, [], "no refresh at 3,420 s");
 	});
@@ -863,7 +1376,10 @@ test("a model switch away and back keeps the route's report: 58 min on return, P
 	assert.doesNotMatch(shown, /the route changed/);
 	// Pi's warming keeps it (its six refreshes, the last at 1,620 s); the answer's own hour has passed.
 	await s.until(3601);
-	assert.deepEqual(s.wires.filter((w) => w.kind === "pi").map((w) => Math.round(w.at)), [270, 540, 810, 1080, 1350, 1620]);
+	assert.deepEqual(
+		s.wires.filter((w) => w.kind === "pi").map((w) => Math.round(w.at)),
+		[270, 540, 810, 1080, 1350, 1620],
+	);
 	assert.match(await s.command(), /\ncache: 26m left by Pi's own warming \(lifetime 60 min, /);
 });
 
@@ -889,12 +1405,23 @@ test("after a reported change of route, neither the footer nor /cache-keeper cla
 	s.ctx.model = own;
 	s.emit("model_select");
 	await s.until(270);
-	s.ctx.sessionManager.appendUsage("cache_warm", own.provider, own.id, { input: 2, output: 1, cacheRead: N, cacheWrite: 0, cacheWrite1h: 0, totalTokens: N + 3, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
+	s.ctx.sessionManager.appendUsage("cache_warm", own.provider, own.id, {
+		input: 2,
+		output: 1,
+		cacheRead: N,
+		cacheWrite: 0,
+		cacheWrite1h: 0,
+		totalTokens: N + 3,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+	});
 	await s.until(400);
 	s.announce([KEY]);
 	await s.until(415);
 	assert.doesNotMatch(s.statuses.at(-1) ?? "", /cache warm/, "the footer claims no warm cache");
-	assert.match(await s.command(), /\ncache: expiry not known \(lifetime 5 min, [^)]*\): the route changed \(the proxy's report of what answered differs from its report for the answer that wrote this cache, so the next request may not read this cache\); this extension counts it as expired and sends no refresh or summary on it\n/);
+	assert.match(
+		await s.command(),
+		/\ncache: expiry not known \(lifetime 5 min, [^)]*\): the route changed \(the proxy's report of what answered differs from its report for the answer that wrote this cache, so the next request may not read this cache\); this extension counts it as expired and sends no refresh or summary on it\n/,
+	);
 	assert.deepEqual(s.wires, []);
 });
 
@@ -921,7 +1448,9 @@ const offPeriod = async (t: { after: (fn: () => void) => void }) => {
 	t.after(() => s.done());
 	const to = (account: "A" | "B") => {
 		current = account;
-		s.announce(account === "A" ? [{ provider: "private-account", model: DEEPSEEK_ID, subscription: false }] : FALLBACK);
+		s.announce(
+			account === "A" ? [{ provider: "private-account", model: DEEPSEEK_ID, subscription: false }] : FALLBACK,
+		);
 	};
 	return { s, N, to };
 };
@@ -960,7 +1489,13 @@ for (const how of ["in this window's settings menu", "saved from another window"
 		const other = { provider: "openrouter", model: DEEPSEEK_ID, subscription: false };
 		const s = await session({
 			model: deepseek("switchable-gateway", { short: 300, long: 300 }, DEEPSEEK_PRICES),
-			store: { upstreams: { "switchable-gateway": { [DEEPSEEK_ID]: { upstreams: [original] } } }, providers: { "private-account": { [DEEPSEEK_ID]: { short: 300, long: 300 } }, openrouter: { [DEEPSEEK_ID]: { short: 300, long: 300 } } } },
+			store: {
+				upstreams: { "switchable-gateway": { [DEEPSEEK_ID]: { upstreams: [original] } } },
+				providers: {
+					"private-account": { [DEEPSEEK_ID]: { short: 300, long: 300 } },
+					openrouter: { [DEEPSEEK_ID]: { short: 300, long: 300 } },
+				},
+			},
 			settings: { keepWarmMinutes: 120, compactBeforeExpiry: true },
 			prompt: N,
 			answered: { read: N, write: 0, oneHour: 0 },
@@ -977,12 +1512,32 @@ for (const how of ["in this window's settings menu", "saved from another window"
 		s.announce([other]);
 		await s.until(100);
 		if (how === "in this window's settings menu") await s.switchOffInMenu();
-		else writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheKeeper: { modelData: false, cacheRetention: "short", compactAtPercent: 0, minContextTokens: 140_000, keepWarmMinutes: 0, compactBeforeExpiry: true } }));
+		else
+			writeFileSync(
+				join(dir, "settings.json"),
+				JSON.stringify({
+					cacheKeeper: {
+						modelData: false,
+						cacheRetention: "short",
+						compactAtPercent: 0,
+						minContextTokens: 140_000,
+						keepWarmMinutes: 0,
+						compactBeforeExpiry: true,
+					},
+				}),
+			);
 		await s.until(1800);
-		assert.match(s.statuses.at(-1) ?? "", /^cache warm · 2m left/, "the footer counts Pi's last refresh, as /cache-keeper does");
+		assert.match(
+			s.statuses.at(-1) ?? "",
+			/^cache warm · 2m left/,
+			"the footer counts Pi's last refresh, as /cache-keeper does",
+		);
 		assert.match(await s.command(), /\ncache: 2m left \(/);
 		await s.until(1930);
-		assert.deepEqual(s.wires.map((w) => [w.kind, Math.round(w.at), w.read]), [...[270, 540, 810, 1080, 1350, 1620].map((at, i) => ["pi", at, i === 0 ? 0 : N])]);
+		assert.deepEqual(
+			s.wires.map((w) => [w.kind, Math.round(w.at), w.read]),
+			[...[270, 540, 810, 1080, 1350, 1620].map((at, i) => ["pi", at, i === 0 ? 0 : N])],
+		);
 		assert.deepEqual(s.compactions, [], "compacting before expiry is left to Pi");
 	});
 }
@@ -1006,7 +1561,15 @@ test("a receipt of Pi's recorded during the summary's preparation is read at its
 		beforeHook: (kind) => {
 			if (kind !== "summary") return;
 			mock.timers.tick(2000);
-			s.ctx.sessionManager.appendUsage("cache_warm", s.ctx.model.provider, s.ctx.model.id, { input: 5, output: 1, cacheRead: 570_000, cacheWrite: 30_000, cacheWrite1h: 1_000, totalTokens: N + 6, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
+			s.ctx.sessionManager.appendUsage("cache_warm", s.ctx.model.provider, s.ctx.model.id, {
+				input: 5,
+				output: 1,
+				cacheRead: 570_000,
+				cacheWrite: 30_000,
+				cacheWrite1h: 1_000,
+				totalTokens: N + 6,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			});
 			mock.timers.tick(1000);
 		},
 	});
@@ -1015,7 +1578,10 @@ test("a receipt of Pi's recorded during the summary's preparation is read at its
 	assert.deepEqual(s.compactions, [3580]);
 	assert.deepEqual(s.wires, [], "nothing reaches the transport");
 	const record = s.traces().find((r: Any) => r.event === "compact");
-	assert.deepEqual([record.outcome, record.reason], ["cancelled", "the prompt cache expired before the summary request left"]);
+	assert.deepEqual(
+		[record.outcome, record.reason],
+		["cancelled", "the prompt cache expired before the summary request left"],
+	);
 });
 
 // ------------------------------------------------------------ whose report it is: only one that came while the request was out
@@ -1025,7 +1591,10 @@ test("a receipt of Pi's recorded during the summary's preparation is read at its
 // came while the period's request was out.
 const loginConfigured = () => ({
 	upstreams: { "gateway-fixture": { [CLAUDE_ID]: { upstreams: [LOGIN] } } },
-	providers: { "claude-subscription": { [CLAUDE_ID]: { short: 3600, long: 3600 } }, anthropic: { [CLAUDE_ID]: { short: 300, long: 3600 } } },
+	providers: {
+		"claude-subscription": { [CLAUDE_ID]: { short: 3600, long: 3600 } },
+		anthropic: { [CLAUDE_ID]: { short: 300, long: 3600 } },
+	},
 });
 const helperSession = (o: Partial<Setup>) => {
 	const N = 600_000;
@@ -1046,7 +1615,10 @@ test("the answer's own route unreported, a helper's request on the API key repor
 	t.after(() => s.done());
 	await s.until(270);
 	assert.equal(s.decide(), undefined, "not taken");
-	assert.match(await s.command(), /left to Pi's own warming: the proxy reported a route for this model after the last answer ended that is not the answer's own \(or none for the answer itself\)/);
+	assert.match(
+		await s.command(),
+		/left to Pi's own warming: the proxy reported a route for this model after the last answer ended that is not the answer's own \(or none for the answer itself\)/,
+	);
 	await s.until(3700);
 	assert.deepEqual(s.wires, [], "no refresh (on the second look one wrote 600,000 on the key for $3.60)");
 });
@@ -1066,7 +1638,13 @@ test("the stable short-hour route with its own report while the request was out:
 	const s = await helperSession({ whileOut: (announce) => announce([LOGIN]) });
 	t.after(() => s.done());
 	await s.until(7000);
-	assert.deepEqual(s.wires.map((w) => [w.kind, w.at, w.read, w.cap]), [["refresh", 3420, 600_000, 1], ["refresh", 6840, 600_000, 1]]);
+	assert.deepEqual(
+		s.wires.map((w) => [w.kind, w.at, w.read, w.cap]),
+		[
+			["refresh", 3420, 600_000, 1],
+			["refresh", 6840, 600_000, 1],
+		],
+	);
 });
 
 // ---------------------------------------------- an answer whose request Pi re-sent in another form: the period is Pi's
@@ -1077,10 +1655,19 @@ test("the stable short-hour route with its own report while the request was out:
 const searchTool = (unions: number) => ({
 	name: "search",
 	description: "Search the catalog",
-	parameters: { type: "object", properties: Object.fromEntries(Array.from({ length: unions }, (_, i) => [`filter${i}`, { type: "string" }])), required: [] },
+	parameters: {
+		type: "object",
+		properties: Object.fromEntries(Array.from({ length: unions }, (_, i) => [`filter${i}`, { type: "string" }])),
+		required: [],
+	},
 	constrainedSampling: { type: "json_schema", strict: "prefer" },
 });
-const unionsIn = (schema: unknown): number => (Array.isArray(schema) ? schema.reduce((n: number, v) => n + unionsIn(v), 0) : schema && typeof schema === "object" ? ("anyOf" in schema ? 1 : 0) + Object.values(schema).reduce((n: number, v) => n + unionsIn(v), 0) : 0);
+const unionsIn = (schema: unknown): number =>
+	Array.isArray(schema)
+		? schema.reduce((n: number, v) => n + unionsIn(v), 0)
+		: schema && typeof schema === "object"
+			? ("anyOf" in schema ? 1 : 0) + Object.values(schema).reduce((n: number, v) => n + unionsIn(v), 0)
+			: 0;
 // The provider: an hour cache per form of the request (its tools and how many messages it has), renewed by each read; a
 // longer request of the same form reads the shorter one's and writes the rest (10,000). Strict tools over 16 unions are
 // rejected. Where `toolFirst`, the period's first request is answered with a call of `read`.
@@ -1089,13 +1676,23 @@ const strictProvider = (N: number, toolFirst = false) => {
 	return ({ kind, at, body }: { kind: Kind; at: number; body: Any }): Served => {
 		const strict = (body.tools ?? []).filter((tool: Any) => tool.strict);
 		const unions = strict.reduce((n: number, tool: Any) => n + unionsIn(tool.input_schema), 0);
-		if (unions > 16) return { reject: `Schemas contains too many parameters with union types (${unions}), maximum 16` };
+		if (unions > 16)
+			return { reject: `Schemas contains too many parameters with union types (${unions}), maximum 16` };
 		const form = JSON.stringify(body.tools);
 		const key = `${form}#${body.messages.length}`;
 		const alive = (k: string) => at < (caches.get(k) ?? -1);
-		const read = alive(key) ? N : [...caches.keys()].some((k) => k.startsWith(`${form}#`) && alive(k)) ? N - 10_000 : 0;
+		const read = alive(key)
+			? N
+			: [...caches.keys()].some((k) => k.startsWith(`${form}#`) && alive(k))
+				? N - 10_000
+				: 0;
 		caches.set(key, at + 3600);
-		return { read, write: N - read, oneHour: N - read, toolCall: toolFirst && kind === "answer" && body.messages.length === 1 };
+		return {
+			read,
+			write: N - read,
+			oneHour: N - read,
+			toolCall: toolFirst && kind === "answer" && body.messages.length === 1,
+		};
 	};
 };
 const strictSession = (unions: number, o: Partial<Setup> = {}) => {
@@ -1119,38 +1716,72 @@ const strictSession = (unions: number, o: Partial<Setup> = {}) => {
 test("Pi re-sent the answer's request without strict tools (17 unions, a 400): the period is Pi's, no refresh at 3,420 s, Pi's renewals go out, and the message at 4,000 s reads the cache", async (t) => {
 	const s = await strictSession(17, { piWarmer: true });
 	t.after(() => s.done());
-	assert.deepEqual(s.wires.filter((w) => w.kind === "answer").map((w) => [w.rejected ?? false, w.write]), [[true, 0], [false, 600_000]], "the strict form rejected, the plain one wrote the hour cache");
+	assert.deepEqual(
+		s.wires.filter((w) => w.kind === "answer").map((w) => [w.rejected ?? false, w.write]),
+		[
+			[true, 0],
+			[false, 600_000],
+		],
+		"the strict form rejected, the plain one wrote the hour cache",
+	);
 	await s.until(270);
 	assert.equal(s.decide(), undefined, "not taken: Pi's warming decides");
 	assert.match(await s.command(), /left to Pi's own warming: Pi re-sent the last answer's request in another form/);
 	assert.match(s.statuses.at(-1) ?? "", /keep-warm: Pi's \(request re-sent\)/);
 	await s.until(3700);
-	assert.deepEqual(s.wires.filter((w) => w.kind === "refresh"), [], "no refresh (it re-sent the rejected form at 3,420 s and got a 400 again)");
-	assert.ok(s.decisions.length > 0 && s.decisions.every((d) => d.answer === undefined), "Pi's questions answered with nothing");
+	assert.deepEqual(
+		s.wires.filter((w) => w.kind === "refresh"),
+		[],
+		"no refresh (it re-sent the rejected form at 3,420 s and got a 400 again)",
+	);
+	assert.ok(
+		s.decisions.length > 0 && s.decisions.every((d) => d.answer === undefined),
+		"Pi's questions answered with nothing",
+	);
 	const pis = s.wires.filter((w) => w.kind === "pi");
-	assert.ok(pis.length > 0 && pis.every((w) => !w.rejected && w.read === 600_000), "Pi's renewals go out and read the cache");
+	assert.ok(
+		pis.length > 0 && pis.every((w) => !w.rejected && w.read === 600_000),
+		"Pi's renewals go out and read the cache",
+	);
 	const next = await s.continueAt(4000);
-	assert.equal(next.usage.cacheRead, 600_000, "the message at 4,000 s reads the cache ($0.18, not a rewrite for $3.60)");
+	assert.equal(
+		next.usage.cacheRead,
+		600_000,
+		"the message at 4,000 s reads the cache ($0.18, not a rewrite for $3.60)",
+	);
 });
 
 test("strict tools within the provider's limits (16 unions): the request is sent as captured, refreshed at 3,420 s reading all 600,000", async (t) => {
 	const s = await strictSession(16);
 	t.after(() => s.done());
-	assert.deepEqual(s.wires.map((w) => [w.kind, w.rejected ?? false]), [["answer", false]]);
+	assert.deepEqual(
+		s.wires.map((w) => [w.kind, w.rejected ?? false]),
+		[["answer", false]],
+	);
 	await s.until(270);
 	assert.deepEqual(s.decide(), { action: "stop" }, "taken");
 	await s.until(3700);
-	assert.deepEqual(s.wires.filter((w) => w.kind === "refresh").map((w) => [w.at, w.read, w.cap, w.rejected ?? false]), [[3420, 600_000, 1, false]]);
+	assert.deepEqual(
+		s.wires.filter((w) => w.kind === "refresh").map((w) => [w.at, w.read, w.cap, w.rejected ?? false]),
+		[[3420, 600_000, 1, false]],
+	);
 });
 
 test("after Pi re-sent the first leg without strict tools, the run's later tool leg is built that way from the start: its period is taken, refreshed at 3,420 s reading all 600,000", async (t) => {
 	const s = await strictSession(17, { send: { legs: 2 }, serve: strictProvider(600_000, true) });
 	t.after(() => s.done());
-	assert.deepEqual(s.wires.filter((w) => w.kind === "answer").map((w) => w.rejected ?? false), [true, false, false], "only the first leg's strict form was rejected");
+	assert.deepEqual(
+		s.wires.filter((w) => w.kind === "answer").map((w) => w.rejected ?? false),
+		[true, false, false],
+		"only the first leg's strict form was rejected",
+	);
 	await s.until(270);
 	assert.deepEqual(s.decide(), { action: "stop" }, "taken");
 	await s.until(3700);
-	assert.deepEqual(s.wires.filter((w) => w.kind === "refresh").map((w) => [w.at, w.read, w.cap, w.rejected ?? false]), [[3420, 600_000, 1, false]]);
+	assert.deepEqual(
+		s.wires.filter((w) => w.kind === "refresh").map((w) => [w.at, w.read, w.cap, w.rejected ?? false]),
+		[[3420, 600_000, 1, false]],
+	);
 });
 
 // ------------------------------------------------------------------- an answer whose route the proxy does not name
@@ -1180,11 +1811,24 @@ test("an unnamed answer during a period is a change of route: the helper's answe
 	s.announce([]);
 	await s.until(615);
 	assert.match(s.statuses.at(-1) ?? "", /^cache cold/, "nothing says which cache is warm");
-	assert.match(await s.command(), /: the route changed \(the proxy's report of what answered differs from its report for the answer that wrote this cache, so the next request may not read this cache\); this extension counts it as expired/);
+	assert.match(
+		await s.command(),
+		/: the route changed \(the proxy's report of what answered differs from its report for the answer that wrote this cache, so the next request may not read this cache\); this extension counts it as expired/,
+	);
 	await s.until(3500);
-	assert.deepEqual(s.wires.filter((w) => w.kind === "refresh"), [], "no refresh on a guessed route");
+	assert.deepEqual(
+		s.wires.filter((w) => w.kind === "refresh"),
+		[],
+		"no refresh on a guessed route",
+	);
 	// Warming ended once, and the period is Pi's (what the clock read first against it is logged as the reason).
-	assert.deepEqual(s.traces().filter((r: { stop?: string }) => r.stop).map((r: { stop: string; handedOver?: string }) => [r.stop, r.handedOver]), [["unable", "evidence"]]);
+	assert.deepEqual(
+		s
+			.traces()
+			.filter((r: { stop?: string }) => r.stop)
+			.map((r: { stop: string; handedOver?: string }) => [r.stop, r.handedOver]),
+		[["unable", "evidence"]],
+	);
 });
 
 test("an answer whose own report names no route: the period is Pi's from its start, and two unnamed reports are never one route", async (t) => {
@@ -1201,10 +1845,16 @@ test("an answer whose own report names no route: the period is Pi's from its sta
 	t.after(() => s.done());
 	await s.until(270);
 	assert.equal(s.decide(), undefined, "Pi's own warming decides");
-	assert.match(await s.command(), /this session is left to Pi's own warming: the proxy did not name the route that served the last answer, so which route's cache it wrote is not known/);
+	assert.match(
+		await s.command(),
+		/this session is left to Pi's own warming: the proxy did not name the route that served the last answer, so which route's cache it wrote is not known/,
+	);
 	assert.match(s.statuses.at(-1) ?? "", /keep-warm: Pi's \(the route is unknown\)/);
 	await s.until(3500);
-	assert.deepEqual(s.wires.filter((w) => w.kind === "refresh"), []);
+	assert.deepEqual(
+		s.wires.filter((w) => w.kind === "refresh"),
+		[],
+	);
 });
 
 // The review's probe: DeepSeek on Chat Completions through a gateway, otherwise kept warm by the extension. An answer
@@ -1215,7 +1865,12 @@ for (const unnamed of [false, true]) {
 		const routed = deepseek("gateway-fixture", { short: 300, long: 3600 }, DEEPSEEK_PRICES);
 		const s = await session({
 			model: routed,
-			store: { providers: { deepseek: { [routed.id]: { short: 300, long: 3600 } } }, upstreams: { "gateway-fixture": { [routed.id]: { upstreams: [{ provider: "deepseek", model: routed.id }] } } } },
+			store: {
+				providers: { deepseek: { [routed.id]: { short: 300, long: 3600 } } },
+				upstreams: {
+					"gateway-fixture": { [routed.id]: { upstreams: [{ provider: "deepseek", model: routed.id }] } },
+				},
+			},
 			settings: { keepWarmMinutes: 120, compactBeforeExpiry: false },
 			prompt: N,
 			answered: { read: N, write: 0, oneHour: 0 },
@@ -1230,7 +1885,12 @@ for (const unnamed of [false, true]) {
 			// Unreported: no answer named its account (no marker), so which account serves is not known: Pi's.
 			const quiet = await session({
 				model: routed,
-				store: { providers: { deepseek: { [routed.id]: { short: 300, long: 3600 } } }, upstreams: { "gateway-fixture": { [routed.id]: { upstreams: [{ provider: "deepseek", model: routed.id }] } } } },
+				store: {
+					providers: { deepseek: { [routed.id]: { short: 300, long: 3600 } } },
+					upstreams: {
+						"gateway-fixture": { [routed.id]: { upstreams: [{ provider: "deepseek", model: routed.id }] } },
+					},
+				},
 				settings: { keepWarmMinutes: 120, compactBeforeExpiry: false },
 				prompt: N,
 				answered: { read: N, write: 0, oneHour: 0 },
@@ -1240,7 +1900,10 @@ for (const unnamed of [false, true]) {
 			try {
 				await quiet.until(280);
 				assert.equal(quiet.wires.filter((w) => w.kind === "refresh").length, 0);
-				assert.match(await quiet.command(), /left to Pi's own warming: the latest answer named no account \(no marker\)/);
+				assert.match(
+					await quiet.command(),
+					/left to Pi's own warming: the latest answer named no account \(no marker\)/,
+				);
 			} finally {
 				quiet.done();
 			}
@@ -1248,6 +1911,9 @@ for (const unnamed of [false, true]) {
 		}
 		assert.equal(refreshes, 0);
 		assert.match(s.statuses.at(-1) ?? "", /keep-warm: Pi's \(the route is unknown\)/);
-		assert.match(await s.command(), /this session is left to Pi's own warming: the proxy did not name the route that served the last answer/);
+		assert.match(
+			await s.command(),
+			/this session is left to Pi's own warming: the proxy did not name the route that served the last answer/,
+		);
 	});
 }

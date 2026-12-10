@@ -233,10 +233,14 @@ export function resolveRegion(
 	const firstPartyAnthropic =
 		guarded.size === 1 &&
 		guarded.has("anthropic") &&
-		(route.kind === "provimux" || route.base_url === undefined || strictHttpsUrl(route.base_url)?.hostname === "api.anthropic.com");
+		(route.kind === "provimux" ||
+			route.base_url === undefined ||
+			strictHttpsUrl(route.base_url)?.hostname === "api.anthropic.com");
 	if (firstPartyAnthropic && payloadRegion !== undefined) return normalizeRegion(payloadRegion);
 	if (route.kind !== "provimux" && route.base_url !== undefined) return regionFromBaseUrl(route.base_url);
-	return guarded.size > 0 && [...guarded].every((provider) => DEFAULT_GLOBAL_REGION_PROVIDERS.has(provider)) ? "global" : undefined;
+	return guarded.size > 0 && [...guarded].every((provider) => DEFAULT_GLOBAL_REGION_PROVIDERS.has(provider))
+		? "global"
+		: undefined;
 }
 
 /** A model on one of Pi's own direct providers: subscription login or API key. */
@@ -317,7 +321,10 @@ export function piRouteProviders(
 	return subscription ? way.login : way.api_key;
 }
 
-export function resolvePiReadings(catalog: R.ReadingsCatalog, route: Extract<Route, { kind: "pi_key" | "pi_login" }>): {
+export function resolvePiReadings(
+	catalog: R.ReadingsCatalog,
+	route: Extract<Route, { kind: "pi_key" | "pi_login" }>,
+): {
 	entries: R.Reading[];
 	listingOnly: R.Reading[];
 	incomplete: boolean;
@@ -326,7 +333,9 @@ export function resolvePiReadings(catalog: R.ReadingsCatalog, route: Extract<Rou
 	const allowed = piRouteProviders(catalog, route.pi_provider, signIn === "login");
 	if (!allowed || allowed.length === 0) return { entries: [], listingOnly: [], incomplete: false };
 	const allowedSet = new Set(allowed);
-	const indexed = catalog.piLookup(route.pi_provider, signIn, route.pi_model).filter((r) => allowedSet.has(r.provider));
+	const indexed = catalog
+		.piLookup(route.pi_provider, signIn, route.pi_model)
+		.filter((r) => allowedSet.has(r.provider));
 	const byProvider = new Map<string, R.Reading[]>();
 	for (const r of indexed) {
 		const list = byProvider.get(r.provider) ?? [];
@@ -346,7 +355,9 @@ export function resolvePiReadings(catalog: R.ReadingsCatalog, route: Extract<Rou
 			for (const r of hits) (r.entry ? entries : listingOnly).push(r);
 			continue;
 		}
-		const direct = R.isRef(`${prov}/${route.pi_model}`) ? catalog.lookup(`${prov}/${route.pi_model}` as R.Ref) : undefined;
+		const direct = R.isRef(`${prov}/${route.pi_model}`)
+			? catalog.lookup(`${prov}/${route.pi_model}` as R.Ref)
+			: undefined;
 		if (direct) {
 			if (!direct.entry) listingOnly.push(direct);
 			else if (direct.pi.length === 0) entries.push(direct);

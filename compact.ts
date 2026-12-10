@@ -30,7 +30,13 @@ import {
 import type { ClockView } from "./clock-view.ts";
 import { autoCompactionEnabled, fullThreshold, MIN_SUMMARY_TOKENS, summaryBudget } from "./config.ts";
 import { FETCH_APIS, unsentApi, type Quote, type Verdict } from "./dispatch.ts";
-import { describeGuardedFailure, KeeperPinError, summaryAttemptKey, type GuardedDispatchHandle, type KeeperPinController } from "./keeper-pin.ts";
+import {
+	describeGuardedFailure,
+	KeeperPinError,
+	summaryAttemptKey,
+	type GuardedDispatchHandle,
+	type KeeperPinController,
+} from "./keeper-pin.ts";
 import { dispatchCompact, dispatchStream, sendChecked, withEstimate, type PaidGate } from "./paid-gate.ts";
 import {
 	BYPASSED_SEND,
@@ -56,7 +62,13 @@ export class Compactor {
 	private readonly clock: ClockView;
 	private readonly keeperPin?: KeeperPinController;
 
-	constructor(state: KeeperState, routes: RouteReader, gate: PaidGate, clock: ClockView, keeperPin?: KeeperPinController) {
+	constructor(
+		state: KeeperState,
+		routes: RouteReader,
+		gate: PaidGate,
+		clock: ClockView,
+		keeperPin?: KeeperPinController,
+	) {
 		this.state = state;
 		this.routes = routes;
 		this.gate = gate;
@@ -89,18 +101,24 @@ export class Compactor {
 			return skip(`Pi's settings could not be read: ${error instanceof Error ? error.message : String(error)}`);
 		}
 		if (!compactionOn) return skip("automatic compaction is off in Pi's settings");
-		const against = ctx.model ? this.clock.expiryAgainst(ctx.model, ctx.sessionManager.getBranch(), view) : "no model";
+		const against = ctx.model
+			? this.clock.expiryAgainst(ctx.model, ctx.sessionManager.getBranch(), view)
+			: "no model";
 		if (against) return skip(`${against}: compacting is left to Pi`);
 		if (!ctx.isIdle() || ctx.hasPendingMessages()) return skip("Pi is busy or has queued messages", "postponed");
 		if (contextTokens === undefined) return skip("the context size is unknown");
 		const { minContextTokens } = this.state.inEffect();
 		if (contextTokens < minContextTokens) {
-			return skip(`the context holds ${formatTokens(contextTokens)} tokens, under minContextTokens (${formatTokens(minContextTokens)})`);
+			return skip(
+				`the context holds ${formatTokens(contextTokens)} tokens, under minContextTokens (${formatTokens(minContextTokens)})`,
+			);
 		}
 		const check = this.clock.checkCachedPath(ctx, ctx.sessionManager.getBranch(), ctx.model);
 		if ("reason" in check) return skip(check.reason);
 		if (!check.prefix || !FETCH_APIS.has(check.request.model.api)) return skip(unsentApi(check.request.model.api));
-		const verdict = ctx.model ? this.gate.quoteFor("summary", ctx, { model: ctx.model, request: check.request, size: contextTokens }) : undefined;
+		const verdict = ctx.model
+			? this.gate.quoteFor("summary", ctx, { model: ctx.model, request: check.request, size: contextTokens })
+			: undefined;
 		if (!verdict?.ok) return skip(verdict?.reason ?? "no model");
 		this.state.trace(ctx, { event: "expiry", action: "compact", secondsLeft, contextTokens, ...timer });
 		this.state.ownTrigger = "expiry";
@@ -130,7 +148,8 @@ export class Compactor {
 		const { compactAtPercent, compactAtTokens } = this.state.inEffect();
 		const mark = `${compactAtPercent}:${compactAtTokens}`;
 		const valued = ctx.model ? this.routes.servedModel(ctx.model) : undefined;
-		const threshold = valued && valued.contextWindow > 0 ? fullThreshold(valued, compactAtPercent, compactAtTokens) : undefined;
+		const threshold =
+			valued && valued.contextWindow > 0 ? fullThreshold(valued, compactAtPercent, compactAtTokens) : undefined;
 		const contextTokens = ctx.getContextUsage()?.tokens ?? undefined;
 		if (threshold === undefined || contextTokens === undefined || contextTokens < threshold) {
 			this.state.lastFullSkip = undefined;
@@ -138,14 +157,22 @@ export class Compactor {
 			return false;
 		}
 		const cap = compactAtTokens > 0 && threshold === compactAtTokens ? compactAtTokens : undefined;
-		const base = { contextTokens, threshold, percent: compactAtPercent, ...(cap === undefined ? {} : { tokens: cap }) };
+		const base = {
+			contextTokens,
+			threshold,
+			percent: compactAtPercent,
+			...(cap === undefined ? {} : { tokens: cap }),
+		};
 		const skip = (reason: string) => {
-			if (reason !== this.state.lastFullSkip) this.state.trace(ctx, { event: "full", action: "skip", reason, ...base });
+			if (reason !== this.state.lastFullSkip)
+				this.state.trace(ctx, { event: "full", action: "skip", reason, ...base });
 			this.state.lastFullSkip = reason;
 			return false;
 		};
 		if (this.state.fullStuck === mark) {
-			return skip("the last compaction left the context past the mark (raise compactAtPercent or compactAtTokens, or keep fewer recent tokens)");
+			return skip(
+				"the last compaction left the context past the mark (raise compactAtPercent or compactAtTokens, or keep fewer recent tokens)",
+			);
 		}
 		let compactionOn: boolean;
 		try {
@@ -155,14 +182,21 @@ export class Compactor {
 		}
 		if (!compactionOn) return skip("automatic compaction is off in Pi's settings");
 		if (!ctx.isIdle() || ctx.hasPendingMessages()) return skip("Pi is busy or has queued messages");
-		const verdict = ctx.model ? this.gate.quoteFor("summary", ctx, { model: ctx.model, request: this.routes.requestOf(ctx.model), size: contextTokens }) : undefined;
+		const verdict = ctx.model
+			? this.gate.quoteFor("summary", ctx, {
+					model: ctx.model,
+					request: this.routes.requestOf(ctx.model),
+					size: contextTokens,
+				})
+			: undefined;
 		if (!verdict?.ok) return skip(verdict?.reason ?? "no model");
 		this.state.lastFullSkip = undefined;
 		this.state.trace(ctx, { event: "full", action: "compact", ...base });
 		this.state.ownTrigger = "full";
 		this.clock.stopTimer(ctx);
 		if (ctx.hasUI) {
-			const past = cap === undefined ? `${compactAtPercent}% of the model's window` : `your ${formatTokens(cap)}-token cap`;
+			const past =
+				cap === undefined ? `${compactAtPercent}% of the model's window` : `your ${formatTokens(cap)}-token cap`;
 			ctx.ui.notify(
 				`The context holds ${formatTokens(contextTokens)} tokens, past ${past}. Compacting now, while the cache is warm.`,
 				"info",
@@ -206,8 +240,14 @@ export class Compactor {
 		};
 		const ownStarted = this.state.ownTrigger !== undefined;
 		const fallBack = (reason: string, mismatch?: PrefixMismatch) => {
-			const diff = mismatch?.captured === undefined ? undefined : { captured: mismatch.captured, rebuilt: mismatch.rebuilt };
-			this.state.decision = this.state.trace(ctx, { ...record, outcome: ownStarted ? "cancelled" : "fallback", reason, mismatch: diff });
+			const diff =
+				mismatch?.captured === undefined ? undefined : { captured: mismatch.captured, rebuilt: mismatch.rebuilt };
+			this.state.decision = this.state.trace(ctx, {
+				...record,
+				outcome: ownStarted ? "cancelled" : "fallback",
+				reason,
+				mismatch: diff,
+			});
 			return ownStarted ? { cancel: true } : undefined;
 		};
 		const refused = (reason: string) => fallBack(reason);
@@ -217,7 +257,13 @@ export class Compactor {
 		const sizeOf = (instructionTokens: number) => ({
 			size: reportedPrompt + Math.max(0, preparation.tokensBefore - reportedPrompt) + instructionTokens,
 		});
-		const first = ctx.model ? this.gate.quoteFor("summary", ctx, { model: ctx.model, request: this.routes.requestOf(ctx.model), ...sizeOf(0) }) : undefined;
+		const first = ctx.model
+			? this.gate.quoteFor("summary", ctx, {
+					model: ctx.model,
+					request: this.routes.requestOf(ctx.model),
+					...sizeOf(0),
+				})
+			: undefined;
 		if (!first?.ok) return refused(first?.reason ?? "no model");
 		if (event.reason === "overflow") return fallBack("the last request overflowed the context window");
 		const check = this.clock.checkCachedPath(ctx, event.branchEntries, ctx.model);
@@ -236,9 +282,14 @@ export class Compactor {
 			expiresInSeconds: cache.sendBy === undefined ? undefined : Math.round((cache.sendBy - Date.now()) / 1000),
 		};
 
-		const budget = summaryBudget(this.routes.servedModel(request.model, undefined, { request }), preparation.tokensBefore);
+		const budget = summaryBudget(
+			this.routes.servedModel(request.model, undefined, { request }),
+			preparation.tokensBefore,
+		);
 		if (budget !== undefined && budget < MIN_SUMMARY_TOKENS) {
-			return fallBack(`only ${formatTokens(budget)} tokens of the context window are left for the summary (it needs ${formatTokens(MIN_SUMMARY_TOKENS)})`);
+			return fallBack(
+				`only ${formatTokens(budget)} tokens of the context window are left for the summary (it needs ${formatTokens(MIN_SUMMARY_TOKENS)})`,
+			);
 		}
 		if (budget === undefined) return fallBack(OUTPUT_UNKNOWN);
 		const maxTokens = budget;
@@ -259,7 +310,10 @@ export class Compactor {
 			let view: CacheView | undefined;
 			try {
 				const live = this.clock.look(ctx, { model: request.model, entries: ctx.sessionManager.getBranch() });
-				view = live.regime === "period" ? live : this.clock.look(ctx, { model: request.model, entries: event.branchEntries });
+				view =
+					live.regime === "period"
+						? live
+						: this.clock.look(ctx, { model: request.model, entries: event.branchEntries });
 			} catch {
 				view = undefined;
 			}
@@ -278,7 +332,12 @@ export class Compactor {
 		const cacheNeutral = new Set(disableTools ? ["tool_choice"] : []);
 		const retention = this.state.effectiveRetention();
 		const shared = this.routes.sharedFor(request.model, ctx.cwd, retention);
-		const requestInfo = { thinking: thinkingLevel, bridgeFork: false, toolChoiceNone: disableTools, sharedPrefix: false };
+		const requestInfo = {
+			thinking: thinkingLevel,
+			bridgeFork: false,
+			toolChoiceNone: disableTools,
+			sharedPrefix: false,
+		};
 		record.request = requestInfo;
 		const sized = sizeOf(estimateTokens(instruction));
 		const asked: QuoteAsk = { model: request.model, request, ...sized };
@@ -299,7 +358,14 @@ export class Compactor {
 				refusedAtSend = again.reason;
 				return again.reason;
 			}
-			const differs = this.gate.sentLifetimeDiffers("summary", ctx, asked, request.payload, outgoing, again.quote.entry);
+			const differs = this.gate.sentLifetimeDiffers(
+				"summary",
+				ctx,
+				asked,
+				request.payload,
+				outgoing,
+				again.quote.entry,
+			);
 			if (differs) refusedAtSend = differs;
 			else sentQuote = again.quote;
 			return differs;
@@ -308,17 +374,30 @@ export class Compactor {
 		let guarded: GuardedDispatchHandle | undefined;
 		let respGuard: ReturnType<KeeperPinController["prepareResponses"]> | undefined;
 		let respUpstreams: QuoteAsk["served"];
-		const checkedFetch = sendChecked(checkAtSend, () => { leftThroughSend = true; });
+		const checkedFetch = sendChecked(checkAtSend, () => {
+			leftThroughSend = true;
+		});
 		if (elig?.mode === "guarded_messages") {
 			if (!elig.ok) return refused(elig.reason);
-			const key = summaryAttemptKey({ sessionId, branchEntries: event.branchEntries, preparation, instruction: instructionText, customInstructions: event.customInstructions });
+			const key = summaryAttemptKey({
+				sessionId,
+				branchEntries: event.branchEntries,
+				preparation,
+				instruction: instructionText,
+				customInstructions: event.customInstructions,
+			});
 			const reserved = this.keeperPin!.acquireSummary(key);
 			if (!reserved.ok) return refused("a guarded summary was already attempted for these messages in this session");
 			guarded = this.keeperPin!.prepareGuarded({
 				model: request.model,
 				sessionId,
 				reservation: reserved.reservation,
-				baseFetch: sendChecked(() => refusedAtSend, () => { leftThroughSend = true; }),
+				baseFetch: sendChecked(
+					() => refusedAtSend,
+					() => {
+						leftThroughSend = true;
+					},
+				),
 				beforeSend: () => {
 					const why = checkAtSend();
 					return why ? { ok: false, reason: why } : { ok: true, quote: sentQuote };
@@ -341,25 +420,41 @@ export class Compactor {
 		const sent = [...request.transcript, ...trailing, instruction];
 		let response: AssistantMessage;
 		try {
-			response = await dispatchStream(approved.quote, ctx.modelRegistry, request.model, { messages: convertToLlm(sent) }, {
-				reasoning: thinkingLevel === "off" ? undefined : thinkingLevel,
-				maxTokens,
-				...(guarded ? { maxRetries: 0, ...({ disableContinuation: true } as object), onProviderStreamEvent: guarded.onProviderStreamEvent } : {}),
-				sessionId,
-				signal: AbortSignal.any([event.signal, controller.signal]),
-				...(retentionOverride ? { cacheRetention: retentionOverride } : {}),
-				...(disableTools ? { toolChoice: "none" as const } : {}),
-				onPayload: (params: unknown) => {
-					if (guarded && leftThroughSend) throw new KeeperPinError("permit_reused", "guarded keeper summary already sent");
-					gate();
-					const built = summaryPayload(params, prefix, shared, cacheNeutral);
-					requestInfo.sharedPrefix = built.sharedPrefix;
-					if ("reason" in built) { mismatch = built; throw new Error(PREFIX_MISMATCH); }
-					outgoing = built.payload as Payload;
-					return built.payload;
+			response = await dispatchStream(
+				approved.quote,
+				ctx.modelRegistry,
+				request.model,
+				{ messages: convertToLlm(sent) },
+				{
+					reasoning: thinkingLevel === "off" ? undefined : thinkingLevel,
+					maxTokens,
+					...(guarded
+						? {
+								maxRetries: 0,
+								...({ disableContinuation: true } as object),
+								onProviderStreamEvent: guarded.onProviderStreamEvent,
+							}
+						: {}),
+					sessionId,
+					signal: AbortSignal.any([event.signal, controller.signal]),
+					...(retentionOverride ? { cacheRetention: retentionOverride } : {}),
+					...(disableTools ? { toolChoice: "none" as const } : {}),
+					onPayload: (params: unknown) => {
+						if (guarded && leftThroughSend)
+							throw new KeeperPinError("permit_reused", "guarded keeper summary already sent");
+						gate();
+						const built = summaryPayload(params, prefix, shared, cacheNeutral);
+						requestInfo.sharedPrefix = built.sharedPrefix;
+						if ("reason" in built) {
+							mismatch = built;
+							throw new Error(PREFIX_MISMATCH);
+						}
+						outgoing = built.payload as Payload;
+						return built.payload;
+					},
+					fetch: sendFetch,
 				},
-				fetch: sendFetch,
-			}).result();
+			).result();
 		} catch (error) {
 			if (expiredAtGate) return fallBack(expiredAtGate);
 			if (refusedAtSend) return refused(refusedAtSend);
@@ -378,13 +473,29 @@ export class Compactor {
 			response.usage &&
 			response.usage.input + response.usage.cacheRead + response.usage.cacheWrite + response.usage.output > 0;
 		const sameSession = this.state.sessionId === originSessionId;
-		const respUnattr = this.gate.checkKeeperOutcome("summary", request.model, respGuard, Boolean(reported), response.stopReason !== "aborted" && response.stopReason !== "error", sameSession, response.stopReason);
+		const respUnattr = this.gate.checkKeeperOutcome(
+			"summary",
+			request.model,
+			respGuard,
+			Boolean(reported),
+			response.stopReason !== "aborted" && response.stopReason !== "error",
+			sameSession,
+			response.stopReason,
+		);
 		if (respUnattr && sameSession) ifSessionAlive(() => this.clock.showData(ctx));
 		const respOut = respGuard?.outcome();
-		const paid = respGuard ? (respOut?.kind === "attributed" ? { receipt: respOut.receipt, upstreams: respUpstreams } : undefined) : this.routes.paidOutcomeSince(request.model, beforeSeq);
+		const paid = respGuard
+			? respOut?.kind === "attributed"
+				? { receipt: respOut.receipt, upstreams: respUpstreams }
+				: undefined
+			: this.routes.paidOutcomeSince(request.model, beforeSeq);
 		if (reported && !leftThroughSend && sameSession) this.state.paidHalted = BYPASSED_SEND;
-		if (reported && !respUnattr) this.gate.fellToFallback("summary", sentQuote, request.model, paid?.upstreams, sameSession);
-		const cost = reported && !respUnattr ? this.gate.ledger("summary", ctx, request.model, response.usage, request, paid?.upstreams, paid?.receipt) : null;
+		if (reported && !respUnattr)
+			this.gate.fellToFallback("summary", sentQuote, request.model, paid?.upstreams, sameSession);
+		const cost =
+			reported && !respUnattr
+				? this.gate.ledger("summary", ctx, request.model, response.usage, request, paid?.upstreams, paid?.receipt)
+				: null;
 		this.state.lastBooked = cost ? cost.total : null;
 		record.response = {
 			stopReason: response.stopReason,
@@ -413,12 +524,26 @@ export class Compactor {
 		if (response.stopReason === "toolUse") return fallBack("the model called a tool instead of writing the summary");
 		if (!summary) return fallBack("the model returned no summary text");
 
-		const checkpoint = checkpointSummary(summary, preparation.fileOps, getLatestCompactionEntry(event.branchEntries)?.details);
+		const checkpoint = checkpointSummary(
+			summary,
+			preparation.fileOps,
+			getLatestCompactionEntry(event.branchEntries)?.details,
+		);
 		const promptTokens = response.usage.input + response.usage.cacheRead + response.usage.cacheWrite;
 		if (promptTokens > 0) {
 			const piInput = piCompactionInput(preparation, sent, promptTokens);
-			const piUsage: Usage = { ...response.usage, input: piInput, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, cost: { ...response.usage.cost } };
-			const read = this.routes.readFor(request.model, this.routes.servedNow(request.model), { request, tokens: piInput });
+			const piUsage: Usage = {
+				...response.usage,
+				input: piInput,
+				cacheRead: 0,
+				cacheWrite: 0,
+				cacheWrite1h: 0,
+				cost: { ...response.usage.cost },
+			};
+			const read = this.routes.readFor(request.model, this.routes.servedNow(request.model), {
+				request,
+				tokens: piInput,
+			});
 			const refCard = savingsPrice(read.values);
 			const pricedModel = {
 				...read.model,

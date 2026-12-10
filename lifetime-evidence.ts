@@ -107,7 +107,12 @@ export interface RequestLifetime {
  * format re-sent whose answers report which cache they wrote). A request without markers in a format that reports no
  * breakdown has no default of its own: it goes by the route's data. No default published: none.
  */
-export function requestLifetime(api: string, statedMs: number | undefined, defaultMs?: number, implied = false): RequestLifetime {
+export function requestLifetime(
+	api: string,
+	statedMs: number | undefined,
+	defaultMs?: number,
+	implied = false,
+): RequestLifetime {
 	if (statedMs !== undefined) return { statedMs };
 	if (defaultMs === undefined) return {};
 	return implied || api === "anthropic-messages" ? { defaultMs } : {};
@@ -122,7 +127,11 @@ export function routeLifetime(request: RequestLifetime, dataMs: number | undefin
 export function periodLifetime(request: RequestLifetime, dataMs: number | undefined): PeriodLifetime | undefined {
 	const ms = request.statedMs ?? routeLifetime(request, dataMs);
 	if (ms === undefined) return undefined;
-	return { ms, stated: request.statedMs !== undefined, confirm: request.statedMs === undefined && request.defaultMs !== undefined && ms !== request.defaultMs };
+	return {
+		ms,
+		stated: request.statedMs !== undefined,
+		confirm: request.statedMs === undefined && request.defaultMs !== undefined && ms !== request.defaultMs,
+	};
 }
 
 /** What is read now: the reports so far, and the route's lifetime for the request's tier (undefined: unknown). */
@@ -148,7 +157,9 @@ export function agrees(period: PeriodLifetime, evidence: Evidence, atStart: bool
 	// The period's own answer wrote into both caches: two lifetimes, whatever the request says.
 	if (own?.written === "both") return { agrees: false, why: "write", report: own, ms: FIVE_MINUTES_MS };
 	const { routeMs } = evidence;
-	const routeAgainst = period.stated ? routeMs !== undefined && (atStart ? routeMs !== period.ms : routeMs < period.ms) : routeMs !== period.ms;
+	const routeAgainst = period.stated
+		? routeMs !== undefined && (atStart ? routeMs !== period.ms : routeMs < period.ms)
+		: routeMs !== period.ms;
 	if (routeAgainst) return { agrees: false, why: "route", routeMs };
 	for (const report of evidence.reports) {
 		const ms = writtenMs(report.written, evidence.hourMs);
@@ -159,7 +170,8 @@ export function agrees(period: PeriodLifetime, evidence: Evidence, atStart: bool
 		const against = period.stated && later ? ms < period.ms : report.written === "both" || ms !== period.ms;
 		if (against) return { agrees: false, why: "write", report, ms };
 	}
-	if (period.confirm && (own === undefined || writtenMs(own.written, evidence.hourMs) !== period.ms)) return { agrees: false, why: "unconfirmed" };
+	if (period.confirm && (own === undefined || writtenMs(own.written, evidence.hourMs) !== period.ms))
+		return { agrees: false, why: "unconfirmed" };
 	return { agrees: true };
 }
 
@@ -170,6 +182,8 @@ export function agrees(period: PeriodLifetime, evidence: Evidence, atStart: bool
  */
 export function shortestMs(period: PeriodLifetime, evidence: Evidence): number {
 	if (evidence.routeMs === undefined && !period.stated) return 0;
-	const read = evidence.reports.map((r) => writtenMs(r.written, evidence.hourMs)).filter((ms): ms is number => ms !== undefined);
+	const read = evidence.reports
+		.map((r) => writtenMs(r.written, evidence.hourMs))
+		.filter((ms): ms is number => ms !== undefined);
 	return Math.min(period.ms, ...(evidence.routeMs === undefined ? [] : [evidence.routeMs]), ...read);
 }

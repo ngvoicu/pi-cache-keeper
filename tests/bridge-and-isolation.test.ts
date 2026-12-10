@@ -11,7 +11,17 @@
 // - concurrent same-process multi-folder isolation with shared EventBus, identical copied sessionId,
 //   and zero process.env.PI_CACHE_RETENTION mutation
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	unlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -280,7 +290,13 @@ for (const order of ["provimux-first", "keeper-first"] as const) {
 		const nowIso = new Date().toISOString();
 		const disk = store(
 			[
-				summary("claude-subscription/claude-fable-5-2", { short: 300, long: 3600, access: "subscription", billing: "reference", priceFrom: "anthropic/claude-fable-5-2" }),
+				summary("claude-subscription/claude-fable-5-2", {
+					short: 300,
+					long: 3600,
+					access: "subscription",
+					billing: "reference",
+					priceFrom: "anthropic/claude-fable-5-2",
+				}),
 				summary("anthropic/claude-fable-5-2", { short: 300, long: 3600 }),
 			],
 			{
@@ -352,13 +368,17 @@ for (const order of ["provimux-first", "keeper-first"] as const) {
 		assert.equal(cKeep.hasProvider("anthropic"), true);
 
 		// Direct non-Provimux anthropic reading resolves cleanly from the shared catalog.
-		const directVals = shownValues(client.getReadingsCatalog(), piRoute({ provider: "anthropic", id: "claude-fable-5-2" }, false), {
-			input_tokens: 10_000,
-			lifetime: "1h",
-			service_tier: null,
-			at: nowIso,
-			api: "anthropic-messages",
-		});
+		const directVals = shownValues(
+			client.getReadingsCatalog(),
+			piRoute({ provider: "anthropic", id: "claude-fable-5-2" }, false),
+			{
+				input_tokens: 10_000,
+				lifetime: "1h",
+				service_tier: null,
+				at: nowIso,
+				api: "anthropic-messages",
+			},
+		);
 		assert.deepEqual(directVals.entries, ["anthropic/claude-fable-5-2"]);
 		assert.equal(directVals.lifetime_s, 3600);
 
@@ -367,8 +387,16 @@ for (const order of ["provimux-first", "keeper-first"] as const) {
 		assert.equal(srv.hits.filter((h) => h === "/api/v2/readings/claude-subscription").length, 1);
 		assert.equal(srv.hits.filter((h) => h === "/api/v2/readings/anthropic").length, 1);
 		assert.equal(existsSync(sharedPath), true);
-		assert.equal(existsSync(keeperPath), false, "standalone cache-keeper-readings-v2.json must not be written when paired");
-		assert.equal(profile.start.standaloneClient, undefined, "standalone ReadingsClient must never be created while paired");
+		assert.equal(
+			existsSync(keeperPath),
+			false,
+			"standalone cache-keeper-readings-v2.json must not be written when paired",
+		);
+		assert.equal(
+			profile.start.standaloneClient,
+			undefined,
+			"standalone ReadingsClient must never be created while paired",
+		);
 	});
 }
 
@@ -549,9 +577,21 @@ test("strict (canonicalAgentDir, instanceScope) filtering, rebindPending gating,
 	};
 
 	// Different agentDir and different instanceScope must be ignored; symlinked realDir + matching scope connects.
-	const wrongDirHost = createFakeProvimuxBridge(bus, { agentDir: otherDir, instanceScope: "scope-a", routes: { "claude-fable-5-2": route } });
-	const wrongScopeHost = createFakeProvimuxBridge(bus, { agentDir: realDir, instanceScope: "scope-b", routes: { "claude-fable-5-2": route } });
-	const emptyScopeHost = createFakeProvimuxBridge(bus, { agentDir: realDir, instanceScope: "", routes: { "claude-fable-5-2": route } });
+	const wrongDirHost = createFakeProvimuxBridge(bus, {
+		agentDir: otherDir,
+		instanceScope: "scope-a",
+		routes: { "claude-fable-5-2": route },
+	});
+	const wrongScopeHost = createFakeProvimuxBridge(bus, {
+		agentDir: realDir,
+		instanceScope: "scope-b",
+		routes: { "claude-fable-5-2": route },
+	});
+	const emptyScopeHost = createFakeProvimuxBridge(bus, {
+		agentDir: realDir,
+		instanceScope: "",
+		routes: { "claude-fable-5-2": route },
+	});
 	t.after(() => {
 		wrongDirHost.dispose();
 		wrongScopeHost.dispose();
@@ -602,7 +642,11 @@ test("strict (canonicalAgentDir, instanceScope) filtering, rebindPending gating,
 
 	const seenOutcomes: string[] = [];
 	client.onConfirmedTurnOutcome((ev) => seenOutcomes.push(`${ev.kind}:${ev.operation}`));
-	rightHost.emitAttributed({ modelId: "claude-fable-5-2", account: "acct-1", entry: "claude-subscription/claude-fable-5-2" });
+	rightHost.emitAttributed({
+		modelId: "claude-fable-5-2",
+		account: "acct-1",
+		entry: "claude-subscription/claude-fable-5-2",
+	});
 	assert.deepEqual(seenOutcomes, [], "turn outcomes while rebindPending must be dropped");
 
 	// Settle rebind with fresh key & startup update.
@@ -618,7 +662,11 @@ test("strict (canonicalAgentDir, instanceScope) filtering, rebindPending gating,
 	assert.deepEqual(client.getAuthHeaders(), { Authorization: "Bearer rebound-key" });
 	assert.equal(client.getCapabilities()?.keeperPinSupported, true);
 
-	rightHost.emitAttributed({ modelId: "claude-fable-5-2", account: "acct-1", entry: "claude-subscription/claude-fable-5-2" });
+	rightHost.emitAttributed({
+		modelId: "claude-fable-5-2",
+		account: "acct-1",
+		entry: "claude-subscription/claude-fable-5-2",
+	});
 	assert.deepEqual(seenOutcomes, ["attributed:ordinary"]);
 
 	// registerKeeperFetch passthrough + unregister.
@@ -821,7 +869,11 @@ test("conditional regimes against real pinned examples.json readings", () => {
 		data: catalog,
 		route: unknownAddsRoute,
 		marker: "sub-1",
-		gateway: { model: "claude-fable-5-2", rows: [unknownAddsRow], answer: { marker: "sub-1", entry: "claude-subscription/claude-fable-5-2", billingMode: "included" } },
+		gateway: {
+			model: "claude-fable-5-2",
+			rows: [unknownAddsRow],
+			answer: { marker: "sub-1", entry: "claude-subscription/claude-fable-5-2", billingMode: "included" },
+		},
 		size: 50_000,
 		carried: null,
 		evidence: undefined,
@@ -829,7 +881,9 @@ test("conditional regimes against real pinned examples.json readings", () => {
 		at,
 		api: "anthropic-messages",
 		billingMode: "included",
-		claudeBlock: claudeBlockFromPayload("anthropic-messages", { system: [{ type: "text", text: "hi", cache_control: { type: "ephemeral" } }] }),
+		claudeBlock: claudeBlockFromPayload("anthropic-messages", {
+			system: [{ type: "text", text: "hi", cache_control: { type: "ephemeral" } }],
+		}),
 	});
 	assert.equal(implicitVerdict.ok, false);
 	if (!implicitVerdict.ok) assert.equal(implicitVerdict.reason, REFUSED.addsUnknown);
@@ -840,7 +894,11 @@ test("conditional regimes against real pinned examples.json readings", () => {
 		data: catalog,
 		route: unknownAddsRoute,
 		marker: "sub-1",
-		gateway: { model: "claude-fable-5-2", rows: [unknownAddsRow], answer: { marker: "sub-1", entry: "claude-subscription/claude-fable-5-2", billingMode: "included" } },
+		gateway: {
+			model: "claude-fable-5-2",
+			rows: [unknownAddsRow],
+			answer: { marker: "sub-1", entry: "claude-subscription/claude-fable-5-2", billingMode: "included" },
+		},
 		size: 50_000,
 		carried: "5m",
 		evidence: undefined,
@@ -848,7 +906,9 @@ test("conditional regimes against real pinned examples.json readings", () => {
 		at,
 		api: "anthropic-messages",
 		billingMode: "included",
-		claudeBlock: claudeBlockFromPayload("anthropic-messages", { system: [{ type: "text", text: "hi", cache_control: { type: "ephemeral", ttl: "5m" } }] }),
+		claudeBlock: claudeBlockFromPayload("anthropic-messages", {
+			system: [{ type: "text", text: "hi", cache_control: { type: "ephemeral", ttl: "5m" } }],
+		}),
 	});
 	assert.equal(explicitVerdict.ok, true, explicitVerdict.ok ? "" : explicitVerdict.reason);
 	if (explicitVerdict.ok) {
@@ -859,20 +919,70 @@ test("conditional regimes against real pinned examples.json readings", () => {
 	// 3. OpenAI <=272K vs >272K input context tiers & service tiers (standard / priority / flex).
 	// OpenAI defaults to "global" unless overridden, while a custom non-OpenAI baseUrl fails closed.
 	const openaiRoute = piRoute({ provider: "openai", id: "gpt-6-astra" }, false);
-	const openaiProxyRoute = piRoute({ provider: "openai", id: "gpt-6-astra", baseUrl: "https://proxy.example.com/v1" }, false);
-	const oaUnknownRegion = shownValues(catalog, openaiProxyRoute, { input_tokens: 272_000, lifetime: null, service_tier: null, at, api: "openai-responses" });
+	const openaiProxyRoute = piRoute(
+		{ provider: "openai", id: "gpt-6-astra", baseUrl: "https://proxy.example.com/v1" },
+		false,
+	);
+	const oaUnknownRegion = shownValues(catalog, openaiProxyRoute, {
+		input_tokens: 272_000,
+		lifetime: null,
+		service_tier: null,
+		at,
+		api: "openai-responses",
+	});
 	assert.equal(oaUnknownRegion.price.input, null);
 	assert.equal(oaUnknownRegion.price.output, null);
-	const oaDefault = shownValues(catalog, openaiRoute, { input_tokens: 272_000, lifetime: null, service_tier: null, at, api: "openai-responses" });
+	const oaDefault = shownValues(catalog, openaiRoute, {
+		input_tokens: 272_000,
+		lifetime: null,
+		service_tier: null,
+		at,
+		api: "openai-responses",
+	});
 	assert.equal(oaDefault.price.input, 10);
 	assert.equal(oaDefault.price.output, 50);
-	const oaRegional = shownValues(catalog, openaiRoute, { input_tokens: 272_000, lifetime: null, service_tier: null, region: "regional", at, api: "openai-responses" });
+	const oaRegional = shownValues(catalog, openaiRoute, {
+		input_tokens: 272_000,
+		lifetime: null,
+		service_tier: null,
+		region: "regional",
+		at,
+		api: "openai-responses",
+	});
 	assert.equal(oaRegional.price.input, 11);
 	assert.equal(oaRegional.price.output, 55);
-	const oaSmall = shownValues(catalog, openaiRoute, { input_tokens: 272_000, lifetime: null, service_tier: null, region: "global", at, api: "openai-responses" });
-	const oaLarge = shownValues(catalog, openaiRoute, { input_tokens: 272_001, lifetime: null, service_tier: null, region: "global", at, api: "openai-responses" });
-	const oaPrio = shownValues(catalog, openaiRoute, { input_tokens: 272_001, lifetime: null, service_tier: "priority", region: "global", at, api: "openai-responses" });
-	const oaFlex = shownValues(catalog, openaiRoute, { input_tokens: 100_000, lifetime: null, service_tier: "flex", region: "global", at, api: "openai-responses" });
+	const oaSmall = shownValues(catalog, openaiRoute, {
+		input_tokens: 272_000,
+		lifetime: null,
+		service_tier: null,
+		region: "global",
+		at,
+		api: "openai-responses",
+	});
+	const oaLarge = shownValues(catalog, openaiRoute, {
+		input_tokens: 272_001,
+		lifetime: null,
+		service_tier: null,
+		region: "global",
+		at,
+		api: "openai-responses",
+	});
+	const oaPrio = shownValues(catalog, openaiRoute, {
+		input_tokens: 272_001,
+		lifetime: null,
+		service_tier: "priority",
+		region: "global",
+		at,
+		api: "openai-responses",
+	});
+	const oaFlex = shownValues(catalog, openaiRoute, {
+		input_tokens: 100_000,
+		lifetime: null,
+		service_tier: "flex",
+		region: "global",
+		at,
+		api: "openai-responses",
+	});
 	assert.equal(oaSmall.price.input, 10);
 	assert.equal(oaSmall.price.output, 50);
 	assert.equal(oaSmall.price.cache_read, 1);
@@ -886,9 +996,22 @@ test("conditional regimes against real pinned examples.json readings", () => {
 
 	// 4. Devin per_use with through["agent+cliproxyapi"] = 300s.
 	const devinRoute = accountsRoute({ id: "claude-fable-5-2" }, [
-		{ account: "devin-1", priority: 10, subscription: true, answered: ["devin/claude-fable-5-2"], expected: null, adds: {} },
+		{
+			account: "devin-1",
+			priority: 10,
+			subscription: true,
+			answered: ["devin/claude-fable-5-2"],
+			expected: null,
+			adds: {},
+		},
 	]);
-	const devinVals = shownValues(catalog, devinRoute, { input_tokens: 50_000, lifetime: null, service_tier: null, at, api: "anthropic-messages" });
+	const devinVals = shownValues(catalog, devinRoute, {
+		input_tokens: 50_000,
+		lifetime: null,
+		service_tier: null,
+		at,
+		api: "anthropic-messages",
+	});
 	assert.equal(devinVals.billing, "per_use");
 	assert.equal(devinVals.lifetime_s, 300);
 	assert.equal(devinVals.price.input, 8);
@@ -955,8 +1078,14 @@ test("same-process multi-folder isolation (shared EventBus, identical copied ses
 	mkdirSync(dirB, { recursive: true });
 	mkdirSync(envDir, { recursive: true });
 
-	writeFileSync(join(dirA, "settings.json"), JSON.stringify({ cacheKeeper: { cacheRetention: "long", modelData: false } }));
-	writeFileSync(join(dirB, "settings.json"), JSON.stringify({ cacheKeeper: { cacheRetention: "short", modelData: false } }));
+	writeFileSync(
+		join(dirA, "settings.json"),
+		JSON.stringify({ cacheKeeper: { cacheRetention: "long", modelData: false } }),
+	);
+	writeFileSync(
+		join(dirB, "settings.json"),
+		JSON.stringify({ cacheKeeper: { cacheRetention: "short", modelData: false } }),
+	);
 
 	const prevAgentDir = process.env.PI_CODING_AGENT_DIR;
 	const prevRetention = process.env.PI_CACHE_RETENTION;
@@ -1051,10 +1180,23 @@ test("same-process multi-folder isolation (shared EventBus, identical copied ses
 		// Re-check direct bindRuntimeRetention reference counting on a shared runtime object.
 		const origShared = (_m: unknown, _c: unknown, o?: Record<string, unknown>) => o?.cacheRetention;
 		const sharedRuntime = { streamSimple: origShared };
-		const d1 = bindRuntimeRetention({ runtime: sharedRuntime }, "i1", () => "s1", () => "long");
-		const d2 = bindRuntimeRetention({ runtime: sharedRuntime }, "i2", () => "s2", () => "short");
+		const d1 = bindRuntimeRetention(
+			{ runtime: sharedRuntime },
+			"i1",
+			() => "s1",
+			() => "long",
+		);
+		const d2 = bindRuntimeRetention(
+			{ runtime: sharedRuntime },
+			"i2",
+			() => "s2",
+			() => "short",
+		);
 		assert.equal(sharedRuntime.streamSimple(model, {}, { sessionId: "s1" }), "long");
-		assert.equal(sharedRuntime.streamSimple(model, {}, { sessionId: "s2" }), initialEnv === "long" ? "short" : undefined);
+		assert.equal(
+			sharedRuntime.streamSimple(model, {}, { sessionId: "s2" }),
+			initialEnv === "long" ? "short" : undefined,
+		);
 		d1();
 		assert.notEqual(sharedRuntime.streamSimple, origShared);
 		d2();

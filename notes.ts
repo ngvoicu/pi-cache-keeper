@@ -25,7 +25,15 @@ import {
 	type KeeperState,
 } from "./profile-state.ts";
 import type { RouteReader } from "./route-reader.ts";
-import { addsUnknown, describeValues, fullyPriced, lowerBounds, piRouteProviders, type Route, type ShownValues } from "./shown.ts";
+import {
+	addsUnknown,
+	describeValues,
+	fullyPriced,
+	lowerBounds,
+	piRouteProviders,
+	type Route,
+	type ShownValues,
+} from "./shown.ts";
 import { stopPathLabel } from "./stop-record.ts";
 import { formatDuration, formatTokens } from "./trace.ts";
 
@@ -55,8 +63,7 @@ export class StatusNotes {
 
 	defaultOf = (name: SessionKey): SessionValue => this.state.defaultsNow()[name];
 
-	ownKeys = (values: SessionSettings = this.state.own) =>
-		SESSION_KEYS.filter((name) => values[name] !== undefined);
+	ownKeys = (values: SessionSettings = this.state.own) => SESSION_KEYS.filter((name) => values[name] !== undefined);
 
 	describeOwn = (values: SessionSettings, withDefaults: boolean): string =>
 		this.ownKeys(values)
@@ -157,15 +164,20 @@ export class StatusNotes {
 
 	keepWarmNote = (model: Model<Api> | undefined): string => {
 		const minutes = this.state.warmMinutes(true);
-		if (minutes <= 0) return "off: this extension sends no refresh while you are away; Pi's own warming works as usual";
+		if (minutes <= 0)
+			return "off: this extension sends no refresh while you are away; Pi's own warming works as usual";
 		if (!this.state.modelDataOn()) return `on, but ${MODEL_DATA_OFF_WARM}`;
 		const p = this.state.period;
-		const configured = model ? this.routes.readFor(model, undefined, { request: this.routes.requestOf(model) }) : undefined;
+		const configured = model
+			? this.routes.readFor(model, undefined, { request: this.routes.requestOf(model) })
+			: undefined;
 		const price = configured?.values.price;
 		const rule = keepWarmRule(
 			minutes,
 			p?.budget ? p.budget.priced : !price || fullyPriced(price),
-			p?.budget ? p.budget.readPriceUnknown === true : price !== undefined && price.input !== null && !fullyPriced(price),
+			p?.budget
+				? p.budget.readPriceUnknown === true
+				: price !== undefined && price.input !== null && !fullyPriced(price),
 			configured !== undefined && addsUnknown(configured.route),
 		);
 		if (!p || this.state.running) return rule;
@@ -189,7 +201,8 @@ export class StatusNotes {
 		const p = this.state.period;
 		if (!p?.stopped || this.state.running) return undefined;
 		const expiry = this.state.inEffect().compactBeforeExpiry ? "; compacting before expiry still runs" : "";
-		const amounts = p.taken && p.budget ? `; this idle period's refreshes: ${spendingText(p.budget, p.spending)}` : "";
+		const amounts =
+			p.taken && p.budget ? `; this idle period's refreshes: ${spendingText(p.budget, p.spending)}` : "";
 		return `by /cache-keeper-stop at ${hhmm(p.stopped.at)}, until your next message: nothing is sent to keep this window's cache warm, and Pi's own warming is told to stop when it asks${expiry}${amounts}`;
 	};
 

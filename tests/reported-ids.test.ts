@@ -5,7 +5,12 @@ import test from "node:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { toGatewayRouteSnapshot, upstreamFromReceipt, type ModelRouteView } from "../bridge-client.ts";
 import { formatFooter, servedText, servedView, type FooterView } from "../footer.ts";
-import { cleanReportedId, parseStoredUpstreams, REPORTED_ID_CLUSTERS, REPORTED_ID_CODE_UNITS } from "../models-overrides.ts";
+import {
+	cleanReportedId,
+	parseStoredUpstreams,
+	REPORTED_ID_CLUSTERS,
+	REPORTED_ID_CODE_UNITS,
+} from "../models-overrides.ts";
 import type * as R from "../readings/index.ts";
 import { describeValues, gatewayRoute, shownValues } from "../shown.ts";
 import { catalogOf, summary } from "./data-fixture.ts";
@@ -26,7 +31,12 @@ const CASES: Array<{ name: string; provider: unknown; model?: unknown; cleaned?:
 	{ name: "10,000 combining characters after the id", provider: `anthropic${COMBINING}` },
 	{ name: "10,000 combining characters alone", provider: COMBINING },
 	{ name: "a model id with a newline", provider: "anthropic", model: "claude-opus-5-5\n", cleaned: "anthropic" },
-	{ name: "a model id of 10,000 combining characters", provider: "anthropic", model: `claude${COMBINING}`, cleaned: "anthropic" },
+	{
+		name: "a model id of 10,000 combining characters",
+		provider: "anthropic",
+		model: `claude${COMBINING}`,
+		cleaned: "anthropic",
+	},
 ];
 
 test("an id is cleaned and bounded: control and format characters stripped, bounded by clusters and code units", () => {
@@ -59,7 +69,9 @@ test("stored upstreams and protocol-3 bridge snapshots sanitize hostile ids and 
 	assert.deepEqual(parseStoredUpstreams([{ provider: "devin", model: "", subscription: true }]), []);
 	assert.deepEqual(parseStoredUpstreams([{ provider: "devin", model: " \n\u202e ", subscription: true }]), []);
 	assert.deepEqual(parseStoredUpstreams("not-an-array"), undefined);
-	assert.deepEqual(parseStoredUpstreams([{ provider: "devin", subscription: true }]), [{ provider: "devin", subscription: true }]);
+	assert.deepEqual(parseStoredUpstreams([{ provider: "devin", subscription: true }]), [
+		{ provider: "devin", subscription: true },
+	]);
 
 	const view: ModelRouteView = {
 		modelId: "claude-opus-5-5",
@@ -110,7 +122,11 @@ test("a cleaned id is never looked up by name: without an entry named, zero valu
 		assert.ok(upstreams && upstreams.length === 1, name);
 		const values = shownValues(DATA, gatewayRoute(model, upstreams), situation);
 		assert.deepEqual(values.entries, [], `${name}: no entry named`);
-		const named = shownValues(DATA, gatewayRoute(model, [{ ...upstreams[0]!, entry: "anthropic/claude-opus-5-5" }]), situation);
+		const named = shownValues(
+			DATA,
+			gatewayRoute(model, [{ ...upstreams[0]!, entry: "anthropic/claude-opus-5-5" }]),
+			situation,
+		);
 		assert.deepEqual(named.entries, ["anthropic/claude-opus-5-5"], name);
 		const line = `${describeValues(values)}; the last answer came from ${servedText(servedView(upstreams, 64))}`;
 		assert.doesNotMatch(line, UNSAFE, name);

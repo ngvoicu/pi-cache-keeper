@@ -18,7 +18,6 @@ process.on("exit", () => {
 	rmSync(dir, { recursive: true, force: true });
 });
 
-
 const { SESSION_SETTINGS_TYPE } = await import("../config.ts");
 const { resetProcessModelData, storeForModels, writeStore } = await import("./data-fixture.ts");
 const { ModelRuntime } = await import("@earendil-works/pi-coding-agent");
@@ -39,7 +38,13 @@ const themeModule = await load("pi-coding-agent/dist/modes/interactive/theme/the
 themeModule.initTheme("dark", false);
 const plain = (line: string) => line.replace(/\x1b\[[0-9;]*m/g, "").trimEnd();
 
-const tools = [{ name: "read", description: "Read a file", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } }];
+const tools = [
+	{
+		name: "read",
+		description: "Read a file",
+		parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+	},
+];
 export const flush = () => new Promise((resolve) => setImmediate(resolve));
 /**
  * Waits until `done()` holds, turning the event loop, for at most `ms` of real time (Date and the timers are mocked;
@@ -62,8 +67,22 @@ const usage = (read: number, write: number) => ({
 	output_tokens: 1,
 	cache_creation: { ephemeral_5m_input_tokens: write, ephemeral_1h_input_tokens: 0 },
 });
-const messageStart = (read: number, write: number) => ({ type: "message_start", message: { id: "m", type: "message", role: "assistant", model: "claude-sonnet-4-6", content: [], stop_reason: null, usage: usage(read, write) } });
-const end = [{ type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 1 } }, { type: "message_stop" }];
+const messageStart = (read: number, write: number) => ({
+	type: "message_start",
+	message: {
+		id: "m",
+		type: "message",
+		role: "assistant",
+		model: "claude-sonnet-4-6",
+		content: [],
+		stop_reason: null,
+		usage: usage(read, write),
+	},
+});
+const end = [
+	{ type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 1 } },
+	{ type: "message_stop" },
+];
 const closed = (events: { type: string }[]) =>
 	new Response(
 		new ReadableStream({
@@ -86,7 +105,14 @@ export const textAnswer = (text: string) =>
 export { anthropic };
 export const settingsFile = join(dir, "settings.json");
 export const writeDefaults = (cacheKeeper: Record<string, unknown>) =>
-	writeFileSync(settingsFile, JSON.stringify({ cacheKeeper: { cacheRetention: "short", compactAtPercent: 0, ...cacheKeeper }, cacheWarming: "idle", packages: [] }));
+	writeFileSync(
+		settingsFile,
+		JSON.stringify({
+			cacheKeeper: { cacheRetention: "short", compactAtPercent: 0, ...cacheKeeper },
+			cacheWarming: "idle",
+			packages: [],
+		}),
+	);
 
 interface Menu {
 	/** The menu as drawn, at 400 columns or the given width. */
@@ -140,7 +166,11 @@ export const defaultModel = catalog.MODELS.anthropic["claude-sonnet-4-6"];
 
 // Each refresh goes through Pi's real Anthropic adapter into an in-memory transport. Multiple runtimes can share
 // one process and clock. The caller owns the catalog files and environment for each agent directory.
-export async function withSessionRuntime(agentDir: string, scenario: (w: Window) => Promise<void>, o: RuntimeOptions = {}) {
+export async function withSessionRuntime(
+	agentDir: string,
+	scenario: (w: Window) => Promise<void>,
+	o: RuntimeOptions = {},
+) {
 	const cwd = join(agentDir, "project");
 	mkdirSync(cwd, { recursive: true });
 	const model = o.model ?? defaultModel;
@@ -154,18 +184,33 @@ export async function withSessionRuntime(agentDir: string, scenario: (w: Window)
 		systemPrompt: "Review code.",
 	};
 	const factory = async ({ sessionManager, sessionStartEvent }: Any) => {
-		const modelRuntime = o.modelsPath === undefined ? undefined : await ModelRuntime.create({
-			authPath: join(agentDir, "auth.json"),
-			modelsPath: o.modelsPath,
+		const modelRuntime =
+			o.modelsPath === undefined
+				? undefined
+				: await ModelRuntime.create({
+						authPath: join(agentDir, "auth.json"),
+						modelsPath: o.modelsPath,
+					});
+		const services = await servicesModule.createAgentSessionServices({
+			cwd,
+			agentDir,
+			modelRuntime,
+			resourceLoaderOptions: loader,
 		});
-		const services = await servicesModule.createAgentSessionServices({ cwd, agentDir, modelRuntime, resourceLoaderOptions: loader });
-		const { session } = await servicesModule.createAgentSessionFromServices({ services, sessionManager, sessionStartEvent, model });
+		const { session } = await servicesModule.createAgentSessionFromServices({
+			services,
+			sessionManager,
+			sessionStartEvent,
+			model,
+		});
 		return { session, services, diagnostics: services.diagnostics };
 	};
 	const runtime = await runtimeModule.createAgentSessionRuntime(factory, {
 		cwd,
 		agentDir,
-		sessionManager: o.persisted ? sessionModule.SessionManager.create(cwd, join(agentDir, "sessions")) : sessionModule.SessionManager.inMemory(cwd),
+		sessionManager: o.persisted
+			? sessionModule.SessionManager.create(cwd, join(agentDir, "sessions"))
+			: sessionModule.SessionManager.inMemory(cwd),
 	});
 	const thrown: unknown[] = [];
 	const onThrow = (error: unknown) => thrown.push(error);
@@ -184,7 +229,11 @@ export async function withSessionRuntime(agentDir: string, scenario: (w: Window)
 				compactAt.push(Date.now());
 			};
 		}
-		const theme = { fg: (_tone: string, text: string) => text, bg: (_tone: string, text: string) => text, bold: (text: string) => text };
+		const theme = {
+			fg: (_tone: string, text: string) => text,
+			bg: (_tone: string, text: string) => text,
+			bold: (text: string) => text,
+		};
 		const uiContext = {
 			...runner.getUIContext(),
 			theme,
@@ -211,7 +260,13 @@ export async function withSessionRuntime(agentDir: string, scenario: (w: Window)
 			}
 		};
 		runner.createContext().modelRegistry.streamSimple = (m: Any, context: Any, options: Any) =>
-			anthropic.streamSimple(m, context, { ...options, apiKey: "sk-fixture", maxRetries: 0, cacheRetention: "short", fetch: options.fetch ? through(options.fetch) : transport });
+			anthropic.streamSimple(m, context, {
+				...options,
+				apiKey: "sk-fixture",
+				maxRetries: 0,
+				cacheRetention: "short",
+				fetch: options.fetch ? through(options.fetch) : transport,
+			});
 	};
 	runtime.setRebindSession(bind);
 	await bind(runtime.session);
@@ -232,17 +287,27 @@ export async function withSessionRuntime(agentDir: string, scenario: (w: Window)
 			const sessions = runtime.session.sessionManager;
 			await r.emit({ type: "agent_start" });
 			const prior = sessions.buildSessionProjection().messages;
-			const ask = { role: "user", timestamp: Date.now(), content: [{ type: "text", text: prior.length ? "Continue." : "Read the change." }] };
+			const ask = {
+				role: "user",
+				timestamp: Date.now(),
+				content: [{ type: "text", text: prior.length ? "Continue." : "Read the change." }],
+			};
 			sessions.appendMessage(ask);
-			const messages = await r.emitContext(transcript.normalizeContext({ systemPrompt: "Review code.", messages: [...prior, ask], tools }).messages);
+			const messages = await r.emitContext(
+				transcript.normalizeContext({ systemPrompt: "Review code.", messages: [...prior, ask], tools }).messages,
+			);
 			const answer = await anthropic
-				.streamSimple(model, { messages }, {
-					apiKey: "sk-fixture",
-					maxTokens: 8192,
-					cacheRetention: "short",
-					onPayload: (payload: unknown) => r.emitBeforeProviderRequest(payload),
-					fetch: async () => closed([messageStart(120_000, 0), ...end]),
-				})
+				.streamSimple(
+					model,
+					{ messages },
+					{
+						apiKey: "sk-fixture",
+						maxTokens: 8192,
+						cacheRetention: "short",
+						onPayload: (payload: unknown) => r.emitBeforeProviderRequest(payload),
+						fetch: async () => closed([messageStart(120_000, 0), ...end]),
+					},
+				)
 				.result();
 			assert.equal(answer.stopReason, "stop");
 			o.report?.(runtime.session);
@@ -256,7 +321,8 @@ export async function withSessionRuntime(agentDir: string, scenario: (w: Window)
 				await flush();
 			}
 		},
-		decide: () => runner().emitCacheWarmingDecision({ type: "cache_warming_decision", action: "warm", timestamp: Date.now() }),
+		decide: () =>
+			runner().emitCacheWarmingDecision({ type: "cache_warming_decision", action: "warm", timestamp: Date.now() }),
 		status: () => command("cache-keeper"),
 		refreshData: () => command("cache-keeper-refresh"),
 		menu: async () => {
@@ -270,7 +336,8 @@ export async function withSessionRuntime(agentDir: string, scenario: (w: Window)
 			const selected = () => lines().find((line: string) => line.startsWith("→"));
 			const row = (label: string) => lines().find((line: string) => line.replace(/^→?\s*/, "").startsWith(label));
 			const goTo = (label: string) => {
-				for (let i = 0; i < 20 && !selected()?.replace(/^→\s*/, "").startsWith(label); i++) component.handleInput("\x1b[B");
+				for (let i = 0; i < 20 && !selected()?.replace(/^→\s*/, "").startsWith(label); i++)
+					component.handleInput("\x1b[B");
 				assert.ok(selected()?.replace(/^→\s*/, "").startsWith(label), `the row ${label}`);
 			};
 			return {
@@ -315,7 +382,8 @@ export async function withSessionRuntime(agentDir: string, scenario: (w: Window)
 
 /** Run a single window as a fresh Pi process for the other runtime tests. */
 export async function inWindow(
-	scenario: (w: Window) => Promise<void>, o: RuntimeOptions & { noData?: boolean; keepSavedData?: boolean } = {},
+	scenario: (w: Window) => Promise<void>,
+	o: RuntimeOptions & { noData?: boolean; keepSavedData?: boolean } = {},
 ) {
 	resetProcessModelData();
 	rmSync(join(dir, "cache-keeper-stop.json"), { force: true });
@@ -332,7 +400,8 @@ export async function inWindow(
 	}
 }
 
-export const ownEntries = (manager: Any) => manager.getBranch().filter((e: Any) => e.type === "custom" && e.customType === SESSION_SETTINGS_TYPE);
+export const ownEntries = (manager: Any) =>
+	manager.getBranch().filter((e: Any) => e.type === "custom" && e.customType === SESSION_SETTINGS_TYPE);
 
 export const ownOf = (manager: Any) => ownEntries(manager).at(-1)?.data;
 export const settingsText = () => readFileSync(settingsFile, "utf8");
@@ -340,11 +409,14 @@ export const KEEP_WARM = "Keep the cache warm when idle";
 export const FULL = "Compact when the context is";
 export const EXPIRY = "Compact before the cache expires";
 export const FALLBACK = "When the cache can't be used, compact with";
-export const NO_OWN = "settings: the defaults (this session has none of its own) · change them with /cache-keeper-settings";
-export const OWN = "settings: this session's own: compactAtPercent 80% (default off), keepWarmMinutes 4 h (default off); every other follows the defaults · change them with /cache-keeper-settings";
+export const NO_OWN =
+	"settings: the defaults (this session has none of its own) · change them with /cache-keeper-settings";
+export const OWN =
+	"settings: this session's own: compactAtPercent 80% (default off), keepWarmMinutes 4 h (default off); every other follows the defaults · change them with /cache-keeper-settings";
 export const lineOf = (text: string, start: string) => text.split("\n").find((line) => line.startsWith(start));
 
 export { dir };
 
 /** providers.dev's values for these models, saved as the extension saves them: each model's own (Pi's catalog's). */
-export const saveModelData = (models: unknown[]) => writeStore(dir, storeForModels(models as never, { checkedAt: Date.now() }));
+export const saveModelData = (models: unknown[]) =>
+	writeStore(dir, storeForModels(models as never, { checkedAt: Date.now() }));

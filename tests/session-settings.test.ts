@@ -7,7 +7,24 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { getSelectListTheme } from "@earendil-works/pi-coding-agent";
 import { fileURLToPath } from "node:url";
-import { dir, FALLBACK, EXPIRY, flush, FULL, inWindow, KEEP_WARM, lineOf, NO_OWN, OWN, ownEntries, ownOf, saveModelData, settingsText, writeDefaults, type Any } from "./session-runtime.ts";
+import {
+	dir,
+	FALLBACK,
+	EXPIRY,
+	flush,
+	FULL,
+	inWindow,
+	KEEP_WARM,
+	lineOf,
+	NO_OWN,
+	OWN,
+	ownEntries,
+	ownOf,
+	saveModelData,
+	settingsText,
+	writeDefaults,
+	type Any,
+} from "./session-runtime.ts";
 import { store, summary, valuesOfModel, writeStore } from "./data-fixture.ts";
 
 const {
@@ -23,33 +40,72 @@ const {
 const saveConfig = (patch: Parameters<typeof saveConfigAt>[0], target = dir) => saveConfigAt(patch, target);
 // ------------------------------------------------------------------------------------------------- the two layers
 
-const DEFAULTS = { cacheRetention: "long", compactBeforeExpiry: true, minContextTokens: 140_000, compactAtPercent: 90, compactAtTokens: 0, keepWarmMinutes: 0, modelData: true } as const;
+const DEFAULTS = {
+	cacheRetention: "long",
+	compactBeforeExpiry: true,
+	minContextTokens: 140_000,
+	compactAtPercent: 90,
+	compactAtTokens: 0,
+	keepWarmMinutes: 0,
+	modelData: true,
+} as const;
 const entry = (settings: unknown) => ({ type: "custom", customType: SESSION_SETTINGS_TYPE, data: { settings } });
 
 test("the merge: the session's own value wins for each key it set; every other key follows the defaults, also a default changed later", () => {
 	assert.deepEqual(settingsInEffect(DEFAULTS, {}), DEFAULTS, "no own values: the defaults exactly");
 	const own = { keepWarmMinutes: 240, compactAtPercent: 80 };
 	assert.deepEqual(settingsInEffect(DEFAULTS, own), { ...DEFAULTS, keepWarmMinutes: 240, compactAtPercent: 80 });
-	const later = { ...DEFAULTS, keepWarmMinutes: 60, compactAtPercent: 70, minContextTokens: 200_000, compactBeforeExpiry: false };
-	assert.deepEqual(settingsInEffect(later, own), { ...later, keepWarmMinutes: 240, compactAtPercent: 80 }, "a changed default holds where the session set nothing");
+	const later = {
+		...DEFAULTS,
+		keepWarmMinutes: 60,
+		compactAtPercent: 70,
+		minContextTokens: 200_000,
+		compactBeforeExpiry: false,
+	};
+	assert.deepEqual(
+		settingsInEffect(later, own),
+		{ ...later, keepWarmMinutes: 240, compactAtPercent: 80 },
+		"a changed default holds where the session set nothing",
+	);
 	// A session's own value equal to the default is still its own: a later change of the default does not move it.
 	assert.equal(settingsInEffect({ ...DEFAULTS, compactAtTokens: 400_000 }, { compactAtTokens: 0 }).compactAtTokens, 0);
 	// Off (0, false) is a value like any other.
-	assert.deepEqual(settingsInEffect({ ...DEFAULTS, keepWarmMinutes: 120 }, { keepWarmMinutes: 0, compactBeforeExpiry: false }), { ...DEFAULTS, keepWarmMinutes: 0, compactBeforeExpiry: false });
+	assert.deepEqual(
+		settingsInEffect({ ...DEFAULTS, keepWarmMinutes: 120 }, { keepWarmMinutes: 0, compactBeforeExpiry: false }),
+		{ ...DEFAULTS, keepWarmMinutes: 0, compactBeforeExpiry: false },
+	);
 });
 
 test("the global-only keys are refused per session: cacheRetention and modelData can't be set, and an entry holding them is read without them", () => {
-	assert.deepEqual([...SESSION_KEYS].sort(), ["compactAtPercent", "compactAtTokens", "compactBeforeExpiry", "keepWarmMinutes", "minContextTokens"]);
+	assert.deepEqual([...SESSION_KEYS].sort(), [
+		"compactAtPercent",
+		"compactAtTokens",
+		"compactBeforeExpiry",
+		"keepWarmMinutes",
+		"minContextTokens",
+	]);
 	assert.deepEqual([...GLOBAL_ONLY_KEYS], ["cacheRetention", "modelData"]);
 	assert.throws(() => withSessionValue({}, "cacheRetention", "short"), /cacheRetention is the same for every session/);
 	assert.throws(() => withSessionValue({}, "modelData", false), /modelData is the same for every session/);
 	assert.throws(() => withSessionValue({}, "keepWarm", 60), /not a setting a session can set/);
-	assert.throws(() => withSessionValue({}, "keepWarmMinutes", 1441), /keepWarmMinutes must be a whole number of minutes from 0 \(off\) to 1440/);
+	assert.throws(
+		() => withSessionValue({}, "keepWarmMinutes", 1441),
+		/keepWarmMinutes must be a whole number of minutes from 0 \(off\) to 1440/,
+	);
 	assert.throws(() => withSessionValue({}, "compactAtPercent", 100), /whole percentage/);
-	assert.deepEqual(withSessionValue({ keepWarmMinutes: 60 }, "compactAtTokens", 400_000), { keepWarmMinutes: 60, compactAtTokens: 400_000 });
-	assert.deepEqual(withSessionValue({ keepWarmMinutes: 60, compactAtTokens: 1 }, "keepWarmMinutes", undefined), { compactAtTokens: 1 }, "undefined drops a key: it follows the default again");
+	assert.deepEqual(withSessionValue({ keepWarmMinutes: 60 }, "compactAtTokens", 400_000), {
+		keepWarmMinutes: 60,
+		compactAtTokens: 400_000,
+	});
+	assert.deepEqual(
+		withSessionValue({ keepWarmMinutes: 60, compactAtTokens: 1 }, "keepWarmMinutes", undefined),
+		{ compactAtTokens: 1 },
+		"undefined drops a key: it follows the default again",
+	);
 	// A hand-edited entry, or one of another version: only valid values of session keys are read.
-	const read = readSessionSettings({ settings: { cacheRetention: "short", modelData: false, keepWarmMinutes: 240, compactAtPercent: "80", future: 1 } });
+	const read = readSessionSettings({
+		settings: { cacheRetention: "short", modelData: false, keepWarmMinutes: 240, compactAtPercent: "80", future: 1 },
+	});
 	assert.deepEqual(read.settings, { keepWarmMinutes: 240 });
 	assert.deepEqual(read.ignored.sort(), ["cacheRetention", "compactAtPercent", "future", "modelData"]);
 	assert.deepEqual(readSessionSettings(undefined).settings, {});
@@ -59,26 +115,58 @@ test("the global-only keys are refused per session: cacheRetention and modelData
 // 0.12 removed the fallback compaction model: a session's own fallbackCompactionModel is read as none, and not named.
 test("a session's own fallbackCompactionModel (removed in 0.12) is read as none, and not named", () => {
 	assert.ok(!(SESSION_KEYS as readonly string[]).includes("fallbackCompactionModel"));
-	assert.deepEqual(readSessionSettings({ settings: { fallbackCompactionModel: "google/gemini-2.5-flash", keepWarmMinutes: 240 } }), { settings: { keepWarmMinutes: 240 }, ignored: [] });
-	assert.throws(() => withSessionValue({}, "fallbackCompactionModel", "google/gemini-2.5-flash"), /fallbackCompactionModel is not a setting a session can set/);
+	assert.deepEqual(
+		readSessionSettings({ settings: { fallbackCompactionModel: "google/gemini-2.5-flash", keepWarmMinutes: 240 } }),
+		{ settings: { keepWarmMinutes: 240 }, ignored: [] },
+	);
+	assert.throws(
+		() => withSessionValue({}, "fallbackCompactionModel", "google/gemini-2.5-flash"),
+		/fallbackCompactionModel is not a setting a session can set/,
+	);
 });
 
 test("a session's own coldCompactionModel (the setting's name in 0.10.0) is left out and named", () => {
-	assert.deepEqual(readSessionSettings({ settings: { coldCompactionModel: "google/gemini-2.5-flash", keepWarmMinutes: 240 } }), { settings: { keepWarmMinutes: 240 }, ignored: ["coldCompactionModel"] });
-	assert.throws(() => withSessionValue({}, "coldCompactionModel", "acme/tiny"), /coldCompactionModel is not a setting a session can set/);
+	assert.deepEqual(
+		readSessionSettings({ settings: { coldCompactionModel: "google/gemini-2.5-flash", keepWarmMinutes: 240 } }),
+		{ settings: { keepWarmMinutes: 240 }, ignored: ["coldCompactionModel"] },
+	);
+	assert.throws(
+		() => withSessionValue({}, "coldCompactionModel", "acme/tiny"),
+		/coldCompactionModel is not a setting a session can set/,
+	);
 });
 
 test("the latest settings entry on the branch decides; an empty one is back to the defaults; a session without one has the defaults", () => {
 	const user = { type: "message", message: { role: "user" } };
 	assert.deepEqual(sessionSettingsOn([]), {});
-	assert.deepEqual(sessionSettingsOn([user, { type: "custom", customType: "cache-keeper-refresh", data: { text: "x" } }]), {}, "an old session: other entries only");
-	assert.deepEqual(sessionSettingsOn([user, entry({ keepWarmMinutes: 240, compactAtPercent: 80 }), user]), { keepWarmMinutes: 240, compactAtPercent: 80 });
+	assert.deepEqual(
+		sessionSettingsOn([user, { type: "custom", customType: "cache-keeper-refresh", data: { text: "x" } }]),
+		{},
+		"an old session: other entries only",
+	);
+	assert.deepEqual(sessionSettingsOn([user, entry({ keepWarmMinutes: 240, compactAtPercent: 80 }), user]), {
+		keepWarmMinutes: 240,
+		compactAtPercent: 80,
+	});
 	// Each entry holds the whole set of the session's own values: the latest replaces, not adds to, an earlier one.
-	assert.deepEqual(sessionSettingsOn([entry({ keepWarmMinutes: 240, compactAtPercent: 80 }), user, entry({ compactAtTokens: 400_000 })]), { compactAtTokens: 400_000 });
+	assert.deepEqual(
+		sessionSettingsOn([
+			entry({ keepWarmMinutes: 240, compactAtPercent: 80 }),
+			user,
+			entry({ compactAtTokens: 400_000 }),
+		]),
+		{ compactAtTokens: 400_000 },
+	);
 	assert.deepEqual(sessionSettingsOn([entry({ keepWarmMinutes: 240 }), entry({})]), {}, "back to the defaults");
-	assert.deepEqual(sessionSettingsOn([entry({ keepWarmMinutes: 240 }), { type: "custom_message", customType: SESSION_SETTINGS_TYPE, data: { settings: { keepWarmMinutes: 1 } } }]), { keepWarmMinutes: 240 }, "only custom entries count");
+	assert.deepEqual(
+		sessionSettingsOn([
+			entry({ keepWarmMinutes: 240 }),
+			{ type: "custom_message", customType: SESSION_SETTINGS_TYPE, data: { settings: { keepWarmMinutes: 1 } } },
+		]),
+		{ keepWarmMinutes: 240 },
+		"only custom entries count",
+	);
 });
-
 
 test("the menu opens on this session; values set there are saved in the session when it closes, never in settings.json; they hold after a resume, follow a branch switch and a fork, and /cache-keeper marks them", async () => {
 	writeDefaults({ keepWarmMinutes: 0 });
@@ -88,9 +176,16 @@ test("the menu opens on this session; values set there are saved in the session 
 			await w.answer();
 			const first = w.manager();
 			const file = first.getSessionFile();
-			assert.equal(lineOf(await w.status(), "settings:"), NO_OWN, "a session without its own settings: the defaults, as before");
+			assert.equal(
+				lineOf(await w.status(), "settings:"),
+				NO_OWN,
+				"a session without its own settings: the defaults, as before",
+			);
 			const menu = await w.menu();
-			assert.match(menu.text(), /^pi-cache-keeper · editing this session · its own values are saved in the session; every other follows the defaults\n→ Editing +this session\n/);
+			assert.match(
+				menu.text(),
+				/^pi-cache-keeper · editing this session · its own values are saved in the session; every other follows the defaults\n→ Editing +this session\n/,
+			);
 			assert.match(menu.text(), /\n {2}Keep the cache warm when idle +off · default\n/);
 			menu.set(KEEP_WARM, "4 h · this session");
 			menu.set(FULL, "80% · this session");
@@ -99,20 +194,36 @@ test("the menu opens on this session; values set there are saved in the session 
 			assert.deepEqual(ownEntries(first), [], "nothing saved while the menu is open");
 			await menu.close();
 			assert.equal(settingsText(), before, "settings.json untouched");
-			assert.deepEqual(ownOf(first), { settings: { keepWarmMinutes: 240, compactAtPercent: 80 } }, "one entry, in the session");
+			assert.deepEqual(
+				ownOf(first),
+				{ settings: { keepWarmMinutes: 240, compactAtPercent: 80 } },
+				"one entry, in the session",
+			);
 			assert.equal(ownEntries(first).length, 1);
 			// Closing again without a change saves nothing more.
 			await (await w.menu()).close();
 			assert.equal(ownEntries(first).length, 1);
 			const status = await w.status();
-			assert.match(status, /\ncompact when full: at 80% \(this session\) of the window: 800k of 1000k tokens on anthropic\/claude-sonnet-4-6/);
-			assert.match(status, /\nkeep warm while you are away \(this session\): re-sends your last request with a one-token answer shortly before the cache expires, for up to 4 h after Pi goes idle/);
-			assert.match(status, /\ncompact before expiry: on, from 140k tokens of context: in the last 20 s before the cache expires, while Pi is idle with no message queued and the cache can be read, it starts a compaction from the still-warm cache; when that succeeds, your next message writes a summary and the recent messages again, not the whole session\ncache retention: short: /, "a key it didn't set: unmarked");
+			assert.match(
+				status,
+				/\ncompact when full: at 80% \(this session\) of the window: 800k of 1000k tokens on anthropic\/claude-sonnet-4-6/,
+			);
+			assert.match(
+				status,
+				/\nkeep warm while you are away \(this session\): re-sends your last request with a one-token answer shortly before the cache expires, for up to 4 h after Pi goes idle/,
+			);
+			assert.match(
+				status,
+				/\ncompact before expiry: on, from 140k tokens of context: in the last 20 s before the cache expires, while Pi is idle with no message queued and the cache can be read, it starts a compaction from the still-warm cache; when that succeeds, your next message writes a summary and the recent messages again, not the whole session\ncache retention: short: /,
+				"a key it didn't set: unmarked",
+			);
 			assert.equal(lineOf(status, "settings:"), OWN);
 			// The entry is never sent to the model.
 			assert.ok(!JSON.stringify(first.buildSessionProjection().messages).includes("keepWarmMinutes"));
 			await w.answer();
-			const [u1, a1, , u2] = first.getBranch().filter((e: Any) => e.type === "message" || e.customType === SESSION_SETTINGS_TYPE);
+			const [u1, a1, , u2] = first
+				.getBranch()
+				.filter((e: Any) => e.type === "message" || e.customType === SESSION_SETTINGS_TYPE);
 			assert.equal(u1.message.role, "user");
 			assert.equal(a1.message.role, "assistant");
 			assert.equal(u2.message.role, "user");
@@ -125,7 +236,10 @@ test("the menu opens on this session; values set there are saved in the session 
 			await w.runtime.session.navigateTree(a1.id, { summarize: false });
 			let status2 = await w.status();
 			assert.equal(lineOf(status2, "settings:"), NO_OWN, "on a branch without the entry");
-			assert.match(status2, /\nkeep warm while you are away: off: this extension sends no refresh while you are away; Pi's own warming works as usual\n/);
+			assert.match(
+				status2,
+				/\nkeep warm while you are away: off: this extension sends no refresh while you are away; Pi's own warming works as usual\n/,
+			);
 			await w.runtime.session.navigateTree(leaf, { summarize: false });
 			assert.equal(lineOf(await w.status(), "settings:"), OWN, "back on the branch with it");
 
@@ -157,7 +271,11 @@ test("back to the defaults drops the session's own values, in the session; anoth
 			menu.set(FULL, "80% · this session");
 			await menu.close();
 			await w.answer();
-			const u2 = w.manager().getBranch().filter((e: Any) => e.type === "message").at(-2);
+			const u2 = w
+				.manager()
+				.getBranch()
+				.filter((e: Any) => e.type === "message")
+				.at(-2);
 			await w.runtime.fork(u2.id);
 			const fork = w.manager();
 			const forkFile = fork.getSessionFile();
@@ -199,22 +317,44 @@ test("the defaults are one step away in the menu: changed there, they are saved 
 		menu.set(KEEP_WARM, "4 h · this session");
 		menu.press("Editing");
 		const text = menu.text();
-		assert.match(text, /^pi-cache-keeper · editing the defaults for all sessions · saved to cacheKeeper in ~\/\.pi\/agent\/settings\.json\n→ Editing +defaults for all sessions\n/);
+		assert.match(
+			text,
+			/^pi-cache-keeper · editing the defaults for all sessions · saved to cacheKeeper in ~\/\.pi\/agent\/settings\.json\n→ Editing +defaults for all sessions\n/,
+		);
 		assert.match(text, /\n {2}Keep the cache warm when idle +off\n/, "the default, plain");
 		assert.doesNotMatch(text, /Back to the defaults/);
 		assert.match(text, /\n {2}Cache retention +short\n/);
 		menu.set(EXPIRY, "off");
 		menu.set(KEEP_WARM, "1 h");
-		assert.match(menu.text(), /This session has its own value \(4 h\),\s+which wins in it\./, "the row says the session's own value wins");
+		assert.match(
+			menu.text(),
+			/This session has its own value \(4 h\),\s+which wins in it\./,
+			"the row says the session's own value wins",
+		);
 		await menu.close();
 		const saved = JSON.parse(settingsText()).cacheKeeper;
 		assert.equal(saved.keepWarmMinutes, 60);
 		assert.equal(saved.compactBeforeExpiry, false);
-		assert.deepEqual(ownOf(w.manager()), { settings: { keepWarmMinutes: 240 } }, "the session's own value, saved when the menu closed");
+		assert.deepEqual(
+			ownOf(w.manager()),
+			{ settings: { keepWarmMinutes: 240 } },
+			"the session's own value, saved when the menu closed",
+		);
 		const status = await w.status();
-		assert.match(status, /\nkeep warm while you are away \(this session\): re-sends your last request with a one-token answer shortly before the cache expires, for up to 4 h after Pi goes idle/, "its own value wins");
-		assert.match(status, /\ncompact before expiry: off: this extension does not compact an idle session before its cache expires\ncache retention: short: /, "the changed default holds where it set nothing");
-		assert.equal(lineOf(status, "settings:"), "settings: this session's own: keepWarmMinutes 4 h (default 1 h); every other follows the defaults · change them with /cache-keeper-settings");
+		assert.match(
+			status,
+			/\nkeep warm while you are away \(this session\): re-sends your last request with a one-token answer shortly before the cache expires, for up to 4 h after Pi goes idle/,
+			"its own value wins",
+		);
+		assert.match(
+			status,
+			/\ncompact before expiry: off: this extension does not compact an idle session before its cache expires\ncache retention: short: /,
+			"the changed default holds where it set nothing",
+		);
+		assert.equal(
+			lineOf(status, "settings:"),
+			"settings: this session's own: keepWarmMinutes 4 h (default 1 h); every other follows the defaults · change them with /cache-keeper-settings",
+		);
 		// The menu opens on this session again, the default shown beside its own value.
 		menu = await w.menu();
 		assert.match(menu.text(), /\n→ Editing +this session\n/);
@@ -238,12 +378,20 @@ test("an old session without the entry has the defaults; an entry holding global
 			assert.doesNotMatch(menu.text(), /· this session\n/);
 			assert.match(menu.text(), /\n {2}Back to the defaults +nothing to drop\n/);
 			await menu.close();
-			assert.ok(!readFileSync(file, "utf8").includes(SESSION_SETTINGS_TYPE), "opening and closing the menu saves nothing");
+			assert.ok(
+				!readFileSync(file, "utf8").includes(SESSION_SETTINGS_TYPE),
+				"opening and closing the menu saves nothing",
+			);
 			// A hand-edited entry with keys a session can't set: those are left out.
-			w.manager().appendCustomEntry(SESSION_SETTINGS_TYPE, { settings: { cacheRetention: "long", modelData: true, keepWarmMinutes: 30 } });
+			w.manager().appendCustomEntry(SESSION_SETTINGS_TYPE, {
+				settings: { cacheRetention: "long", modelData: true, keepWarmMinutes: 30 },
+			});
 			await w.runtime.switchSession(file);
 			const status = await w.status();
-			assert.equal(lineOf(status, "settings:"), "settings: this session's own: keepWarmMinutes 30 min (default off); every other follows the defaults · change them with /cache-keeper-settings");
+			assert.equal(
+				lineOf(status, "settings:"),
+				"settings: this session's own: keepWarmMinutes 30 min (default off); every other follows the defaults · change them with /cache-keeper-settings",
+			);
 			assert.match(status, /\ncache retention: short: /, "cacheRetention stays the default's");
 			assert.equal(process.env.PI_CACHE_RETENTION, undefined);
 		},
@@ -254,24 +402,44 @@ test("an old session without the entry has the defaults; an entry holding global
 
 test("outside the TUI, /cache-keeper-settings lists both layers", async () => {
 	writeDefaults({ keepWarmMinutes: 120 });
-	const result = await inWindow(async (w) => {
-		await w.answer();
-		w.manager().appendCustomEntry(SESSION_SETTINGS_TYPE, { settings: { keepWarmMinutes: 240, compactAtTokens: 400_000 } });
-		await w.runtime.switchSession(w.manager().getSessionFile());
-		const runner = w.runtime.session.extensionRunner;
-		const notes: string[] = [];
-		const ctx = runner.createCommandContext();
-		Object.defineProperty(ctx, "ui", { value: { ...ctx.ui, notify: (text: string) => notes.push(text) } });
-		await runner.getCommand("cache-keeper-settings").handler("", ctx);
-		const lines = notes.join("\n").split("\n");
-		assert.equal(lines[0], "pi-cache-keeper settings: the defaults for all sessions (cacheKeeper in ~/.pi/agent/settings.json), and over them this session's own values (saved in the session); /cache-keeper-settings in the TUI changes either");
-		assert.match(lines[1], /^compactAtPercent: 0 \[default\] · compactAtTokens: 400000 \[this session; default 0\] \(at the 400k-token cap from your settings on/);
-		assert.equal(lines[2], "compactBeforeExpiry: true [default] · minContextTokens: 140000 [default]");
-		assert.match(lines[3], /^keepWarmMinutes: 240 \[this session; default 120\] \(re-sends your last request with a one-token answer shortly before the cache expires, for up to 4 h after Pi goes idle/);
-		assert.equal(lines[4], "cacheRetention: short (all sessions)");
-		assert.match(lines[5], /^modelData: true \(all sessions\) \(from providers\.dev: anthropic\/claude-sonnet-4-6: API, window 1,000,000/);
-		assert.equal(lines[6], "This session's own: compactAtTokens 400k tokens (default off), keepWarmMinutes 4 h (default 2 h); every other setting follows the defaults.");
-	}, { mode: "rpc", persisted: true });
+	const result = await inWindow(
+		async (w) => {
+			await w.answer();
+			w.manager().appendCustomEntry(SESSION_SETTINGS_TYPE, {
+				settings: { keepWarmMinutes: 240, compactAtTokens: 400_000 },
+			});
+			await w.runtime.switchSession(w.manager().getSessionFile());
+			const runner = w.runtime.session.extensionRunner;
+			const notes: string[] = [];
+			const ctx = runner.createCommandContext();
+			Object.defineProperty(ctx, "ui", { value: { ...ctx.ui, notify: (text: string) => notes.push(text) } });
+			await runner.getCommand("cache-keeper-settings").handler("", ctx);
+			const lines = notes.join("\n").split("\n");
+			assert.equal(
+				lines[0],
+				"pi-cache-keeper settings: the defaults for all sessions (cacheKeeper in ~/.pi/agent/settings.json), and over them this session's own values (saved in the session); /cache-keeper-settings in the TUI changes either",
+			);
+			assert.match(
+				lines[1],
+				/^compactAtPercent: 0 \[default\] · compactAtTokens: 400000 \[this session; default 0\] \(at the 400k-token cap from your settings on/,
+			);
+			assert.equal(lines[2], "compactBeforeExpiry: true [default] · minContextTokens: 140000 [default]");
+			assert.match(
+				lines[3],
+				/^keepWarmMinutes: 240 \[this session; default 120\] \(re-sends your last request with a one-token answer shortly before the cache expires, for up to 4 h after Pi goes idle/,
+			);
+			assert.equal(lines[4], "cacheRetention: short (all sessions)");
+			assert.match(
+				lines[5],
+				/^modelData: true \(all sessions\) \(from providers\.dev: anthropic\/claude-sonnet-4-6: API, window 1,000,000/,
+			);
+			assert.equal(
+				lines[6],
+				"This session's own: compactAtTokens 400k tokens (default off), keepWarmMinutes 4 h (default 2 h); every other setting follows the defaults.",
+			);
+		},
+		{ mode: "rpc", persisted: true },
+	);
 	assert.deepEqual(result.thrown, []);
 });
 
@@ -317,7 +485,11 @@ test("keep-warm reads the session's own keepWarmMinutes: on over a default of of
 		await w.ticks(100);
 		const menu = await w.menu();
 		menu.press(KEEP_WARM);
-		assert.match(menu.text(), /\n→ Keep the cache warm when idle +3 h · this session\n/, "one step up from the default");
+		assert.match(
+			menu.text(),
+			/\n→ Keep the cache warm when idle +3 h · this session\n/,
+			"one step up from the default",
+		);
 		menu.set(KEEP_WARM, "4 h · this session");
 		await menu.close();
 		await w.ticks(180);
@@ -343,7 +515,16 @@ for (const turn of ["on", "off"] as const) {
 				observed.footers.push(w.footer());
 				const menu = await w.menu();
 				if (layer === "defaults") menu.press("Editing");
-				menu.set(KEEP_WARM, turn === "on" ? (layer === "defaults" ? "2 h" : "2 h · this session") : layer === "defaults" ? "off" : "off · this session");
+				menu.set(
+					KEEP_WARM,
+					turn === "on"
+						? layer === "defaults"
+							? "2 h"
+							: "2 h · this session"
+						: layer === "defaults"
+							? "off"
+							: "off · this session",
+				);
 				await menu.close();
 				observed.footers.push(w.footer());
 				for (let i = 0; i < 4; i++) {
@@ -369,7 +550,10 @@ for (const turn of ["on", "off"] as const) {
 			assert.equal(observed.decisions.at(-1), "stop");
 		} else {
 			assert.equal(observed.decisions[0], "stop", "on at the start: the extension's");
-			assert.ok(observed.log.some((r: string[]) => r[1] === "keep-warm was turned off"), "warming ends, said once");
+			assert.ok(
+				observed.log.some((r: string[]) => r[1] === "keep-warm was turned off"),
+				"warming ends, said once",
+			);
 			assert.equal(observed.decisions.at(-1), "warm", "the next period is Pi's");
 		}
 	});
@@ -382,7 +566,10 @@ for (const turn of ["on", "off"] as const) {
 // default, or another window saves a 30-minute default. Nothing leaves past the limit, and warming ends with it.
 for (const change of ["back to the defaults", "the default, saved in another window"] as const) {
 	test(`a refresh being prepared when the time limit is shortened to 30 min (${change}) does not go out`, async () => {
-		writeDefaults({ keepWarmMinutes: change === "the default, saved in another window" ? 120 : 30, compactBeforeExpiry: false });
+		writeDefaults({
+			keepWarmMinutes: change === "the default, saved in another window" ? 120 : 30,
+			compactBeforeExpiry: false,
+		});
 		const seen: Any = {};
 		const result = await inWindow(
 			async (w) => {
@@ -453,7 +640,11 @@ test("back to the defaults after another window turned compactBeforeExpiry off: 
 			saveConfig({ compactBeforeExpiry: false });
 			menu = await w.menu();
 			menu.press("Back to the defaults");
-			assert.match(menu.text(), /\n {2}Compact before the cache expires +off · default\n/, "the menu shows the default as saved now");
+			assert.match(
+				menu.text(),
+				/\n {2}Compact before the cache expires +off · default\n/,
+				"the menu shows the default as saved now",
+			);
 			await menu.close();
 			seen.status = lineOf(await w.status(), "compact before expiry");
 			await w.ticks(182);
@@ -462,13 +653,22 @@ test("back to the defaults after another window turned compactBeforeExpiry off: 
 		{ persisted: true },
 	);
 	assert.deepEqual(result.thrown, []);
-	assert.equal(seen.status, "compact before expiry: off: this extension does not compact an idle session before its cache expires");
+	assert.equal(
+		seen.status,
+		"compact before expiry: off: this extension does not compact an idle session before its cache expires",
+	);
 	assert.deepEqual(seen.compactions, [], "nothing compacted at 280 s");
 });
 
 for (const kind of ["expiry", "full"] as const) {
 	test(`a default saved in another window after this one started holds here: ${kind === "expiry" ? "compactBeforeExpiry turned off" : "the compactAtTokens cap turned off"}`, async () => {
-		writeDefaults({ keepWarmMinutes: 0, compactAtPercent: 0, compactAtTokens: kind === "full" ? 100_000 : 0, compactBeforeExpiry: kind === "expiry", minContextTokens: 100_000 });
+		writeDefaults({
+			keepWarmMinutes: 0,
+			compactAtPercent: 0,
+			compactAtTokens: kind === "full" ? 100_000 : 0,
+			compactBeforeExpiry: kind === "expiry",
+			minContextTokens: 100_000,
+		});
 		const seen: Any = {};
 		const result = await inWindow(
 			async (w) => {
@@ -485,13 +685,24 @@ for (const kind of ["expiry", "full"] as const) {
 			{ persisted: true },
 		);
 		assert.deepEqual(result.thrown, []);
-		assert.equal(seen.status, kind === "expiry" ? "compact before expiry: off: this extension does not compact an idle session before its cache expires" : "compact when full: off: this extension doesn't compact as the context fills; Pi's own automatic compaction, where it is on in Pi's settings, starts at its threshold (by default when the window is nearly full), often with too little room left to summarize from the cache");
+		assert.equal(
+			seen.status,
+			kind === "expiry"
+				? "compact before expiry: off: this extension does not compact an idle session before its cache expires"
+				: "compact when full: off: this extension doesn't compact as the context fills; Pi's own automatic compaction, where it is on in Pi's settings, starts at its threshold (by default when the window is nearly full), often with too little room left to summarize from the cache",
+		);
 		assert.equal(seen.compactions, 0);
 	});
 }
 
 test("/cache-keeper marks each value by where it comes from", async () => {
-	writeDefaults({ keepWarmMinutes: 0, compactAtPercent: 90, compactAtTokens: 0, compactBeforeExpiry: false, minContextTokens: 140_000 });
+	writeDefaults({
+		keepWarmMinutes: 0,
+		compactAtPercent: 90,
+		compactAtTokens: 0,
+		compactBeforeExpiry: false,
+		minContextTokens: 140_000,
+	});
 	const result = await inWindow(
 		async (w) => {
 			await w.answer();
@@ -501,21 +712,39 @@ test("/cache-keeper marks each value by where it comes from", async () => {
 			await menu.close();
 			let status = await w.status();
 			// The session's own cap (off) and minimum (200k) decide nothing shown: the 90% and "off" are the defaults'.
-			assert.equal(lineOf(status, "compact when full"), "compact when full: at 90% of the window: 900k of 1000k tokens on anthropic/claude-sonnet-4-6, leaving 96k for the summary");
-			assert.equal(lineOf(status, "compact before expiry"), "compact before expiry: off: this extension does not compact an idle session before its cache expires");
-			assert.equal(lineOf(status, "settings:"), "settings: this session's own: compactAtTokens off (default off), minContextTokens 200k (default 140k); every other follows the defaults · change them with /cache-keeper-settings");
+			assert.equal(
+				lineOf(status, "compact when full"),
+				"compact when full: at 90% of the window: 900k of 1000k tokens on anthropic/claude-sonnet-4-6, leaving 96k for the summary",
+			);
+			assert.equal(
+				lineOf(status, "compact before expiry"),
+				"compact before expiry: off: this extension does not compact an idle session before its cache expires",
+			);
+			assert.equal(
+				lineOf(status, "settings:"),
+				"settings: this session's own: compactAtTokens off (default off), minContextTokens 200k (default 140k); every other follows the defaults · change them with /cache-keeper-settings",
+			);
 			menu = await w.menu();
 			menu.set(EXPIRY, "on · this session");
 			menu.set("Or once it holds", "400k tokens · this session");
 			await menu.close();
 			status = await w.status();
-			assert.equal(lineOf(status, "compact when full"), "compact when full: at the 400k-token cap from your settings (this session) on anthropic/claude-sonnet-4-6, leaving 128k for the summary");
-			assert.equal(lineOf(status, "compact before expiry"), "compact before expiry: on (this session), from 200k tokens of context (this session): in the last 20 s before the cache expires, while Pi is idle with no message queued and the cache can be read, it starts a compaction from the still-warm cache; when that succeeds, your next message writes a summary and the recent messages again, not the whole session");
+			assert.equal(
+				lineOf(status, "compact when full"),
+				"compact when full: at the 400k-token cap from your settings (this session) on anthropic/claude-sonnet-4-6, leaving 128k for the summary",
+			);
+			assert.equal(
+				lineOf(status, "compact before expiry"),
+				"compact before expiry: on (this session), from 200k tokens of context (this session): in the last 20 s before the cache expires, while Pi is idle with no message queued and the cache can be read, it starts a compaction from the still-warm cache; when that succeeds, your next message writes a summary and the recent messages again, not the whole session",
+			);
 			menu = await w.menu();
 			menu.set("Compact when the context is", "off · this session");
 			menu.set("Or once it holds", "off · this session");
 			await menu.close();
-			assert.equal(lineOf(await w.status(), "compact when full"), "compact when full: off (this session): this extension doesn't compact as the context fills; Pi's own automatic compaction, where it is on in Pi's settings, starts at its threshold (by default when the window is nearly full), often with too little room left to summarize from the cache");
+			assert.equal(
+				lineOf(await w.status(), "compact when full"),
+				"compact when full: off (this session): this extension doesn't compact as the context fills; Pi's own automatic compaction, where it is on in Pi's settings, starts at its threshold (by default when the window is nearly full), often with too little room left to summarize from the cache",
+			);
 		},
 		{ persisted: true },
 	);
@@ -542,10 +771,16 @@ test("a 30-minute default saved after the payload passed, before the transport: 
 					...options,
 					onPayload: (...args: Any[]) => {
 						const passed = options.onPayload(...args);
-						seen.whenHookPassed = { transportCalls: w.refreshCount(), minutes: JSON.parse(settingsText()).cacheKeeper.keepWarmMinutes };
+						seen.whenHookPassed = {
+							transportCalls: w.refreshCount(),
+							minutes: JSON.parse(settingsText()).cacheKeeper.keepWarmMinutes,
+						};
 						queueMicrotask(() => {
 							saveConfig({ keepWarmMinutes: 30 });
-							seen.whenSaved = { transportCalls: w.refreshCount(), minutes: JSON.parse(settingsText()).cacheKeeper.keepWarmMinutes };
+							seen.whenSaved = {
+								transportCalls: w.refreshCount(),
+								minutes: JSON.parse(settingsText()).cacheKeeper.keepWarmMinutes,
+							};
 						});
 						return passed;
 					},
@@ -561,8 +796,16 @@ test("a 30-minute default saved after the payload passed, before the transport: 
 		{ persisted: true },
 	);
 	assert.deepEqual(result.thrown, []);
-	assert.deepEqual(seen.whenHookPassed, { transportCalls: 6, minutes: 120 }, "the payload passed under the 2-hour default");
-	assert.deepEqual(seen.whenSaved, { transportCalls: 6, minutes: 30 }, "the 30-minute default is saved before the transport");
+	assert.deepEqual(
+		seen.whenHookPassed,
+		{ transportCalls: 6, minutes: 120 },
+		"the payload passed under the 2-hour default",
+	);
+	assert.deepEqual(
+		seen.whenSaved,
+		{ transportCalls: 6, minutes: 30 },
+		"the 30-minute default is saved before the transport",
+	);
 	assert.equal(seen.afterSend, 6, "refresh 7 did not reach the transport");
 	assert.equal(seen.end, 6);
 	assert.equal(seen.last?.stop, "limit");
@@ -574,12 +817,21 @@ test("a 30-minute default saved after the payload passed, before the transport: 
 // complete before the first turn; nothing compacts that it turned off.
 for (const kind of ["expiry", "full"] as const) {
 	test(`a default saved right after this window read the defaults at its start holds at the first decision (${kind === "expiry" ? "compactBeforeExpiry off" : "the cap off"})`, () => {
-		const child = spawnSync(process.execPath, ["--experimental-strip-types", fileURLToPath(new URL("fixtures/startup-race.ts", import.meta.url)), kind], { encoding: "utf8", timeout: 60_000 });
+		const child = spawnSync(
+			process.execPath,
+			["--experimental-strip-types", fileURLToPath(new URL("fixtures/startup-race.ts", import.meta.url)), kind],
+			{ encoding: "utf8", timeout: 60_000 },
+		);
 		assert.equal(child.status, 0, child.stderr);
 		const seen = JSON.parse(child.stdout.trim().split("\n").at(-1) ?? "{}");
 		assert.equal(seen.savedDuringStartup, true, "saved during the startup read");
 		assert.equal(seen.thrown, 0);
-		assert.equal(seen.status, kind === "expiry" ? "compact before expiry: off: this extension does not compact an idle session before its cache expires" : "compact when full: off: this extension doesn't compact as the context fills; Pi's own automatic compaction, where it is on in Pi's settings, starts at its threshold (by default when the window is nearly full), often with too little room left to summarize from the cache");
+		assert.equal(
+			seen.status,
+			kind === "expiry"
+				? "compact before expiry: off: this extension does not compact an idle session before its cache expires"
+				: "compact when full: off: this extension doesn't compact as the context fills; Pi's own automatic compaction, where it is on in Pi's settings, starts at its threshold (by default when the window is nearly full), often with too little room left to summarize from the cache",
+		);
 		assert.equal(seen.calls, 0, "no compaction");
 	});
 }

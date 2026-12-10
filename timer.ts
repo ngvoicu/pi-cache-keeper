@@ -64,7 +64,8 @@ export function createTimerStarter(
 		};
 		const tick = () => {
 			clock.obeyStop(ctx);
-			const near = (at: number | undefined) => at !== undefined && at - Date.now() <= Math.max(EXPIRY_LEAD_MS, warmLead);
+			const near = (at: number | undefined) =>
+				at !== undefined && at - Date.now() <= Math.max(EXPIRY_LEAD_MS, warmLead);
 			if ((++ticks % 15 === 0 || near(expiresAt) || near(shown(Date.now()))) && !read()) return;
 			const now = Date.now();
 			const remaining = expiresAt === undefined ? 0 : expiresAt - now;
@@ -93,7 +94,11 @@ export function createTimerStarter(
 			} else if (!keepWarmOn || view.regime !== "period") {
 				if (remaining <= warmLead && !warmChecked) {
 					warmChecked = true;
-				} else if (expiresAt !== undefined && remaining <= EXPIRY_LEAD_MS && !state.spentFor(view.answeredAt).has(expiresAt)) {
+				} else if (
+					expiresAt !== undefined &&
+					remaining <= EXPIRY_LEAD_MS &&
+					!state.spentFor(view.answeredAt).has(expiresAt)
+				) {
 					if (state.piWarmAt !== undefined && Date.now() - state.piWarmAt < 30_000) return;
 					if (compactor.compactBeforeExpiry(ctx, remaining, expiresAt, view, skipsTraced) !== "postponed") {
 						state.spentFor(view.answeredAt).add(expiresAt);
@@ -101,7 +106,13 @@ export function createTimerStarter(
 				}
 			} else {
 				if (remaining <= warmLead) warmRunner.keepWarm(ctx, timer);
-				if (!state.warming && !out && expiresAt !== undefined && remaining <= EXPIRY_LEAD_MS && !state.spentFor(view.answeredAt).has(expiresAt)) {
+				if (
+					!state.warming &&
+					!out &&
+					expiresAt !== undefined &&
+					remaining <= EXPIRY_LEAD_MS &&
+					!state.spentFor(view.answeredAt).has(expiresAt)
+				) {
 					if (compactor.compactBeforeExpiry(ctx, remaining, expiresAt, view, skipsTraced, timer) !== "postponed") {
 						state.spentFor(view.answeredAt).add(expiresAt);
 					}

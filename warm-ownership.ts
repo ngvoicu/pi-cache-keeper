@@ -25,13 +25,7 @@ import {
 	writeLimitOf,
 	type Quote,
 } from "./dispatch.ts";
-import {
-	outputLimitKey,
-	REPLAYABLE_APIS,
-	requestCache,
-	whyNotReplayable,
-	type WarmBudget,
-} from "./keep-warm.ts";
+import { outputLimitKey, REPLAYABLE_APIS, requestCache, whyNotReplayable, type WarmBudget } from "./keep-warm.ts";
 import type { Upstream } from "./models-overrides.ts";
 import type { PaidGate } from "./paid-gate.ts";
 import {
@@ -65,7 +59,10 @@ export function evaluatePeriodOwnership(
 	if (facts?.answeredAt === undefined) return no(undefined, "no answer has read or written the prompt cache yet");
 	if (!state.modelDataOn()) return no("model data off", MODEL_DATA_OFF_WARM);
 	if (route.changed === "unnamed") {
-		return no("the route is unknown", "the proxy did not name the route that served the last answer, so which route's cache it wrote is not known");
+		return no(
+			"the route is unknown",
+			"the proxy did not name the route that served the last answer, so which route's cache it wrote is not known",
+		);
 	}
 	const claudeBlock = model ? claudeBlockFromPayload(model.api, state.answerRequest?.payload) : undefined;
 	if (model && addsUnknown(routes.routeOf(model, route.upstreams), claudeBlock)) {
@@ -73,7 +70,10 @@ export function evaluatePeriodOwnership(
 	}
 	if (!facts.lifetime) return no("no cache lifetime", "the cache lifetime is unknown");
 	if (facts.lifetime.ms < MIN_OWNED_LIFETIME_MS) {
-		return no("lifetime under a minute", `the cache lifetime (${formatDuration(facts.lifetime.ms)}) is under a minute, the shortest this extension keeps warm`);
+		return no(
+			"lifetime under a minute",
+			`the cache lifetime (${formatDuration(facts.lifetime.ms)}) is under a minute, the shortest this extension keeps warm`,
+		);
 	}
 	if (!facts.cached) return no("last answer used no cache", "the last answer did not use the prompt cache");
 	if (Date.now() > lastSafeMoment(facts.answeredAt, facts.lifetime.ms)) {
@@ -94,26 +94,42 @@ export function evaluatePeriodOwnership(
 	}
 	if (!request.payload) return no("no request to re-send", `${request.model.api} requests cannot be re-sent`);
 	if (!REPLAYABLE_APIS.has(request.model.api) || !FETCH_APIS.has(request.model.api)) {
-		return no(`${request.model.api} not re-sent`, `this API's requests are not re-sent by the extension (${request.model.api})`);
+		return no(
+			`${request.model.api} not re-sent`,
+			`this API's requests are not re-sent by the extension (${request.model.api})`,
+		);
 	}
 	if (!messageArrayKey(request.payload)) {
-		return no("request not checkable", `the ${request.model.api} request has no message list the extension can check`);
+		return no(
+			"request not checkable",
+			`the ${request.model.api} request has no message list the extension can check`,
+		);
 	}
-	if (!outputLimitKey(request.payload)) return no("no output limit", "the request carries no output limit the extension can cap");
+	if (!outputLimitKey(request.payload))
+		return no("no output limit", "the request carries no output limit the extension can cap");
 	const thinking = whyNotReplayable(request.payload);
 	if (thinking) return no("thinking on", thinking);
 	const cache = request.cache ?? requestCache(request.payload);
 	if (cache.unreadable) {
-		return no("unreadable cache marker", `the request carries a cache marker the extension does not read (${cache.unreadable})`);
+		return no(
+			"unreadable cache marker",
+			`the request carries a cache marker the extension does not read (${cache.unreadable})`,
+		);
 	}
 	if (request.sharedPrefix || cache.mixed) {
 		return no("several cache lifetimes", "the request carries more than one cache lifetime");
 	}
 	if (route.changed === "while out") {
-		return no("the route changed", "the proxy reported different routes for this model while the last answer's request was out, so which route's cache it wrote is not known");
+		return no(
+			"the route changed",
+			"the proxy reported different routes for this model while the last answer's request was out, so which route's cache it wrote is not known",
+		);
 	}
 	if (route.changed === "after the answer") {
-		return no("the route changed", "the proxy reported a route for this model after the last answer ended that is not the answer's own (or none for the answer itself), so which route's cache it wrote is not known");
+		return no(
+			"the route changed",
+			"the proxy reported a route for this model after the last answer ended that is not the answer's own (or none for the answer itself), so which route's cache it wrote is not known",
+		);
 	}
 	const asking = { request, ...(facts.answerPrompt !== undefined ? { tokens: facts.answerPrompt } : {}) };
 	const routed = route.upstreams
@@ -125,7 +141,8 @@ export function evaluatePeriodOwnership(
 		size: facts.answerPrompt ?? 0,
 		...(route.upstreams ? { served: route.upstreams } : {}),
 	});
-	if (!gated.ok) return no(refusalLabel(gated.reason), gated.reason === REFUSED.price ? PRICE_UNKNOWN_WARM : gated.reason);
+	if (!gated.ok)
+		return no(refusalLabel(gated.reason), gated.reason === REFUSED.price ? PRICE_UNKNOWN_WARM : gated.reason);
 	if (cache.tier === "long" && routes.longAskedUnread(request, route.upstreams)) {
 		return no("lifetime differs from the data", "the request's cache lifetime does not match the model data");
 	}
@@ -166,7 +183,8 @@ export function startIdlePeriod(
 	let requested = answerRequest?.tier ?? answerRequest?.cache?.tier ?? "short";
 	const model = ctx.model;
 	const key = model ? `${model.provider}/${model.id}` : "";
-	const asked = answerRequest && `${answerRequest.model.provider}/${answerRequest.model.id}` === key ? answerRequest : undefined;
+	const asked =
+		answerRequest && `${answerRequest.model.provider}/${answerRequest.model.id}` === key ? answerRequest : undefined;
 	const sentSeq = asked?.sentSeq ?? routes.order;
 	const answeredSeq = asked?.answeredSeq ?? routes.order;
 	const ofModel = routes.runLog.filter((r) => r.key === key);
@@ -223,7 +241,8 @@ export function startIdlePeriod(
 					writeLimit: writeLimitOf(startQuote.size),
 				}
 			: undefined;
-	const fixed = request && model && clock ? { model: `${model.provider}/${model.id}`, tier: requested, requested } : undefined;
+	const fixed =
+		request && model && clock ? { model: `${model.provider}/${model.id}`, tier: requested, requested } : undefined;
 	state.period = {
 		warm: WAITING,
 		get ended() {
@@ -240,7 +259,13 @@ export function startIdlePeriod(
 		taken: onAtStart && clock !== undefined && budget !== undefined && fixed !== undefined,
 		...(clock ? { clock } : {}),
 		...(fixed && facts?.lifetime
-			? { logged: { model: fixed.model, lifetimeSeconds: facts.lifetime.ms / 1000, lifetimeSource: facts.lifetime.source } }
+			? {
+					logged: {
+						model: fixed.model,
+						lifetimeSeconds: facts.lifetime.ms / 1000,
+						lifetimeSource: facts.lifetime.source,
+					},
+				}
 			: {}),
 		request,
 		budget,

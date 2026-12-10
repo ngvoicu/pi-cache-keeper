@@ -229,7 +229,8 @@ describe("v2 offline oracle conformance (examples.json)", () => {
 			const facts = normalizeFacts(vector.facts);
 			for (const [name, value] of Object.entries(vector.facts)) {
 				assert.equal((FACT_KEYS as readonly string[]).includes(name), true, `${vector.id}: fact ${name}`);
-				if (value !== null) assert.deepEqual(facts[name as keyof typeof facts], value, `${vector.id}: fact ${name}`);
+				if (value !== null)
+					assert.deepEqual(facts[name as keyof typeof facts], value, `${vector.id}: fact ${name}`);
 			}
 			if (vector.forecast) {
 				// Must decode unmodified, including opaque "claude-account" identifiers.
@@ -389,12 +390,14 @@ describe("readings selector, Claude forecast, combineRoute, and strict validator
 		assert.equal(normalizeFacts({ region: null, cache_hint: "1h" }).region, undefined);
 		assert.equal(normalizeFacts({ region: "", cache_hint: "1h" }).region, undefined);
 		const base = { at: "2026-12-05T12:00:00Z", service_tier: "standard", batch: false, cache_hint: "1h" };
-		assert.deepEqual(evaluateReading(vertexFable, { ...base, region: "global" }, fixture.generated_at).price, [
-			8, 40, 0.2, 16,
-		]);
-		assert.deepEqual(evaluateReading(vertexFable, { ...base, region: "regional" }, fixture.generated_at).price, [
-			8.8, 44, 0.22, 17.6,
-		]);
+		assert.deepEqual(
+			evaluateReading(vertexFable, { ...base, region: "global" }, fixture.generated_at).price,
+			[8, 40, 0.2, 16],
+		);
+		assert.deepEqual(
+			evaluateReading(vertexFable, { ...base, region: "regional" }, fixture.generated_at).price,
+			[8.8, 44, 0.22, 17.6],
+		);
 		assert.deepEqual(evaluateReading(vertexFable, base, fixture.generated_at).price, [null, null, null, null]);
 		assert.deepEqual(evaluateReading(vertexFable, { ...base, region: null }, fixture.generated_at).price, [
 			null,

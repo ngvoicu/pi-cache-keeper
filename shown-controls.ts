@@ -69,12 +69,22 @@ function matchingOptions(reading: R.Reading, api: string | undefined): R.Control
 }
 
 /** Value of the long option across every reading the route reaches (for `"short"`, returns `null` so the entry default applies). */
-export function profileValue(catalog: R.ReadingsCatalog, route: Route, profile: "short" | "long", api?: string): string | null {
+export function profileValue(
+	catalog: R.ReadingsCatalog,
+	route: Route,
+	profile: "short" | "long",
+	api?: string,
+): string | null {
 	return profile === "short" ? null : optionValue(catalog, route, profile, api);
 }
 
 /** Value of the short or long `cache.retention` option when every reached reading agrees; else `null`. */
-export function optionValue(catalog: R.ReadingsCatalog, route: Route, profile: "short" | "long", api?: string): string | null {
+export function optionValue(
+	catalog: R.ReadingsCatalog,
+	route: Route,
+	profile: "short" | "long",
+	api?: string,
+): string | null {
 	const readings = reached(catalog, route);
 	const resolvedApi = defaultApiFor(readings, api);
 	const values = readings.map((reading) => {
@@ -105,8 +115,10 @@ export function profileOf(
 	value: string | null,
 	opts: { api?: string; billing_mode?: string | null; claude_block?: R.ClaudeBlock } = {},
 ): "short" | "long" | undefined {
-	const profiles = members(catalog, route).map(({ reading, adds, billing_mode }) =>
-		askedLifetimeFor(reading, value, adds, { ...opts, billing_mode: billing_mode ?? opts.billing_mode ?? null }).profile,
+	const profiles = members(catalog, route).map(
+		({ reading, adds, billing_mode }) =>
+			askedLifetimeFor(reading, value, adds, { ...opts, billing_mode: billing_mode ?? opts.billing_mode ?? null })
+				.profile,
 	);
 	const [first] = profiles;
 	return first !== undefined && first !== null && profiles.every((p) => p === first) ? first : undefined;
@@ -153,7 +165,9 @@ export function carriedLifetime(
 	const resolvedApi = defaultApiFor(readings, api);
 	const found = new Set<string>();
 	for (const reading of readings) {
-		const bindings = matchingOptions(reading, resolvedApi).flatMap((o) => o.settings.filter((s) => s.location === "body"));
+		const bindings = matchingOptions(reading, resolvedApi).flatMap((o) =>
+			o.settings.filter((s) => s.location === "body"),
+		);
 		if (bindings.length === 0 && reading.provider === "openai" && resolvedApi === "responses") {
 			const reqTtl = atPointer(payload, "/prompt_cache_options/ttl");
 			if (typeof reqTtl === "string") found.add(reqTtl);
@@ -219,7 +233,9 @@ export function longOption(
 		if (!hit) return null;
 		return {
 			value: hit.value,
-			settings: hit.settings.filter((s) => s.location === "body").map((s) => ({ path: s.path, scope: s.scope, value: s.value })),
+			settings: hit.settings
+				.filter((s) => s.location === "body")
+				.map((s) => ({ path: s.path, scope: s.scope, value: s.value })),
 		};
 	});
 	const [first] = options;

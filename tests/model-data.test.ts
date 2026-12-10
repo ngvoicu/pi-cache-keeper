@@ -38,8 +38,13 @@ test("models.json: the user's values are never touched, this extension's own are
 			p: { modelOverrides: { m: { name: "Mine", contextWindow: 111 }, other: { promptCache: { long: 9 } } } },
 		},
 	};
-	const want = (values: Record<string, Written>) => (provider: string, id: string) => values[`${provider}/${id}`] ?? {};
-	const models = [{ provider: "p", id: "m" }, { provider: "p", id: "other" }, { provider: "q", id: "n" }];
+	const want = (values: Record<string, Written>) => (provider: string, id: string) =>
+		values[`${provider}/${id}`] ?? {};
+	const models = [
+		{ provider: "p", id: "m" },
+		{ provider: "p", id: "other" },
+		{ provider: "q", id: "n" },
+	];
 	const first = planOverrides(
 		user,
 		{},
@@ -53,7 +58,12 @@ test("models.json: the user's values are never touched, this extension's own are
 	assert.deepEqual(first.file, {
 		providers: {
 			ollama: user.providers.ollama,
-			p: { modelOverrides: { m: { name: "Mine", contextWindow: 111, promptCache: { short: 300 } }, other: { promptCache: { long: 9, short: 300 } } } },
+			p: {
+				modelOverrides: {
+					m: { name: "Mine", contextWindow: 111, promptCache: { short: 300 } },
+					other: { promptCache: { long: 9, short: 300 } },
+				},
+			},
 			q: { modelOverrides: { n: { contextWindow: 5, cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } } } },
 		},
 	});
@@ -61,16 +71,23 @@ test("models.json: the user's values are never touched, this extension's own are
 		p: { m: { promptCache: { short: 300 } }, other: { promptCache: { short: 300 } } },
 		q: { n: { contextWindow: 5, cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } } },
 	});
-	const keys = (changed: Array<{ provider: string; id: string }>) => changed.map((one) => `${one.provider}/${one.id}`).sort();
+	const keys = (changed: Array<{ provider: string; id: string }>) =>
+		changed.map((one) => `${one.provider}/${one.id}`).sort();
 	assert.deepEqual(keys(first.changed), ["p/m", "p/other", "q/n"]);
-	assert.equal((user.providers.p.modelOverrides.m as Record<string, unknown>).promptCache, undefined, "input object unchanged");
+	assert.equal(
+		(user.providers.p.modelOverrides.m as Record<string, unknown>).promptCache,
+		undefined,
+		"input object unchanged",
+	);
 
 	const again = planOverrides(first.file, first.written, models, (_provider, _id, owned) => owned);
 	assert.deepEqual(again.changed, []);
 	assert.deepEqual(again.file, first.file);
 	assert.deepEqual(again.written, first.written);
 
-	const edited = structuredClone(first.file) as typeof first.file & { providers: { q: { modelOverrides: { n: { contextWindow: number } } } } };
+	const edited = structuredClone(first.file) as typeof first.file & {
+		providers: { q: { modelOverrides: { n: { contextWindow: number } } } };
+	};
 	edited.providers.q.modelOverrides.n.contextWindow = 7;
 	let seenOwned: Written | undefined;
 	const afterEdit = planOverrides(edited, first.written, models, (provider, _id, owned) => {
@@ -78,7 +95,9 @@ test("models.json: the user's values are never touched, this extension's own are
 		return provider === "q" ? { contextWindow: 9 } : owned;
 	});
 	assert.equal(seenOwned?.contextWindow, undefined);
-	assert.deepEqual((afterEdit.file.providers as typeof edited.providers).q, { modelOverrides: { n: { contextWindow: 7 } } });
+	assert.deepEqual((afterEdit.file.providers as typeof edited.providers).q, {
+		modelOverrides: { n: { contextWindow: 7 } },
+	});
 	assert.equal(afterEdit.written.q, undefined);
 
 	const cleared = planOverrides(first.file, first.written, [{ provider: "p", id: "m" }], () => ({}));
@@ -144,7 +163,10 @@ test("ReadingsClient fetches /api/v2/meta and per-provider shards once without c
 			assert.equal(hdrs.get("accept"), "application/json");
 			assert.equal(hdrs.has("authorization"), false, "no credentials go to providers.dev");
 			if (url.endsWith("/meta")) {
-				return new Response(JSON.stringify(metaBody), { status: 200, headers: { "content-type": "application/json", etag: '"m1"' } });
+				return new Response(JSON.stringify(metaBody), {
+					status: 200,
+					headers: { "content-type": "application/json", etag: '"m1"' },
+				});
 			}
 			if (url.endsWith("/readings/acme")) {
 				return new Response(
@@ -181,7 +203,9 @@ test("ReadingsClient fetches /api/v2/meta and per-provider shards once without c
 		// Reloaded from disk in a fresh client instance when offline: keeps held data.
 		const offlineClient = new R.ReadingsClient({
 			agentDir: dir,
-			fetch: (async () => { throw new Error("offline"); }) as typeof fetch,
+			fetch: (async () => {
+				throw new Error("offline");
+			}) as typeof fetch,
 			now: () => now,
 			offline: () => true,
 		});
@@ -245,32 +269,67 @@ test("a route reaches only the entries named: Pi's own provider by pi_routes; a 
 	const data = catalogOf(
 		[
 			summary("anthropic/claude-opus-5-5", { window: 1_000_000, short: 300, long: 3600 }),
-			summary("claude-subscription/claude-opus-5-5", { window: 1_000_000, short: 3600, long: 3600, access: "subscription", piRef: null }),
+			summary("claude-subscription/claude-opus-5-5", {
+				window: 1_000_000,
+				short: 3600,
+				long: 3600,
+				access: "subscription",
+				piRef: null,
+			}),
 		],
 		{ piProviders: { anthropic: { apiKey: ["anthropic"], login: ["claude-subscription"] } } },
 	);
 	const model = { provider: "anthropic", id: "claude-opus-5-5" };
 	assert.deepEqual(shownValues(data, piRoute(model, false), situation).entries, ["anthropic/claude-opus-5-5"]);
-	assert.deepEqual(shownValues(data, piRoute(model, true), situation).entries, ["claude-subscription/claude-opus-5-5"]);
-	assert.deepEqual(shownValues(data, piRoute({ provider: "meta", id: "claude-opus-5-5" }, true), situation).entries, []);
+	assert.deepEqual(shownValues(data, piRoute(model, true), situation).entries, [
+		"claude-subscription/claude-opus-5-5",
+	]);
+	assert.deepEqual(
+		shownValues(data, piRoute({ provider: "meta", id: "claude-opus-5-5" }, true), situation).entries,
+		[],
+	);
 
-	const unmatched = catalogOf([summary("anthropic/claude-opus-5-5", { short: 300 })], { piProviders: { anthropic: { apiKey: null, login: null } } });
+	const unmatched = catalogOf([summary("anthropic/claude-opus-5-5", { short: 300 })], {
+		piProviders: { anthropic: { apiKey: null, login: null } },
+	});
 	assert.deepEqual(shownValues(unmatched, piRoute(model, false), situation).entries, []);
 
 	const login = { provider: "claude-subscription", subscription: true, entry: "claude-subscription/claude-opus-5-5" };
 	const key = { provider: "anthropic", subscription: false, entry: "anthropic/claude-opus-5-5" };
 	assert.deepEqual(shownValues(data, gatewayRoute({ id: "opus" }, [login]), situation).lifetime_s, 3600);
 	const both = shownValues(data, gatewayRoute({ id: "opus" }, [login, key]), situation);
-	assert.deepEqual([both.entries, both.lifetime_s], [["claude-subscription/claude-opus-5-5", "anthropic/claude-opus-5-5"], 300]);
-	assert.deepEqual(shownValues(data, gatewayRoute({ id: "claude-opus-5-5" }, [{ provider: "anthropic", subscription: false }]), situation).entries, []);
+	assert.deepEqual(
+		[both.entries, both.lifetime_s],
+		[["claude-subscription/claude-opus-5-5", "anthropic/claude-opus-5-5"], 300],
+	);
+	assert.deepEqual(
+		shownValues(
+			data,
+			gatewayRoute({ id: "claude-opus-5-5" }, [{ provider: "anthropic", subscription: false }]),
+			situation,
+		).entries,
+		[],
+	);
 	assert.deepEqual(shownValues(data, gatewayRoute({ id: "claude-opus-5-5" }, []), situation).window, null);
 	assert.deepEqual(tierLifetimes(data, gatewayRoute({ id: "opus" }, [key]), AT), { short: 300, long: 3600 });
 });
 
 test("what models.json gets: published overrides and size tiers; cache write price follows carried lifetime", () => {
-	const tiered = { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75, tiers: [{ inputTokensAbove: 200_000, input: 6, output: 22.5, cacheRead: 0.6, cacheWrite: 7.5 }] };
+	const tiered = {
+		input: 3,
+		output: 15,
+		cacheRead: 0.3,
+		cacheWrite: 3.75,
+		tiers: [{ inputTokensAbove: 200_000, input: 6, output: 22.5, cacheRead: 0.6, cacheWrite: 7.5 }],
+	};
 	const data = catalogOf([
-		summary("anthropic/claude-sonnet-5-5", { window: 1_000_000, maxOutput: 64_000, short: 300, long: 3600, cost: tiered }),
+		summary("anthropic/claude-sonnet-5-5", {
+			window: 1_000_000,
+			maxOutput: 64_000,
+			short: 300,
+			long: 3600,
+			cost: tiered,
+		}),
 		summary("anthropic/bare", {}),
 		summary("anthropic/short-only", { short: 0, maxOutput: 8_192 }),
 	]);
@@ -279,7 +338,13 @@ test("what models.json gets: published overrides and size tiers; cache write pri
 		contextWindow: 1_000_000,
 		maxTokens: 64_000,
 		promptCache: { short: 300, long: 3600 },
-		cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75, tiers: [{ inputTokensAbove: 200_000, input: 6, output: 22.5, cacheRead: 0.6, cacheWrite: 7.5 }] },
+		cost: {
+			input: 3,
+			output: 15,
+			cacheRead: 0.3,
+			cacheWrite: 3.75,
+			tiers: [{ inputTokensAbove: 200_000, input: 6, output: 22.5, cacheRead: 0.6, cacheWrite: 7.5 }],
+		},
 	});
 	assert.deepEqual(publishedOverride(data, route("bare"), AT), {});
 	assert.deepEqual(publishedOverride(data, route("short-only"), AT), { maxTokens: 8_192, promptCache: { short: 0 } });
@@ -292,14 +357,27 @@ test("what models.json gets: published overrides and size tiers; cache write pri
 	]);
 	assert.equal(publishedOverride(partial, piRoute({ provider: "groq", id: "q" }, false), AT).cost, undefined);
 	assert.deepEqual(
-		shownValues(partial, piRoute({ provider: "groq", id: "q" }, false), { input_tokens: 0, lifetime: null, service_tier: null, at: AT }).price,
+		shownValues(partial, piRoute({ provider: "groq", id: "q" }, false), {
+			input_tokens: 0,
+			lifetime: null,
+			service_tier: null,
+			at: AT,
+		}).price,
 		{ input: 0.8, output: 4, cache_read: null, cache_write: null },
 	);
 
-	const claude = catalogOf([summary("anthropic/opus", { cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 }, longWrite: 10 })]);
+	const claude = catalogOf([
+		summary("anthropic/opus", { cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 }, longWrite: 10 }),
+	]);
 	const opus = piRoute({ provider: "anthropic", id: "opus" }, false);
-	assert.equal(shownValues(claude, opus, { input_tokens: 0, lifetime: null, service_tier: null, at: AT }).price.cache_write, 6.25);
-	assert.equal(shownValues(claude, opus, { input_tokens: 0, lifetime: "1h", service_tier: null, at: AT }).price.cache_write, 10);
+	assert.equal(
+		shownValues(claude, opus, { input_tokens: 0, lifetime: null, service_tier: null, at: AT }).price.cache_write,
+		6.25,
+	);
+	assert.equal(
+		shownValues(claude, opus, { input_tokens: 0, lifetime: "1h", service_tier: null, at: AT }).price.cache_write,
+		10,
+	);
 });
 
 test("the request's lifetime: carriedLifetime, profileOf, defaultLifetimeMs, tierLifetimes, endpointOf, and longOption", () => {
@@ -314,27 +392,56 @@ test("the request's lifetime: carriedLifetime, profileOf, defaultLifetimeMs, tie
 	const kimi = piRoute({ provider: "moonshotai", id: "k" }, false);
 	const q = piRoute({ provider: "groq", id: "q" }, false);
 
-	assert.equal(carriedLifetime(data, c, { system: [{ type: "text", text: "s", cache_control: { type: "ephemeral", ttl: "1h" } }] }), "1h");
-	assert.equal(carriedLifetime(data, c, { system: [{ type: "text", text: "s", cache_control: { type: "ephemeral" } }] }), null);
-	assert.equal(carriedLifetime(data, c, { system: [{ type: "text", cache_control: { ttl: "1h" } }], messages: [{ content: [{ cache_control: { ttl: "5m" } }] }] }), undefined);
+	assert.equal(
+		carriedLifetime(data, c, {
+			system: [{ type: "text", text: "s", cache_control: { type: "ephemeral", ttl: "1h" } }],
+		}),
+		"1h",
+	);
+	assert.equal(
+		carriedLifetime(data, c, { system: [{ type: "text", text: "s", cache_control: { type: "ephemeral" } }] }),
+		null,
+	);
+	assert.equal(
+		carriedLifetime(data, c, {
+			system: [{ type: "text", cache_control: { ttl: "1h" } }],
+			messages: [{ content: [{ cache_control: { ttl: "5m" } }] }],
+		}),
+		undefined,
+	);
 	assert.equal(carriedLifetime(data, g, { prompt_cache_options: { ttl: "12h" }, input: [] }), "12h");
 	assert.equal(carriedLifetime(data, g, { prompt_cache_retention: "24h", input: [] }), null);
 	assert.equal(carriedLifetime(data, q, { prompt_cache_retention: "24h" }), null);
 	assert.equal(carriedLifetime(data, piRoute({ provider: "none", id: "x" }, false), {}), undefined);
 
-	assert.deepEqual([profileOf(data, g, "12h"), profileOf(data, g, "30m"), profileOf(data, g, null), profileOf(data, g, "24h")], ["long", "short", "short", undefined]);
-	assert.deepEqual([defaultLifetimeMs(data, c), defaultLifetimeMs(data, g), defaultLifetimeMs(data, q)], [300_000, 1_800_000, undefined]);
+	assert.deepEqual(
+		[profileOf(data, g, "12h"), profileOf(data, g, "30m"), profileOf(data, g, null), profileOf(data, g, "24h")],
+		["long", "short", "short", undefined],
+	);
+	assert.deepEqual(
+		[defaultLifetimeMs(data, c), defaultLifetimeMs(data, g), defaultLifetimeMs(data, q)],
+		[300_000, 1_800_000, undefined],
+	);
 	assert.deepEqual(tierLifetimes(data, g, AT), { short: 1800, long: 43_200 });
 	assert.deepEqual(tierLifetimes(data, g, AT, { tier: "long", value: "24h" }), { short: 1800, long: null });
 	assert.deepEqual(tierLifetimes(data, q, AT), { short: 60, long: null });
 
 	assert.equal(endpointOf({ api: "openai-responses", baseUrl: "https://api.openai.com/v1" }), "/v1/responses");
 	assert.equal(endpointOf({ api: "anthropic-messages", baseUrl: "https://api.anthropic.com" }), "/v1/messages");
-	assert.equal(endpointOf({ api: "anthropic-messages", baseUrl: "https://api.moonshot.ai/anthropic" }), "/anthropic/v1/messages");
-	assert.equal(endpointOf({ api: "openai-completions", baseUrl: "https://api.moonshot.ai/v1/" }), "/v1/chat/completions");
+	assert.equal(
+		endpointOf({ api: "anthropic-messages", baseUrl: "https://api.moonshot.ai/anthropic" }),
+		"/anthropic/v1/messages",
+	);
+	assert.equal(
+		endpointOf({ api: "openai-completions", baseUrl: "https://api.moonshot.ai/v1/" }),
+		"/v1/chat/completions",
+	);
 	assert.equal(endpointOf({ api: "bedrock-converse-stream", baseUrl: "https://x" }), undefined);
 
-	assert.deepEqual(longOption(data, g, "/v1/responses"), { value: "12h", settings: [{ path: "/prompt_cache_options/ttl", scope: "request", value: "12h" }] });
+	assert.deepEqual(longOption(data, g, "/v1/responses"), {
+		value: "12h",
+		settings: [{ path: "/prompt_cache_options/ttl", scope: "request", value: "12h" }],
+	});
 	assert.equal(longOption(data, g, "/v1/chat/completions"), null);
 	assert.equal(longOption(data, g), null);
 	assert.deepEqual(longOption(data, kimi, "/v1/chat/completions"), {
@@ -344,7 +451,10 @@ test("the request's lifetime: carriedLifetime, profileOf, defaultLifetimeMs, tie
 			{ path: "/prompt_cache_options/ttl", scope: "request", value: "1h" },
 		],
 	});
-	assert.deepEqual(longOption(data, kimi, "/anthropic/v1/messages")?.settings.map((one) => one.path), ["/cache_control/type", "/cache_control/ttl"]);
+	assert.deepEqual(
+		longOption(data, kimi, "/anthropic/v1/messages")?.settings.map((one) => one.path),
+		["/cache_control/type", "/cache_control/ttl"],
+	);
 	assert.equal(longOption(data, c)?.value, "1h");
 	assert.equal(longOption(data, q), null);
 });

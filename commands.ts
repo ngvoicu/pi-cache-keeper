@@ -66,7 +66,11 @@ export function registerCommands(deps: CommandDeps): void {
 			if (versus) {
 				const text = `         ${versus.text}`;
 				lines.push(
-					versus.ratio <= 0.95 ? theme.fg("success", text) : versus.ratio >= 1.05 ? theme.fg("warning", text) : text,
+					versus.ratio <= 0.95
+						? theme.fg("success", text)
+						: versus.ratio >= 1.05
+							? theme.fg("warning", text)
+							: text,
 				);
 			}
 			if (expanded && record.event === "compact") {
@@ -145,10 +149,12 @@ export function registerCommands(deps: CommandDeps): void {
 				text: [
 					`Warming is stopped in every Pi window that uses ${agentDirLabel(state.agentDir)}, until each window's next message.`,
 					here,
-					'Other windows: each reads the stop before it sends a cache refresh, and its footer says "warming stopped" within about a second where it shows a countdown. How many there are can\'t be known from here, and a window that has not loaded this version (no /reload since the update) doesn\'t read it.',
+					"Other windows: each reads the stop before it sends a cache refresh, and its footer says \"warming stopped\" within about a second where it shows a countdown. How many there are can't be known from here, and a window that has not loaded this version (no /reload since the update) doesn't read it.",
 					"A refresh already on its way is not called back. A stop can't be taken back: a window warms again as usual after the answer to the next message you send it.",
 					...(state.inEffect().compactBeforeExpiry
-						? ["Compacting before the cache expires still runs where it is on (compactBeforeExpiry); it starts no warming again."]
+						? [
+								"Compacting before the cache expires still runs where it is on (compactBeforeExpiry); it starts no warming again.",
+							]
 						: []),
 				].join("\n"),
 			});
@@ -156,7 +162,8 @@ export function registerCommands(deps: CommandDeps): void {
 	});
 
 	pi.registerCommand("cache-keeper-warm", {
-		description: "Let pi-cache-keeper warm a model's cache again after it left the model to Pi, when two refreshes in a row did not hit the cache",
+		description:
+			"Let pi-cache-keeper warm a model's cache again after it left the model to Pi, when two refreshes in a row did not hit the cache",
 		handler: async (args, ctx) => {
 			ignoredArgs("cache-keeper-warm", args, ctx);
 			clock.obeyStop(ctx, true);
@@ -176,7 +183,10 @@ export function registerCommands(deps: CommandDeps): void {
 					: " Keep-warm itself is off (keepWarmMinutes: 0), so this extension keeps nothing warm until you turn it on in /cache-keeper-settings (Keep the cache warm when idle); Pi's own warming is not affected.";
 			let text: string;
 			if (fellBack.length > 0) {
-				const also = counted.length > 0 ? ` The count of refreshes in a row without a hit is set back to zero for ${counted.join(", ")} too.` : "";
+				const also =
+					counted.length > 0
+						? ` The count of refreshes in a row without a hit is set back to zero for ${counted.join(", ")} too.`
+						: "";
 				text = `pi-cache-keeper no longer leaves ${fellBack.join(", ")} to Pi's own warming: it can keep it warm again after your next answer, or in this break if its warming had not ended, where the usual conditions allow.${also}${off}`;
 			} else if (counted.length > 0) {
 				text = `No model had been left to Pi's own warming. The count of refreshes in a row without a hit is set back to zero for ${counted.join(", ")}.${off}`;
@@ -184,7 +194,8 @@ export function registerCommands(deps: CommandDeps): void {
 				text = `Nothing to do: no model had been left to Pi's own warming, and no refresh without a hit was counted.${off}`;
 			}
 			if (state.period?.stopped && !state.running) {
-				text += " A /cache-keeper-stop holds in this window until your next message; this command does not lift it.";
+				text +=
+					" A /cache-keeper-stop holds in this window until your next message; this command does not lift it.";
 			}
 			ctx.ui.notify(text, "info");
 			clock.renderFooter(ctx);
@@ -192,7 +203,8 @@ export function registerCommands(deps: CommandDeps): void {
 	});
 
 	pi.registerCommand("cache-keeper", {
-		description: "See how long the prompt cache has left where that is known, whether the next compaction can read it, the settings and model data in use, and this session's latest log entries",
+		description:
+			"See how long the prompt cache has left where that is known, whether the next compaction can read it, the settings and model data in use, and this session's latest log entries",
 		handler: async (args, ctx) => {
 			ignoredArgs("cache-keeper", args, ctx);
 			clock.obeyStop(ctx, true);
@@ -202,10 +214,15 @@ export function registerCommands(deps: CommandDeps): void {
 			const req = model ? routes.requestOf(model) : undefined;
 			const ruled =
 				model !== undefined &&
-				addsUnknown(routes.routeOf(model, routes.lastServed(ctx, model)), claudeBlockFromPayload(model.api, req?.payload));
+				addsUnknown(
+					routes.routeOf(model, routes.lastServed(ctx, model)),
+					claudeBlockFromPayload(model.api, req?.payload),
+				);
 			let cache = `lifetime unknown${ruled ? ` (${REFUSED.addsUnknown})` : ""}, so no countdown; this extension neither compacts before expiry nor keeps it warm`;
 			if (view?.lifetime) {
-				let left = view.replied ? "the last request did not use the prompt cache" : "no request since the session started or compacted";
+				let left = view.replied
+					? "the last request did not use the prompt cache"
+					: "no request since the session started or compacted";
 				const now = Date.now();
 				const who = clock.warmerOf(state.period);
 				const piKeeps =
@@ -215,8 +232,10 @@ export function registerCommands(deps: CommandDeps): void {
 					(view.sendBy === undefined || view.sendBy <= now) &&
 					view.goneBy !== undefined &&
 					view.goneBy > now;
-				if (piKeeps && view.goneBy !== undefined) left = `${formatRemaining(view.goneBy - now)} left by Pi's own warming`;
-				else if (view.sendBy !== undefined) left = view.sendBy > now ? `${formatRemaining(view.sendBy - now)} left` : "expired";
+				if (piKeeps && view.goneBy !== undefined)
+					left = `${formatRemaining(view.goneBy - now)} left by Pi's own warming`;
+				else if (view.sendBy !== undefined)
+					left = view.sendBy > now ? `${formatRemaining(view.sendBy - now)} left` : "expired";
 				else if (view.unknown) left = "expiry not known";
 				const unknown =
 					view.unknown === "the route changed"
@@ -252,7 +271,10 @@ export function registerCommands(deps: CommandDeps): void {
 					const versus = record.event === "compact" ? comparison(record) : undefined;
 					return versus ? [describeTrace(record), `         ${versus.text}`] : [describeTrace(record)];
 				});
-				log = records.length > 0 ? ["This session (its latest 12 entries in the log, at most):", ...lines] : ["Nothing logged for this session yet."];
+				log =
+					records.length > 0
+						? ["This session (its latest 12 entries in the log, at most):", ...lines]
+						: ["Nothing logged for this session yet."];
 			} catch (error) {
 				log = [`Could not read the log: ${error instanceof Error ? error.message : String(error)}`];
 			}

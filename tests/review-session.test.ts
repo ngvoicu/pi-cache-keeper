@@ -12,7 +12,15 @@ process.env.PI_CODING_AGENT_DIR = dir;
 process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
 const { default: cacheKeeper } = await import("../index.ts");
 const R = await import("../readings/index.ts");
-const { ANTHROPIC_RETENTION, createFakeProvimuxBridge, OPENAI_RETENTION, resetProcessModelData, store: storeOf, summary: v2Summary, writeStore } = await import("./data-fixture.ts");
+const {
+	ANTHROPIC_RETENTION,
+	createFakeProvimuxBridge,
+	OPENAI_RETENTION,
+	resetProcessModelData,
+	store: storeOf,
+	summary: v2Summary,
+	writeStore,
+} = await import("./data-fixture.ts");
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async () => {
 	throw new Error("no network in tests");
@@ -21,64 +29,173 @@ process.on("exit", () => (globalThis.fetch = realFetch));
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 const catalogFile = new URL("../node_modules/@earendil-works/pi-ai/dist/models.generated.js", import.meta.url);
-const warmerFile = new URL("../node_modules/@earendil-works/pi-coding-agent/dist/core/cache-warmer.js", import.meta.url);
+const warmerFile = new URL(
+	"../node_modules/@earendil-works/pi-coding-agent/dist/core/cache-warmer.js",
+	import.meta.url,
+);
 const { MODELS } = await import(catalogFile.href);
 const { CacheWarmer } = await import(warmerFile.href);
 // Pi's settings menu draws with Pi's theme.
-const themeFile = new URL("../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js", import.meta.url);
+const themeFile = new URL(
+	"../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js",
+	import.meta.url,
+);
 (await import(themeFile.href)).initTheme("dark", false);
-const { normalizeContext } = (await import("@earendil-works/pi-ai/utils/transcript")) as { normalizeContext: (context: unknown) => { messages: unknown[] } };
-const adapter = async (api: string) => (await import(`@earendil-works/pi-ai/api/${api}`)) as { streamSimple: (model: unknown, context: unknown, options: unknown) => { result: () => Promise<Any> } };
+const { normalizeContext } = (await import("@earendil-works/pi-ai/utils/transcript")) as {
+	normalizeContext: (context: unknown) => { messages: unknown[] };
+};
+const adapter = async (api: string) =>
+	(await import(`@earendil-works/pi-ai/api/${api}`)) as {
+		streamSimple: (model: unknown, context: unknown, options: unknown) => { result: () => Promise<Any> };
+	};
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 const START = 10_000;
 let sessions = 0;
 const sec = () => (Date.now() - START) / 1000;
-const user = { role: "user", content: [{ type: "text", text: "Explain the changes in detail." }], timestamp: START - 100 };
-const tools = [{ name: "read", description: "Read a file", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } }];
+const user = {
+	role: "user",
+	content: [{ type: "text", text: "Explain the changes in detail." }],
+	timestamp: START - 100,
+};
+const tools = [
+	{
+		name: "read",
+		description: "Read a file",
+		parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+	},
+];
 const transcript = normalizeContext({ systemPrompt: "You are pi.", messages: [user], tools }).messages;
 
 // A provider's answer, as its stream reports it: what was read from the cache, what was written and into which cache
 // (Anthropic reports the 1-hour part; Chat Completions only what was read).
-function answer(api: string, prompt: number, read: number, write: number, oneHour: number, output: number, toolCall = false): Response {
+function answer(
+	api: string,
+	prompt: number,
+	read: number,
+	write: number,
+	oneHour: number,
+	output: number,
+	toolCall = false,
+): Response {
 	const events: unknown[] =
 		api === "anthropic-messages"
 			? [
-					{ type: "message_start", message: { id: "m", type: "message", role: "assistant", model: "m", content: [], usage: { input_tokens: prompt - read - write, output_tokens: 1, cache_read_input_tokens: read, cache_creation_input_tokens: write, cache_creation: { ephemeral_5m_input_tokens: write - oneHour, ephemeral_1h_input_tokens: oneHour } } } },
+					{
+						type: "message_start",
+						message: {
+							id: "m",
+							type: "message",
+							role: "assistant",
+							model: "m",
+							content: [],
+							usage: {
+								input_tokens: prompt - read - write,
+								output_tokens: 1,
+								cache_read_input_tokens: read,
+								cache_creation_input_tokens: write,
+								cache_creation: {
+									ephemeral_5m_input_tokens: write - oneHour,
+									ephemeral_1h_input_tokens: oneHour,
+								},
+							},
+						},
+					},
 					...(toolCall
 						? [
-								{ type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "toolu_1", name: "read", input: {} } },
-								{ type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: '{"path":"a.ts"}' } },
+								{
+									type: "content_block_start",
+									index: 0,
+									content_block: { type: "tool_use", id: "toolu_1", name: "read", input: {} },
+								},
+								{
+									type: "content_block_delta",
+									index: 0,
+									delta: { type: "input_json_delta", partial_json: '{"path":"a.ts"}' },
+								},
 							]
 						: [
 								{ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
 								{ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Checkpoint." } },
 							]),
 					{ type: "content_block_stop", index: 0 },
-					{ type: "message_delta", delta: { stop_reason: toolCall ? "tool_use" : "end_turn" }, usage: { output_tokens: output } },
+					{
+						type: "message_delta",
+						delta: { stop_reason: toolCall ? "tool_use" : "end_turn" },
+						usage: { output_tokens: output },
+					},
 					{ type: "message_stop" },
 				]
 			: [
-					{ id: "c", model: "m", object: "chat.completion.chunk", created: 0, choices: [{ index: 0, delta: { role: "assistant", content: "Checkpoint." }, finish_reason: "stop" }] },
-					{ id: "c", model: "m", object: "chat.completion.chunk", created: 0, choices: [], usage: { prompt_tokens: prompt, completion_tokens: output, total_tokens: prompt + output, prompt_tokens_details: { cached_tokens: read } } },
+					{
+						id: "c",
+						model: "m",
+						object: "chat.completion.chunk",
+						created: 0,
+						choices: [{ index: 0, delta: { role: "assistant", content: "Checkpoint." }, finish_reason: "stop" }],
+					},
+					{
+						id: "c",
+						model: "m",
+						object: "chat.completion.chunk",
+						created: 0,
+						choices: [],
+						usage: {
+							prompt_tokens: prompt,
+							completion_tokens: output,
+							total_tokens: prompt + output,
+							prompt_tokens_details: { cached_tokens: read },
+						},
+					},
 				];
-	const text = events.map((e) => `${api === "anthropic-messages" ? `event: ${(e as { type: string }).type}\n` : ""}data: ${JSON.stringify(e)}\n\n`).join("") + (api === "anthropic-messages" ? "" : "data: [DONE]\n\n");
+	const text =
+		events
+			.map(
+				(e) =>
+					`${api === "anthropic-messages" ? `event: ${(e as { type: string }).type}\n` : ""}data: ${JSON.stringify(e)}\n\n`,
+			)
+			.join("") + (api === "anthropic-messages" ? "" : "data: [DONE]\n\n");
 	return new Response(text, { headers: { "content-type": "text/event-stream" } });
 }
 
 // The Codex format (Pi's openai-codex-responses adapter): a login's token shape, SSE, and its frames.
 const CODEX_API = "openai-codex-responses";
-const keyFor = (model: Any) => (model.api === CODEX_API ? `fixture.${btoa(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "fixture" } }))}.fixture` : "sk-fixture");
+const keyFor = (model: Any) =>
+	model.api === CODEX_API
+		? `fixture.${btoa(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "fixture" } }))}.fixture`
+		: "sk-fixture";
 const codexOptions = (model: Any) => (model.api === CODEX_API ? { transport: "sse" } : {});
 function codexFrames(id: string, prompt: number, read: number) {
 	const item = { type: "message", id: `msg_${id}`, role: "assistant", status: "completed" };
 	return [
 		{ type: "response.created", response: { id, status: "in_progress" } },
 		{ type: "response.output_item.added", output_index: 0, item: { ...item, status: "in_progress", content: [] } },
-		{ type: "response.content_part.added", item_id: item.id, output_index: 0, content_index: 0, part: { type: "output_text", text: "" } },
+		{
+			type: "response.content_part.added",
+			item_id: item.id,
+			output_index: 0,
+			content_index: 0,
+			part: { type: "output_text", text: "" },
+		},
 		{ type: "response.output_text.delta", item_id: item.id, output_index: 0, content_index: 0, delta: "ok" },
-		{ type: "response.output_item.done", output_index: 0, item: { ...item, content: [{ type: "output_text", text: "ok", annotations: [] }] } },
-		{ type: "response.completed", response: { id, status: "completed", usage: { input_tokens: prompt + 4, output_tokens: 1, total_tokens: prompt + 5, input_tokens_details: { cached_tokens: read } } } },
+		{
+			type: "response.output_item.done",
+			output_index: 0,
+			item: { ...item, content: [{ type: "output_text", text: "ok", annotations: [] }] },
+		},
+		{
+			type: "response.completed",
+			response: {
+				id,
+				status: "completed",
+				usage: {
+					input_tokens: prompt + 4,
+					output_tokens: 1,
+					total_tokens: prompt + 5,
+					input_tokens_details: { cached_tokens: read },
+				},
+			},
+		},
 	];
 }
 type Kind = "refresh" | "summary" | "pi" | "answer";
@@ -131,13 +248,26 @@ interface Setup {
 	/** At the session's start, before the period's run: what a proxy extension tells (its routes, say). */
 	atStart?: (routes: (payload: unknown) => void) => void;
 	/** What happens in the period's run after its answer, before Pi goes idle (a proxy's reports, say). */
-	afterAnswer?: (run: { announce: (upstreams: readonly unknown[]) => void; until: (at: number) => Promise<void> }) => Promise<void> | void;
+	afterAnswer?: (run: {
+		announce: (upstreams: readonly unknown[]) => void;
+		until: (at: number) => Promise<void>;
+	}) => Promise<void> | void;
 }
 
 // One session: the period's request built by Pi's real adapter and answered at 0 s (Pi idle from then), the extension's
 // refreshes and summaries through the same adapter, Pi's own warmer (when started) through it too.
 async function session(s: Setup) {
-	writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheKeeper: { cacheRetention: s.ret ?? "short", compactAtPercent: 0, minContextTokens: 140_000, ...s.settings } }));
+	writeFileSync(
+		join(dir, "settings.json"),
+		JSON.stringify({
+			cacheKeeper: {
+				cacheRetention: s.ret ?? "short",
+				compactAtPercent: 0,
+				minContextTokens: 140_000,
+				...s.settings,
+			},
+		}),
+	);
 	const disk = s.store as unknown as ReturnType<typeof storeOf>;
 	writeStore(dir, disk);
 	writeFileSync(join(dir, "cache-keeper.jsonl"), "");
@@ -151,7 +281,10 @@ async function session(s: Setup) {
 		on: (name: string, handler: (payload: unknown) => void) => {
 			listeners.set(name, [...(listeners.get(name) ?? []), handler]);
 			return () => {
-				listeners.set(name, (listeners.get(name) ?? []).filter((fn) => fn !== handler));
+				listeners.set(
+					name,
+					(listeners.get(name) ?? []).filter((fn) => fn !== handler),
+				);
 			};
 		},
 		emit: (name: string, payload: unknown) => {
@@ -191,7 +324,11 @@ async function session(s: Setup) {
 				agentDir: dir,
 				providerId: s.model.provider,
 				keeperPinSupported: false,
-				catalog: R.createReadingsCatalog(disk.meta.body, Object.values(disk.providers).map((p) => p.body.data), true),
+				catalog: R.createReadingsCatalog(
+					disk.meta.body,
+					Object.values(disk.providers).map((p) => p.body.data),
+					true,
+				),
 				routes: toRouteViews(s.gatewayRoutes),
 			})
 		: undefined;
@@ -200,7 +337,8 @@ async function session(s: Setup) {
 		on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => handlers.set(event, handler),
 		registerEntryRenderer: () => {},
 		events,
-		registerCommand: (name: string, command: { handler: (args: string, ctx: unknown) => unknown }) => commands.set(name, command.handler),
+		registerCommand: (name: string, command: { handler: (args: string, ctx: unknown) => unknown }) =>
+			commands.set(name, command.handler),
 		appendEntry: () => {},
 		getThinkingLevel: () => "off",
 	} as never);
@@ -225,15 +363,34 @@ async function session(s: Setup) {
 		const cap = body.max_tokens ?? body.max_completion_tokens;
 		if ("reject" in used) {
 			wires.push({ at: sec(), kind, read: 0, write: 0, cap, rejected: true });
-			return new Response(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: used.reject } }), { status: 400, headers: { "content-type": "application/json" } });
+			return new Response(
+				JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: used.reject } }),
+				{ status: 400, headers: { "content-type": "application/json" } },
+			);
 		}
 		wires.push({ at: sec(), kind, read: used.read, write: used.write, cap });
-		if ([CODEX_API, "openai-responses"].includes(s.model.api)) return new Response(codexFrames(`r${wires.length}`, s.prompt, used.read).map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
-		return answer(s.model.api, s.prompt + 4, used.read, used.write, used.oneHour, kind === "summary" ? 20 : 1, used.toolCall);
+		if ([CODEX_API, "openai-responses"].includes(s.model.api))
+			return new Response(
+				codexFrames(`r${wires.length}`, s.prompt, used.read)
+					.map((frame) => `data: ${JSON.stringify(frame)}\n\n`)
+					.join(""),
+				{ headers: { "content-type": "text/event-stream" } },
+			);
+		return answer(
+			s.model.api,
+			s.prompt + 4,
+			used.read,
+			used.write,
+			used.oneHour,
+			kind === "summary" ? 20 : 1,
+			used.toolCall,
+		);
 	};
 	// The session's id, for Pi's adapter: it remembers per session that strict tools were rejected.
 	const sessionId = `route-clock-${++sessions}`;
-	const sent = s.tools ? normalizeContext({ systemPrompt: "You are pi.", messages: [user], tools: s.tools }).messages : transcript;
+	const sent = s.tools
+		? normalizeContext({ systemPrompt: "You are pi.", messages: [user], tools: s.tools }).messages
+		: transcript;
 	const ctx: Any = {
 		hasUI: true,
 		mode: "tui",
@@ -248,7 +405,12 @@ async function session(s: Setup) {
 			notify: (text: string) => notes.push(text),
 			theme: { fg: (_c: string, text: string) => text, bold: (text: string) => text },
 			custom: async (build: Any) => {
-				menu = build({ requestRender() {} }, { fg: (_c: string, text: string) => text, bold: (text: string) => text }, null, () => {});
+				menu = build(
+					{ requestRender() {} },
+					{ fg: (_c: string, text: string) => text, bold: (text: string) => text },
+					null,
+					() => {},
+				);
 			},
 		},
 		sessionManager: {
@@ -256,7 +418,16 @@ async function session(s: Setup) {
 			getSessionId: () => "s1",
 			getSessionFile: () => undefined,
 			appendUsage: (kind: string, provider: string, model: string, usage: unknown) => {
-				const entry = { type: "usage", id: `w${branch.length}`, parentId: branch.at(-1)?.id ?? null, kind, provider, model, usage, timestamp: new Date().toISOString() };
+				const entry = {
+					type: "usage",
+					id: `w${branch.length}`,
+					parentId: branch.at(-1)?.id ?? null,
+					kind,
+					provider,
+					model,
+					usage,
+					timestamp: new Date().toISOString(),
+				};
 				branch.push(entry);
 				return entry;
 			},
@@ -272,7 +443,8 @@ async function session(s: Setup) {
 				globalThis.fetch = transport(kind) as typeof fetch;
 				return streamSimple(m, context, {
 					...options,
-					apiKey: keyFor(s.model), ...codexOptions(s.model),
+					apiKey: keyFor(s.model),
+					...codexOptions(s.model),
 					maxRetries: 0,
 					cacheRetention: (kind === "summary" ? s.summaryRet : undefined) ?? s.ret ?? "short",
 					onPayload: async (params: unknown) => {
@@ -289,7 +461,15 @@ async function session(s: Setup) {
 				reason: "manual",
 				branchEntries: [...branch],
 				signal: new AbortController().signal,
-				preparation: { tokensBefore: s.tokensBefore ?? s.prompt, firstKeptEntryId: "u", messagesToSummarize: [], turnPrefixMessages: [], isSplitTurn: false, fileOps: { read: new Set(), written: new Set(), edited: new Set() }, settings: { reserveTokens: 16_384, keepRecentTokens: 20_000 } },
+				preparation: {
+					tokensBefore: s.tokensBefore ?? s.prompt,
+					firstKeptEntryId: "u",
+					messagesToSummarize: [],
+					turnPrefixMessages: [],
+					isSplitTurn: false,
+					fileOps: { read: new Set(), written: new Set(), edited: new Set() },
+					settings: { reserveTokens: 16_384, keepRecentTokens: 20_000 },
+				},
 			}) as Promise<unknown>;
 		},
 	};
@@ -306,7 +486,11 @@ async function session(s: Setup) {
 		pendingEntry = undefined;
 		if (upstreams.length === 0) {
 			if (pe?.account) {
-				bridge.emitAttributed({ modelId: model, account: pe.account, entry: pe.entry as `${string}/${string}` | null });
+				bridge.emitAttributed({
+					modelId: model,
+					account: pe.account,
+					entry: pe.entry as `${string}/${string}` | null,
+				});
 			} else {
 				bridge.emitUnattributed({ modelId: model, reason: "no_receipt" });
 			}
@@ -318,7 +502,7 @@ async function session(s: Setup) {
 			bridge.emitUnattributed({ modelId: model, reason: "no_receipt" });
 			return;
 		}
-		const entry = (pe ? pe.entry : head?.entry ?? null) as `${string}/${string}` | null;
+		const entry = (pe ? pe.entry : (head?.entry ?? null)) as `${string}/${string}` | null;
 		bridge.emitAttributed({ modelId: model, account, entry });
 	};
 	const announce = (upstreams: readonly unknown[]) => announceFor(s.model.id, upstreams);
@@ -337,75 +521,171 @@ async function session(s: Setup) {
 	const decisions: { at: number; answer: string | undefined }[] = [];
 	const warmer =
 		s.piWarmer && CacheWarmer
-			? new CacheWarmer({ streamSimple: (m: Any, context: unknown, options: Any) => streamSimple(m, context, { ...options, apiKey: keyFor(s.model), ...codexOptions(s.model), maxRetries: 0, sessionId, fetch: transport("pi") }) }, ctx.sessionManager, () => "idle", async (event: { action: string }) => {
-					const result = emit("cache_warming_decision", event) as { action?: string } | undefined;
-					decisions.push({ at: Math.round(sec()), answer: result?.action });
-					return result?.action ?? event.action;
-				})
+			? new CacheWarmer(
+					{
+						streamSimple: (m: Any, context: unknown, options: Any) =>
+							streamSimple(m, context, {
+								...options,
+								apiKey: keyFor(s.model),
+								...codexOptions(s.model),
+								maxRetries: 0,
+								sessionId,
+								fetch: transport("pi"),
+							}),
+					},
+					ctx.sessionManager,
+					() => "idle",
+					async (event: { action: string }) => {
+						const result = emit("cache_warming_decision", event) as { action?: string } | undefined;
+						decisions.push({ at: Math.round(sec()), answer: result?.action });
+						return result?.action ?? event.action;
+					},
+				)
 			: undefined;
 	// The period's run: its request, as Pi sends it, and its answer at 0 s.
 	emit("agent_start");
 	emit("context_with_system", { messages: sent });
 	// A request of Pi's, through its adapter and the extension's payload hook (each form the adapter builds).
 	const ask = (messages: unknown[], kind: Kind) =>
-		streamSimple(s.model, { messages }, {
-			apiKey: keyFor(s.model), ...codexOptions(s.model),
-			sessionId, maxTokens: 8192,
-			cacheRetention: s.ret ?? "short",
-			maxRetries: 0,
-			onPayload: async (payload: Record<string, unknown>) => (await emit("before_provider_request", { payload })) ?? payload,
-			fetch: transport(kind),
-		}).result();
+		streamSimple(
+			s.model,
+			{ messages },
+			{
+				apiKey: keyFor(s.model),
+				...codexOptions(s.model),
+				sessionId,
+				maxTokens: 8192,
+				cacheRetention: s.ret ?? "short",
+				maxRetries: 0,
+				onPayload: async (payload: Record<string, unknown>) =>
+					(await emit("before_provider_request", { payload })) ?? payload,
+				fetch: transport(kind),
+			},
+		).result();
 	if (s.send) {
 		mock.timers.setTime(START);
-		branch.push({ type: "message", id: "u", parentId: null, timestamp: new Date(START - 100).toISOString(), message: user });
+		branch.push({
+			type: "message",
+			id: "u",
+			parentId: null,
+			timestamp: new Date(START - 100).toISOString(),
+			message: user,
+		});
 		let messages: unknown[] = sent;
 		for (let leg = 1; leg <= s.send.legs; leg++) {
 			const reply = await ask(messages, "answer");
 			assert.notEqual(reply.stopReason, "error", reply.errorMessage);
 			if (leg === s.send.legs) s.whileOut?.(announce);
 			emit("message_end", { message: reply });
-			branch.push({ type: "message", id: leg === s.send.legs ? "a" : `a${leg}`, parentId: branch.at(-1).id, timestamp: new Date(START).toISOString(), message: reply });
+			branch.push({
+				type: "message",
+				id: leg === s.send.legs ? "a" : `a${leg}`,
+				parentId: branch.at(-1).id,
+				timestamp: new Date(START).toISOString(),
+				message: reply,
+			});
 			if (leg === s.send.legs) break;
-			const result = { role: "toolResult", toolCallId: "toolu_1", toolName: "read", content: [{ type: "text", text: "export {};" }], isError: false, timestamp: START };
-			branch.push({ type: "message", id: `r${leg}`, parentId: branch.at(-1).id, timestamp: new Date(START).toISOString(), message: result });
+			const result = {
+				role: "toolResult",
+				toolCallId: "toolu_1",
+				toolName: "read",
+				content: [{ type: "text", text: "export {};" }],
+				isError: false,
+				timestamp: START,
+			};
+			branch.push({
+				type: "message",
+				id: `r${leg}`,
+				parentId: branch.at(-1).id,
+				timestamp: new Date(START).toISOString(),
+				message: result,
+			});
 			messages = [...messages, reply, result];
 			emit("context_with_system", { messages });
 		}
-		warmer?.start({ model: s.model, context: { messages: sent }, options: { cacheRetention: s.ret ?? "short", sessionId } }, () => true);
+		warmer?.start(
+			{ model: s.model, context: { messages: sent }, options: { cacheRetention: s.ret ?? "short", sessionId } },
+			() => true,
+		);
 	} else {
 		let original: unknown;
-		await streamSimple(s.model, { messages: sent }, {
-			apiKey: keyFor(s.model), ...codexOptions(s.model),
-			sessionId, maxTokens: 8192,
-			cacheRetention: s.ret ?? "short",
-			maxRetries: 0,
-			onPayload: async (payload: Record<string, unknown>) => {
-				original = (await emit("before_provider_request", { payload })) ?? payload;
-				throw new Error("captured without transport");
+		await streamSimple(
+			s.model,
+			{ messages: sent },
+			{
+				apiKey: keyFor(s.model),
+				...codexOptions(s.model),
+				sessionId,
+				maxTokens: 8192,
+				cacheRetention: s.ret ?? "short",
+				maxRetries: 0,
+				onPayload: async (payload: Record<string, unknown>) => {
+					original = (await emit("before_provider_request", { payload })) ?? payload;
+					throw new Error("captured without transport");
+				},
 			},
-		}).result();
+		).result();
 		assert.ok(original, "the adapter built the period's request");
 		warmer?.start({ model: s.model, context: { messages: sent }, options: { cacheRetention: "short" } }, () => true);
 		mock.timers.setTime(START);
 		const { read, write, oneHour } = s.answered;
-		const usage = { input: s.prompt - read - write, output: 5, cacheRead: read, cacheWrite: write, ...(s.model.api === "anthropic-messages" ? { cacheWrite1h: oneHour } : {}), totalTokens: s.prompt + 5, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, total: 0 } };
-		const reply = { role: "assistant", content: [{ type: "text", text: "Here are the changes." }], api: s.model.api, provider: s.model.provider, model: s.model.id, timestamp: START, stopReason: "stop", usage };
+		const usage = {
+			input: s.prompt - read - write,
+			output: 5,
+			cacheRead: read,
+			cacheWrite: write,
+			...(s.model.api === "anthropic-messages" ? { cacheWrite1h: oneHour } : {}),
+			totalTokens: s.prompt + 5,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, total: 0 },
+		};
+		const reply = {
+			role: "assistant",
+			content: [{ type: "text", text: "Here are the changes." }],
+			api: s.model.api,
+			provider: s.model.provider,
+			model: s.model.id,
+			timestamp: START,
+			stopReason: "stop",
+			usage,
+		};
 		s.whileOut?.(announce);
 		emit("message_end", { message: reply });
-		branch.push({ type: "message", id: "u", parentId: null, timestamp: new Date(START - 100).toISOString(), message: user });
-		branch.push({ type: "message", id: "a", parentId: "u", timestamp: new Date(START).toISOString(), message: reply });
+		branch.push({
+			type: "message",
+			id: "u",
+			parentId: null,
+			timestamp: new Date(START - 100).toISOString(),
+			message: user,
+		});
+		branch.push({
+			type: "message",
+			id: "a",
+			parentId: "u",
+			timestamp: new Date(START).toISOString(),
+			message: reply,
+		});
 	}
 	await s.afterAnswer?.({ announce, until });
 	emit("agent_settled", { aborted: false });
 	warmer?.onAgentSettled();
-	const decide = () => emit("cache_warming_decision", { type: "cache_warming_decision", warmCost: 0.18, missCost: 2.07, continuationProbability: 0.15, action: "warm" }) as { action?: string } | undefined;
+	const decide = () =>
+		emit("cache_warming_decision", {
+			type: "cache_warming_decision",
+			warmCost: 0.18,
+			missCost: 2.07,
+			continuationProbability: 0.15,
+			action: "warm",
+		}) as { action?: string } | undefined;
 	const command = async () => {
 		notes.length = 0;
 		await commands.get("cache-keeper")?.("", ctx);
 		return notes.join("\n");
 	};
-	const traces = () => readFileSync(join(dir, "cache-keeper.jsonl"), "utf8").split("\n").filter(Boolean).map((line: string) => JSON.parse(line));
+	const traces = () =>
+		readFileSync(join(dir, "cache-keeper.jsonl"), "utf8")
+			.split("\n")
+			.filter(Boolean)
+			.map((line: string) => JSON.parse(line));
 	// Keep-warm switched off in this window's settings menu: down to it, then through its values to off.
 	const switchOffInMenu = async () => {
 		await commands.get("cache-keeper-settings")?.("", ctx);
@@ -414,15 +694,53 @@ async function session(s: Setup) {
 		menu.handleInput(" ");
 		// Past compacting when full, its cap and compacting before expiry.
 		for (let i = 0; i < 4; i++) menu.handleInput("\x1b[B");
-		for (let i = 0; i < 24 && JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")).cacheKeeper.keepWarmMinutes !== 0; i++) menu.handleInput(" ");
+		for (
+			let i = 0;
+			i < 24 && JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")).cacheKeeper.keepWarmMinutes !== 0;
+			i++
+		)
+			menu.handleInput(" ");
 		assert.equal(JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")).cacheKeeper.keepWarmMinutes, 0);
 	};
 	// The next real message at `at`: what the provider reads for it (sent through Pi's adapter, outside the extension).
 	const continueAt = async (at: number) => {
 		await until(at);
-		return streamSimple(s.model, { messages: sent }, { apiKey: keyFor(s.model), ...codexOptions(s.model), sessionId, maxTokens: 8192, cacheRetention: s.ret ?? "short", maxRetries: 0, fetch: transport("answer") }).result();
+		return streamSimple(
+			s.model,
+			{ messages: sent },
+			{
+				apiKey: keyFor(s.model),
+				...codexOptions(s.model),
+				sessionId,
+				maxTokens: 8192,
+				cacheRetention: s.ret ?? "short",
+				maxRetries: 0,
+				fetch: transport("answer"),
+			},
+		).result();
 	};
-	return { notes, routes: (payload: unknown) => updateRoutes(payload), ctx, emit, wires, decisions, announceFor, switchOffInMenu, statuses, compactions, branch, until, decide, command, announce, traces, streamSimple, continueAt, compaction: () => compaction, done: () => (warmer?.cancel(), emit("session_shutdown"), bridge?.dispose(), mock.timers.reset()) };
+	return {
+		notes,
+		routes: (payload: unknown) => updateRoutes(payload),
+		ctx,
+		emit,
+		wires,
+		decisions,
+		announceFor,
+		switchOffInMenu,
+		statuses,
+		compactions,
+		branch,
+		until,
+		decide,
+		command,
+		announce,
+		traces,
+		streamSimple,
+		continueAt,
+		compaction: () => compaction,
+		done: () => (warmer?.cancel(), emit("session_shutdown"), bridge?.dispose(), mock.timers.reset()),
+	};
 }
 
 let entryEvent: ((payload: unknown) => void) | undefined;
@@ -489,14 +807,22 @@ function toV2Reading(one: Any): ReturnType<typeof v2Summary> {
 	if (baseOpts.length > 0) {
 		const template = isOpenAi ? OPENAI_RETENTION : ANTHROPIC_RETENTION;
 		const wantedProfiles = new Set(baseOpts.map((o: Any) => o.attributes?.profile));
-		retention = { ...template, options: (template.options ?? []).filter((o) => o.profile && wantedProfiles.has(o.profile)) };
+		retention = {
+			...template,
+			options: (template.options ?? []).filter((o) => o.profile && wantedProfiles.has(o.profile)),
+		};
 	}
 	const ratesList: Any[] = one.price_at_publication?.rates ?? [];
 	const findRate = (meter: string) => ratesList.find((r: Any) => r.meter === meter)?.amount ?? null;
 	const writeRates = ratesList.filter((r: Any) => r.meter === "text.cache_write");
 	const shortSec = isOpenAi ? 1800 : 300;
 	const longSec = isOpenAi ? 43_200 : 3600;
-	const cardOf = (input: number | null, output: number | null, cacheRead: number | null, cw: Record<string, number | null>) => ({
+	const cardOf = (
+		input: number | null,
+		output: number | null,
+		cacheRead: number | null,
+		cw: Record<string, number | null>,
+	) => ({
 		input,
 		output,
 		cache_read: cacheRead,
@@ -504,15 +830,23 @@ function toV2Reading(one: Any): ReturnType<typeof v2Summary> {
 	});
 	const baseWrite: Record<string, number | null> = {};
 	if (writeRates.length > 0) {
-		const ws = writeRates.find((r: Any) => r.lifetime_s === shortSec)?.amount ?? writeRates.find((r: Any) => r.lifetime_s == null)?.amount ?? null;
-		const wl = writeRates.find((r: Any) => r.lifetime_s === longSec)?.amount ?? writeRates.find((r: Any) => r.lifetime_s == null)?.amount ?? null;
+		const ws =
+			writeRates.find((r: Any) => r.lifetime_s === shortSec)?.amount ??
+			writeRates.find((r: Any) => r.lifetime_s == null)?.amount ??
+			null;
+		const wl =
+			writeRates.find((r: Any) => r.lifetime_s === longSec)?.amount ??
+			writeRates.find((r: Any) => r.lifetime_s == null)?.amount ??
+			null;
 		if (ws !== null || wl !== null) {
 			baseWrite.short = ws;
 			baseWrite.long = wl;
 		}
 	}
 	const textRates: Array<{ when: Record<string, unknown>; value: ReturnType<typeof cardOf> }> = [];
-	const tiers: Any[] = [...(one.price_at_publication?.tiers ?? [])].sort((a, b) => b.input_tokens_above - a.input_tokens_above);
+	const tiers: Any[] = [...(one.price_at_publication?.tiers ?? [])].sort(
+		(a, b) => b.input_tokens_above - a.input_tokens_above,
+	);
 	for (const t of tiers) {
 		const cwl: Any[] = t.cache_write_lifetimes ?? [];
 		const tw: Record<string, number | null> =
@@ -524,7 +858,10 @@ function toV2Reading(one: Any): ReturnType<typeof v2Summary> {
 				: t.cache_write != null
 					? { "*": t.cache_write }
 					: {};
-		textRates.push({ when: { context_tokens_gt: t.input_tokens_above }, value: cardOf(t.input ?? null, t.output ?? null, t.cache_read ?? null, tw) });
+		textRates.push({
+			when: { context_tokens_gt: t.input_tokens_above },
+			value: cardOf(t.input ?? null, t.output ?? null, t.cache_read ?? null, tw),
+		});
 	}
 	const baseIn = findRate("text.input");
 	const baseOut = findRate("text.output");
@@ -534,7 +871,11 @@ function toV2Reading(one: Any): ReturnType<typeof v2Summary> {
 	}
 	const byThrough = new Map<string, number>();
 	for (const l of (one.cache_lifetime?.lifetimes ?? []) as Any[]) {
-		if (l.client === "agent+cliproxyapi" && (l.retention_profile === "short" || l.retention_profile === "long") && typeof l.lifetime_s === "number") {
+		if (
+			l.client === "agent+cliproxyapi" &&
+			(l.retention_profile === "short" || l.retention_profile === "long") &&
+			typeof l.lifetime_s === "number"
+		) {
 			const prev = byThrough.get(l.retention_profile);
 			byThrough.set(l.retention_profile, prev === undefined ? l.lifetime_s : Math.min(prev, l.lifetime_s));
 		}
@@ -544,7 +885,12 @@ function toV2Reading(one: Any): ReturnType<typeof v2Summary> {
 		client: "agent+cliproxyapi",
 		lifetime_s,
 	}));
-	const billing = one.pricing?.billing === "reference" ? "reference" : one.pricing?.billing === "not_applicable" ? "not_applicable" : "per_use";
+	const billing =
+		one.pricing?.billing === "reference"
+			? "reference"
+			: one.pricing?.billing === "not_applicable"
+				? "not_applicable"
+				: "per_use";
 	const priceFrom = one.price_from ?? one.pricing?.reference_ref ?? (billing === "reference" ? ref : null);
 	return v2Summary(ref, {
 		window: one.safe?.input_window?.value ?? null,
@@ -568,9 +914,27 @@ async function replay(c: Case, warm: boolean) {
 	const provider = claude ? "anthropic" : c.login ? "openai-codex" : "openai";
 	const id = claude ? (c.claudeId ?? "claude-opus-5-5") : "gpt-6.2-sol";
 	const ref = `${claude && c.login ? "claude-subscription" : provider}/${id}`;
-	const model = { ...MODELS[provider][id], ...(c.gateway ? { provider: "provimux" } : {}), ...(c.piCost ? { cost: c.piCost } : {}) };
-	const upstream = c.listed106 ? { provider: ref.split("/")[0], model: id, subscription: !!c.login, entry: ref } : { provider, entry: ref, subscription: !!c.login };
-	const accounts = (c.markers ?? ["a.aaaaaaaaaaaaaaaaaaaa"]).map((account, i) => ({ account, priority: c.priorities?.[i] ?? 1, subscription: !!c.login, answered: c.listed106 ? [c.entries?.[i] ?? ref] : [], expected: c.entries?.[i] ?? ref, adds: c.adds !== undefined && i < c.adds.length ? (c.adds[i] as Record<string, string> | null) : c.login && claude ? { "cache.retention": "1h" } : {} }));
+	const model = {
+		...MODELS[provider][id],
+		...(c.gateway ? { provider: "provimux" } : {}),
+		...(c.piCost ? { cost: c.piCost } : {}),
+	};
+	const upstream = c.listed106
+		? { provider: ref.split("/")[0], model: id, subscription: !!c.login, entry: ref }
+		: { provider, entry: ref, subscription: !!c.login };
+	const accounts = (c.markers ?? ["a.aaaaaaaaaaaaaaaaaaaa"]).map((account, i) => ({
+		account,
+		priority: c.priorities?.[i] ?? 1,
+		subscription: !!c.login,
+		answered: c.listed106 ? [c.entries?.[i] ?? ref] : [],
+		expected: c.entries?.[i] ?? ref,
+		adds:
+			c.adds !== undefined && i < c.adds.length
+				? (c.adds[i] as Record<string, string> | null)
+				: c.login && claude
+					? { "cache.retention": "1h" }
+					: {},
+	}));
 	const prompt = c.prompt ?? PROMPT;
 	const gatewayRoutes = c.gateway && !c.unlisted ? { [id]: { upstreams: [upstream], accounts } } : undefined;
 	const v2Readings = (c.summaries ?? dataset.summaries).map(toV2Reading);
@@ -599,15 +963,22 @@ async function replay(c: Case, warm: boolean) {
 		},
 		whileOut: c.gateway
 			? (announce) => {
-					entryEvent?.({ provider: "provimux", model: id, entry: named, ...(c.noMarker ? {} : { account: accounts[0].account }) });
+					entryEvent?.({
+						provider: "provimux",
+						model: id,
+						entry: named,
+						...(c.noMarker ? {} : { account: accounts[0].account }),
+					});
 					announce(named === null ? [] : [{ ...upstream, entry: named }]);
 				}
 			: undefined,
 	});
-	return Object.assign(w, { tell: (account: string) => {
-		entryEvent?.({ provider: "provimux", model: id, entry: ref, account });
-		w.announce([upstream]);
-	} });
+	return Object.assign(w, {
+		tell: (account: string) => {
+			entryEvent?.({ provider: "provimux", model: id, entry: ref, account });
+			w.announce([upstream]);
+		},
+	});
 }
 const lifetimeOf = (c: Case) => ((c.claude ?? true) ? (c.hour ? 3600 : 300) : 1800);
 const refreshes = (w: Any) => w.traces().filter((r: Any) => r.event === "warm" && r.refresh);
@@ -627,7 +998,10 @@ test("model data off: no refresh and no summary, though the answer reports a who
 			assert.ok(!w.traces().some((r: Any) => r.event === "compact"), "no summary");
 			if (warm) {
 				assert.match(w.statuses.at(-1), /keep-warm: Pi's \(model data off\)/);
-				assert.match(shown, /keep warm while you are away: on, but model data from providers\.dev is off, so this extension sends no refresh; keeping the cache warm is left to Pi/);
+				assert.match(
+					shown,
+					/keep warm while you are away: on, but model data from providers\.dev is off, so this extension sends no refresh; keeping the cache warm is left to Pi/,
+				);
 			} else {
 				// The try before expiry is skipped (with model data off nothing is known, so an earlier check may say so first).
 				assert.ok(w.traces().some((r: Any) => r.event === "expiry" && r.action === "skip"));
@@ -655,7 +1029,10 @@ test("an answer that names no entry has unknown values: no summary at 3,580 s, n
 			assert.doesNotMatch(w.statuses.at(-1), /⚠/);
 			const shown = await w.command();
 			assert.doesNotMatch(shown, /the last answer came from/);
-			assert.match(shown, /model data from providers\.dev: claude-subscription\/claude-opus-5-5: [^;]*; the last answer: no providers\.dev entry for this model[^\n]*\. The footer shows the last answer's values/);
+			assert.match(
+				shown,
+				/model data from providers\.dev: claude-subscription\/claude-opus-5-5: [^;]*; the last answer: no providers\.dev entry for this model[^\n]*\. The footer shows the last answer's values/,
+			);
 		} finally {
 			w.done();
 		}
@@ -664,7 +1041,10 @@ test("an answer that names no entry has unknown values: no summary at 3,580 s, n
 	const named = await replay({ gateway: true, login: true, hour: true }, false);
 	try {
 		await named.until(3600);
-		assert.deepEqual(summaries(named).map((one: Wire) => one.at), [3580]);
+		assert.deepEqual(
+			summaries(named).map((one: Wire) => one.at),
+			[3580],
+		);
 	} finally {
 		named.done();
 	}
@@ -708,14 +1088,27 @@ test("the miss budget follows the lifetime R5 gives: a short request whose answe
 // Item 11. A price providers.dev does not publish (the entry's rates and tiers removed): no refresh, and no summary
 // before expiry (before: refreshed at 275 s as 1 of 10, summarized at 280 s).
 test("an unknown price: no refresh at 275 s and no summary at 280 s", async () => {
-	const unpriced = dataset.summaries.map((one: Any) => ({ ...one, price_at_publication: { ...one.price_at_publication, rates: [], tiers: [] } }));
+	const unpriced = dataset.summaries.map((one: Any) => ({
+		...one,
+		price_at_publication: { ...one.price_at_publication, rates: [], tiers: [] },
+	}));
 	for (const warm of [true, false]) {
 		const w = await replay({ summaries: unpriced }, warm);
 		try {
 			await w.until(300);
 			assert.deepEqual(w.wires, [], warm ? "no refresh" : "no summary");
 			if (warm) assert.match(w.statuses.at(-1), /keep-warm: Pi's \(price unknown\)/);
-			else assert.ok(w.traces().some((r: Any) => r.event === "expiry" && r.action === "skip" && /^providers\.dev publishes no complete price for this request/.test(r.reason)));
+			else
+				assert.ok(
+					w
+						.traces()
+						.some(
+							(r: Any) =>
+								r.event === "expiry" &&
+								r.action === "skip" &&
+								/^providers\.dev publishes no complete price for this request/.test(r.reason),
+						),
+				);
 		} finally {
 			w.done();
 		}
@@ -727,7 +1120,8 @@ const { saveConfig } = await import("../config.ts");
 const { noticeOf } = await import("../trace.ts");
 const A = "a.aaaaaaaaaaaaaaaaaaaa";
 const B = "a.bbbbbbbbbbbbbbbbbbbb";
-const restore = () => writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheKeeper: { cacheRetention: "short" } }));
+const restore = () =>
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheKeeper: { cacheRetention: "short" } }));
 
 // Item 2: another window turns model data off after the period started (its settings saved to disk). The gate reads the
 // setting from disk at the send: no refresh at 275 s, no summary at 280 s, from that moment on.
@@ -755,7 +1149,10 @@ test("the pool rule, in the gate: A and B at one priority send nothing after A a
 		await pool.until(300);
 		assert.deepEqual(pool.wires, [], "no refresh in a pool");
 		assert.match(pool.statuses.at(-1), /keep-warm: Pi's \(several accounts\)/);
-		assert.match(await pool.command(), /left to Pi's own warming: more than one account shares the top priority \(a pool\)/);
+		assert.match(
+			await pool.command(),
+			/left to Pi's own warming: more than one account shares the top priority \(a pool\)/,
+		);
 	} finally {
 		pool.done();
 	}
@@ -766,13 +1163,19 @@ test("the pool rule, in the gate: A and B at one priority send nothing after A a
 		assert.doesNotMatch(top.statuses.at(-1), /⚠/);
 		assert.doesNotMatch(await top.command(), /the last answer came from/);
 		await top.until(280);
-		assert.deepEqual(top.wires.map((one: Wire) => [one.kind, one.at]), [["refresh", 275]]);
+		assert.deepEqual(
+			top.wires.map((one: Wire) => [one.kind, one.at]),
+			[["refresh", 275]],
+		);
 	} finally {
 		top.done();
 	}
 	// B, the fallback, named while idle: the latest answer is no longer the top account's: nothing more is sent (nor a
 	// summary before expiry), and /cache-keeper names B by its marker.
-	const fell = await replay({ gateway: true, markers: [A, B], priorities: [5, 1], settings: { compactBeforeExpiry: true } }, true);
+	const fell = await replay(
+		{ gateway: true, markers: [A, B], priorities: [5, 1], settings: { compactBeforeExpiry: true } },
+		true,
+	);
 	try {
 		fell.tell(B);
 		await fell.until(300);
@@ -799,7 +1202,12 @@ test("a refresh the fallback answers: booked at the answering entry, as a write,
 			refreshServes: { read: 0, write: PROMPT, oneHour: 0 },
 			onServe: (kind) => {
 				if (kind === "refresh" && w) {
-					entryEvent?.({ provider: "provimux", model: "claude-opus-5-5", entry: "anthropic/claude-opus-5-5", account: B });
+					entryEvent?.({
+						provider: "provimux",
+						model: "claude-opus-5-5",
+						entry: "anthropic/claude-opus-5-5",
+						account: B,
+					});
 					w.announce([{ provider: "anthropic", entry: "anthropic/claude-opus-5-5", subscription: false }]);
 				}
 			},
@@ -809,14 +1217,21 @@ test("a refresh the fallback answers: booked at the answering entry, as a write,
 	try {
 		await w.until(3600 + 600);
 		const sent = w.wires.filter((one: Wire) => one.kind === "refresh");
-		assert.deepEqual(sent.map((one: Wire) => one.at), [3420], "one refresh, and none after it landed on the fallback");
+		assert.deepEqual(
+			sent.map((one: Wire) => one.at),
+			[3420],
+			"one refresh, and none after it landed on the fallback",
+		);
 		const [first] = refreshes(w);
 		// As the write it was, at the API key's price: its split not told (a 1-hour count of 0 is never five minutes), so at
 		// the lifetime R5 gives it, what the gateway adds on the key's row (here the hour, $8): 4 in at $4, 200,000 written
 		// at $8, 1 out at $20.
 		assert.ok(near(first.usage.cost, (4 * 4 + 200_000 * 8 + 20) / 1e6), JSON.stringify(first.usage));
 		assert.ok(near(first.budget.spent, first.usage.cost), "booked as said");
-		assert.match(first.reason, /^the refresh was answered by another account \(a\.b+\) than a\.a+; through a gateway with a fallback account, at most one refresh or summary can be served by the fallback \(for example a paid API key while your subscription is exhausted\)\. It costs about one write of the whole context at that key's price, then pi-cache-keeper stops until your next message$/);
+		assert.match(
+			first.reason,
+			/^the refresh was answered by another account \(a\.b+\) than a\.a+; through a gateway with a fallback account, at most one refresh or summary can be served by the fallback \(for example a paid API key while your subscription is exhausted\)\. It costs about one write of the whole context at that key's price, then pi-cache-keeper stops until your next message$/,
+		);
 	} finally {
 		w.done();
 	}
@@ -829,7 +1244,10 @@ test("the transcript says the booked cost, the quote's: $0.04, never Pi's $20.00
 		await w.until(280);
 		const [first] = refreshes(w);
 		assert.ok(near(first.usage.cost, 0.040036), JSON.stringify(first.usage));
-		assert.equal(noticeOf(first)?.text, "Cache warmed (pi-cache-keeper, refresh 1): 99% of 200k from the cache, $0.04; 1 of 23 refreshes, $0.04 spent (estimated at providers.dev's published prices), a miss costs $0.96");
+		assert.equal(
+			noticeOf(first)?.text,
+			"Cache warmed (pi-cache-keeper, refresh 1): 99% of 200k from the cache, $0.04; 1 of 23 refreshes, $0.04 spent (estimated at providers.dev's published prices), a miss costs $0.96",
+		);
 	} finally {
 		w.done();
 	}
@@ -845,7 +1263,10 @@ test("a refresh within 1% under a price tier boundary is never sent; further und
 		await w.until(1800);
 		assert.equal(refreshes(w).length, 0);
 		assert.equal(w.wires.filter((one: Wire) => one.kind === "refresh").length, 0, "nothing sent");
-		assert.match(await w.command(), /within 1% under a published price tier boundary, so the price it is billed at is not known before it leaves/);
+		assert.match(
+			await w.command(),
+			/within 1% under a published price tier boundary, so the price it is billed at is not known before it leaves/,
+		);
 	} finally {
 		w.done();
 	}
@@ -868,7 +1289,10 @@ test("/cache-keeper reads the price at the request's own size: $4/$15 at 300,000
 	const w = await replay({ claude: false, prompt: 300_000 }, true);
 	try {
 		assert.match(w.statuses.at(-1), /api \$4\/\$15 per M above 272k$/);
-		assert.match(await w.command(), /model data from providers\.dev: openai\/gpt-6\.2-sol: API, [^;]*\$4\/\$15 per million in\/out/);
+		assert.match(
+			await w.command(),
+			/model data from providers\.dev: openai\/gpt-6\.2-sol: API, [^;]*\$4\/\$15 per million in\/out/,
+		);
 	} finally {
 		w.done();
 	}
@@ -881,7 +1305,10 @@ test("no published price for the lifetime the answer showed (the hour): no summa
 	const one = structuredClone(dataset.summaries.find((x: Any) => x.ref === "anthropic/claude-opus-5-5"));
 	one.price_at_publication.rates = one.price_at_publication.rates.filter((rate: Any) => rate.lifetime_s !== 3600);
 	const summariesWithout = dataset.summaries.map((x: Any) => (x.ref === one.ref ? one : x));
-	const full = await replay({ hour: true, summaries: summariesWithout, settings: { compactBeforeExpiry: false, compactAtTokens: 145_000 } }, false);
+	const full = await replay(
+		{ hour: true, summaries: summariesWithout, settings: { compactBeforeExpiry: false, compactAtTokens: 145_000 } },
+		false,
+	);
 	try {
 		await full.until(100);
 		assert.deepEqual(full.wires, [], "no summary when full");
@@ -889,7 +1316,10 @@ test("no published price for the lifetime the answer showed (the hour): no summa
 	} finally {
 		full.done();
 	}
-	const manual = await replay({ hour: true, summaries: summariesWithout, settings: { compactBeforeExpiry: false } }, false);
+	const manual = await replay(
+		{ hour: true, summaries: summariesWithout, settings: { compactBeforeExpiry: false } },
+		false,
+	);
 	try {
 		await manual.until(60);
 		manual.ctx.compact();
@@ -955,7 +1385,10 @@ test("the owner's shape (login at priority 5 adding the hour, a key at priority 
 	try {
 		assert.match(warm.statuses.at(-1), /long 1h \(in use\)/, "the tier the login's row gives");
 		await warm.until(3600);
-		assert.deepEqual(warm.wires.map((one: Wire) => [one.kind, one.at]), [["refresh", 3420]]);
+		assert.deepEqual(
+			warm.wires.map((one: Wire) => [one.kind, one.at]),
+			[["refresh", 3420]],
+		);
 		const [first] = refreshes(warm);
 		assert.equal(first.lifetimeSeconds, 3600);
 		assert.ok(near(first.budget.missCost, 1.56), "a miss at the hour's write");
@@ -965,7 +1398,10 @@ test("the owner's shape (login at priority 5 adding the hour, a key at priority 
 	const expiry = await replay(owner, false);
 	try {
 		await expiry.until(3600);
-		assert.deepEqual(summaries(expiry).map((one: Wire) => one.at), [3580]);
+		assert.deepEqual(
+			summaries(expiry).map((one: Wire) => one.at),
+			[3580],
+		);
 	} finally {
 		expiry.done();
 	}
@@ -985,18 +1421,26 @@ test("a gateway's answer before its account listing: no refresh and no summary, 
 			try {
 				await w.until(300);
 				const label = `${noMarker ? "no marker" : "a marker"}, ${warm ? "keep-warm" : "compact before expiry"}`;
-				assert.deepEqual(w.wires.filter((one: Wire) => one.kind !== "answer"), [], `${label}: nothing sent`);
+				assert.deepEqual(
+					w.wires.filter((one: Wire) => one.kind !== "answer"),
+					[],
+					`${label}: nothing sent`,
+				);
 				if (noMarker && !warm) {
 					// Protocol 3 clears unattributed_ordinary answers; with no account listing either, lifetime is unknown so no expiry summary timer arms.
 					assert.match(await w.command(), /cache: lifetime unknown/);
 				} else {
 					assert.ok(
-						w.traces().some(
-							(r: Any) =>
-								r.reason === REFUSED.noRows ||
-								r.notOwned === REFUSED.noRows ||
-								(typeof r.reason === "string" && (r.reason.includes(REFUSED.noRows) || (noMarker && r.reason.includes("did not name the route")))),
-						),
+						w
+							.traces()
+							.some(
+								(r: Any) =>
+									r.reason === REFUSED.noRows ||
+									r.notOwned === REFUSED.noRows ||
+									(typeof r.reason === "string" &&
+										(r.reason.includes(REFUSED.noRows) ||
+											(noMarker && r.reason.includes("did not name the route")))),
+							),
 						`${label}: ${JSON.stringify(w.traces())}`,
 					);
 				}
@@ -1014,9 +1458,16 @@ test("the cached summary is quoted again at its send: model data off after its p
 	const w = await replay({ beforeHook: (kind) => kind === "summary" && saveConfig({ modelData: false }, dir) }, false);
 	try {
 		await w.until(300);
-		assert.deepEqual(w.wires.filter((one: Wire) => one.kind === "summary"), [], "nothing sent");
+		assert.deepEqual(
+			w.wires.filter((one: Wire) => one.kind === "summary"),
+			[],
+			"nothing sent",
+		);
 		const record = w.traces().findLast((r: Any) => r.event === "compact");
-		assert.deepEqual([record?.trigger, record?.outcome, record?.reason], ["expiry", "cancelled", REFUSED.modelDataOff]);
+		assert.deepEqual(
+			[record?.trigger, record?.outcome, record?.reason],
+			["expiry", "cancelled", REFUSED.modelDataOff],
+		);
 		assert.deepEqual(await w.compaction(), { cancel: true });
 	} finally {
 		w.done();
@@ -1034,7 +1485,10 @@ test("Pi's record of an extension summary carries the ledger's estimate as its c
 		assert.ok(result?.compaction, JSON.stringify(result));
 		const cost = result.compaction.usage.cost;
 		assert.ok(near(cost.total, 0.040416), JSON.stringify(cost));
-		assert.ok(near(cost.cacheRead, 0.04) && near(cost.input, 0.000016) && near(cost.output, 0.0004), JSON.stringify(cost));
+		assert.ok(
+			near(cost.cacheRead, 0.04) && near(cost.input, 0.000016) && near(cost.output, 0.0004),
+			JSON.stringify(cost),
+		);
 		assert.equal(cost.totalFromProvider, false);
 	} finally {
 		w.done();
@@ -1064,7 +1518,14 @@ test("Pi's record of an extension summary clears cost to zero when failover answ
 		assert.ok(result?.compaction, JSON.stringify(result));
 		assert.equal(result.compaction.usage.cacheRead, PROMPT);
 		assert.equal(result.compaction.usage.output, 20);
-		assert.deepEqual(result.compaction.usage.cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, totalFromProvider: false });
+		assert.deepEqual(result.compaction.usage.cost, {
+			input: 0,
+			output: 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+			total: 0,
+			totalFromProvider: false,
+		});
 		const record = w.traces().findLast((r: Any) => r.event === "compact");
 		assert.equal(record?.response?.usage?.costUnknown, true, JSON.stringify(record?.response?.usage));
 	} finally {
@@ -1078,7 +1539,18 @@ test("Pi's record of an extension summary clears cost to zero when failover answ
 test("the ledger: a fallback key's write with no published price is unknown, said so; the bound still stops paid actions", async () => {
 	const dataset = JSON.parse(readFileSync(new URL("./fixtures/review-dataset.json", import.meta.url), "utf8"));
 	const KEY = "anthropic/claude-opus-5-5";
-	const unpriced = dataset.summaries.map((one: Any) => (one.ref === KEY ? { ...one, price_at_publication: { ...one.price_at_publication, rates: one.price_at_publication.rates.filter((rate: Any) => rate.meter !== "text.cache_write"), tiers: [] } } : one));
+	const unpriced = dataset.summaries.map((one: Any) =>
+		one.ref === KEY
+			? {
+					...one,
+					price_at_publication: {
+						...one.price_at_publication,
+						rates: one.price_at_publication.rates.filter((rate: Any) => rate.meter !== "text.cache_write"),
+						tiers: [],
+					},
+				}
+			: one,
+	);
 	let w: Any;
 	w = await replay(
 		{
@@ -1101,7 +1573,10 @@ test("the ledger: a fallback key's write with no published price is unknown, sai
 	);
 	try {
 		await w.until(3600 + 600);
-		assert.deepEqual(w.wires.filter((one: Wire) => one.kind === "refresh").map((one: Wire) => one.at), [3420]);
+		assert.deepEqual(
+			w.wires.filter((one: Wire) => one.kind === "refresh").map((one: Wire) => one.at),
+			[3420],
+		);
 		const [first] = refreshes(w);
 		assert.equal(first.usage.costUnknown, true, JSON.stringify(first.usage));
 		assert.equal(first.budget.spent, null);
@@ -1135,12 +1610,29 @@ test("the ledger books writes by their reported bucket: 5 minutes at $5, the hou
 // published, so nothing is sent, when full or kept warm (before: a summary priced at the 5 minutes wrote 200,000 at the hour).
 test("the owner's route with the hour's write rate removed and the split left out: nothing is sent", async () => {
 	const LOGIN = "claude-subscription/claude-opus-5-5";
-	const noHour = dataset.summaries.map((one: Any) => (one.ref === LOGIN ? { ...one, price_at_publication: { ...one.price_at_publication, rates: one.price_at_publication.rates.filter((rate: Any) => rate.lifetime_s !== 3600) } } : one));
+	const noHour = dataset.summaries.map((one: Any) =>
+		one.ref === LOGIN
+			? {
+					...one,
+					price_at_publication: {
+						...one.price_at_publication,
+						rates: one.price_at_publication.rates.filter((rate: Any) => rate.lifetime_s !== 3600),
+					},
+				}
+			: one,
+	);
 	for (const warm of [true, false]) {
-		const w = await replay({ ...owner, hour: false, summaries: noHour, settings: warm ? {} : { compactAtTokens: 145_000 } }, warm);
+		const w = await replay(
+			{ ...owner, hour: false, summaries: noHour, settings: warm ? {} : { compactAtTokens: 145_000 } },
+			warm,
+		);
 		try {
 			await w.until(3610);
-			assert.deepEqual(w.wires.filter((one: Wire) => one.kind !== "answer"), [], `${warm ? "keep-warm" : "when full"}: nothing sent`);
+			assert.deepEqual(
+				w.wires.filter((one: Wire) => one.kind !== "answer"),
+				[],
+				`${warm ? "keep-warm" : "when full"}: nothing sent`,
+			);
 		} finally {
 			w.done();
 		}
@@ -1149,7 +1641,10 @@ test("the owner's route with the hour's write rate removed and the split left ou
 	const priced = await replay({ ...owner, hour: false }, true);
 	try {
 		await priced.until(3600);
-		assert.deepEqual(priced.wires.filter((one: Wire) => one.kind === "refresh").map((one: Wire) => one.at), [3420]);
+		assert.deepEqual(
+			priced.wires.filter((one: Wire) => one.kind === "refresh").map((one: Wire) => one.at),
+			[3420],
+		);
 	} finally {
 		priced.done();
 	}
@@ -1163,7 +1658,24 @@ test("the owner's route with the hour's write rate removed and the split left ou
 test("a cached summary is refused where a price boundary lies between 0.8 and 1.25 times its estimated size, both ways", async () => {
 	const OPUS = "anthropic/claude-opus-5-5";
 	const tiered = dataset.summaries.map((one: Any) =>
-		one.ref === OPUS ? { ...one, price_at_publication: { ...one.price_at_publication, tiers: [{ input_tokens_above: 272_000, input: 8, output: 30, cache_read: 0.4, cache_write: 10, cache_write_lifetimes: [] }] } } : one,
+		one.ref === OPUS
+			? {
+					...one,
+					price_at_publication: {
+						...one.price_at_publication,
+						tiers: [
+							{
+								input_tokens_above: 272_000,
+								input: 8,
+								output: 30,
+								cache_read: 0.4,
+								cache_write: 10,
+								cache_write_lifetimes: [],
+							},
+						],
+					},
+				}
+			: one,
 	);
 	for (const [tokensBefore, sent] of [
 		[280_005, false],
@@ -1177,7 +1689,12 @@ test("a cached summary is refused where a price boundary lies between 0.8 and 1.
 			await w.compaction();
 			const summaries = w.wires.filter((one: Wire) => one.kind === "summary");
 			assert.equal(summaries.length, sent ? 1 : 0, `${tokensBefore}: ${JSON.stringify(w.traces())}`);
-			if (!sent) assert.equal(w.traces().findLast((r: Any) => r.event === "compact")?.reason, REFUSED.summaryTier, `${tokensBefore}`);
+			if (!sent)
+				assert.equal(
+					w.traces().findLast((r: Any) => r.event === "compact")?.reason,
+					REFUSED.summaryTier,
+					`${tokensBefore}`,
+				);
 		} finally {
 			w.done();
 		}
@@ -1189,12 +1706,32 @@ test("a cached summary is refused where a price boundary lies between 0.8 and 1.
 // count, what fits in the period, and the time limit ends it.
 test("a published zero write price is not kept warm; a published zero read price is warmed to the time limit", async () => {
 	const OPUS = "anthropic/claude-opus-5-5";
-	const at = (meter: string) => dataset.summaries.map((one: Any) => (one.ref === OPUS ? { ...one, price_at_publication: { ...one.price_at_publication, rates: one.price_at_publication.rates.map((rate: Any) => (rate.meter === meter ? { ...rate, amount: 0 } : rate)) } } : one));
+	const at = (meter: string) =>
+		dataset.summaries.map((one: Any) =>
+			one.ref === OPUS
+				? {
+						...one,
+						price_at_publication: {
+							...one.price_at_publication,
+							rates: one.price_at_publication.rates.map((rate: Any) =>
+								rate.meter === meter ? { ...rate, amount: 0 } : rate,
+							),
+						},
+					}
+				: one,
+		);
 	const zeroWrite = await replay({ summaries: at("text.cache_write") }, true);
 	try {
 		await zeroWrite.until(600);
-		assert.deepEqual(zeroWrite.wires.filter((one: Wire) => one.kind === "refresh"), [], "nothing kept warm");
-		assert.match(await zeroWrite.command(), /left to Pi's own warming: providers\.dev publishes a cache-write price for this request that makes a miss cost nothing more than a read/);
+		assert.deepEqual(
+			zeroWrite.wires.filter((one: Wire) => one.kind === "refresh"),
+			[],
+			"nothing kept warm",
+		);
+		assert.match(
+			await zeroWrite.command(),
+			/left to Pi's own warming: providers\.dev publishes a cache-write price for this request that makes a miss cost nothing more than a read/,
+		);
 	} finally {
 		zeroWrite.done();
 	}
@@ -1223,16 +1760,32 @@ test("a provider registered with a stream of its own for the model's API: no ref
 		const w = await replay({ registered: own }, warm);
 		try {
 			await w.until(305);
-			assert.deepEqual(w.wires.filter((one: Wire) => one.kind !== "answer"), [], `${warm ? "keep-warm" : "before expiry"}: nothing sent`);
-			assert.ok(w.traces().some((r: Any) => r.reason === REFUSED.registeredHandler || r.notOwned === REFUSED.registeredHandler) || /an extension registered this model's provider/.test(await w.command()), JSON.stringify(w.traces()));
+			assert.deepEqual(
+				w.wires.filter((one: Wire) => one.kind !== "answer"),
+				[],
+				`${warm ? "keep-warm" : "before expiry"}: nothing sent`,
+			);
+			assert.ok(
+				w
+					.traces()
+					.some((r: Any) => r.reason === REFUSED.registeredHandler || r.notOwned === REFUSED.registeredHandler) ||
+					/an extension registered this model's provider/.test(await w.command()),
+				JSON.stringify(w.traces()),
+			);
 		} finally {
 			w.done();
 		}
 	}
-	const provimux = await replay({ ...owner, registered: { api: "provimux-codex-responses", streamSimple: () => undefined } }, true);
+	const provimux = await replay(
+		{ ...owner, registered: { api: "provimux-codex-responses", streamSimple: () => undefined } },
+		true,
+	);
 	try {
 		await provimux.until(3600);
-		assert.deepEqual(provimux.wires.filter((one: Wire) => one.kind === "refresh").map((one: Wire) => one.at), [3420]);
+		assert.deepEqual(
+			provimux.wires.filter((one: Wire) => one.kind === "refresh").map((one: Wire) => one.at),
+			[3420],
+		);
 	} finally {
 		provimux.done();
 	}
@@ -1244,10 +1797,17 @@ test("a refresh that bypassed the transport checked at its send: warming ends, p
 	const w = await replay({ bypass: true }, true);
 	try {
 		await w.until(900);
-		assert.deepEqual(w.wires.filter((one: Wire) => one.kind === "refresh").map((one: Wire) => one.at), [275], "one, then nothing");
+		assert.deepEqual(
+			w.wires.filter((one: Wire) => one.kind === "refresh").map((one: Wire) => one.at),
+			[275],
+			"one, then nothing",
+		);
 		const stop = w.traces().find((r: Any) => r.stop);
 		assert.equal(stop?.stop, "unable");
-		assert.match(stop?.reason ?? "", /^a paid request \(a refresh or a summary\) left without the gate's check at its send/);
+		assert.match(
+			stop?.reason ?? "",
+			/^a paid request \(a refresh or a summary\) left without the gate's check at its send/,
+		);
 	} finally {
 		w.done();
 	}
@@ -1266,7 +1826,11 @@ test("the retention switched between the answer and /compact: the summary as bui
 			await w.until(5);
 			w.ctx.compact();
 			assert.equal(await w.compaction(), undefined, `${ret} to ${summaryRet}: Pi's own`);
-			assert.deepEqual(w.wires.filter((one: Wire) => one.kind === "summary"), [], `${ret} to ${summaryRet}: nothing sent`);
+			assert.deepEqual(
+				w.wires.filter((one: Wire) => one.kind === "summary"),
+				[],
+				`${ret} to ${summaryRet}: nothing sent`,
+			);
 			const reason: string = w.traces().findLast((r: Any) => r.event === "compact")?.reason ?? "";
 			assert.ok(reason.startsWith(REFUSED.sentLifetime), reason);
 			assert.match(reason, ret === "short" ? /quoted on 5m, sent with 1h$/ : /quoted on 1h, sent with 5m$/);
@@ -1286,13 +1850,26 @@ test("the retention switched between the answer and /compact: the summary as bui
 	}
 	// The hour's write price not published (the review's fixture): no quote before anything is built.
 	const OPUS = "anthropic/claude-opus-5-5";
-	const noHour = dataset.summaries.map((one: Any) => (one.ref === OPUS ? { ...one, price_at_publication: { ...one.price_at_publication, rates: one.price_at_publication.rates.filter((rate: Any) => rate.lifetime_s !== 3600) } } : one));
+	const noHour = dataset.summaries.map((one: Any) =>
+		one.ref === OPUS
+			? {
+					...one,
+					price_at_publication: {
+						...one.price_at_publication,
+						rates: one.price_at_publication.rates.filter((rate: Any) => rate.lifetime_s !== 3600),
+					},
+				}
+			: one,
+	);
 	const unpriced = await replay({ ret: "short", summaryRet: "long", summaries: noHour }, false);
 	try {
 		await unpriced.until(5);
 		unpriced.ctx.compact();
 		await unpriced.compaction();
-		assert.deepEqual(unpriced.wires.filter((one: Wire) => one.kind === "summary"), []);
+		assert.deepEqual(
+			unpriced.wires.filter((one: Wire) => one.kind === "summary"),
+			[],
+		);
 		assert.equal(unpriced.traces().findLast((r: Any) => r.event === "compact")?.reason, REFUSED.retentionPrices);
 	} finally {
 		unpriced.done();
@@ -1305,14 +1882,32 @@ test("the retention switched between the answer and /compact: the summary as bui
 test("a tool loop whose latest call only read: no evidence carried across it; the summary is quoted and sent on its own lifetime", async () => {
 	const { latestWrite } = await import("../cache-state.ts");
 	const model = { provider: "anthropic", id: "claude-opus-5-5" };
-	const answer = (usage: Any) => ({ type: "message", message: { role: "assistant", provider: model.provider, model: model.id, usage } });
+	const answer = (usage: Any) => ({
+		type: "message",
+		message: { role: "assistant", provider: model.provider, model: model.id, usage },
+	});
 	const hourWrite = answer({ input: 4, output: 1, cacheRead: 199_900, cacheWrite: 100, cacheWrite1h: 100 });
 	const readOnly = answer({ input: 4, output: 1, cacheRead: 200_000, cacheWrite: 0, cacheWrite1h: 0 });
 	assert.equal(latestWrite([hourWrite] as never, model), "hour");
 	assert.equal(latestWrite([hourWrite, readOnly] as never, model), undefined, "never across a read-only answer");
-	const other = { type: "message", message: { role: "assistant", provider: "openai", model: "gpt", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 10 } } };
+	const other = {
+		type: "message",
+		message: {
+			role: "assistant",
+			provider: "openai",
+			model: "gpt",
+			usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 10 },
+		},
+	};
 	assert.equal(latestWrite([hourWrite, other] as never, model), undefined, "nor across another model's");
-	const w = await replay({ send: { legs: 2 }, answerServes: (n) => (n === 1 ? { read: 199_900, write: 100, oneHour: 100 } : { read: 200_000, write: 0, oneHour: 0 }) }, false);
+	const w = await replay(
+		{
+			send: { legs: 2 },
+			answerServes: (n) =>
+				n === 1 ? { read: 199_900, write: 100, oneHour: 100 } : { read: 200_000, write: 0, oneHour: 0 },
+		},
+		false,
+	);
 	try {
 		await w.until(5);
 		w.ctx.compact();
@@ -1331,8 +1926,18 @@ test("the hour told with no 1-hour option published: no summary", async () => {
 		one.ref === OPUS
 			? {
 					...one,
-					request_controls: { ...one.request_controls, items: one.request_controls.items.map((item: Any) => (item.id === "cache.retention" ? { ...item, options: item.options.filter((o: Any) => o.attributes?.profile !== "long") } : item)) },
-					price_at_publication: { ...one.price_at_publication, rates: one.price_at_publication.rates.filter((rate: Any) => rate.lifetime_s !== 3600) },
+					request_controls: {
+						...one.request_controls,
+						items: one.request_controls.items.map((item: Any) =>
+							item.id === "cache.retention"
+								? { ...item, options: item.options.filter((o: Any) => o.attributes?.profile !== "long") }
+								: item,
+						),
+					},
+					price_at_publication: {
+						...one.price_at_publication,
+						rates: one.price_at_publication.rates.filter((rate: Any) => rate.lifetime_s !== 3600),
+					},
 				}
 			: one,
 	);
@@ -1341,13 +1946,15 @@ test("the hour told with no 1-hour option published: no summary", async () => {
 		await w.until(5);
 		w.ctx.compact();
 		await w.compaction();
-		assert.deepEqual(w.wires.filter((one: Wire) => one.kind === "summary"), []);
+		assert.deepEqual(
+			w.wires.filter((one: Wire) => one.kind === "summary"),
+			[],
+		);
 		assert.equal(w.traces().findLast((r: Any) => r.event === "compact")?.reason, REFUSED.hourOption);
 	} finally {
 		w.done();
 	}
 });
-
 
 // ------------------------------------------------------------------- what the gateway adds, unknown (`adds: null`)
 
@@ -1367,23 +1974,67 @@ const codexPriced = dataset.summaries.map((one: Any) =>
 				request_controls: SOL.request_controls,
 				safe: { ...one.safe, cache_short: SOL.safe.cache_short, cache_long: SOL.safe.cache_long },
 				cache_lifetime: SOL.cache_lifetime,
-				price_at_publication: { ...one.price_at_publication, rates: one.price_at_publication.rates.map((rate: Any) => (rate.meter === "text.cache_write" ? { ...rate, amount: rate.lifetime_s === 1800 ? 10 : 20 } : rate)) },
+				price_at_publication: {
+					...one.price_at_publication,
+					rates: one.price_at_publication.rates.map((rate: Any) =>
+						rate.meter === "text.cache_write" ? { ...rate, amount: rate.lifetime_s === 1800 ? 10 : 20 } : rate,
+					),
+				},
 			}
 		: one,
 );
-const ADDS_ROUTES: Array<{ name: string; c: Case; object: Record<string, string>; plain: string; added: string; sends: boolean; refreshAt?: { plain: number; added: number | null }; summaryAt?: { plain: number; added: number } }> = [
-	{ name: "Codex (the plan)", c: { gateway: true, claude: false, login: true, summaries: codexPriced }, object: { "cache.retention": "12h" }, plain: "short 30m (in use)", added: "long 12h (in use)", sends: false },
-	{ name: "OpenAI (a key)", c: { gateway: true, claude: false }, object: { "cache.retention": "12h" }, plain: "short 30m (in use)", added: "long 12h (in use)", sends: true, refreshAt: { plain: 1710, added: null } },
-	{ name: "Claude (the login)", c: { gateway: true, login: true }, object: { "cache.retention": "1h" }, plain: "short 5m (in use)", added: "long 1h (in use)", sends: true, refreshAt: { plain: 275, added: 3420 }, summaryAt: { plain: 280, added: 3580 } },
+const ADDS_ROUTES: Array<{
+	name: string;
+	c: Case;
+	object: Record<string, string>;
+	plain: string;
+	added: string;
+	sends: boolean;
+	refreshAt?: { plain: number; added: number | null };
+	summaryAt?: { plain: number; added: number };
+}> = [
+	{
+		name: "Codex (the plan)",
+		c: { gateway: true, claude: false, login: true, summaries: codexPriced },
+		object: { "cache.retention": "12h" },
+		plain: "short 30m (in use)",
+		added: "long 12h (in use)",
+		sends: false,
+	},
+	{
+		name: "OpenAI (a key)",
+		c: { gateway: true, claude: false },
+		object: { "cache.retention": "12h" },
+		plain: "short 30m (in use)",
+		added: "long 12h (in use)",
+		sends: true,
+		refreshAt: { plain: 1710, added: null },
+	},
+	{
+		name: "Claude (the login)",
+		c: { gateway: true, login: true },
+		object: { "cache.retention": "1h" },
+		plain: "short 5m (in use)",
+		added: "long 1h (in use)",
+		sends: true,
+		refreshAt: { plain: 275, added: 3420 },
+		summaryAt: { plain: 280, added: 3580 },
+	},
 ];
 const paid = (w: Any) => w.wires.filter((one: Wire) => one.kind !== "answer").map((one: Wire) => [one.kind, one.at]);
 
 test("adds {} and an object on a gateway route: timed and kept warm (or summarized) on the request's own lifetime, or the one added", async () => {
 	for (const r of ADDS_ROUTES) {
-		for (const [form, adds] of [["{}", {}], ["an object", r.object]] as const) {
+		for (const [form, adds] of [
+			["{}", {}],
+			["an object", r.object],
+		] as const) {
 			for (const warm of [true, false]) {
 				// On Claude the answer writes its whole prompt to the hour the gateway added (Anthropic reports the bucket).
-				const w = await replay({ ...r.c, adds: [adds], ...(form === "an object" && r.c.claude !== false ? { hour: true } : {}) }, warm);
+				const w = await replay(
+					{ ...r.c, adds: [adds], ...(form === "an object" && r.c.claude !== false ? { hour: true } : {}) },
+					warm,
+				);
 				try {
 					const label = `${r.name}, ${form}, ${warm ? "keep-warm" : "compact before expiry"}`;
 					const status = w.statuses.at(-1);
@@ -1398,11 +2049,24 @@ test("adds {} and an object on a gateway route: timed and kept warm (or summariz
 					if (first === null) {
 						await w.until(7300);
 						assert.deepEqual(paid(w), [], label);
-						assert.ok(w.traces().some((one: Any) => one.event === "warm" && /the cache lasts to the end of the 2 h limit/.test(one.reason ?? "")), `${label}: ${JSON.stringify(w.traces())}`);
+						assert.ok(
+							w
+								.traces()
+								.some(
+									(one: Any) =>
+										one.event === "warm" &&
+										/the cache lasts to the end of the 2 h limit/.test(one.reason ?? ""),
+								),
+							`${label}: ${JSON.stringify(w.traces())}`,
+						);
 						continue;
 					}
 					await w.until(first + 1);
-					assert.deepEqual(paid(w)[0], [warm ? "refresh" : "summary", first], `${label}: ${JSON.stringify(paid(w))}`);
+					assert.deepEqual(
+						paid(w)[0],
+						[warm ? "refresh" : "summary", first],
+						`${label}: ${JSON.stringify(paid(w))}`,
+					);
 				} finally {
 					w.done();
 				}
@@ -1418,21 +2082,44 @@ test("adds null on a gateway route: no countdown, no refresh, no summary; the fo
 			try {
 				const label = `${r.name}, ${warm ? "keep-warm" : "compact before expiry"}`;
 				const status = w.statuses.at(-1);
-				assert.doesNotMatch(status, /left|cache warm|cache cold|\(in use\)/, `${label}: no countdown and no tier claimed: ${status}`);
+				assert.doesNotMatch(
+					status,
+					/left|cache warm|cache cold|\(in use\)/,
+					`${label}: no countdown and no tier claimed: ${status}`,
+				);
 				assert.match(status, /cache lifetime unknown: the gateway may change it/, `${label}: ${status}`);
-				if (warm) assert.match(status, /keep-warm: Pi's \(the gateway may change the cache\)/, `${label}: ${status}`);
+				if (warm)
+					assert.match(status, /keep-warm: Pi's \(the gateway may change the cache\)/, `${label}: ${status}`);
 				const shown = await w.command();
-				assert.ok(shown.includes(`cache: lifetime unknown (${REFUSED.addsUnknown}), so no countdown`), `${label}: ${shown}`);
-				if (warm) assert.ok(shown.includes("sends none for this model and leaves keeping it warm to Pi (the gateway says a payload rule set up for its account can change a request's cache settings"), `${label}: ${shown}`);
+				assert.ok(
+					shown.includes(`cache: lifetime unknown (${REFUSED.addsUnknown}), so no countdown`),
+					`${label}: ${shown}`,
+				);
+				if (warm)
+					assert.ok(
+						shown.includes(
+							"sends none for this model and leaves keeping it warm to Pi (the gateway says a payload rule set up for its account can change a request's cache settings",
+						),
+						`${label}: ${shown}`,
+					);
 				// Well past both lifetimes the request could have had.
 				await w.until(warm ? 3700 : 1900);
 				assert.deepEqual(paid(w), [], `${label}: nothing sent`);
-				if (warm) assert.ok(w.traces().some((one: Any) => one.event === "warm" && one.reason === REFUSED.addsUnknown), `${label}: ${JSON.stringify(w.traces())}`);
+				if (warm)
+					assert.ok(
+						w.traces().some((one: Any) => one.event === "warm" && one.reason === REFUSED.addsUnknown),
+						`${label}: ${JSON.stringify(w.traces())}`,
+					);
 				// /compact by hand: the cached path's summary meets the gate, which refuses it (Codex's requests never reach it).
 				w.ctx.compact();
 				await w.compaction();
 				assert.deepEqual(paid(w), [], `${label}: no summary`);
-				if (r.sends) assert.equal(w.traces().findLast((one: Any) => one.event === "compact")?.reason, REFUSED.addsUnknown, `${label}: ${JSON.stringify(w.traces())}`);
+				if (r.sends)
+					assert.equal(
+						w.traces().findLast((one: Any) => one.event === "compact")?.reason,
+						REFUSED.addsUnknown,
+						`${label}: ${JSON.stringify(w.traces())}`,
+					);
 			} finally {
 				w.done();
 			}
@@ -1448,7 +2135,10 @@ test("adds null with the answer's whole write in the 1-hour cache: still no coun
 			const label = warm ? "keep-warm" : "compact before expiry";
 			assert.doesNotMatch(w.statuses.at(-1), /left|cache warm|\(in use\)/, `${label}: ${w.statuses.at(-1)}`);
 			assert.match(w.statuses.at(-1), /cache lifetime unknown: the gateway may change it/);
-			assert.ok((await w.command()).includes(`cache: lifetime unknown (${REFUSED.addsUnknown}), so no countdown`), label);
+			assert.ok(
+				(await w.command()).includes(`cache: lifetime unknown (${REFUSED.addsUnknown}), so no countdown`),
+				label,
+			);
 			await w.until(3700);
 			assert.deepEqual(paid(w), [], `${label}: nothing sent`);
 		} finally {
@@ -1464,9 +2154,27 @@ test("adds null with the answer's whole write in the 1-hour cache: still no coun
 // (adds {}), the request's own 5 minutes. With adds null, unknown: no countdown and no paid action.
 test("pi-provimux 106's list, a Claude login asking the short tier: adds 1h is timed on the hour, {} on 5 minutes, null on nothing", async () => {
 	const DECLARED = /tier the request asked for is declared 300 s/;
-	const cases: Array<{ adds: Record<string, string>; hour: boolean; status: RegExp; refresh: number; summary: number }> = [
-		{ adds: { "cache.retention": "1h" }, hour: true, status: /^cache warm · 60m left · (.* · )?long 1h \(in use\)/, refresh: 3420, summary: 3580 },
-		{ adds: {}, hour: false, status: /^cache warm · 5m left · (.* · )?short 5m \(in use\)/, refresh: 275, summary: 280 },
+	const cases: Array<{
+		adds: Record<string, string>;
+		hour: boolean;
+		status: RegExp;
+		refresh: number;
+		summary: number;
+	}> = [
+		{
+			adds: { "cache.retention": "1h" },
+			hour: true,
+			status: /^cache warm · 60m left · (.* · )?long 1h \(in use\)/,
+			refresh: 3420,
+			summary: 3580,
+		},
+		{
+			adds: {},
+			hour: false,
+			status: /^cache warm · 5m left · (.* · )?short 5m \(in use\)/,
+			refresh: 275,
+			summary: 280,
+		},
 	];
 	for (const k of cases) {
 		for (const warm of [true, false]) {
@@ -1475,11 +2183,18 @@ test("pi-provimux 106's list, a Claude login asking the short tier: adds 1h is t
 			try {
 				assert.match(w.statuses.at(-1), k.status, `${label}: ${w.statuses.at(-1)}`);
 				assert.doesNotMatch(w.statuses.at(-1), /⚠/, `${label}: the login tried first answered`);
-				assert.match(await w.command(), new RegExp(`cache: ${k.hour ? 60 : 5}m left \\(lifetime ${k.hour ? 60 : 5} min`), label);
+				assert.match(
+					await w.command(),
+					new RegExp(`cache: ${k.hour ? 60 : 5}m left \\(lifetime ${k.hour ? 60 : 5} min`),
+					label,
+				);
 				const at = warm ? k.refresh : k.summary;
 				await w.until(at + 1);
 				assert.deepEqual(paid(w)[0], [warm ? "refresh" : "summary", at], `${label}: ${JSON.stringify(paid(w))}`);
-				assert.ok(!w.traces().some((one: Any) => DECLARED.test(JSON.stringify(one))), `${label}: ${JSON.stringify(w.traces())}`);
+				assert.ok(
+					!w.traces().some((one: Any) => DECLARED.test(JSON.stringify(one))),
+					`${label}: ${JSON.stringify(w.traces())}`,
+				);
 			} finally {
 				w.done();
 			}
@@ -1510,24 +2225,55 @@ const FABLE_ROWS: Any[] = JSON.parse(readFileSync(new URL("./fixtures/fable-5-2.
 const fableLogin = FABLE_ROWS.find((one: Any) => one.ref === `claude-subscription/${FABLE_ID}`);
 const withFable = [...dataset.summaries, ...FABLE_ROWS];
 test("Fable 5.2 on the Claude login through Provimux (106's list, adds 1h): the countdown, the refresh and the summary all run on providers.dev's 3,300 s; Opus 5.5 on its 3,600 s", async () => {
-	for (const r of [{ id: "claude-opus-5-5", s: 3600 }, { id: FABLE_ID, s: 3300 }]) {
+	for (const r of [
+		{ id: "claude-opus-5-5", s: 3600 },
+		{ id: FABLE_ID, s: 3300 },
+	]) {
 		for (const warm of [true, false]) {
 			const label = `${r.id}, ${warm ? "keep-warm" : "compact before expiry"}`;
-			const w = await replay({ gateway: true, login: true, listed106: true, hour: true, adds: [{ "cache.retention": "1h" }], claudeId: r.id, summaries: withFable }, warm);
+			const w = await replay(
+				{
+					gateway: true,
+					login: true,
+					listed106: true,
+					hour: true,
+					adds: [{ "cache.retention": "1h" }],
+					claudeId: r.id,
+					summaries: withFable,
+				},
+				warm,
+			);
 			try {
 				const minutes = r.s / 60;
 				const status = w.statuses.at(-1);
 				const shown = await w.command();
 				assert.match(status, new RegExp(`^cache warm · ${minutes}m left · `), `${label}: ${status}`);
-				assert.match(shown, new RegExp(`cache: ${minutes}m left \\(lifetime ${minutes} min, providers\\.dev\\)`), label);
-				assert.match(shown, new RegExp(`model data from providers\\.dev: claude-subscription/${r.id}: [^;]*cache ${r.s === 3600 ? "1 h" : `${minutes} min`}, `), label);
+				assert.match(
+					shown,
+					new RegExp(`cache: ${minutes}m left \\(lifetime ${minutes} min, providers\\.dev\\)`),
+					label,
+				);
+				assert.match(
+					shown,
+					new RegExp(
+						`model data from providers\\.dev: claude-subscription/${r.id}: [^;]*cache ${r.s === 3600 ? "1 h" : `${minutes} min`}, `,
+					),
+					label,
+				);
 				// The request states no lifetime and its answer wrote the 1-hour cache: no warning about what was sent.
 				assert.doesNotMatch(status, /⚠/, `${label}: ${status}`);
 				// Keep-warm refreshes 5% of the lifetime before it ends (180 s of the hour, 165 s of 3,300 s); a summary 20 s before.
 				const at = warm ? r.s - Math.floor(r.s * 0.05) : r.s - 20;
 				await w.until(at + 1);
-				assert.deepEqual(paid(w)[0], [warm ? "refresh" : "summary", at], `${label}: ${JSON.stringify(paid(w))} ${JSON.stringify(w.traces().filter((one: Any) => one.reason))}`);
-				assert.ok(!w.traces().some((one: Any) => /is declared \d+ s/.test(one.reason ?? "")), `${label}: nothing refused for the two numbers`);
+				assert.deepEqual(
+					paid(w)[0],
+					[warm ? "refresh" : "summary", at],
+					`${label}: ${JSON.stringify(paid(w))} ${JSON.stringify(w.traces().filter((one: Any) => one.reason))}`,
+				);
+				assert.ok(
+					!w.traces().some((one: Any) => /is declared \d+ s/.test(one.reason ?? "")),
+					`${label}: nothing refused for the two numbers`,
+				);
 			} finally {
 				w.done();
 			}
@@ -1552,14 +2298,32 @@ const fableNoLong = (() => {
 // Compacting before expiry reads the answer's whole 1-hour write on the published value (3,280 s through Provimux; 0.12.1
 // sent none there, refusing on the two numbers). No lifetime published for the long tier: the stated hour, as in 0.12.1.
 test("for 0.13: Fable 5.2 with the request asking the hour (ttl 1h) is as in 0.12.1: kept warm direct on its published hour, Pi's through Provimux; no long lifetime published, the stated hour; adds unknown, nothing", async () => {
-	const cases: Array<[string, Case, { minutes: number; warm: Array<[string, number]>; summary: Array<[string, number]> }]> = [
-		["direct", { login: true, summaries: withFable }, { minutes: 60, warm: [["refresh", 3420]], summary: [["summary", 3580]] }],
+	const cases: Array<
+		[string, Case, { minutes: number; warm: Array<[string, number]>; summary: Array<[string, number]> }]
+	> = [
+		[
+			"direct",
+			{ login: true, summaries: withFable },
+			{ minutes: 60, warm: [["refresh", 3420]], summary: [["summary", 3580]] },
+		],
 		["Provimux", { ...VIA_PROVIMUX, summaries: withFable }, { minutes: 55, warm: [], summary: [["summary", 3280]] }],
-		["direct, no long lifetime published", { login: true, summaries: [...dataset.summaries, fableNoLong] }, { minutes: 60, warm: [["refresh", 3420]], summary: [] }],
-		["Provimux, no long lifetime published", { ...VIA_PROVIMUX, summaries: [...dataset.summaries, fableNoLong] }, { minutes: 60, warm: [["refresh", 3420]], summary: [] }],
+		[
+			"direct, no long lifetime published",
+			{ login: true, summaries: [...dataset.summaries, fableNoLong] },
+			{ minutes: 60, warm: [["refresh", 3420]], summary: [] },
+		],
+		[
+			"Provimux, no long lifetime published",
+			{ ...VIA_PROVIMUX, summaries: [...dataset.summaries, fableNoLong] },
+			{ minutes: 60, warm: [["refresh", 3420]], summary: [] },
+		],
 		// In v2 protocol 3 (`forecastClaudeBlock`), an explicit preserved `ttl: "1h"` on Anthropic Messages survives `adds: null`
 		// and resolves to the route's published 3,300 s (55 m) measured lifetime through `agent+cliproxyapi`.
-		["Provimux, adds unknown", { ...VIA_PROVIMUX, adds: [null], summaries: withFable }, { minutes: 55, warm: [], summary: [["summary", 3280]] }],
+		[
+			"Provimux, adds unknown",
+			{ ...VIA_PROVIMUX, adds: [null], summaries: withFable },
+			{ minutes: 55, warm: [], summary: [["summary", 3280]] },
+		],
 	];
 	for (const [via, route, k] of cases) {
 		for (const warm of [true, false]) {
@@ -1567,11 +2331,17 @@ test("for 0.13: Fable 5.2 with the request asking the hour (ttl 1h) is as in 0.1
 			const w = await replay({ ...route, hour: true, ret: "long", claudeId: FABLE_ID }, warm);
 			try {
 				const status = w.statuses.at(-1);
-				if (k.minutes === 0) assert.match(status, /cache lifetime unknown: the gateway may change it/, `${label}: ${status}`);
+				if (k.minutes === 0)
+					assert.match(status, /cache lifetime unknown: the gateway may change it/, `${label}: ${status}`);
 				else assert.match(status, new RegExp(`^cache warm · ${k.minutes}m left · `), `${label}: ${status}`);
 				if (via === "Provimux") {
 					assert.match(status, / · ⚠ sent 1h · /, `${label}: ${status}`);
-					if (warm) assert.match(await w.command(), /this session is left to Pi's own warming: the request's cache lifetime does not match the model data/, label);
+					if (warm)
+						assert.match(
+							await w.command(),
+							/this session is left to Pi's own warming: the request's cache lifetime does not match the model data/,
+							label,
+						);
 				}
 				await w.until(3601);
 				assert.deepEqual(paid(w), warm ? k.warm : k.summary, label);
@@ -1588,9 +2358,24 @@ test("Fable 5.2 through Provimux with the hour the gateway adds, an answer whose
 	const fiveMinuteWrite = { read: 0, write: PROMPT, oneHour: 0 };
 	for (const warm of [true, false]) {
 		const label = warm ? "keep-warm" : "compact before expiry";
-		const w = await replay({ ...VIA_PROVIMUX, claudeId: FABLE_ID, summaries: withFable, send: { legs: 1 }, answerServes: () => fiveMinuteWrite, refreshServes: fiveMinuteWrite }, warm);
+		const w = await replay(
+			{
+				...VIA_PROVIMUX,
+				claudeId: FABLE_ID,
+				summaries: withFable,
+				send: { legs: 1 },
+				answerServes: () => fiveMinuteWrite,
+				refreshServes: fiveMinuteWrite,
+			},
+			warm,
+		);
 		try {
-			if (warm) assert.match(w.statuses.at(-1), /keep-warm: Pi's \(route's lifetime unconfirmed\)/, `${label}: ${w.statuses.at(-1)}`);
+			if (warm)
+				assert.match(
+					w.statuses.at(-1),
+					/keep-warm: Pi's \(route's lifetime unconfirmed\)/,
+					`${label}: ${w.statuses.at(-1)}`,
+				);
 			await w.until(3601);
 			assert.deepEqual(paid(w), [], `${label}: ${JSON.stringify(paid(w))}`);
 		} finally {
@@ -1603,12 +2388,34 @@ test("Fable 5.2 through Provimux with the hour the gateway adds, an answer whose
 // lifetime it started on: the refreshes go out (Fable at 3,135 s and 6,270 s, on the published 3,300 s; Opus 5.5 at
 // 3,420 s and 6,840 s), each writing its 100 tokens with none in the 1-hour cache (Pi records 0 there).
 test("the account's addition changes while idle (adds 1h becomes nothing, or 5m under a stated hour): refreshes use the starting route", async () => {
-	const cases: Array<{ label: string; id: string; ret: "short" | "long"; adds: Record<string, string>; times: number[] }> = [
+	const cases: Array<{
+		label: string;
+		id: string;
+		ret: "short" | "long";
+		adds: Record<string, string>;
+		times: number[];
+	}> = [
 		{ label: "Fable 5.2, adds 1h, then nothing", id: FABLE_ID, ret: "short", adds: {}, times: [3135, 6270] },
-		{ label: "Opus 5.5, ttl 1h and adds 1h, then adds 5m", id: "claude-opus-5-5", ret: "long", adds: { "cache.retention": "5m" }, times: [3420, 6840] },
+		{
+			label: "Opus 5.5, ttl 1h and adds 1h, then adds 5m",
+			id: "claude-opus-5-5",
+			ret: "long",
+			adds: { "cache.retention": "5m" },
+			times: [3420, 6840],
+		},
 	];
 	for (const k of cases) {
-		const w = await replay({ ...VIA_PROVIMUX, hour: true, ret: k.ret, claudeId: k.id, summaries: withFable, refreshServes: { read: PROMPT - 100, write: 100, oneHour: 0 } }, true);
+		const w = await replay(
+			{
+				...VIA_PROVIMUX,
+				hour: true,
+				ret: k.ret,
+				claudeId: k.id,
+				summaries: withFable,
+				refreshServes: { read: PROMPT - 100, write: 100, oneHour: 0 },
+			},
+			true,
+		);
 		try {
 			assert.match(w.statuses.at(-1), /keep-warm 2h until/, `${k.label}: ${w.statuses.at(-1)}`);
 			await w.until(100);
@@ -1616,12 +2423,25 @@ test("the account's addition changes while idle (adds 1h becomes nothing, or 5m 
 				provider: "provimux",
 				models: {
 					[k.id]: {
-						accounts: [{ account: "a.aaaaaaaaaaaaaaaaaaaa", priority: 1, subscription: true, answered: [`claude-subscription/${k.id}`], expected: `claude-subscription/${k.id}`, adds: k.adds }],
+						accounts: [
+							{
+								account: "a.aaaaaaaaaaaaaaaaaaaa",
+								priority: 1,
+								subscription: true,
+								answered: [`claude-subscription/${k.id}`],
+								expected: `claude-subscription/${k.id}`,
+								adds: k.adds,
+							},
+						],
 					},
 				},
 			});
 			await w.until(7000);
-			assert.deepEqual(paid(w), k.times.map((at) => ["refresh", at]), k.label);
+			assert.deepEqual(
+				paid(w),
+				k.times.map((at) => ["refresh", at]),
+				k.label,
+			);
 		} finally {
 			w.done();
 		}
@@ -1634,21 +2454,42 @@ test("the account's addition changes while idle (adds 1h becomes nothing, or 5m 
 // 5 minutes, and the answer wrote the 1-hour cache).
 test("a shorter lifetime saved while idle (3,600 s, then 3,300 s): keep-warm goes on with the hour", async () => {
 	const hour = structuredClone(fableLogin);
-	for (const item of hour.cache_lifetime.lifetimes) if (item.retention_profile === "long" && item.client === "agent+cliproxyapi") item.lifetime_s = 3600;
+	for (const item of hour.cache_lifetime.lifetimes)
+		if (item.retention_profile === "long" && item.client === "agent+cliproxyapi") item.lifetime_s = 3600;
 	for (const warm of [true, false]) {
 		const label = warm ? "keep-warm" : "compact before expiry";
-		const w = await replay({ ...VIA_PROVIMUX, adds: [{}], hour: true, claudeId: FABLE_ID, summaries: [...dataset.summaries, ...FABLE_ROWS.filter((one: Any) => one.ref !== fableLogin.ref), hour] }, warm);
+		const w = await replay(
+			{
+				...VIA_PROVIMUX,
+				adds: [{}],
+				hour: true,
+				claudeId: FABLE_ID,
+				summaries: [...dataset.summaries, ...FABLE_ROWS.filter((one: Any) => one.ref !== fableLogin.ref), hour],
+			},
+			warm,
+		);
 		try {
 			assert.match(w.statuses.at(-1), /^cache warm · 60m left · /, `${label}: ${w.statuses.at(-1)}`);
 			await w.until(60);
 			const disk = modelsOnDisk();
-			disk.providers["claude-subscription"].body.data.readings = disk.providers["claude-subscription"].body.data.readings.map((one: Any) => (one.model === FABLE_ID ? toV2Reading(fableLogin) : one));
+			disk.providers["claude-subscription"].body.data.readings = disk.providers[
+				"claude-subscription"
+			].body.data.readings.map((one: Any) => (one.model === FABLE_ID ? toV2Reading(fableLogin) : one));
 			disk.snapshot.dataset_version = "with-3300";
 			writeFileSync(R.readingsCachePath(dir), JSON.stringify(disk));
 			await w.until(62);
 			assert.match(await w.command(), /dataset fixture/, label);
 			await w.until(7000);
-			assert.deepEqual(paid(w), warm ? [["refresh", 3420], ["refresh", 6840]] : [], label);
+			assert.deepEqual(
+				paid(w),
+				warm
+					? [
+							["refresh", 3420],
+							["refresh", 6840],
+						]
+					: [],
+				label,
+			);
 		} finally {
 			w.done();
 		}
@@ -1660,9 +2501,21 @@ test("a shorter lifetime saved while idle (3,600 s, then 3,300 s): keep-warm goe
 // asked for the short tier. That leaves compaction to Pi. The 30-minute warming limit passes before a refresh is due.
 test("an account addition and a shorter lifetime saved while idle leave the starting compaction decision in place", async () => {
 	const hour = structuredClone(fableLogin);
-	for (const item of hour.cache_lifetime.lifetimes) if (item.retention_profile === "long" && item.client === "agent+cliproxyapi") item.lifetime_s = 3600;
+	for (const item of hour.cache_lifetime.lifetimes)
+		if (item.retention_profile === "long" && item.client === "agent+cliproxyapi") item.lifetime_s = 3600;
 	for (const mode of ["one after the other", "both at once"]) {
-		const w = await replay({ ...VIA_PROVIMUX, adds: [{}], hour: true, claudeId: FABLE_ID, settings: { compactBeforeExpiry: true, keepWarmMinutes: 30 }, refreshServes: { read: PROMPT - 100, write: 100, oneHour: 0 }, summaries: [...dataset.summaries, ...FABLE_ROWS.filter((one: Any) => one.ref !== fableLogin.ref), hour] }, true);
+		const w = await replay(
+			{
+				...VIA_PROVIMUX,
+				adds: [{}],
+				hour: true,
+				claudeId: FABLE_ID,
+				settings: { compactBeforeExpiry: true, keepWarmMinutes: 30 },
+				refreshServes: { read: PROMPT - 100, write: 100, oneHour: 0 },
+				summaries: [...dataset.summaries, ...FABLE_ROWS.filter((one: Any) => one.ref !== fableLogin.ref), hour],
+			},
+			true,
+		);
 		try {
 			assert.match(w.statuses.at(-1), /^cache warm · 60m left · /, `${mode}: ${w.statuses.at(-1)}`);
 			await w.until(60);
@@ -1670,13 +2523,24 @@ test("an account addition and a shorter lifetime saved while idle leave the star
 				provider: "provimux",
 				models: {
 					[FABLE_ID]: {
-						accounts: [{ account: "a.aaaaaaaaaaaaaaaaaaaa", priority: 1, subscription: true, answered: [`claude-subscription/${FABLE_ID}`], expected: `claude-subscription/${FABLE_ID}`, adds: { "cache.retention": "1h" } }],
+						accounts: [
+							{
+								account: "a.aaaaaaaaaaaaaaaaaaaa",
+								priority: 1,
+								subscription: true,
+								answered: [`claude-subscription/${FABLE_ID}`],
+								expected: `claude-subscription/${FABLE_ID}`,
+								adds: { "cache.retention": "1h" },
+							},
+						],
 					},
 				},
 			});
 			if (mode === "one after the other") await w.until(91);
 			const disk = modelsOnDisk();
-			disk.providers["claude-subscription"].body.data.readings = disk.providers["claude-subscription"].body.data.readings.map((one: Any) => (one.model === FABLE_ID ? toV2Reading(fableLogin) : one));
+			disk.providers["claude-subscription"].body.data.readings = disk.providers[
+				"claude-subscription"
+			].body.data.readings.map((one: Any) => (one.model === FABLE_ID ? toV2Reading(fableLogin) : one));
 			disk.snapshot.dataset_version = "with-3300";
 			writeFileSync(R.readingsCachePath(dir), JSON.stringify(disk));
 			await w.until(100);

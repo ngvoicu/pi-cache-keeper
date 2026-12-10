@@ -228,7 +228,12 @@ export function inputTokensOf(entries: SessionEntry[], model: { provider: string
 	for (let i = entries.length - 1; i >= 0; i--) {
 		const entry = entries[i];
 		if (entry?.type === "compaction") return undefined;
-		if (entry?.type !== "message" || entry.message.role !== "assistant" || entry.message.provider !== model.provider || entry.message.model !== model.id) {
+		if (
+			entry?.type !== "message" ||
+			entry.message.role !== "assistant" ||
+			entry.message.provider !== model.provider ||
+			entry.message.model !== model.id
+		) {
 			continue;
 		}
 		const { input, cacheRead, cacheWrite } = entry.message.usage;
@@ -237,12 +242,16 @@ export function inputTokensOf(entries: SessionEntry[], model: { provider: string
 	return undefined;
 }
 
-export function lastAnswerOf(entries: SessionEntry[], model: { provider: string; id: string }): { index: number; at: number } | undefined {
+export function lastAnswerOf(
+	entries: SessionEntry[],
+	model: { provider: string; id: string },
+): { index: number; at: number } | undefined {
 	for (let i = entries.length - 1; i >= 0; i--) {
 		const entry = entries[i];
 		if (entry?.type !== "message" || entry.message.role !== "assistant") continue;
 		const { provider, model: id, stopReason, timestamp } = entry.message;
-		if (provider !== model.provider || id !== model.id || stopReason === "error" || stopReason === "aborted") continue;
+		if (provider !== model.provider || id !== model.id || stopReason === "error" || stopReason === "aborted")
+			continue;
 		return { index: i, at: timestamp };
 	}
 	return undefined;
@@ -264,7 +273,10 @@ export function latestAnswerIsOthers(entries: SessionEntry[], key: string): bool
 export const refusalLabel = (reason: string): string =>
 	reason === REFUSED.modelDataOff
 		? "model data off"
-		: reason === REFUSED.severalAccounts || reason === REFUSED.severalEntries || reason === REFUSED.pool || reason.includes("multi-model alias")
+		: reason === REFUSED.severalAccounts ||
+				reason === REFUSED.severalEntries ||
+				reason === REFUSED.pool ||
+				reason.includes("multi-model alias")
 			? "several accounts"
 			: reason.startsWith(REFUSED.routeChanged)
 				? "route changed"
@@ -272,7 +284,13 @@ export const refusalLabel = (reason: string): string =>
 					? "budget"
 					: reason.endsWith(REFUSED.fallback)
 						? "fallback account"
-						: reason === REFUSED.noMarker || reason === REFUSED.unlisted || reason === REFUSED.noRows || reason === REFUSED.priority || reason.includes("keeper pin") || reason.includes("keeper-pin") || reason.includes("rebind pending")
+						: reason === REFUSED.noMarker ||
+								reason === REFUSED.unlisted ||
+								reason === REFUSED.noRows ||
+								reason === REFUSED.priority ||
+								reason.includes("keeper pin") ||
+								reason.includes("keeper-pin") ||
+								reason.includes("rebind pending")
 							? "account unknown"
 							: reason === REFUSED.noEntry
 								? "no entry"
@@ -284,7 +302,8 @@ export function subscriptionReader(ctx: ExtensionContext): (model: Model<Api>) =
 	return (model: Model<Api>): boolean => {
 		let subscription = subscriptions.get(model.provider);
 		if (subscription === undefined) {
-			subscription = registry.isUsingOAuth(model) && registry.getProvider(model.provider)?.auth.oauth?.isSubscription === true;
+			subscription =
+				registry.isUsingOAuth(model) && registry.getProvider(model.provider)?.auth.oauth?.isSubscription === true;
 			subscriptions.set(model.provider, subscription);
 		}
 		return subscription;

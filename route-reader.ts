@@ -4,19 +4,49 @@
  */
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
-import { toGatewayRouteSnapshot, upstreamFromReceipt, type ConfirmedTurnOutcomeEvent, type KeeperTurnOutcome, type ProvimuxBridgeClient } from "./bridge-client.ts";
+import {
+	toGatewayRouteSnapshot,
+	upstreamFromReceipt,
+	type ConfirmedTurnOutcomeEvent,
+	type KeeperTurnOutcome,
+	type ProvimuxBridgeClient,
+} from "./bridge-client.ts";
 import type { Payload } from "./cached-request.ts";
 import { payloadTier } from "./keep-warm.ts";
 import { cleanEntryId, parseStoredUpstreams, type GatewayRouteSnapshot, type Upstream } from "./models-overrides.ts";
 import {
-	ANSWER_ROUTE_TYPE, canonical, lastAnswerOf, sharedPrefixKey, subscriptionReader,
-	type Asked, type KeeperState, type NamedAnswer, type ProvenAnswer, type RouteReport,
+	ANSWER_ROUTE_TYPE,
+	canonical,
+	lastAnswerOf,
+	sharedPrefixKey,
+	subscriptionReader,
+	type Asked,
+	type KeeperState,
+	type NamedAnswer,
+	type ProvenAnswer,
+	type RouteReport,
 } from "./profile-state.ts";
 import * as R from "./readings/index.ts";
 import {
-	accountsRoute, carriedLifetime, claudeBlockFromPayload, defaultLifetimeMs, EMPTY_CATALOG, endpointOf,
-	gatewayRoute, longGains, longOption, namesOf, piRoute, profileOf, reached, regionFromPayload, shownValues, tierLifetimes, valuedModel,
-	type Route, type ShownValues,
+	accountsRoute,
+	carriedLifetime,
+	claudeBlockFromPayload,
+	defaultLifetimeMs,
+	EMPTY_CATALOG,
+	endpointOf,
+	gatewayRoute,
+	longGains,
+	longOption,
+	namesOf,
+	piRoute,
+	profileOf,
+	reached,
+	regionFromPayload,
+	shownValues,
+	tierLifetimes,
+	valuedModel,
+	type Route,
+	type ShownValues,
 } from "./shown.ts";
 
 export class RouteReader {
@@ -48,7 +78,8 @@ export class RouteReader {
 		const live = this.bridge.getReadingsCatalog();
 		if (live.snapshot !== null) {
 			this.state.profile.start.heldCatalog = live;
-			if (this.state.profile.start.checkedAt === undefined) this.state.profile.start.checkedAt = this.bridge.getCheckedAtMs();
+			if (this.state.profile.start.checkedAt === undefined)
+				this.state.profile.start.checkedAt = this.bridge.getCheckedAtMs();
 		}
 		return live;
 	};
@@ -86,7 +117,11 @@ export class RouteReader {
 		}
 	};
 
-	routeOf = (model: Model<Api>, served?: Upstream[], subscribed: (model: Model<Api>) => boolean = this.subscriptionNow): Route => {
+	routeOf = (
+		model: Model<Api>,
+		served?: Upstream[],
+		subscribed: (model: Model<Api>) => boolean = this.subscriptionNow,
+	): Route => {
 		const gateway = this.isGatewayProvider(model.provider);
 		const modelRoute = gateway ? this.gatewayModelRoute(model.provider, model.id) : undefined;
 		const listed = modelRoute?.accounts;
@@ -115,35 +150,70 @@ export class RouteReader {
 		return piRoute(model, subscribed(model));
 	};
 
-	readFor = (model: Model<Api>, served?: Upstream[], asked: Asked = {}, subscribed?: (model: Model<Api>) => boolean): { route: Route; values: ShownValues; model: Model<Api> } => {
+	readFor = (
+		model: Model<Api>,
+		served?: Upstream[],
+		asked: Asked = {},
+		subscribed?: (model: Model<Api>) => boolean,
+	): { route: Route; values: ShownValues; model: Model<Api> } => {
 		const held = this.catalog();
 		const route = this.routeOf(model, served, subscribed);
 		const at = this.state.profile.start.at;
 		const request = asked.request;
-		const carried = asked.lifetime ?? (request?.payload ? carriedLifetime(held, route, request.payload, model.api) : undefined);
+		const carried =
+			asked.lifetime ?? (request?.payload ? carriedLifetime(held, route, request.payload, model.api) : undefined);
 		const tier = typeof request?.payload?.service_tier === "string" ? request.payload.service_tier : null;
 		const claudeBlock = claudeBlockFromPayload(model.api, request?.payload);
 		const payloadRegion = regionFromPayload(request?.payload);
-		const billingMode = asked.billingMode !== undefined ? asked.billingMode : served?.length === 1 ? (served[0]?.billingMode ?? null) : undefined;
-		const optCtx = { api: model.api, ...(billingMode !== undefined ? { billing_mode: billingMode } : {}), ...(payloadRegion !== undefined ? { payload_region: payloadRegion } : {}), ...(claudeBlock ? { claude_block: claudeBlock } : {}) };
-		const values = shownValues(held, route, { input_tokens: asked.tokens ?? 0, lifetime: carried ?? null, service_tier: tier, at, ...optCtx });
-		const lifetimes = tierLifetimes(held, route, at, request && carried !== undefined ? { tier: request.tier, value: carried } : undefined, optCtx);
+		const billingMode =
+			asked.billingMode !== undefined
+				? asked.billingMode
+				: served?.length === 1
+					? (served[0]?.billingMode ?? null)
+					: undefined;
+		const optCtx = {
+			api: model.api,
+			...(billingMode !== undefined ? { billing_mode: billingMode } : {}),
+			...(payloadRegion !== undefined ? { payload_region: payloadRegion } : {}),
+			...(claudeBlock ? { claude_block: claudeBlock } : {}),
+		};
+		const values = shownValues(held, route, {
+			input_tokens: asked.tokens ?? 0,
+			lifetime: carried ?? null,
+			service_tier: tier,
+			at,
+			...optCtx,
+		});
+		const lifetimes = tierLifetimes(
+			held,
+			route,
+			at,
+			request && carried !== undefined ? { tier: request.tier, value: carried } : undefined,
+			optCtx,
+		);
 		return { route, values, model: valuedModel(model, values, lifetimes) };
 	};
 
-	shownTier = (request: { model: Model<Api>; payload?: Payload } | undefined, served?: Upstream[]): "short" | "long" | undefined => {
+	shownTier = (
+		request: { model: Model<Api>; payload?: Payload } | undefined,
+		served?: Upstream[],
+	): "short" | "long" | undefined => {
 		if (!request?.payload) return undefined;
 		const held = this.catalog();
 		const activeServed = served ?? this.servedNow(request.model);
 		const route = this.routeOf(request.model, activeServed);
 		const carried = carriedLifetime(held, route, request.payload, request.model.api);
 		const claudeBlock = claudeBlockFromPayload(request.model.api, request.payload);
-		const billingMode = activeServed && activeServed.length === 1 ? (activeServed[0]?.billingMode ?? null) : undefined;
-		const profile = carried === undefined ? undefined : profileOf(held, route, carried, {
-			api: request.model.api,
-			...(billingMode !== undefined ? { billing_mode: billingMode } : {}),
-			...(claudeBlock ? { claude_block: claudeBlock } : {}),
-		});
+		const billingMode =
+			activeServed && activeServed.length === 1 ? (activeServed[0]?.billingMode ?? null) : undefined;
+		const profile =
+			carried === undefined
+				? undefined
+				: profileOf(held, route, carried, {
+						api: request.model.api,
+						...(billingMode !== undefined ? { billing_mode: billingMode } : {}),
+						...(claudeBlock ? { claude_block: claudeBlock } : {}),
+					});
 		return profile ?? payloadTier(request.model.api, request.payload);
 	};
 
@@ -181,10 +251,7 @@ export class RouteReader {
 	provenAnswerOf = (model: { provider: string; id: string } | undefined): ProvenAnswer | undefined =>
 		model ? this.provenAnswers.get(`${model.provider}/${model.id}`) : undefined;
 
-	servedOtherwise = (
-		model: Model<Api> | undefined,
-		upstreams = this.answeredFor(model),
-	): Upstream[] | undefined => {
+	servedOtherwise = (model: Model<Api> | undefined, upstreams = this.answeredFor(model)): Upstream[] | undefined => {
 		const route = model ? this.gatewayModelRoute(model.provider, model.id) : undefined;
 		if (!model || !upstreams || !route || upstreams.length === 0) return undefined;
 		const rows = route.accounts ?? [];
@@ -232,7 +299,11 @@ export class RouteReader {
 
 	longFor = (model: Model<Api>) => longOption(this.catalog(), this.routeOf(model), endpointOf(model) ?? model.api);
 
-	sharedFor = (model: Model<Api>, cwd: string, retention = this.state.effectiveRetention()): { key: string; ttl: string } | undefined => {
+	sharedFor = (
+		model: Model<Api>,
+		cwd: string,
+		retention = this.state.effectiveRetention(),
+	): { key: string; ttl: string } | undefined => {
 		if (!model.baseUrl) return undefined;
 		const key = sharedPrefixKey(cwd, retention);
 		const long = key ? this.longFor(model) : null;
@@ -255,7 +326,12 @@ export class RouteReader {
 				customType?: string;
 				data?: { model?: unknown; at?: unknown; entry?: unknown; upstreams?: unknown; billingMode?: unknown };
 			};
-			if (entry.type !== "custom" || entry.customType !== ANSWER_ROUTE_TYPE || entry.data?.model !== key || entry.data.at !== at) {
+			if (
+				entry.type !== "custom" ||
+				entry.customType !== ANSWER_ROUTE_TYPE ||
+				entry.data?.model !== key ||
+				entry.data.at !== at
+			) {
 				continue;
 			}
 			const upstreams = parseStoredUpstreams(entry.data.upstreams);
@@ -292,7 +368,9 @@ export class RouteReader {
 			(one) => ({
 				...one,
 				entry: named.entry,
-				...(named.billingMode !== undefined && one.billingMode === undefined ? { billingMode: named.billingMode } : {}),
+				...(named.billingMode !== undefined && one.billingMode === undefined
+					? { billingMode: named.billingMode }
+					: {}),
 			}),
 		);
 
@@ -323,7 +401,10 @@ export class RouteReader {
 			});
 			if (!written) {
 				this.state.pi.appendEntry(ANSWER_ROUTE_TYPE, {
-					model: key, at: last.at, entry: named.entry, upstreams: named.upstreams,
+					model: key,
+					at: last.at,
+					entry: named.entry,
+					upstreams: named.upstreams,
 					...(named.billingMode !== undefined ? { billingMode: named.billingMode } : {}),
 				});
 			}
@@ -344,7 +425,10 @@ export class RouteReader {
 		const cat = this.catalog();
 		if (cat.snapshot === null) return true;
 		const route = this.routeOf(model);
-		return reached(cat, route).length === 0 || longGains(tierLifetimes(cat, route, this.state.profile.start.at, undefined, { api: model.api }));
+		return (
+			reached(cat, route).length === 0 ||
+			longGains(tierLifetimes(cat, route, this.state.profile.start.at, undefined, { api: model.api }))
+		);
 	};
 
 	paidOutcomeSince = (model: { provider: string; id: string }, since: number) => {
@@ -352,7 +436,11 @@ export class RouteReader {
 		return hit && hit.seq > since ? hit : undefined;
 	};
 
-	receiptAt = (ctx: ExtensionContext | undefined, model: { provider: string; id: string }, entries?: SessionEntry[]) => {
+	receiptAt = (
+		ctx: ExtensionContext | undefined,
+		model: { provider: string; id: string },
+		entries?: SessionEntry[],
+	) => {
 		const branch = entries ?? ctx?.sessionManager.getBranch();
 		const last = branch ? lastAnswerOf(branch, model) : undefined;
 		const rec = last ? this.namedAnswers.get(`${model.provider}/${model.id} ${last.at}`)?.receipt : undefined;
@@ -370,13 +458,26 @@ export class RouteReader {
 		this.answeredBy.delete(key);
 		this.paidOutcomes.delete(key);
 		const p = this.state.period;
-		if (p?.clock && p.taken && p.fixed?.model === key) p.clock.served(`unattributed keeper_paid (${reason}) (#${++this.order})`);
+		if (p?.clock && p.taken && p.fixed?.model === key)
+			p.clock.served(`unattributed keeper_paid (${reason}) (#${++this.order})`);
 	};
 
-	private storeReceipt = (providerId: string, modelId: string, receipt: R.AnsweredAttempt, isOrdinary: boolean, completedAt: string) => {
+	private storeReceipt = (
+		providerId: string,
+		modelId: string,
+		receipt: R.AnsweredAttempt,
+		isOrdinary: boolean,
+		completedAt: string,
+	) => {
 		const key = `${providerId}/${modelId}`;
 		const upstreams = upstreamFromReceipt(receipt, this.bridge.getModelRoute(modelId));
-		const identity = canonical({ provider: providerId, model: modelId, account: receipt.account, entry: receipt.entry, billing_mode: receipt.billing_mode });
+		const identity = canonical({
+			provider: providerId,
+			model: modelId,
+			account: receipt.account,
+			entry: receipt.entry,
+			billing_mode: receipt.billing_mode,
+		});
 		const seq = ++this.order;
 		const report: RouteReport = { at: Date.now(), seq, key, identity, upstreams };
 		this.answeredBy.set(key, upstreams);
@@ -385,18 +486,34 @@ export class RouteReader {
 			const named: NamedAnswer = { entry: receipt.entry, upstreams, billingMode: receipt.billing_mode, receipt };
 			this.liveNamed = { key, named, seq };
 			this.unattributedKeys.delete(key);
-			this.provenAnswers.set(key, { modelKey: key, account: receipt.account, entry: receipt.entry, billingMode: receipt.billing_mode, receipt, completedAt, upstreams });
+			this.provenAnswers.set(key, {
+				modelKey: key,
+				account: receipt.account,
+				entry: receipt.entry,
+				billingMode: receipt.billing_mode,
+				receipt,
+				completedAt,
+				upstreams,
+			});
 			this.runLog.push(report);
 		} else this.paidOutcomes.set(key, { seq, receipt, upstreams });
 		const p = this.state.period;
 		if (p?.clock && p.taken && p.fixed?.model === key) p.clock.served(identity);
 		const split = receipt.entry ? R.splitRef(receipt.entry) : null;
-		return { unheldProviders: split && !this.catalog().hasProvider(split.provider) ? [split.provider] : [], upstreams };
+		return {
+			unheldProviders: split && !this.catalog().hasProvider(split.provider) ? [split.provider] : [],
+			upstreams,
+		};
 	};
 
 	/** Apply a per-fetch `keeper_paid` outcome without touching ordinary `provenAnswers`, `liveNamed`, or `runLog`. */
 	applyKeeperOutcome = (event: KeeperTurnOutcome): { unheldProviders: string[]; upstreams?: Upstream[] } => {
-		if (event.sessionId !== undefined && this.state.sessionId !== undefined && event.sessionId !== this.state.sessionId) return { unheldProviders: [] };
+		if (
+			event.sessionId !== undefined &&
+			this.state.sessionId !== undefined &&
+			event.sessionId !== this.state.sessionId
+		)
+			return { unheldProviders: [] };
 		if (event.kind === "unattributed") {
 			this.clearAnsweredOnUnattributed({ provider: event.providerId, id: event.modelId }, event.reason);
 			return { unheldProviders: [] };
@@ -406,7 +523,12 @@ export class RouteReader {
 
 	/** Apply a post-completion protocol-3 turn outcome (`ordinary`, `builtin_warm`, or `unattributed_ordinary`). */
 	applyConfirmedOutcome = (event: ConfirmedTurnOutcomeEvent): { unheldProviders: string[] } => {
-		if (event.sessionId !== undefined && this.state.sessionId !== undefined && event.sessionId !== this.state.sessionId) return { unheldProviders: [] };
+		if (
+			event.sessionId !== undefined &&
+			this.state.sessionId !== undefined &&
+			event.sessionId !== this.state.sessionId
+		)
+			return { unheldProviders: [] };
 		const key = `${event.providerId}/${event.modelId}`;
 		const p = this.state.period;
 		if (event.kind === "unattributed_ordinary") {
@@ -416,7 +538,13 @@ export class RouteReader {
 			this.provenAnswers.delete(key);
 			if (this.liveNamed?.key === key) this.liveNamed = undefined;
 			const seq = ++this.order;
-			const report: RouteReport = { at: Date.now(), seq, key, identity: `unattributed ordinary turn (${event.reason}) (#${seq})`, upstreams: [] };
+			const report: RouteReport = {
+				at: Date.now(),
+				seq,
+				key,
+				identity: `unattributed ordinary turn (${event.reason}) (#${seq})`,
+				upstreams: [],
+			};
 			this.reports.set(key, report);
 			this.runLog.push(report);
 			if (p?.clock && p.taken && p.fixed?.model === key) p.clock.served(report.identity);
@@ -425,10 +553,21 @@ export class RouteReader {
 		const ownWarm = event.operation === "builtin_warm" && this.state.warming !== undefined && p?.fixed?.model === key;
 		if (event.operation === "builtin_warm" && !ownWarm) {
 			if (p?.clock && p.taken && p.fixed?.model === key) {
-				p.clock.served(canonical({ provider: event.providerId, model: event.modelId, account: event.receipt.account, entry: event.receipt.entry, billing_mode: event.receipt.billing_mode }));
+				p.clock.served(
+					canonical({
+						provider: event.providerId,
+						model: event.modelId,
+						account: event.receipt.account,
+						entry: event.receipt.entry,
+						billing_mode: event.receipt.billing_mode,
+					}),
+				);
 			}
 			return { unheldProviders: [] };
 		}
-		return { unheldProviders: this.storeReceipt(event.providerId, event.modelId, event.receipt, !ownWarm, event.completedAt).unheldProviders };
+		return {
+			unheldProviders: this.storeReceipt(event.providerId, event.modelId, event.receipt, !ownWarm, event.completedAt)
+				.unheldProviders,
+		};
 	};
 }

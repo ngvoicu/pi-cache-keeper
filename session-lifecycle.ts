@@ -86,10 +86,14 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 			ifSessionAlive(() => {
 				const sentSeq = turnSentSeq.get(key);
 				if (sentSeq !== undefined && (routes.answerEnds.get(key) ?? -1) < sentSeq) return;
-				const last = lastAnswerOf(ctx.sessionManager.getBranch(), { provider: event.providerId, id: event.modelId });
+				const last = lastAnswerOf(ctx.sessionManager.getBranch(), {
+					provider: event.providerId,
+					id: event.modelId,
+				});
 				if (last && routes.liveNamed) {
 					const entryKey = `${key} ${last.at}`;
-					if (!routes.namedAnswers.has(entryKey) && !unattributedEnds.has(entryKey)) routes.namedAnswers.set(entryKey, routes.liveNamed.named);
+					if (!routes.namedAnswers.has(entryKey) && !unattributedEnds.has(entryKey))
+						routes.namedAnswers.set(entryKey, routes.liveNamed.named);
 				}
 			});
 		}
@@ -142,9 +146,12 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 		let startSeq: number | undefined;
 		if (event.message.role === "assistant") {
 			const msg = event.message as { provider?: unknown; model?: unknown };
-			const startKey = typeof msg.provider === "string" && typeof msg.model === "string"
-				? `${msg.provider}/${msg.model}`
-				: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
+			const startKey =
+				typeof msg.provider === "string" && typeof msg.model === "string"
+					? `${msg.provider}/${msg.model}`
+					: ctx.model
+						? `${ctx.model.provider}/${ctx.model.id}`
+						: undefined;
 			if (startKey) turnSentSeq.set(startKey, (startSeq = ++routes.order));
 		}
 		if (transcript && event.message.role === "assistant" && ctx.model?.api === BRIDGE_API) {
@@ -203,7 +210,10 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 			(model) => {
 				const eff = state.effectiveRetention(state.interactive);
 				if (eff !== "long") return eff;
-				const m = isPlainObject(model) && typeof model.provider === "string" && typeof model.id === "string" ? (model as unknown as Model<Api>) : ctx.model;
+				const m =
+					isPlainObject(model) && typeof model.provider === "string" && typeof model.id === "string"
+						? (model as unknown as Model<Api>)
+						: ctx.model;
 				return m && !routes.allowsLong(m) ? "short" : eff;
 			},
 		);
@@ -312,7 +322,10 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 			entryId: entry.id,
 			tokensBefore: entry.tokensBefore,
 			usage: entry.usage
-				? traceUsage(entry.usage, event.fromExtension && state.lastBooked !== undefined ? state.lastBooked : piCost())
+				? traceUsage(
+						entry.usage,
+						event.fromExtension && state.lastBooked !== undefined ? state.lastBooked : piCost(),
+					)
 				: undefined,
 			summaryChars: entry.summary.length,
 		});
@@ -332,7 +345,9 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 			error: event.errorMessage,
 		});
 		if (state.decision) {
-			state.showCard(state.decision.outcome === "cancelled" && event.aborted ? [state.decision] : [state.decision, failed]);
+			state.showCard(
+				state.decision.outcome === "cancelled" && event.aborted ? [state.decision] : [state.decision, failed],
+			);
 		}
 		state.decision = undefined;
 		state.compactionTrigger = undefined;

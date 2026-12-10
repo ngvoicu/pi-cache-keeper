@@ -41,7 +41,11 @@ const serveCatalog = async ({ failLaterMeta = false } = {}) => {
 				return;
 			}
 		}
-		const snap: R.Snapshot = { contract_version: 2, dataset_version: catalog.version, generated_at: catalog.generatedAt };
+		const snap: R.Snapshot = {
+			contract_version: 2,
+			dataset_version: catalog.version,
+			generated_at: catalog.generatedAt,
+		};
 		res.setHeader("content-type", "application/json");
 		if (url.pathname === "/api/v2/meta") {
 			res.end(
@@ -121,7 +125,11 @@ const serveCatalog = async ({ failLaterMeta = false } = {}) => {
 };
 
 const traceOfRefresh = (
-	log: Array<{ action: string; lifetimeSeconds: number; usage: { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number } }>,
+	log: Array<{
+		action: string;
+		lifetimeSeconds: number;
+		usage: { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number };
+	}>,
 ) => {
 	const warm = log.find((record) => record.action === "warm");
 	assert.ok(warm, "a refresh reached the local transport");
@@ -150,11 +158,15 @@ test("a startup refresh stages a shorter lifetime and higher price, while paid d
 				assert.equal(refresh.lifetimeSeconds, 300);
 				const usage = refresh.usage;
 				assert.equal(usage.cacheRead, 120_000);
-				const startCost = (usage.cacheRead * 0.3 + usage.cacheWrite * 3.75 + usage.input * 3 + usage.output * 15) / 1_000_000;
+				const startCost =
+					(usage.cacheRead * 0.3 + usage.cacheWrite * 3.75 + usage.input * 3 + usage.output * 15) / 1_000_000;
 				assert.ok(Math.abs(usage.cost - startCost) < 1e-10, `booked ${usage.cost}, expected ${startCost}`);
 
 				const file = w.manager().getSessionFile();
-				const first = w.manager().getBranch().find((entry: { type: string }) => entry.type === "message").id;
+				const first = w
+					.manager()
+					.getBranch()
+					.find((entry: { type: string }) => entry.type === "message").id;
 				await w.runtime.session.reload();
 				assert.match(await w.status(), /cache 5 min.*\$3\/\$15.*dataset first/, "/reload");
 				await w.runtime.newSession();
@@ -208,9 +220,17 @@ test("with no saved catalog, the first refresh fills it once and a manual refres
 				await until(() => api.requests.includes("/api/v2/meta"), "the first catalog request");
 				assert.match(await w.status(), /not fetched yet/);
 				api.releaseMeta();
-				await until(() => existsSync(savedFile) && saved().snapshot.dataset_version === "second", "the first saved catalog");
+				await until(
+					() => existsSync(savedFile) && saved().snapshot.dataset_version === "second",
+					"the first saved catalog",
+				);
 				assert.match(await w.status(), /cache 5 min.*\$9\/\$45.*dataset second/);
-				Object.assign(api.catalog, { version: "third", generatedAt: "1970-01-01T00:00:02.000Z", lifetime: 45, price: 19 });
+				Object.assign(api.catalog, {
+					version: "third",
+					generatedAt: "1970-01-01T00:00:02.000Z",
+					lifetime: 45,
+					price: 19,
+				});
 				const notice = await w.refreshData();
 				assert.match(notice, /Provider data changed for anthropic/);
 				assert.match(notice, /Before: .*\$9\/\$45[\s\S]*Next start: .*\$19\/\$95[\s\S]*Restart Pi to use them$/);
@@ -236,7 +256,12 @@ const agentFolder = (name: string, version: string, entries: R.Reading[], checke
 	writeFileSync(
 		join(folder, "settings.json"),
 		JSON.stringify({
-			cacheKeeper: { cacheRetention: "short", keepWarmMinutes: 120, compactAtPercent: 0, compactBeforeExpiry: false },
+			cacheKeeper: {
+				cacheRetention: "short",
+				keepWarmMinutes: 120,
+				compactAtPercent: 0,
+				compactBeforeExpiry: false,
+			},
 			cacheWarming: "idle",
 			packages: [],
 		}),
@@ -270,7 +295,10 @@ async function useAgentDir<T>(agentDir: string, run: () => Promise<T>): Promise<
 
 for (const sharedModels of [false, true]) {
 	const suffix = sharedModels ? " with shared models" : "";
-	for (const [shortA, shortB] of [[300, 150], [150, 300]] as const) {
+	for (const [shortA, shortB] of [
+		[300, 150],
+		[150, 300],
+	] as const) {
 		test(`two agent directories keep their own paid gate (A ${shortA} s, B ${shortB} s)${suffix}`, async (t) => {
 			twoWindowClock(t, true);
 			const priceA = shortA === 300 ? 3 : 9;
@@ -298,7 +326,8 @@ for (const sharedModels of [false, true]) {
 									assert.equal(refresh.lifetimeSeconds, 300);
 									assert.equal(refresh.usage.cacheRead, 120_000);
 									const { input, output, cacheRead, cacheWrite, cost } = refresh.usage;
-									const expected = (priceB * (input + 5 * output + cacheRead / 10 + 1.25 * cacheWrite)) / 1_000_000;
+									const expected =
+										(priceB * (input + 5 * output + cacheRead / 10 + 1.25 * cacheWrite)) / 1_000_000;
 									assert.ok(Math.abs(cost - expected) < 1e-10, `B booked ${cost}, expected ${expected}`);
 									await secondWindow.ticks(25);
 									assert.equal(secondWindow.refreshCount(), 1);
@@ -394,7 +423,10 @@ for (const sharedModels of [false, true]) {
 										assert.equal(secondWindow.refreshCount(), 0, "beta is B's fallback");
 										await firstWindow.answer();
 										await firstWindow.ticks(275);
-										await until(() => firstWindow.refreshCount() === 1, "beta can warm A's cache as top account");
+										await until(
+											() => firstWindow.refreshCount() === 1,
+											"beta can warm A's cache as top account",
+										);
 									} finally {
 										brB.dispose();
 									}
@@ -434,15 +466,25 @@ for (const sharedModels of [false, true]) {
 						// B (distinct agentDir) triggers a fresh /meta that receives HTTP 503.
 						const second = await useAgentDir(b, () =>
 							withSessionRuntime(b, async (secondWindow) => {
-								await until(() => countMeta() >= 2 && !!secondWindow.footer()?.includes("refresh failed"), "B's 503");
+								await until(
+									() => countMeta() >= 2 && !!secondWindow.footer()?.includes("refresh failed"),
+									"B's 503",
+								);
 								api.releaseMeta();
 								await until(() => existsSync(modelsFile(a)), "the held startup fetch to finish saving in A");
-								assert.equal(JSON.parse(readFileSync(savedCatalog(a), "utf8")).snapshot.dataset_version, "second");
-								const overrides = JSON.parse(readFileSync(modelsFile(a), "utf8")).providers.anthropic.modelOverrides[modelId];
+								assert.equal(
+									JSON.parse(readFileSync(savedCatalog(a), "utf8")).snapshot.dataset_version,
+									"second",
+								);
+								const overrides = JSON.parse(readFileSync(modelsFile(a), "utf8")).providers.anthropic
+									.modelOverrides[modelId];
 								assert.equal(overrides.promptCache.short, 150);
 								assert.equal(overrides.cost.input, 9);
 								assert.deepEqual(readFileSync(savedCatalog(b)), beforeB);
-								assert.equal(existsSync(modelsFile(b)) ? readFileSync(modelsFile(b), "utf8") : undefined, beforeModelsB);
+								assert.equal(
+									existsSync(modelsFile(b)) ? readFileSync(modelsFile(b), "utf8") : undefined,
+									beforeModelsB,
+								);
 								assert.match(await firstWindow.status(), /dataset old/);
 								assert.match(await secondWindow.status(), /dataset old[\s\S]*503/);
 							}),

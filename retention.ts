@@ -107,9 +107,7 @@ export function bindRuntimeRetention(
 		const boundHook = hook;
 		const wrapped = function (this: unknown, model: unknown, context: unknown, rawOptions?: unknown) {
 			const opts =
-				typeof rawOptions === "object" && rawOptions !== null
-					? (rawOptions as Record<string, unknown>)
-					: undefined;
+				typeof rawOptions === "object" && rawOptions !== null ? (rawOptions as Record<string, unknown>) : undefined;
 			if (opts?.cacheRetention !== undefined) {
 				return Reflect.apply(boundHook.original, this, [model, context, rawOptions]);
 			}

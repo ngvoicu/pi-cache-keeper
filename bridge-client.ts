@@ -8,7 +8,13 @@
  * `registerKeeperFetch` passthrough for guarded Claude Messages (`keeper-pin.ts`).
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { cleanEntryId, cleanReportedId, type AccountRow, type GatewayRouteSnapshot, type Upstream } from "./models-overrides.ts";
+import {
+	cleanEntryId,
+	cleanReportedId,
+	type AccountRow,
+	type GatewayRouteSnapshot,
+	type Upstream,
+} from "./models-overrides.ts";
 import * as R from "./readings/index.ts";
 import { getStandaloneClient, type ProfileRuntime } from "./runtime.ts";
 
@@ -100,12 +106,21 @@ export type ConfirmedTurnOutcomeEvent =
 			readonly reason: UnattributedReason;
 	  });
 
-export type KeeperTurnBase = Omit<ConfirmedTurnBase, "operation"> & { readonly operation: "keeper_paid"; readonly stopReason?: string };
+export type KeeperTurnBase = Omit<ConfirmedTurnBase, "operation"> & {
+	readonly operation: "keeper_paid";
+	readonly stopReason?: string;
+};
 export type KeeperTurnOutcome =
 	| (KeeperTurnBase & {
 			readonly kind: "attributed";
 			readonly receipt: R.AnsweredAttempt;
-			readonly settlement: { readonly billing: R.Billing; readonly reference: R.Reference | null; readonly writeUsd: number | null; readonly totalUsd: number | null; readonly priceUnknown: boolean };
+			readonly settlement: {
+				readonly billing: R.Billing;
+				readonly reference: R.Reference | null;
+				readonly writeUsd: number | null;
+				readonly totalUsd: number | null;
+				readonly priceUnknown: boolean;
+			};
 	  })
 	| (KeeperTurnBase & { readonly kind: "unattributed"; readonly reason: UnattributedReason });
 
@@ -126,19 +141,38 @@ export interface ProvimuxBridgeV3 {
 	readonly agentDir: string;
 	readonly instanceScope?: string;
 	getReadingsCatalog(): R.ReadingsCatalog;
-	ensureReadingsProviders(providers: readonly string[], options?: Readonly<R.EnsureProvidersOptions>): Promise<R.ReadingsCatalog>;
+	ensureReadingsProviders(
+		providers: readonly string[],
+		options?: Readonly<R.EnsureProvidersOptions>,
+	): Promise<R.ReadingsCatalog>;
 	getCapabilities(): GatewayCapabilities;
 	getModelRoute(modelId: string): ModelRouteView | undefined;
 	getAllModelRoutes(): ReadonlyMap<string, ModelRouteView>;
-	registerKeeperFetch(fetchFn: typeof fetch, mode: KeeperFetchMode, onOutcome?: (outcome: KeeperTurnOutcome) => void): () => void;
+	registerKeeperFetch(
+		fetchFn: typeof fetch,
+		mode: KeeperFetchMode,
+		onOutcome?: (outcome: KeeperTurnOutcome) => void,
+	): () => void;
 	onStartupUpdate(listener: () => void): () => void;
 	onConfirmedTurnOutcome(listener: (event: ConfirmedTurnOutcomeEvent) => void): () => void;
 	readonly warmGuard: WarmGuardView;
 }
 
 export type ProvimuxBridgeMessage =
-	| { readonly kind: "discover"; readonly version: 3; readonly agentDir: string; readonly instanceScope?: string; readonly reply: (bridge: ProvimuxBridgeV3) => void }
-	| { readonly kind: "ready"; readonly version: 3; readonly agentDir: string; readonly instanceScope?: string; readonly bridge: ProvimuxBridgeV3 };
+	| {
+			readonly kind: "discover";
+			readonly version: 3;
+			readonly agentDir: string;
+			readonly instanceScope?: string;
+			readonly reply: (bridge: ProvimuxBridgeV3) => void;
+	  }
+	| {
+			readonly kind: "ready";
+			readonly version: 3;
+			readonly agentDir: string;
+			readonly instanceScope?: string;
+			readonly bridge: ProvimuxBridgeV3;
+	  };
 
 const EMPTY_ROUTES: ReadonlyMap<string, ModelRouteView> = new Map();
 const safeCall = (fn: () => void): void => {
@@ -219,7 +253,15 @@ export function upstreamFromReceipt(receipt: R.AnsweredAttempt, route: ModelRout
 	const entryProvider = entry ? R.splitRef(entry)?.provider : undefined;
 	const provider = cleanReportedId(matched?.provider) ?? entryProvider ?? "provimux";
 	const subscription = matched?.kind === "oauth" ? true : matched?.kind === "apikey" ? false : undefined;
-	return [{ provider, ...(subscription !== undefined ? { subscription } : {}), entry, ...(account ? { account } : {}), billingMode: receipt.billing_mode }];
+	return [
+		{
+			provider,
+			...(subscription !== undefined ? { subscription } : {}),
+			entry,
+			...(account ? { account } : {}),
+			billingMode: receipt.billing_mode,
+		},
+	];
 }
 
 export interface BridgeClientOptions {
@@ -302,7 +344,14 @@ export class ProvimuxBridgeClient {
 		if (this.disposed || !this.bridge) return undefined;
 		const caps = this.bridge.getCapabilities();
 		if (caps.rebindPending || (!caps.protocol.supported && caps.protocol.reason === "rebind_pending")) {
-			return Object.freeze({ ...caps, rebindPending: true, keeperPinSupported: false, keeperOutcomesSupported: false, sessionRouteSupported: false, getAuthHeaders: () => null });
+			return Object.freeze({
+				...caps,
+				rebindPending: true,
+				keeperPinSupported: false,
+				keeperOutcomesSupported: false,
+				sessionRouteSupported: false,
+				getAuthHeaders: () => null,
+			});
 		}
 		return caps;
 	}
@@ -333,14 +382,20 @@ export class ProvimuxBridgeClient {
 		return getStandaloneClient(this.opts.profile, this.opts.standaloneFetch).getCheckedAtMs();
 	}
 
-	async ensureReadingsProviders(providers: readonly string[], options?: Readonly<R.EnsureProvidersOptions>): Promise<R.ReadingsCatalog> {
+	async ensureReadingsProviders(
+		providers: readonly string[],
+		options?: Readonly<R.EnsureProvidersOptions>,
+	): Promise<R.ReadingsCatalog> {
 		if (this.bridge) {
 			const forwarded: R.EnsureProvidersOptions = {
 				...(options?.force !== undefined ? { force: options.force } : {}),
 				...(options?.signal !== undefined ? { signal: options.signal } : {}),
 				...(options?.shouldCommit !== undefined ? { shouldCommit: options.shouldCommit } : {}),
 			};
-			return this.bridge.ensureReadingsProviders(providers, Object.keys(forwarded).length > 0 ? forwarded : undefined);
+			return this.bridge.ensureReadingsProviders(
+				providers,
+				Object.keys(forwarded).length > 0 ? forwarded : undefined,
+			);
 		}
 		this.opts.profile.start.lastWarning = undefined;
 		return getStandaloneClient(this.opts.profile, this.opts.standaloneFetch).ensureProviders(providers, options);
@@ -351,12 +406,22 @@ export class ProvimuxBridgeClient {
 	}
 
 	/** Passthrough for guarded/unpinned Keeper fetch registration (`keeper-pin.ts`), with optional per-fetch outcome callback. */
-	registerKeeperFetch(fetchFn: typeof fetch, mode: KeeperFetchMode, onOutcome?: (outcome: KeeperTurnOutcome) => void): () => void {
+	registerKeeperFetch(
+		fetchFn: typeof fetch,
+		mode: KeeperFetchMode,
+		onOutcome?: (outcome: KeeperTurnOutcome) => void,
+	): () => void {
 		if (this.disposed || !this.bridge) return () => {};
 		if (!onOutcome) return this.bridge.registerKeeperFetch(fetchFn, mode);
 		const bound = this.bridge;
 		return bound.registerKeeperFetch(fetchFn, mode, (outcome) => {
-			if (this.disposed || this.bridge !== bound || !this.matchesScope(outcome.agentDir, outcome.instanceScope) || this.isRebindPending()) return;
+			if (
+				this.disposed ||
+				this.bridge !== bound ||
+				!this.matchesScope(outcome.agentDir, outcome.instanceScope) ||
+				this.isRebindPending()
+			)
+				return;
 			safeCall(() => onOutcome(outcome));
 		});
 	}
@@ -408,14 +473,21 @@ export class ProvimuxBridgeClient {
 	}
 
 	private attach(incoming: ProvimuxBridgeV3): void {
-		if (this.disposed || this.bridge === incoming || !this.matchesScope(incoming.agentDir, incoming.instanceScope)) return;
+		if (this.disposed || this.bridge === incoming || !this.matchesScope(incoming.agentDir, incoming.instanceScope))
+			return;
 		this.detachBridge();
 		this.bridge = incoming;
 		this.unsubStartup = incoming.onStartupUpdate(() => {
 			if (!this.disposed && this.bridge === incoming) for (const fn of [...this.updateListeners]) safeCall(fn);
 		});
 		this.unsubOutcome = incoming.onConfirmedTurnOutcome((event) => {
-			if (this.disposed || this.bridge !== incoming || !this.matchesScope(event.agentDir, event.instanceScope) || this.isRebindPending()) return;
+			if (
+				this.disposed ||
+				this.bridge !== incoming ||
+				!this.matchesScope(event.agentDir, event.instanceScope) ||
+				this.isRebindPending()
+			)
+				return;
 			for (const fn of [...this.outcomeListeners]) safeCall(() => fn(event));
 		});
 		for (const fn of [...this.connectListeners]) safeCall(() => fn(incoming));
@@ -425,6 +497,9 @@ export class ProvimuxBridgeClient {
 	private matchesScope(agentDir: unknown, instanceScope: unknown): boolean {
 		if (typeof agentDir !== "string" || !agentDir.trim()) return false;
 		if (instanceScope !== undefined && typeof instanceScope !== "string") return false;
-		return (instanceScope ?? undefined) === (this.instanceScope ?? undefined) && R.canonicalDir(agentDir) === this.agentDir;
+		return (
+			(instanceScope ?? undefined) === (this.instanceScope ?? undefined) &&
+			R.canonicalDir(agentDir) === this.agentDir
+		);
 	}
 }

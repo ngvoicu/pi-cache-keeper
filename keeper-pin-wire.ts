@@ -172,7 +172,10 @@ export function isSingleModelRoute(
 		return { ok: false, reason: "the latest answer's account marker is not a valid keeper-pin marker" };
 	}
 	if (!proven.entry || !R.isRef(proven.entry)) {
-		return { ok: false, reason: "the latest answer named its account but no providers.dev entry, so its price is not known" };
+		return {
+			ok: false,
+			reason: "the latest answer named its account but no providers.dev entry, so its price is not known",
+		};
 	}
 	if (!route || route.accounts.length === 0) {
 		return { ok: false, reason: "the gateway lists no accounts for the model, so keeper-pin cannot verify it" };
@@ -183,13 +186,23 @@ export function isSingleModelRoute(
 	}
 	const fc = own[0]!.forecast;
 	if (fc.expected === null) {
-		return { ok: false, reason: "this Provimux model is a pooled or multi-model alias (no single expected entry), so keeper-pin refuses it" };
+		return {
+			ok: false,
+			reason:
+				"this Provimux model is a pooled or multi-model alias (no single expected entry), so keeper-pin refuses it",
+		};
 	}
 	if (fc.expected !== proven.entry) {
-		return { ok: false, reason: "the answering entry differs from the route's single expected entry (remapped or multi-model alias)" };
+		return {
+			ok: false,
+			reason: "the answering entry differs from the route's single expected entry (remapped or multi-model alias)",
+		};
 	}
 	if (fc.answered.some((ref) => ref !== proven.entry)) {
-		return { ok: false, reason: "the answering account served multiple entries under this model (pooled or multi-model alias)" };
+		return {
+			ok: false,
+			reason: "the answering account served multiple entries under this model (pooled or multi-model alias)",
+		};
 	}
 	const models = new Set<string>([modelBaseOf(proven.entry)]);
 	for (const acct of route.accounts) {
@@ -199,7 +212,10 @@ export function isSingleModelRoute(
 		for (const ref of rowFc.answered) models.add(modelBaseOf(ref));
 	}
 	if (models.size > 1) {
-		return { ok: false, reason: "this Provimux route spans multiple models (multi-model alias), so keeper-pin refuses it" };
+		return {
+			ok: false,
+			reason: "this Provimux route spans multiple models (multi-model alias), so keeper-pin refuses it",
+		};
 	}
 	return { ok: true };
 }
@@ -214,12 +230,20 @@ export function checkGuardedEligibility(
 	if (model.api === "openai-responses") return { mode: "unpinned_responses" };
 	if (model.api !== "anthropic-messages") return { mode: "none" };
 	if (bridge.isRebindPending()) {
-		return { mode: "guarded_messages", ok: false, reason: "the Provimux bridge is still settling startup authentication (rebind pending)" };
+		return {
+			mode: "guarded_messages",
+			ok: false,
+			reason: "the Provimux bridge is still settling startup authentication (rebind pending)",
+		};
 	}
 	const caps: GatewayCapabilities | undefined = bridge.getCapabilities();
 	if (!caps || !caps.keeperPinSupported || !caps.keeperMessagesUrl) return { mode: "none" };
 	if (!proven) {
-		return { mode: "guarded_messages", ok: false, reason: "no confirmed ordinary Provimux answer establishes a keeper pin for this model" };
+		return {
+			mode: "guarded_messages",
+			ok: false,
+			reason: "no confirmed ordinary Provimux answer establishes a keeper pin for this model",
+		};
 	}
 	const single = isSingleModelRoute(bridge.getModelRoute(model.id), proven);
 	if (!single.ok) return { mode: "guarded_messages", ok: false, reason: single.reason };
@@ -248,7 +272,10 @@ export function deriveKeeperPinCache(
 	body: Payload,
 	quote: Pick<Quote, "lifetime">,
 ): { ok: true; cache: R.ClaudeTtl | null } | { ok: false; reason: string } {
-	if (body.service_tier !== undefined && (typeof body.service_tier !== "string" || !VALID_SERVICE_TIERS.has(body.service_tier))) {
+	if (
+		body.service_tier !== undefined &&
+		(typeof body.service_tier !== "string" || !VALID_SERVICE_TIERS.has(body.service_tier))
+	) {
 		return { ok: false, reason: "unsupported service_tier on guarded keeper request" };
 	}
 	const bodyTtls = new Set<R.ClaudeTtl>();
@@ -275,10 +302,12 @@ export function deriveKeeperPinCache(
 	let receiptTtl: R.ClaudeTtl | null = null;
 	const blockTtls = proven.receipt.block_ttls;
 	if (blockTtls !== null) {
-		if (blockTtls.length === 0) return { ok: false, reason: "the ordinary answer carried no cache breakpoint on the wire" };
+		if (blockTtls.length === 0)
+			return { ok: false, reason: "the ordinary answer carried no cache breakpoint on the wire" };
 		const seen = new Set<R.ClaudeTtl>();
 		for (const item of blockTtls) {
-			if (!R.isClaudeTtl(item)) return { ok: false, reason: "the ordinary answer carried an unreadable cache breakpoint TTL" };
+			if (!R.isClaudeTtl(item))
+				return { ok: false, reason: "the ordinary answer carried an unreadable cache breakpoint TTL" };
 			seen.add(item);
 		}
 		if (seen.size > 1) return { ok: false, reason: "the ordinary answer carried mixed cache lifetimes" };
@@ -289,16 +318,25 @@ export function deriveKeeperPinCache(
 	if (bodyExplicit) {
 		const bodyTtl = [...bodyTtls][0]!;
 		if (receiptTtl !== null && receiptTtl !== bodyTtl) {
-			return { ok: false, reason: `outgoing cache TTL (${bodyTtl}) differs from the ordinary answer's wire TTL (${receiptTtl})` };
+			return {
+				ok: false,
+				reason: `outgoing cache TTL (${bodyTtl}) differs from the ordinary answer's wire TTL (${receiptTtl})`,
+			};
 		}
 		if (quoteTtl !== null && quoteTtl !== bodyTtl) {
-			return { ok: false, reason: `quoted cache lifetime (${quoteTtl}) differs from outgoing cache TTL (${bodyTtl})` };
+			return {
+				ok: false,
+				reason: `quoted cache lifetime (${quoteTtl}) differs from outgoing cache TTL (${bodyTtl})`,
+			};
 		}
 		return { ok: true, cache: bodyTtl };
 	}
 	if (receiptTtl !== null) {
 		if (quoteTtl !== null && quoteTtl !== receiptTtl) {
-			return { ok: false, reason: `quoted cache lifetime (${quoteTtl}) differs from the ordinary answer's wire TTL (${receiptTtl})` };
+			return {
+				ok: false,
+				reason: `quoted cache lifetime (${quoteTtl}) differs from the ordinary answer's wire TTL (${receiptTtl})`,
+			};
 		}
 		return { ok: true, cache: receiptTtl };
 	}
@@ -344,18 +382,34 @@ export function classifyKeeperHttpError(
 	} catch {
 		parsed = undefined;
 	}
-	const errObj = isPlainObject(parsed) && parsed.type === "error" && isPlainObject(parsed.error) ? parsed.error : undefined;
+	const errObj =
+		isPlainObject(parsed) && parsed.type === "error" && isPlainObject(parsed.error) ? parsed.error : undefined;
 	const errType = typeof errObj?.type === "string" ? errObj.type : undefined;
 	const errMsg = typeof errObj?.message === "string" && errObj.message ? errObj.message : undefined;
 	if (status === 412) {
 		if (errType === KEEPER_PIN_REFUSAL_TYPE) {
-			return { refusal: true, zeroCost: true, kind: "pin_refused_412", message: errMsg ?? "The requested account cannot serve this conversation." };
+			return {
+				refusal: true,
+				zeroCost: true,
+				kind: "pin_refused_412",
+				message: errMsg ?? "The requested account cannot serve this conversation.",
+			};
 		}
-		return { refusal: false, zeroCost: false, kind: "other", message: "HTTP 412 without reserved provimux_keeper_pin_refused error type" };
+		return {
+			refusal: false,
+			zeroCost: false,
+			kind: "other",
+			message: "HTTP 412 without reserved provimux_keeper_pin_refused error type",
+		};
 	}
 	if (status === 400) {
 		const isPinHeaderError = errType === "invalid_request_error" && Boolean(errMsg?.includes(KEEPER_PIN_HEADER));
-		return { refusal: true, zeroCost: isPinHeaderError, kind: "pin_rejected_400", message: errMsg ?? "HTTP 400 rejected on guarded keeper route" };
+		return {
+			refusal: true,
+			zeroCost: isPinHeaderError,
+			kind: "pin_rejected_400",
+			message: errMsg ?? "HTTP 400 rejected on guarded keeper route",
+		};
 	}
 	return { refusal: false, zeroCost: false, kind: "other", message: errMsg ?? `HTTP ${status}` };
 }
@@ -379,7 +433,8 @@ const normalizeContent = (value: unknown): unknown =>
 					if (item.type === "toolCall" || item.type === "tool_use") {
 						return { type: "toolCall", name: item.name ?? "", arguments: item.arguments ?? item.input ?? {} };
 					}
-					if (item.type === "image") return { type: "image", mimeType: item.mimeType ?? null, data: item.data ?? null };
+					if (item.type === "image")
+						return { type: "image", mimeType: item.mimeType ?? null, data: item.data ?? null };
 					return { type: item.type ?? "unknown", text: item.text ?? null };
 				});
 

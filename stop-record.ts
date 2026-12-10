@@ -81,7 +81,11 @@ export function rememberLoad(agentDir: string, instanceScope?: string): StopSeen
 	const profile = getProfileRuntime(agentDir, instanceScope);
 	if (profile.stopSeen) return profile.stopSeen;
 	const read = readStop(profile.agentDir);
-	const seen: StopSeen = { atLoad: read !== null && "id" in read ? read.id : null, sessions: new Map(), said: new Map() };
+	const seen: StopSeen = {
+		atLoad: read !== null && "id" in read ? read.id : null,
+		sessions: new Map(),
+		said: new Map(),
+	};
 	profile.stopSeen = seen;
 	return seen;
 }

@@ -27,7 +27,11 @@ test("settings: compacting before expiry is on by default, a byte-order mark is 
 	process.env.PI_CODING_AGENT_DIR = dir;
 	try {
 		assert.equal(loadConfig().compactBeforeExpiry, true);
-		writeFileSync(settings, String.fromCharCode(0xfeff) + JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false }, compaction: { enabled: false } }));
+		writeFileSync(
+			settings,
+			String.fromCharCode(0xfeff) +
+				JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false }, compaction: { enabled: false } }),
+		);
 		assert.equal(loadConfig().compactBeforeExpiry, false);
 		assert.equal(autoCompactionEnabled(undefined), false);
 		writeFileSync(settings, JSON.stringify({ cacheKeeper: { compactBeforeExpiryy: true } }));
@@ -55,9 +59,20 @@ test("settings: compacting when full is on at 90% by default, takes a whole perc
 			writeFileSync(settings, JSON.stringify({ cacheKeeper: { compactAtPercent: bad } }));
 			assert.throws(loadConfig, /compactAtPercent .* whole percentage/);
 		}
-		writeFileSync(settings, JSON.stringify({ theme: "dark", compaction: { enabled: true }, cacheKeeper: { minContextTokens: 200_000 } }));
+		writeFileSync(
+			settings,
+			JSON.stringify({ theme: "dark", compaction: { enabled: true }, cacheKeeper: { minContextTokens: 200_000 } }),
+		);
 		const saved = saveConfig({ compactAtPercent: 80, cacheRetention: "short" });
-		assert.deepEqual(saved, { cacheRetention: "short", compactBeforeExpiry: true, minContextTokens: 200_000, compactAtPercent: 80, compactAtTokens: 0, keepWarmMinutes: 0, modelData: true });
+		assert.deepEqual(saved, {
+			cacheRetention: "short",
+			compactBeforeExpiry: true,
+			minContextTokens: 200_000,
+			compactAtPercent: 80,
+			compactAtTokens: 0,
+			keepWarmMinutes: 0,
+			modelData: true,
+		});
 		assert.deepEqual(JSON.parse(readFileSync(settings, "utf8")), {
 			theme: "dark",
 			compaction: { enabled: true },
@@ -88,9 +103,17 @@ test("a summary may use the model's output limit, reduced so prompt and summary 
 	// The token cap applies on any model; with the percentage, whichever comes first.
 	assert.equal(fullThreshold(opus, 90, 400_000), 400_000);
 	assert.equal(fullThreshold(opus, 30, 400_000), 300_000);
-	assert.equal(fullThreshold({ contextWindow: 272_000, maxTokens: 128_000 }, 85, 400_000), 231_200, "a cap above a small window changes nothing");
+	assert.equal(
+		fullThreshold({ contextWindow: 272_000, maxTokens: 128_000 }, 85, 400_000),
+		231_200,
+		"a cap above a small window changes nothing",
+	);
 	assert.equal(fullThreshold(opus, 0, 400_000), 400_000, "the cap alone");
-	assert.equal(fullThreshold({ contextWindow: 0, maxTokens: 128_000 }, 90, 400_000), 400_000, "the cap needs no declared window");
+	assert.equal(
+		fullThreshold({ contextWindow: 0, maxTokens: 128_000 }, 90, 400_000),
+		400_000,
+		"the cap needs no declared window",
+	);
 	assert.equal(fullThreshold(opus, 0, 0), undefined);
 });
 
@@ -108,7 +131,10 @@ test("settings: the token cap is off by default, takes a whole number of tokens,
 		const saved = saveConfig({ compactAtTokens: 400_000 });
 		assert.equal(saved.compactAtTokens, 400_000);
 		assert.equal(saved.compactAtPercent, 70);
-		assert.deepEqual(JSON.parse(readFileSync(settings, "utf8")).cacheKeeper, { compactAtPercent: 70, compactAtTokens: 400_000 });
+		assert.deepEqual(JSON.parse(readFileSync(settings, "utf8")).cacheKeeper, {
+			compactAtPercent: 70,
+			compactAtTokens: 400_000,
+		});
 	} finally {
 		delete process.env.PI_CODING_AGENT_DIR;
 		rmSync(dir, { recursive: true });
@@ -129,7 +155,10 @@ test("settings: keeping the cache warm is off by default and takes whole minutes
 		}
 		writeFileSync(settings, JSON.stringify({ cacheKeeper: { minContextTokens: 200_000 } }));
 		assert.equal(saveConfig({ keepWarmMinutes: 60 }).keepWarmMinutes, 60);
-		assert.deepEqual(JSON.parse(readFileSync(settings, "utf8")).cacheKeeper, { minContextTokens: 200_000, keepWarmMinutes: 60 });
+		assert.deepEqual(JSON.parse(readFileSync(settings, "utf8")).cacheKeeper, {
+			minContextTokens: 200_000,
+			keepWarmMinutes: 60,
+		});
 	} finally {
 		delete process.env.PI_CODING_AGENT_DIR;
 		rmSync(dir, { recursive: true });
@@ -143,9 +172,21 @@ test("settings: only cacheKeeper is read; pi-cached-compaction's cachedCompactio
 	try {
 		const old = { cacheRetention: "short", compactAtPercent: 70 };
 		writeFileSync(settings, JSON.stringify({ theme: "dark", cachedCompaction: old }));
-		assert.deepEqual(loadConfig(), { cacheRetention: "long", compactBeforeExpiry: true, minContextTokens: 140_000, compactAtPercent: 90, compactAtTokens: 0, keepWarmMinutes: 0, modelData: true });
+		assert.deepEqual(loadConfig(), {
+			cacheRetention: "long",
+			compactBeforeExpiry: true,
+			minContextTokens: 140_000,
+			compactAtPercent: 90,
+			compactAtTokens: 0,
+			keepWarmMinutes: 0,
+			modelData: true,
+		});
 		saveConfig({ keepWarmMinutes: 60 });
-		assert.deepEqual(JSON.parse(readFileSync(settings, "utf8")), { theme: "dark", cachedCompaction: old, cacheKeeper: { keepWarmMinutes: 60 } });
+		assert.deepEqual(JSON.parse(readFileSync(settings, "utf8")), {
+			theme: "dark",
+			cachedCompaction: old,
+			cacheKeeper: { keepWarmMinutes: 60 },
+		});
 	} finally {
 		delete process.env.PI_CODING_AGENT_DIR;
 		rmSync(dir, { recursive: true });
@@ -164,7 +205,10 @@ test("settings: model data from providers.dev is on by default, takes true or fa
 		assert.throws(loadConfig, /modelData .* must be true or false/);
 		writeFileSync(settings, JSON.stringify({ cacheKeeper: { compactAtPercent: 70 } }));
 		assert.equal(saveConfig({ modelData: false }).modelData, false);
-		assert.deepEqual(JSON.parse(readFileSync(settings, "utf8")).cacheKeeper, { compactAtPercent: 70, modelData: false });
+		assert.deepEqual(JSON.parse(readFileSync(settings, "utf8")).cacheKeeper, {
+			compactAtPercent: 70,
+			modelData: false,
+		});
 	} finally {
 		delete process.env.PI_CODING_AGENT_DIR;
 		rmSync(dir, { recursive: true });
@@ -178,7 +222,10 @@ test("settings: a saved fallbackCompactionModel, the fallback compaction model r
 	process.env.PI_CODING_AGENT_DIR = dir;
 	try {
 		for (const saved of ["google/gemini-2.5-flash", "", "nope", 1]) {
-			writeFileSync(settings, JSON.stringify({ cacheKeeper: { fallbackCompactionModel: saved, keepWarmMinutes: 60 } }));
+			writeFileSync(
+				settings,
+				JSON.stringify({ cacheKeeper: { fallbackCompactionModel: saved, keepWarmMinutes: 60 } }),
+			);
 			const config = loadConfig() as unknown as Record<string, unknown>;
 			assert.equal(config.fallbackCompactionModel, undefined, String(saved));
 			assert.equal(config.keepWarmMinutes, 60);
@@ -212,8 +259,14 @@ test("settings saves in two windows: one made while another is between its read 
 	const dir = mkdtempSync(join(tmpdir(), "pcc-race-"));
 	const settings = join(dir, "settings.json");
 	const other = join(dir, "window-b.mjs");
-	writeFileSync(other, `import { saveConfig } from ${JSON.stringify(new URL("../config.ts", import.meta.url).href)};\nsaveConfig({ keepWarmMinutes: 0 }, ${JSON.stringify(dir)});\n`);
-	writeFileSync(settings, JSON.stringify({ theme: "dark", cacheKeeper: { keepWarmMinutes: 120, compactAtPercent: 90 } }));
+	writeFileSync(
+		other,
+		`import { saveConfig } from ${JSON.stringify(new URL("../config.ts", import.meta.url).href)};\nsaveConfig({ keepWarmMinutes: 0 }, ${JSON.stringify(dir)});\n`,
+	);
+	writeFileSync(
+		settings,
+		JSON.stringify({ theme: "dark", cacheKeeper: { keepWarmMinutes: 120, compactAtPercent: 90 } }),
+	);
 	process.env.PI_CODING_AGENT_DIR = dir;
 	const read = fs.readFileSync;
 	let b: Promise<number | null> | undefined;
@@ -221,10 +274,16 @@ test("settings saves in two windows: one made while another is between its read 
 		const value = (read as (...a: unknown[]) => unknown).call(this, file, ...args);
 		if (file === settings && !b) {
 			// Window B saves now, while A holds what it read; A waits up to 2 s for B's write to land before it writes.
-			const child = spawn(process.execPath, ["--experimental-strip-types", "--no-warnings", other], { env: { ...process.env, PI_CODING_AGENT_DIR: dir }, stdio: "ignore" });
+			const child = spawn(process.execPath, ["--experimental-strip-types", "--no-warnings", other], {
+				env: { ...process.env, PI_CODING_AGENT_DIR: dir },
+				stdio: "ignore",
+			});
 			b = new Promise((resolve) => child.on("exit", resolve));
 			const until = Date.now() + 2_000;
-			while (Date.now() < until && !String((read as (...a: unknown[]) => unknown).call(fs, settings, "utf8")).includes('"keepWarmMinutes": 0')) {
+			while (
+				Date.now() < until &&
+				!String((read as (...a: unknown[]) => unknown).call(fs, settings, "utf8")).includes('"keepWarmMinutes": 0')
+			) {
 				// A between its read and its write
 			}
 		}
@@ -237,7 +296,11 @@ test("settings saves in two windows: one made while another is between its read 
 		syncBuiltinESMExports();
 		assert.equal(await b, 0, "window B saved");
 		const saved = JSON.parse(readFileSync(settings, "utf8"));
-		assert.deepEqual(saved.cacheKeeper, { keepWarmMinutes: 0, compactAtPercent: 75 }, "keep-warm stays off, and A's change is kept");
+		assert.deepEqual(
+			saved.cacheKeeper,
+			{ keepWarmMinutes: 0, compactAtPercent: 75 },
+			"keep-warm stays off, and A's change is kept",
+		);
 		assert.equal(saved.theme, "dark", "Pi's own settings are kept");
 		assert.equal(fs.existsSync(`${settings}.lock`), false, "the lock is released");
 	} finally {

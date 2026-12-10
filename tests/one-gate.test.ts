@@ -84,30 +84,56 @@ const withoutLongWrite = () =>
 // A "priority" service tier priced $6/$30 (1.5x base), and above 200,000 tokens $12/$45 (base tier at 272,000).
 const withPriority = (one: any) => {
 	one.pricing.rates.text = [
-		{ when: { service_tier: "priority", context_tokens_gt: 200_000 }, value: { input: 12, output: 45, cache_read: 0.6, cache_write: { short: 15, long: 15 } } },
-		{ when: { service_tier: "priority" }, value: { input: 6, output: 30, cache_read: 0.3, cache_write: { short: 7.5, long: 12 } } },
+		{
+			when: { service_tier: "priority", context_tokens_gt: 200_000 },
+			value: { input: 12, output: 45, cache_read: 0.6, cache_write: { short: 15, long: 15 } },
+		},
+		{
+			when: { service_tier: "priority" },
+			value: { input: 6, output: 30, cache_read: 0.3, cache_write: { short: 7.5, long: 12 } },
+		},
 		...one.pricing.rates.text,
 	];
 };
 // A priority schedule with an interior step: higher from 272,000 to 273,000, base again above.
 const withInteriorStep = (one: any) => {
 	one.pricing.rates.text = [
-		{ when: { service_tier: "priority", context_tokens_gt: 273_000 }, value: { input: 4, output: 20, cache_read: 0.2, cache_write: { short: 5, long: 8 } } },
-		{ when: { service_tier: "priority", context_tokens_gt: 272_000 }, value: { input: 8, output: 30, cache_read: 0.4, cache_write: { short: 10, long: 8 } } },
-		{ when: { service_tier: "priority" }, value: { input: 4, output: 20, cache_read: 0.2, cache_write: { short: 5, long: 8 } } },
+		{
+			when: { service_tier: "priority", context_tokens_gt: 273_000 },
+			value: { input: 4, output: 20, cache_read: 0.2, cache_write: { short: 5, long: 8 } },
+		},
+		{
+			when: { service_tier: "priority", context_tokens_gt: 272_000 },
+			value: { input: 8, output: 30, cache_read: 0.4, cache_write: { short: 10, long: 8 } },
+		},
+		{
+			when: { service_tier: "priority" },
+			value: { input: 4, output: 20, cache_read: 0.2, cache_write: { short: 5, long: 8 } },
+		},
 		...one.pricing.rates.text,
 	];
 };
 // A dated change already in effect at BASE.at with a price tier at 200,000 tokens.
 const withChange = (one: any) => {
 	one.pricing.rates.text = [
-		{ when: { date_range: { from: "2026-01-01", until: null }, context_tokens_gt: 200_000 }, value: { input: 8, output: 30, cache_read: 0.4, cache_write: { short: 10, long: 8 } } },
-		{ when: { date_range: { from: "2026-01-01", until: null } }, value: { input: 4, output: 20, cache_read: 0.2, cache_write: { short: 5, long: 8 } } },
+		{
+			when: { date_range: { from: "2026-01-01", until: null }, context_tokens_gt: 200_000 },
+			value: { input: 8, output: 30, cache_read: 0.4, cache_write: { short: 10, long: 8 } },
+		},
+		{
+			when: { date_range: { from: "2026-01-01", until: null } },
+			value: { input: 4, output: 20, cache_read: 0.2, cache_write: { short: 5, long: 8 } },
+		},
 		...one.pricing.rates.text,
 	];
 };
 const row = (account: string) => ({ account, subscription: false, answered: [], expected: REF, adds: {} });
-const listed = (account: string, priority: number | undefined, adds: Record<string, string> = {}, expected = REF): ListedAccount => ({
+const listed = (
+	account: string,
+	priority: number | undefined,
+	adds: Record<string, string> = {},
+	expected = REF,
+): ListedAccount => ({
 	account,
 	...(priority !== undefined ? { priority } : {}),
 	subscription: false,
@@ -115,57 +141,178 @@ const listed = (account: string, priority: number | undefined, adds: Record<stri
 	expected,
 	adds,
 });
-const served = (rows: ListedAccount[] | undefined, marker: string | null, entryRef: string | null = REF): GatewayServing => ({
+const served = (
+	rows: ListedAccount[] | undefined,
+	marker: string | null,
+	entryRef: string | null = REF,
+): GatewayServing => ({
 	model: "model",
 	rows,
 	answer: { marker, entry: entryRef },
 });
 
 const cases: Array<[string, Partial<DispatchInput>, string | { ok: true; check?: (quote: any) => void }]> = [
-	["the ordinary case: a quote", {}, { ok: true, check: (q) => assert.deepEqual([q.entry, q.price, q.serviceTier, q.lifetime, q.size], [REF, { input: 4, output: 20, cache_read: 0.2, cache_write: 5 }, null, { value: "5m", seconds: 300 }, 200_000]) }],
+	[
+		"the ordinary case: a quote",
+		{},
+		{
+			ok: true,
+			check: (q) =>
+				assert.deepEqual(
+					[q.entry, q.price, q.serviceTier, q.lifetime, q.size],
+					[
+						REF,
+						{ input: 4, output: 20, cache_read: 0.2, cache_write: 5 },
+						null,
+						{ value: "5m", seconds: 300 },
+						200_000,
+					],
+				),
+		},
+	],
 	["a summary: a quote", { kind: "summary" }, { ok: true }],
 	["model data off (in memory, on disk, or latched)", { modelDataOn: false }, REFUSED.modelDataOff],
 	["model data off, a summary", { kind: "summary", modelDataOn: false }, REFUSED.modelDataOff],
 	["no data", { data: dataOf([]) }, REFUSED.noEntry],
 	["no window", { data: dataOf([entry((one) => (one.limits.input_window = null))]) }, REFUSED.window],
 	["no output limit", { data: dataOf([entry((one) => (one.limits.max_output = null))]) }, REFUSED.output],
-	["no lifetime, no evidence: no refresh", { data: dataOf([entry((one) => ((one.cache.profiles.short.rely_on_s = null), (one.cache.profiles.long.rely_on_s = null)))]) }, REFUSED.lifetime],
-	["no lifetime, a summary needs none", { kind: "summary", data: dataOf([entry((one) => ((one.cache.profiles.short.rely_on_s = null), (one.cache.profiles.long.rely_on_s = null)))]) }, { ok: true }],
-	["no lifetime published, the answer's whole 1-hour write: an hour", { data: dataOf([entry((one) => ((one.cache.profiles.short.rely_on_s = null), (one.cache.profiles.long.rely_on_s = null)))]), evidence: "hour" }, { ok: true, check: (q) => assert.equal(q.lifetime.seconds, 3600) }],
+	[
+		"no lifetime, no evidence: no refresh",
+		{
+			data: dataOf([
+				entry((one) => ((one.cache.profiles.short.rely_on_s = null), (one.cache.profiles.long.rely_on_s = null))),
+			]),
+		},
+		REFUSED.lifetime,
+	],
+	[
+		"no lifetime, a summary needs none",
+		{
+			kind: "summary",
+			data: dataOf([
+				entry((one) => ((one.cache.profiles.short.rely_on_s = null), (one.cache.profiles.long.rely_on_s = null))),
+			]),
+		},
+		{ ok: true },
+	],
+	[
+		"no lifetime published, the answer's whole 1-hour write: an hour",
+		{
+			data: dataOf([
+				entry((one) => ((one.cache.profiles.short.rely_on_s = null), (one.cache.profiles.long.rely_on_s = null))),
+			]),
+			evidence: "hour",
+		},
+		{ ok: true, check: (q) => assert.equal(q.lifetime.seconds, 3600) },
+	],
 	["no input price", { data: withoutField("input") }, REFUSED.price],
 	["no output price", { data: withoutField("output") }, REFUSED.price],
 	["no cache-read price", { data: withoutField("cache_read") }, REFUSED.price],
 	["no cache-write price", { data: withoutField("cache_write") }, REFUSED.price],
 	["no cache-write price, a summary", { kind: "summary", data: withoutField("cache_write") }, REFUSED.price],
-	["the answer's whole 1-hour write: the hour's write price", { evidence: "hour" }, { ok: true, check: (q) => assert.deepEqual([q.lifetime, q.price.cache_write], [{ value: "1h", seconds: 3600 }, 8]) }],
-	["a write whose split was not told: the request's lifetime", { evidence: "no breakdown" }, { ok: true, check: (q) => assert.deepEqual([q.lifetime.value, q.price.cache_write], ["5m", 5]) }],
-	["a write whose split was not told, the request carrying the hour: the hour", { evidence: "no breakdown", carried: "1h" }, { ok: true, check: (q) => assert.deepEqual([q.lifetime.value, q.price.cache_write], ["1h", 8]) }],
-	["the request carries the hour", { carried: "1h" }, { ok: true, check: (q) => assert.equal(q.price.cache_write, 8) }],
-	["the hour's write price not published, the answer on the hour", { evidence: "hour", data: withoutLongWrite() }, REFUSED.price],
-	["a summary of 200,000 tokens: the base price", { kind: "summary", size: 200_000 }, { ok: true, check: (q) => assert.equal(q.price.input, 4) }],
-	["272,001 tokens: the tier above 272,000", { size: 272_001 }, { ok: true, check: (q) => assert.equal(q.price.input, 8) }],
-	["a refresh at 269,280 (1% under 272,000): the base price", { size: 269_280 }, { ok: true, check: (q) => assert.equal(q.price.input, 4) }],
+	[
+		"the answer's whole 1-hour write: the hour's write price",
+		{ evidence: "hour" },
+		{
+			ok: true,
+			check: (q) => assert.deepEqual([q.lifetime, q.price.cache_write], [{ value: "1h", seconds: 3600 }, 8]),
+		},
+	],
+	[
+		"a write whose split was not told: the request's lifetime",
+		{ evidence: "no breakdown" },
+		{ ok: true, check: (q) => assert.deepEqual([q.lifetime.value, q.price.cache_write], ["5m", 5]) },
+	],
+	[
+		"a write whose split was not told, the request carrying the hour: the hour",
+		{ evidence: "no breakdown", carried: "1h" },
+		{ ok: true, check: (q) => assert.deepEqual([q.lifetime.value, q.price.cache_write], ["1h", 8]) },
+	],
+	[
+		"the request carries the hour",
+		{ carried: "1h" },
+		{ ok: true, check: (q) => assert.equal(q.price.cache_write, 8) },
+	],
+	[
+		"the hour's write price not published, the answer on the hour",
+		{ evidence: "hour", data: withoutLongWrite() },
+		REFUSED.price,
+	],
+	[
+		"a summary of 200,000 tokens: the base price",
+		{ kind: "summary", size: 200_000 },
+		{ ok: true, check: (q) => assert.equal(q.price.input, 4) },
+	],
+	[
+		"272,001 tokens: the tier above 272,000",
+		{ size: 272_001 },
+		{ ok: true, check: (q) => assert.equal(q.price.input, 8) },
+	],
+	[
+		"a refresh at 269,280 (1% under 272,000): the base price",
+		{ size: 269_280 },
+		{ ok: true, check: (q) => assert.equal(q.price.input, 4) },
+	],
 	["a refresh at 269,281 (within 1% under 272,000)", { size: 269_281 }, REFUSED.nearTier],
 	["a refresh at the boundary (272,000, the review's 272,004 case)", { size: 272_000 }, REFUSED.nearTier],
-	["a refresh at 271,500 under an interior step of the priority schedule", { serviceTier: "priority", size: 271_500, data: dataOf([entry(withInteriorStep)]) }, REFUSED.nearTier],
-	["a refresh at 260,000 under that interior step: well under it", { serviceTier: "priority", size: 260_000, data: dataOf([entry(withInteriorStep)]) }, { ok: true }],
+	[
+		"a refresh at 271,500 under an interior step of the priority schedule",
+		{ serviceTier: "priority", size: 271_500, data: dataOf([entry(withInteriorStep)]) },
+		REFUSED.nearTier,
+	],
+	[
+		"a refresh at 260,000 under that interior step: well under it",
+		{ serviceTier: "priority", size: 260_000, data: dataOf([entry(withInteriorStep)]) },
+		{ ok: true },
+	],
 	["a summary at 217,600 (1.25 times reaches 272,000)", { kind: "summary", size: 217_600 }, REFUSED.summaryTier],
 	["a summary at 217,599", { kind: "summary", size: 217_599 }, { ok: true }],
 	["a summary at 260,000", { kind: "summary", size: 260_000 }, REFUSED.summaryTier],
 	["a summary at 340,000 (0.8 times is 272,000)", { kind: "summary", size: 340_000 }, REFUSED.summaryTier],
-	["a summary at 340,001: the tier above", { kind: "summary", size: 340_001 }, { ok: true, check: (q) => assert.equal(q.price.input, 8) }],
-	["no service tier at 199,000: the base price", { size: 199_000, data: dataOf([entry(withPriority)]) }, { ok: true, check: (q) => assert.equal(q.price.input, 4) }],
-	["a service tier with a price by size: near its boundary", { serviceTier: "priority", size: 199_000, data: dataOf([entry(withPriority)]) }, REFUSED.nearTier],
-	["a service tier with a price by size: well under it, that tier's price", { serviceTier: "priority", size: 150_000, data: dataOf([entry(withPriority)]) }, { ok: true, check: (q) => assert.deepEqual([q.serviceTier, q.price.input], ["priority", 6]) }],
-	["a dated change in effect with a price by size: near its boundary", { size: 199_000, data: dataOf([entry(withChange)]) }, REFUSED.nearTier],
-	["a provider registered with its own stream for the model's API", { registeredHandler: true }, REFUSED.registeredHandler],
-	["the hour's write price not published, the request on 5 minutes", { data: withoutLongWrite() }, REFUSED.retentionPrices],
+	[
+		"a summary at 340,001: the tier above",
+		{ kind: "summary", size: 340_001 },
+		{ ok: true, check: (q) => assert.equal(q.price.input, 8) },
+	],
+	[
+		"no service tier at 199,000: the base price",
+		{ size: 199_000, data: dataOf([entry(withPriority)]) },
+		{ ok: true, check: (q) => assert.equal(q.price.input, 4) },
+	],
+	[
+		"a service tier with a price by size: near its boundary",
+		{ serviceTier: "priority", size: 199_000, data: dataOf([entry(withPriority)]) },
+		REFUSED.nearTier,
+	],
+	[
+		"a service tier with a price by size: well under it, that tier's price",
+		{ serviceTier: "priority", size: 150_000, data: dataOf([entry(withPriority)]) },
+		{ ok: true, check: (q) => assert.deepEqual([q.serviceTier, q.price.input], ["priority", 6]) },
+	],
+	[
+		"a dated change in effect with a price by size: near its boundary",
+		{ size: 199_000, data: dataOf([entry(withChange)]) },
+		REFUSED.nearTier,
+	],
+	[
+		"a provider registered with its own stream for the model's API",
+		{ registeredHandler: true },
+		REFUSED.registeredHandler,
+	],
+	[
+		"the hour's write price not published, the request on 5 minutes",
+		{ data: withoutLongWrite() },
+		REFUSED.retentionPrices,
+	],
 	[
 		"one lifetime only: its price is enough",
 		{
 			data: dataOf([
 				entry((one) => {
-					one.controls["cache.retention"] = { ...ANTHROPIC_RETENTION, options: [ANTHROPIC_RETENTION.options![0]!] };
+					one.controls["cache.retention"] = {
+						...ANTHROPIC_RETENTION,
+						options: [ANTHROPIC_RETENTION.options![0]!],
+					};
 					for (const r of one.pricing.rates.text) {
 						if (r.value) r.value.cache_write = { short: r.value.cache_write.short, long: null };
 					}
@@ -189,37 +336,122 @@ const cases: Array<[string, Partial<DispatchInput>, string | { ok: true; check?:
 		},
 		REFUSED.hourOption,
 	],
-	["a refresh on a 0-second lifetime", { data: dataOf([entry((one) => (one.cache.profiles.short.rely_on_s = 0))]) }, REFUSED.lifetimeZero],
+	[
+		"a refresh on a 0-second lifetime",
+		{ data: dataOf([entry((one) => (one.cache.profiles.short.rely_on_s = 0))]) },
+		REFUSED.lifetimeZero,
+	],
 	[
 		"a Pi login matched to two providers, both with the entry",
 		{
 			route: piRoute({ provider: "acme", id: "model" }, true),
-			data: dataOf([entry(), entry((one) => (one.provider = "acme-login"))], { acme: { apiKey: ["acme"], login: ["acme", "acme-login"] } }),
+			data: dataOf([entry(), entry((one) => (one.provider = "acme-login"))], {
+				acme: { apiKey: ["acme"], login: ["acme", "acme-login"] },
+			}),
 		},
 		REFUSED.severalEntries,
 	],
-	["a gateway route without the account listing, a marker", { route: accountsRoute({ id: "model" }, [row("a.a")]), marker: "a.a" }, REFUSED.noRows],
-	["a gateway route without the account listing, no marker", { route: accountsRoute({ id: "model" }, [row("a.a")]), marker: null }, REFUSED.noRows],
-	["a gateway's two accounts naming the entry, no listing", { route: accountsRoute({ id: "model" }, [row("a.a"), row("a.b")]) }, REFUSED.noRows],
+	[
+		"a gateway route without the account listing, a marker",
+		{ route: accountsRoute({ id: "model" }, [row("a.a")]), marker: "a.a" },
+		REFUSED.noRows,
+	],
+	[
+		"a gateway route without the account listing, no marker",
+		{ route: accountsRoute({ id: "model" }, [row("a.a")]), marker: null },
+		REFUSED.noRows,
+	],
+	[
+		"a gateway's two accounts naming the entry, no listing",
+		{ route: accountsRoute({ id: "model" }, [row("a.a"), row("a.b")]) },
+		REFUSED.noRows,
+	],
 	["a gateway that names no account, no listing", { route: accountsRoute({ id: "model" }, []) }, REFUSED.noRows],
-	["the same entry and marker as the period's", { gateway: served([listed("a.a", 5)], "a.a"), expected: { entry: REF, marker: "a.a" } }, { ok: true }],
-	["another marker than the period's", { gateway: served([listed("a.b", 5)], "a.b"), expected: { entry: REF, marker: "a.a" } }, `${REFUSED.routeChanged}: ${REF} (account a.a), now ${REF} (account a.b)`],
-	["another entry than the period's", { expected: { entry: "acme/other", marker: null } }, `${REFUSED.routeChanged}: acme/other, now ${REF}`],
-	["the top account alone, a fallback below; the top answered", { gateway: served([listed("a.a", 5), listed("a.b", 1)], "a.a") }, { ok: true, check: (q) => assert.deepEqual([q.marker, q.entry], ["a.a", REF]) }],
-	["a pool: two at the top priority, one entry; A answered", { gateway: served([listed("a.a", 5), listed("a.b", 5)], "a.a") }, REFUSED.pool],
-	["the fallback answered", { gateway: served([listed("a.a", 5), listed("a.b", 1)], "a.b") }, `the latest answer came from a fallback account (a.b), not the one at the top priority; ${REFUSED.fallback}`],
-	["a row without a priority", { gateway: served([listed("a.a", 5), listed("a.b", undefined)], "a.a") }, REFUSED.priority],
+	[
+		"the same entry and marker as the period's",
+		{ gateway: served([listed("a.a", 5)], "a.a"), expected: { entry: REF, marker: "a.a" } },
+		{ ok: true },
+	],
+	[
+		"another marker than the period's",
+		{ gateway: served([listed("a.b", 5)], "a.b"), expected: { entry: REF, marker: "a.a" } },
+		`${REFUSED.routeChanged}: ${REF} (account a.a), now ${REF} (account a.b)`,
+	],
+	[
+		"another entry than the period's",
+		{ expected: { entry: "acme/other", marker: null } },
+		`${REFUSED.routeChanged}: acme/other, now ${REF}`,
+	],
+	[
+		"the top account alone, a fallback below; the top answered",
+		{ gateway: served([listed("a.a", 5), listed("a.b", 1)], "a.a") },
+		{ ok: true, check: (q) => assert.deepEqual([q.marker, q.entry], ["a.a", REF]) },
+	],
+	[
+		"a pool: two at the top priority, one entry; A answered",
+		{ gateway: served([listed("a.a", 5), listed("a.b", 5)], "a.a") },
+		REFUSED.pool,
+	],
+	[
+		"the fallback answered",
+		{ gateway: served([listed("a.a", 5), listed("a.b", 1)], "a.b") },
+		`the latest answer came from a fallback account (a.b), not the one at the top priority; ${REFUSED.fallback}`,
+	],
+	[
+		"a row without a priority",
+		{ gateway: served([listed("a.a", 5), listed("a.b", undefined)], "a.a") },
+		REFUSED.priority,
+	],
 	["the answer named no account (no marker)", { gateway: served([listed("a.a", 5)], null) }, REFUSED.noMarker],
 	["no answer yet", { gateway: { model: "model", rows: [listed("a.a", 5)], answer: undefined } }, REFUSED.noMarker],
-	["an answer from an account the gateway does not list", { gateway: served([listed("a.a", 5)], "a.z") }, REFUSED.unlisted],
+	[
+		"an answer from an account the gateway does not list",
+		{ gateway: served([listed("a.a", 5)], "a.z") },
+		REFUSED.unlisted,
+	],
 	["a gateway that lists no accounts", { gateway: served(undefined, "a.a") }, REFUSED.noRows],
-	["an answer with a marker but no entry", { gateway: served([listed("a.a", 5)], "a.a", null) }, REFUSED.noAnswerEntry],
-	["the route narrowed beforehand does not count: the listed pool does", { route: accountsRoute({ id: "model" }, [row("a.a")]), marker: "a.a", gateway: served([listed("a.a", 5), listed("a.b", 5)], "a.a") }, REFUSED.pool],
-	["what the top account adds: the hour on its row", { gateway: served([listed("a.a", 5, { "cache.retention": "1h" }), listed("a.b", 1)], "a.a") }, { ok: true, check: (q) => assert.deepEqual([q.lifetime, q.price.cache_write], [{ value: "1h", seconds: 3600 }, 8]) }],
-	["the period rests on A, and A still answers", { gateway: served([listed("a.a", 5), listed("a.b", 1)], "a.a"), expected: { entry: REF, marker: "a.a" } }, { ok: true }],
-	["the 23rd of 23 refreshes", { budget: { refreshes: 22, refreshLimit: 23, written: 0, writeLimit: 20_000 } }, { ok: true }],
-	["a 24th of 23 refreshes", { budget: { refreshes: 23, refreshLimit: 23, written: 0, writeLimit: 20_000 } }, REFUSED.budget],
-	["a tenth of the context written", { budget: { refreshes: 3, refreshLimit: 23, written: 20_000, writeLimit: 20_000 } }, REFUSED.budget],
+	[
+		"an answer with a marker but no entry",
+		{ gateway: served([listed("a.a", 5)], "a.a", null) },
+		REFUSED.noAnswerEntry,
+	],
+	[
+		"the route narrowed beforehand does not count: the listed pool does",
+		{
+			route: accountsRoute({ id: "model" }, [row("a.a")]),
+			marker: "a.a",
+			gateway: served([listed("a.a", 5), listed("a.b", 5)], "a.a"),
+		},
+		REFUSED.pool,
+	],
+	[
+		"what the top account adds: the hour on its row",
+		{ gateway: served([listed("a.a", 5, { "cache.retention": "1h" }), listed("a.b", 1)], "a.a") },
+		{
+			ok: true,
+			check: (q) => assert.deepEqual([q.lifetime, q.price.cache_write], [{ value: "1h", seconds: 3600 }, 8]),
+		},
+	],
+	[
+		"the period rests on A, and A still answers",
+		{ gateway: served([listed("a.a", 5), listed("a.b", 1)], "a.a"), expected: { entry: REF, marker: "a.a" } },
+		{ ok: true },
+	],
+	[
+		"the 23rd of 23 refreshes",
+		{ budget: { refreshes: 22, refreshLimit: 23, written: 0, writeLimit: 20_000 } },
+		{ ok: true },
+	],
+	[
+		"a 24th of 23 refreshes",
+		{ budget: { refreshes: 23, refreshLimit: 23, written: 0, writeLimit: 20_000 } },
+		REFUSED.budget,
+	],
+	[
+		"a tenth of the context written",
+		{ budget: { refreshes: 3, refreshLimit: 23, written: 20_000, writeLimit: 20_000 } },
+		REFUSED.budget,
+	],
 ];
 
 test("the gate, over its inputs: a quote where every value it needs is known, and why not where one is not", () => {
@@ -249,27 +481,46 @@ test("the limit at the period's start: as many refreshes as one miss pays for (2
 		size: 260_000,
 		data: dataOf([
 			entry((one) => {
-				one.pricing.rates.text = [{ when: {}, value: { input: 2, output: 10, cache_read: 0.1, cache_write: { "*": 2.5 } } }];
+				one.pricing.rates.text = [
+					{ when: {}, value: { input: 2, output: 10, cache_read: 0.1, cache_write: { "*": 2.5 } } },
+				];
 			}),
 		]),
 	});
 	assert.ok(sol.ok);
 	if (sol.ok) assert.equal(refreshLimitOf(sol.quote), 23);
-	assert.ok(samePriceAt(BASE, verdict.quote, 200_004) && samePriceAt(BASE, verdict.quote, 272_000) && !samePriceAt(BASE, verdict.quote, 272_004));
+	assert.ok(
+		samePriceAt(BASE, verdict.quote, 200_004) &&
+			samePriceAt(BASE, verdict.quote, 272_000) &&
+			!samePriceAt(BASE, verdict.quote, 272_004),
+	);
 	assert.equal(TIER_MARGIN, 0.01);
 });
 
 test("the ledger: its own tier, its writes by bucket, the answering entry's prices, unknown where a part is not published", () => {
-	const near = (a: number | undefined, b: number) => assert.ok(a !== undefined && Math.abs(a - b) < 1e-9, `${a} ≈ ${b}`);
+	const near = (a: number | undefined, b: number) =>
+		assert.ok(a !== undefined && Math.abs(a - b) < 1e-9, `${a} ≈ ${b}`);
 	near(estimate(BASE, { input: 4, output: 1, cacheRead: 200_000, cacheWrite: 0 })?.total, 0.040036);
 	near(estimate(BASE, { input: 0, output: 0, cacheRead: 300_000, cacheWrite: 0 })?.total, 0.12);
-	near(estimate(BASE, { input: 4, output: 1, cacheRead: 0, cacheWrite: 200_000, cacheWrite1h: 100_000 })?.total, 0.5 + 0.8 + 0.000036);
-	near(estimate(BASE, { input: 4, output: 20, cacheRead: 0, cacheWrite: 200_000, cacheWrite1h: 200_000 })?.total, 1.6 + 0.000016 + 0.0004);
+	near(
+		estimate(BASE, { input: 4, output: 1, cacheRead: 0, cacheWrite: 200_000, cacheWrite1h: 100_000 })?.total,
+		0.5 + 0.8 + 0.000036,
+	);
+	near(
+		estimate(BASE, { input: 4, output: 20, cacheRead: 0, cacheWrite: 200_000, cacheWrite1h: 200_000 })?.total,
+		1.6 + 0.000016 + 0.0004,
+	);
 	near(estimate({ ...BASE, carried: "1h" }, { input: 0, output: 0, cacheRead: 0, cacheWrite: 100_000 })?.total, 0.8);
 	const KEY = "acme-key/model";
 	const rows = [listed("a.a", 5, { "cache.retention": "1h" }), listed("a.b", 1, {}, KEY)];
 	const data = dataOf([entry(), entry((one) => (one.provider = "acme-key"))]);
-	near(estimate({ ...BASE, data, gateway: served(rows, "a.b", KEY) }, { input: 4, output: 1, cacheRead: 0, cacheWrite: 200_000, cacheWrite1h: 0 })?.total, 1.000036);
+	near(
+		estimate(
+			{ ...BASE, data, gateway: served(rows, "a.b", KEY) },
+			{ input: 4, output: 1, cacheRead: 0, cacheWrite: 200_000, cacheWrite1h: 0 },
+		)?.total,
+		1.000036,
+	);
 	const unpriced = dataOf([
 		entry(),
 		entry((one) => {
@@ -279,11 +530,38 @@ test("the ledger: its own tier, its writes by bucket, the answering entry's pric
 			}
 		}),
 	]);
-	assert.equal(estimate({ ...BASE, data: unpriced, gateway: served(rows, "a.b", KEY) }, { input: 4, output: 1, cacheRead: 0, cacheWrite: 200_000, cacheWrite1h: 0 }), null);
-	near(estimate({ ...BASE, data: unpriced, gateway: served(rows, "a.b", KEY) }, { input: 4, output: 1, cacheRead: 200_000, cacheWrite: 0 })?.total, 0.040036);
-	assert.equal(estimate({ ...BASE, data, gateway: served(rows, "a.b", null) }, { input: 4, output: 1, cacheRead: 200_000, cacheWrite: 0 }), null);
-	assert.equal(estimate({ ...BASE, data, gateway: served(rows, "a.z") }, { input: 4, output: 1, cacheRead: 200_000, cacheWrite: 0 }), null);
-	assert.equal(estimate({ ...BASE, modelDataOn: false }, { input: 4, output: 1, cacheRead: 200_000, cacheWrite: 0 }), null);
+	assert.equal(
+		estimate(
+			{ ...BASE, data: unpriced, gateway: served(rows, "a.b", KEY) },
+			{ input: 4, output: 1, cacheRead: 0, cacheWrite: 200_000, cacheWrite1h: 0 },
+		),
+		null,
+	);
+	near(
+		estimate(
+			{ ...BASE, data: unpriced, gateway: served(rows, "a.b", KEY) },
+			{ input: 4, output: 1, cacheRead: 200_000, cacheWrite: 0 },
+		)?.total,
+		0.040036,
+	);
+	assert.equal(
+		estimate(
+			{ ...BASE, data, gateway: served(rows, "a.b", null) },
+			{ input: 4, output: 1, cacheRead: 200_000, cacheWrite: 0 },
+		),
+		null,
+	);
+	assert.equal(
+		estimate(
+			{ ...BASE, data, gateway: served(rows, "a.z") },
+			{ input: 4, output: 1, cacheRead: 200_000, cacheWrite: 0 },
+		),
+		null,
+	);
+	assert.equal(
+		estimate({ ...BASE, modelDataOn: false }, { input: 4, output: 1, cacheRead: 200_000, cacheWrite: 0 }),
+		null,
+	);
 });
 
 const sources = readdirSync(new URL("..", import.meta.url)).filter((name) => name.endsWith(".ts"));
@@ -303,10 +581,13 @@ test("no streamSimple or ctx.compact call outside paid-gate.ts's two wrappers, a
 		} else {
 			assert.equal(stream, 1, "paid-gate.ts: one streamSimple call");
 			assert.equal(compact, 1, "paid-gate.ts: one ctx.compact call");
-			assert.match(text, /export const dispatchStream = \(\s*_approved: Approved,[\s\S]{0,200}=> registry\.streamSimple\(/);
+			assert.match(
+				text,
+				/export const dispatchStream = \(\s*_approved: Approved,[\s\S]{0,200}=> registry\.streamSimple\(/,
+			);
 			assert.match(text, /export const dispatchCompact = \(\s*_approved: Approved,[\s\S]{0,200}=> ctx\.compact\(/);
 		}
-		for (const match of text.matchAll(/\bdispatch(Stream|Compact)\(([^,]+),/g)) {
+		for (const match of text.matchAll(/\bdispatch(Stream|Compact)\(\s*([^,]+?)\s*,/g)) {
 			assert.match(match[2] as string, /^\w+\.quote$/, `${name}: dispatch${match[1]} passes ${match[2]}`);
 		}
 		totalDispatchStream += calls(text, /\bdispatchStream\(/g);
@@ -337,14 +618,24 @@ test("every send path re-quotes at fetch, or is not used for a paid action", () 
 	const paidGateText = source("paid-gate.ts");
 
 	assert.match(warmText, /quoteFor\("refresh", ctx, ask\(/, "warm refresh re-quotes inside fetch transport");
-	assert.match(warmText, /sentLifetimeDiffers\("refresh"/, "warm refresh re-checks lifetime at send");
+	assert.match(warmText, /sentLifetimeDiffers\(\s*"refresh"/, "warm refresh re-checks lifetime at send");
 	assert.match(warmText, /fetch: sendFetch/, "warm dispatchStream passes checked fetch");
-	assert.match(source("warm-ownership.ts"), /if \(!REPLAYABLE_APIS\.has\(request\.model\.api\) \|\| !FETCH_APIS\.has\(request\.model\.api\)\)/);
+	assert.match(
+		source("warm-ownership.ts"),
+		/if \(!REPLAYABLE_APIS\.has\(request\.model\.api\) \|\| !FETCH_APIS\.has\(request\.model\.api\)\)/,
+	);
 
 	assert.match(compactText, /const ask = \(\): Verdict => this\.gate\.quoteFor\("summary"/);
-	assert.match(compactText, /const checkedFetch = sendChecked\(checkAtSend,/, "summary checks quote/lifetime via sendChecked");
+	assert.match(
+		compactText,
+		/const checkedFetch = sendChecked\(checkAtSend,/,
+		"summary checks quote/lifetime via sendChecked",
+	);
 	assert.match(compactText, /fetch: sendFetch/, "summary dispatchStream passes checked fetch");
-	assert.match(compactText, /if \(!prefix \|\| !FETCH_APIS\.has\(request\.model\.api\)\) return fallBack\(unsentApi\(request\.model\.api\)\);/);
+	assert.match(
+		compactText,
+		/if \(!prefix \|\| !FETCH_APIS\.has\(request\.model\.api\)\) return fallBack\(unsentApi\(request\.model\.api\)\);/,
+	);
 
 	assert.match(
 		paidGateText,

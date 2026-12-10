@@ -67,7 +67,12 @@ export interface EntryValues {
 	offers?: readonly R.Offer[];
 }
 
-export const EMPTY_CACHE_MODE: R.CacheMode = { supported: null, min_tokens: null, max_breakpoints: null, targets: null };
+export const EMPTY_CACHE_MODE: R.CacheMode = {
+	supported: null,
+	min_tokens: null,
+	max_breakpoints: null,
+	targets: null,
+};
 export const EMPTY_API_SPEC: R.ApiSpec = {
 	effort_default: null,
 	effort_updates: null,
@@ -75,7 +80,12 @@ export const EMPTY_API_SPEC: R.ApiSpec = {
 	cache: { implicit: EMPTY_CACHE_MODE, explicit: EMPTY_CACHE_MODE },
 };
 const EMPTY_NOTE: R.LimitNote = { source: null, date: null, at_least: false, reason: null };
-const FIXTURE_NOTE = (atLeast = false): R.LimitNote => ({ source: "providers.dev", date: null, at_least: atLeast, reason: null });
+const FIXTURE_NOTE = (atLeast = false): R.LimitNote => ({
+	source: "providers.dev",
+	date: null,
+	at_least: atLeast,
+	reason: null,
+});
 export const EMPTY_CONTROL: R.Control = { support: "unknown", default: [], options: null };
 export const EMPTY_RATES: R.Rates = { text: [], other: [], withheld: [] };
 
@@ -84,8 +94,18 @@ export const ANTHROPIC_RETENTION: R.Control = {
 	support: "supported",
 	default: [{ when: {}, value: "5m" }],
 	options: [
-		{ value: "5m", when: {}, settings: [{ location: "body", path: "/cache_control/ttl", scope: "content_block", value: "5m" }], profile: "short" },
-		{ value: "1h", when: {}, settings: [{ location: "body", path: "/cache_control/ttl", scope: "content_block", value: "1h" }], profile: "long" },
+		{
+			value: "5m",
+			when: {},
+			settings: [{ location: "body", path: "/cache_control/ttl", scope: "content_block", value: "5m" }],
+			profile: "short",
+		},
+		{
+			value: "1h",
+			when: {},
+			settings: [{ location: "body", path: "/cache_control/ttl", scope: "content_block", value: "1h" }],
+			profile: "long",
+		},
 	],
 };
 
@@ -94,8 +114,18 @@ export const OPENAI_RETENTION: R.Control = {
 	support: "supported",
 	default: [{ when: {}, value: "30m" }],
 	options: [
-		{ value: "30m", when: {}, settings: [{ location: "body", path: "/prompt_cache_options/ttl", scope: "request", value: "30m" }], profile: "short" },
-		{ value: "12h", when: { api: "responses" }, settings: [{ location: "body", path: "/prompt_cache_options/ttl", scope: "request", value: "12h" }], profile: "long" },
+		{
+			value: "30m",
+			when: {},
+			settings: [{ location: "body", path: "/prompt_cache_options/ttl", scope: "request", value: "30m" }],
+			profile: "short",
+		},
+		{
+			value: "12h",
+			when: { api: "responses" },
+			settings: [{ location: "body", path: "/prompt_cache_options/ttl", scope: "request", value: "12h" }],
+			profile: "long",
+		},
 	],
 };
 
@@ -164,7 +194,9 @@ function buildRegimes(ctrl: R.Control, profiles: Record<string, R.CacheProfile>)
 		rules.push({ when, value: opt.profile });
 	}
 	const defVal = ctrl.default.find((r) => Object.keys(r.when).length === 0)?.value;
-	const defProf = (ctrl.options ?? []).find((o) => o.value === defVal)?.profile ?? (Object.hasOwn(profiles, "short") ? "short" : null);
+	const defProf =
+		(ctrl.options ?? []).find((o) => o.value === defVal)?.profile ??
+		(Object.hasOwn(profiles, "short") ? "short" : null);
 	if (rules.length > 0) {
 		rules.push({ when: { cache_hint: "none" }, value: defProf });
 	} else {
@@ -219,7 +251,12 @@ export function summary(ref: string, values: EntryValues = {}): R.Reading {
 
 	const cost = values.cost;
 	const priced = Boolean(
-		cost && (cost.input > 0 || cost.output > 0 || cost.cacheRead > 0 || cost.cacheWrite > 0 || (cost.tiers ?? []).length > 0),
+		cost &&
+			(cost.input > 0 ||
+				cost.output > 0 ||
+				cost.cacheRead > 0 ||
+				cost.cacheWrite > 0 ||
+				(cost.tiers ?? []).length > 0),
 	);
 	let textRates: R.Rule<R.Card | null>[] = [];
 	if (values.textRates) {
@@ -227,7 +264,10 @@ export function summary(ref: string, values: EntryValues = {}): R.Reading {
 	} else if (priced && cost) {
 		const sortedTiers = [...(cost.tiers ?? [])].sort((a, b) => b.inputTokensAbove - a.inputTokensAbove);
 		for (const tier of sortedTiers) {
-			textRates.push({ when: { context_tokens_gt: tier.inputTokensAbove }, value: makeCard(tier, values.longWrite) });
+			textRates.push({
+				when: { context_tokens_gt: tier.inputTokensAbove },
+				value: makeCard(tier, values.longWrite),
+			});
 		}
 		textRates.push({ when: {}, value: makeCard(cost, values.longWrite) });
 	}
@@ -264,7 +304,13 @@ export function summary(ref: string, values: EntryValues = {}): R.Reading {
 	} else if (values.piRef !== null && values.piRef !== undefined && values.piRef !== ref) {
 		const s = values.piRef.indexOf("/");
 		if (s > 0) {
-			pi = [{ provider: values.piRef.slice(0, s), sign_in: access === "subscription" ? "login" : "api_key", model: values.piRef.slice(s + 1) }];
+			pi = [
+				{
+					provider: values.piRef.slice(0, s),
+					sign_in: access === "subscription" ? "login" : "api_key",
+					model: values.piRef.slice(s + 1),
+				},
+			];
 		}
 	}
 	// Note: when piRef is omitted or equals `ref`, `pi: []` lets `resolvePiReadings` match by `${prov}/${pi_model}` for
@@ -367,7 +413,10 @@ export interface StoreExtra {
  * Defaults `generated_at` to `"1970-01-01T00:00:00.000Z"` so tests using mocked `Date.now() = 100_000_000`
  * satisfy `instantKey(at) >= instantKey(generated_at)` in `readings/select.ts`.
  */
-export function store(readings: readonly R.Reading[], extra: StoreExtra = {}): R.ReadingsDiskCache & { __written?: Record<string, Record<string, Written>> } {
+export function store(
+	readings: readonly R.Reading[],
+	extra: StoreExtra = {},
+): R.ReadingsDiskCache & { __written?: Record<string, Record<string, Written>> } {
 	const byProvider = new Map<string, R.Reading[]>();
 	for (const r of readings) {
 		const list = byProvider.get(r.provider) ?? [];
@@ -500,7 +549,10 @@ export function storeForModels(
 ): R.ReadingsDiskCache & { __written?: Record<string, Record<string, Written>> } {
 	const readings = models.flatMap((model) => {
 		const values = valuesOfModel(model);
-		const apiReading = summary(`${model.provider}/${model.id}`, { ...values, retention: model.retention === undefined ? retentionOf(model.provider) : model.retention });
+		const apiReading = summary(`${model.provider}/${model.id}`, {
+			...values,
+			retention: model.retention === undefined ? retentionOf(model.provider) : model.retention,
+		});
 		const priced = apiReading.pricing.rates.text.length > 0;
 		const loginReading = summary(`${model.provider}-login/${model.id}`, {
 			...values,
@@ -535,7 +587,12 @@ export interface FakeBridgeOptions {
 
 export interface FakeBridgeController {
 	readonly bridge: ProvimuxBridgeV3;
-	readonly registeredFetches: Array<{ fetchFn: typeof fetch; mode: KeeperFetchMode; active: boolean; onOutcome?: (outcome: KeeperTurnOutcome) => void }>;
+	readonly registeredFetches: Array<{
+		fetchFn: typeof fetch;
+		mode: KeeperFetchMode;
+		active: boolean;
+		onOutcome?: (outcome: KeeperTurnOutcome) => void;
+	}>;
 	readonly ensureCalls: string[][];
 	readonly keeperActiveHistory: boolean[];
 	setCatalog(catalog: R.ReadingsCatalog): void;
@@ -615,7 +672,8 @@ export function createFakeProvimuxBridge(
 	let seq = 0;
 
 	const sameTarget = (msg: { agentDir: string; instanceScope?: string }) =>
-		R.canonicalDir(msg.agentDir) === canonical && (msg.instanceScope ?? undefined) === (opts.instanceScope ?? undefined);
+		R.canonicalDir(msg.agentDir) === canonical &&
+		(msg.instanceScope ?? undefined) === (opts.instanceScope ?? undefined);
 
 	const bridge: ProvimuxBridgeV3 = {
 		version: PROVIMUX_BRIDGE_VERSION,
@@ -629,12 +687,12 @@ export function createFakeProvimuxBridge(
 			return currentCatalog;
 		},
 		getCapabilities: (): GatewayCapabilities => ({
-			protocol: rebindPending
-				? { supported: false, reason: "rebind_pending" }
-				: { supported: true, version: 3 },
+			protocol: rebindPending ? { supported: false, reason: "rebind_pending" } : { supported: true, version: 3 },
 			rebindPending,
 			keeperPinSupported: !rebindPending && (opts.keeperPinSupported ?? true),
-			...(opts.keeperOutcomesSupported !== undefined ? { keeperOutcomesSupported: !rebindPending && opts.keeperOutcomesSupported } : {}),
+			...(opts.keeperOutcomesSupported !== undefined
+				? { keeperOutcomesSupported: !rebindPending && opts.keeperOutcomesSupported }
+				: {}),
 			sessionRouteSupported: !rebindPending && (opts.sessionRouteSupported ?? true),
 			keeperMessagesUrl: rebindPending ? null : `${rootOrigin}/v1/provimux/keeper/messages`,
 			endpoints: rebindPending
@@ -811,7 +869,13 @@ export function createFakeProvimuxBridge(
 								block_ttls: null,
 								write_tokens: null,
 							},
-							settlement: { billing: null, reference: null, writeUsd: null, totalUsd: null, priceUnknown: false },
+							settlement: {
+								billing: null,
+								reference: null,
+								writeUsd: null,
+								totalUsd: null,
+								priceUnknown: false,
+							},
 						});
 			let delivered = 0;
 			for (const rec of [...registeredFetches]) {

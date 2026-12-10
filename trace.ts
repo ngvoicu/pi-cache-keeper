@@ -138,7 +138,15 @@ export interface WarmTrace extends TimerContext {
 	 * are the records of earlier versions.
 	 */
 	budget?:
-		| { unit: "count"; refreshes: number; limit: number; written: number; writeLimit: number; spent: number | null; missCost: number }
+		| {
+				unit: "count";
+				refreshes: number;
+				limit: number;
+				written: number;
+				writeLimit: number;
+				spent: number | null;
+				missCost: number;
+		  }
 		| { unit: "usd" | "refreshes"; spent: number; limit: number; next?: number };
 	/** Set on the one record where keeping warm ended for the rest of the idle period. */
 	stop?: WarmStop;
@@ -169,7 +177,15 @@ export interface DataTrace {
 
 export type TraceEvent = CompactTrace | ResultTrace | FailedTrace | ExpiryTrace | FullTrace | WarmTrace | DataTrace;
 export type TraceRecord = TraceEvent & { at: string; session: string };
-const TRACE_EVENTS = new Set<string>(["compact", "result", "failed", "expiry", "full", "warm", "data"] satisfies TraceEvent["event"][]);
+const TRACE_EVENTS = new Set<string>([
+	"compact",
+	"result",
+	"failed",
+	"expiry",
+	"full",
+	"warm",
+	"data",
+] satisfies TraceEvent["event"][]);
 
 export function appendTrace(agentDir: string, record: TraceRecord): void {
 	const path = tracePath(agentDir);
@@ -221,10 +237,15 @@ export const costText = (usage: TraceUsage): string => (usage.costUnknown ? "cos
 /** A budget record's amounts: "2 of 23 refreshes, $0.08 spent (estimated at providers.dev's published prices), a miss costs $0.96". */
 function amountsText(budget: NonNullable<WarmTrace["budget"]>): string {
 	if (budget.unit === "count") {
-		const spent = budget.spent === null ? "cost unknown (a refresh reported no usage, or a price it needs is not published)" : `${formatUsd(budget.spent)} spent (estimated at providers.dev's published prices)`;
+		const spent =
+			budget.spent === null
+				? "cost unknown (a refresh reported no usage, or a price it needs is not published)"
+				: `${formatUsd(budget.spent)} spent (estimated at providers.dev's published prices)`;
 		return `${budget.refreshes} of ${budget.limit} refreshes, ${spent}, a miss costs ${formatUsd(budget.missCost)}`;
 	}
-	return budget.unit === "usd" ? `${formatUsd(budget.spent)} spent, a miss costs ${formatUsd(budget.limit)}` : `${budget.spent} of ${budget.limit} refreshes`;
+	return budget.unit === "usd"
+		? `${formatUsd(budget.spent)} spent, a miss costs ${formatUsd(budget.limit)}`
+		: `${budget.spent} of ${budget.limit} refreshes`;
 }
 
 function budgetText(budget: NonNullable<WarmTrace["budget"]>): string {
@@ -278,11 +299,20 @@ export function noticeOf(record: WarmTrace, limit?: string): Notice | undefined 
 	const amounts = !budget ? undefined : amountsText(budget);
 	const tail = amounts ? `; ${amounts}` : "";
 	const prompt = usage ? usage.input + usage.cacheRead + usage.cacheWrite : 0;
-	const read = usage && prompt > 0 ? `${Math.floor((100 * usage.cacheRead) / prompt)}% of ${formatTokens(prompt)} from the cache` : undefined;
+	const read =
+		usage && prompt > 0
+			? `${Math.floor((100 * usage.cacheRead) / prompt)}% of ${formatTokens(prompt)} from the cache`
+			: undefined;
 	// The cost, for a model with prices only.
-	const cost = usage && (budget?.unit === "usd" || budget?.unit === "count") ? (usage.costUnknown ? "cost unknown" : formatUsd(usage.cost)) : undefined;
+	const cost =
+		usage && (budget?.unit === "usd" || budget?.unit === "count")
+			? usage.costUnknown
+				? "cost unknown"
+				: formatUsd(usage.cost)
+			: undefined;
 	const n = record.refresh === undefined ? "" : ` (refresh ${record.refresh})`;
-	const warmed = () => `Cache warmed (pi-cache-keeper${record.refresh === undefined ? "" : `, refresh ${record.refresh}`}): ${read ?? "what it read is unknown"}${cost ? `, ${cost}` : ""}${tail}`;
+	const warmed = () =>
+		`Cache warmed (pi-cache-keeper${record.refresh === undefined ? "" : `, refresh ${record.refresh}`}): ${read ?? "what it read is unknown"}${cost ? `, ${cost}` : ""}${tail}`;
 	const readOnly = () => `read only ${read}${cost ? `: ${cost}` : ""}`;
 	const handed = (text: string) => (record.handedOver === "let go" ? info(text) : warning(text));
 	switch (record.action) {
@@ -291,43 +321,78 @@ export function noticeOf(record: WarmTrace, limit?: string): Notice | undefined 
 		case "pi-stopped":
 			return info(`Told Pi's own idle warming to stop: ${reason}`);
 		case "warm": {
-			if (record.stop === "unknown" || !read) return warning(`Keeping the cache warm: refresh${record.refresh === undefined ? "" : ` ${record.refresh}`} reported no usage, so what it cost is unknown${tail}. ${UNTIL_NEXT}`);
-			if (record.stop === "budget" || record.stop === "limit") return info(`${warmed()}. Keep-warm ended until your next message (${stopLabel(record.stop, limit)}).`);
-			if (record.stop === "unable" || record.handedOver) return handed(`${warmed()}. Keep-warm ended, and this idle period is left to Pi's own warming: ${reason}.`);
+			if (record.stop === "unknown" || !read)
+				return warning(
+					`Keeping the cache warm: refresh${record.refresh === undefined ? "" : ` ${record.refresh}`} reported no usage, so what it cost is unknown${tail}. ${UNTIL_NEXT}`,
+				);
+			if (record.stop === "budget" || record.stop === "limit")
+				return info(`${warmed()}. Keep-warm ended until your next message (${stopLabel(record.stop, limit)}).`);
+			if (record.stop === "unable" || record.handedOver)
+				return handed(`${warmed()}. Keep-warm ended, and this idle period is left to Pi's own warming: ${reason}.`);
 			return info(warmed());
 		}
 		case "missed":
-			return warning(`Keeping the cache warm ${read ? `read only ${read}` : "missed the cache"}, so it wrote the context again${cost ? `: ${cost}` : ""}${tail}. ${UNTIL_NEXT}`);
+			return warning(
+				`Keeping the cache warm ${read ? `read only ${read}` : "missed the cache"}, so it wrote the context again${cost ? `: ${cost}` : ""}${tail}. ${UNTIL_NEXT}`,
+			);
 		case "failed":
 			if (record.verdict === "hit") return info(`${warmed()}. The request then failed: ${reason}`);
-			if (record.refresh === undefined) return warning(`pi-cache-keeper could not keep the cache warm: ${reason} (nothing was sent)${tail}. ${UNTIL_NEXT}`);
-			return warning(`pi-cache-keeper could not keep the cache warm: ${reason}${tail}. ${UNTIL_NEXT}${record.verdict === "miss" && read ? ` It had ${readOnly()}.` : ""}`);
+			if (record.refresh === undefined)
+				return warning(
+					`pi-cache-keeper could not keep the cache warm: ${reason} (nothing was sent)${tail}. ${UNTIL_NEXT}`,
+				);
+			return warning(
+				`pi-cache-keeper could not keep the cache warm: ${reason}${tail}. ${UNTIL_NEXT}${record.verdict === "miss" && read ? ` It had ${readOnly()}.` : ""}`,
+			);
 		case "cancelled":
-			if (record.verdict === "hit") return info(`${warmed()}. It was then cancelled by a new request or a change of session.`);
-			if (record.verdict === "miss" && read) return warning(`The cache refresh on its way${n} was cancelled by a new request; it had ${readOnly()}${tail}`);
-			return info(`The cache refresh on its way${n} was cancelled by a new request or a change of session; it stays counted${amounts ? `: ${amounts}` : ""}`);
+			if (record.verdict === "hit")
+				return info(`${warmed()}. It was then cancelled by a new request or a change of session.`);
+			if (record.verdict === "miss" && read)
+				return warning(
+					`The cache refresh on its way${n} was cancelled by a new request; it had ${readOnly()}${tail}`,
+				);
+			return info(
+				`The cache refresh on its way${n} was cancelled by a new request or a change of session; it stays counted${amounts ? `: ${amounts}` : ""}`,
+			);
 		case "skip":
 			switch (record.stop) {
 				case "stopped":
 					return undefined;
 				case "budget":
 				case "limit":
-					return info(`Keep-warm ended until your next message (${stopLabel(record.stop, limit)}): ${reason}${tail}`);
+					return info(
+						`Keep-warm ended until your next message (${stopLabel(record.stop, limit)}): ${reason}${tail}`,
+					);
 				case "unable":
 					if (reason === SWITCHED_OFF) return info(`Keep-warm ended for this idle period: ${reason}${tail}`);
-					if (record.handedOver) return handed(`Keep-warm ended, and this idle period is left to Pi's own warming: ${reason}${tail}`);
-					return warning(`Keep-warm ended until your next message (the request can't be re-sent): ${reason}${tail}`);
+					if (record.handedOver)
+						return handed(`Keep-warm ended, and this idle period is left to Pi's own warming: ${reason}${tail}`);
+					return warning(
+						`Keep-warm ended until your next message (the request can't be re-sent): ${reason}${tail}`,
+					);
 				case "failed":
-					return warning(`pi-cache-keeper could not keep the cache warm: ${reason} (nothing was sent)${tail}. ${UNTIL_NEXT}`);
+					return warning(
+						`pi-cache-keeper could not keep the cache warm: ${reason} (nothing was sent)${tail}. ${UNTIL_NEXT}`,
+					);
 				case undefined:
 					break;
 				default:
-					return warning(`Keep-warm ended until your next message (${stopLabel(record.stop, limit)}): ${reason}${tail}`);
+					return warning(
+						`Keep-warm ended until your next message (${stopLabel(record.stop, limit)}): ${reason}${tail}`,
+					);
 			}
-			if (record.hold === "busy") return info("Cache refresh held back: Pi is busy or has queued messages; tried again until the last safe moment.");
-			if (record.hold === "settling") return info("Cache refresh held back: an earlier refresh of this model has not settled yet, and it may have missed the cache; tried again until the last safe moment.");
+			if (record.hold === "busy")
+				return info(
+					"Cache refresh held back: Pi is busy or has queued messages; tried again until the last safe moment.",
+				);
+			if (record.hold === "settling")
+				return info(
+					"Cache refresh held back: an earlier refresh of this model has not settled yet, and it may have missed the cache; tried again until the last safe moment.",
+				);
 			if (record.hold === "late") {
-				return warning(`The cache was not refreshed: too late, less than half the warm lead was left before it expires (the computer slept, or Pi was busy until then). It expires in ${Math.max(0, record.secondsLeft)}s.`);
+				return warning(
+					`The cache was not refreshed: too late, less than half the warm lead was left before it expires (the computer slept, or Pi was busy until then). It expires in ${Math.max(0, record.secondsLeft)}s.`,
+				);
 			}
 			if (record.handedOver) return handed(`This idle period is left to Pi's own warming from now: ${reason}`);
 			return undefined;
@@ -339,10 +404,13 @@ function formatCost(cost: number): string {
 }
 
 const deltaText = (ratio: number) =>
-	ratio <= 0.95 ? `${Math.round(100 * (1 - ratio))}% less`
-	: ratio < 1.05 ? "about the same"
-	: ratio < 2 ? `${Math.round(100 * (ratio - 1))}% more`
-	: `${ratio.toFixed(1)}× as much`;
+	ratio <= 0.95
+		? `${Math.round(100 * (1 - ratio))}% less`
+		: ratio < 1.05
+			? "about the same"
+			: ratio < 2
+				? `${Math.round(100 * (ratio - 1))}% more`
+				: `${ratio.toFixed(1)}× as much`;
 
 /** The line under a cached compaction: against Pi's compaction. A summary the fallback model wrote has none: its own cost is on its line. */
 export function comparison(record: CompactTrace): { text: string; ratio: number } | undefined {
@@ -388,7 +456,12 @@ export function formatDuration(ms: number): string {
 }
 
 export function describeTrace(record: TraceRecord): string {
-	const time = new Date(record.at).toLocaleTimeString([], { hourCycle: "h23", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+	const time = new Date(record.at).toLocaleTimeString([], {
+		hourCycle: "h23",
+		hour: "2-digit",
+		minute: "2-digit",
+		second: "2-digit",
+	});
 	switch (record.event) {
 		case "compact": {
 			const what = TRIGGER_LABELS[record.trigger];
@@ -401,14 +474,26 @@ export function describeTrace(record: TraceRecord): string {
 				const { usage, seconds, summaryChars } = cold.response;
 				// What the requests recorded: a cost is shown as that cost (also through a route announced as a subscription);
 				// none, on a subscription login, is the subscription's.
-				const cost = usage.costUnknown ? "cost unknown" : usage.cost > 0 ? formatCost(usage.cost) : cold.via === "sub" ? "on a subscription" : "no price";
+				const cost = usage.costUnknown
+					? "cost unknown"
+					: usage.cost > 0
+						? formatCost(usage.cost)
+						: cold.via === "sub"
+							? "on a subscription"
+							: "no price";
 				const sent = usage.input + usage.cacheRead + usage.cacheWrite;
 				return `${time} ${what}: summary by ${cold.model}, ${record.reason}: ${formatTokens(sent)} in, ${formatTokens(usage.output)} out, ${cost}, ${seconds.toFixed(1)}s, summary ${summaryChars} chars`;
 			}
 			const then = record.outcome === "fallback" ? "Pi's compaction" : "cancelled";
 			const usage = record.response?.usage;
-			const spent = usage && usage.input + usage.cacheRead + usage.cacheWrite > 0 ? ` (the summary request used ${cacheShare(usage)}, ${costText(usage)})` : "";
-			const fallbackNote = record.outcome === "fallback" && cold?.skipped ? `; ${cold.model} did not write the summary: ${cold.skipped}` : "";
+			const spent =
+				usage && usage.input + usage.cacheRead + usage.cacheWrite > 0
+					? ` (the summary request used ${cacheShare(usage)}, ${costText(usage)})`
+					: "";
+			const fallbackNote =
+				record.outcome === "fallback" && cold?.skipped
+					? `; ${cold.model} did not write the summary: ${cold.skipped}`
+					: "";
 			return `${time} ${what}: ${then}, ${record.reason}${spent}${fallbackNote}`;
 		}
 		case "result":
@@ -427,13 +512,19 @@ export function describeTrace(record: TraceRecord): string {
 			const budget = record.budget ? `; ${budgetText(record.budget)}` : "";
 			const ended = record.stop ? `; keep-warm ended (${stopLabel(record.stop)})` : "";
 			if (record.action === "warm") return `${time} kept the cache warm${idle}${used}${budget}${ended}`;
-			if (record.action === "missed") return `${time} keeping the cache warm missed the cache${idle}${used}${budget}${ended || "; stopped until your next message"}${record.leftToPi ? `; ${record.leftToPi}` : ""}`;
-			if (record.action === "failed") return `${time} keeping the cache warm failed: ${record.reason}${used}${budget}${ended}${record.leftToPi ? `; ${record.leftToPi}` : ""}`;
-			if (record.action === "pi-stopped") return `${time} told Pi's own idle warming to stop: ${record.reason}${budget}`;
+			if (record.action === "missed")
+				return `${time} keeping the cache warm missed the cache${idle}${used}${budget}${ended || "; stopped until your next message"}${record.leftToPi ? `; ${record.leftToPi}` : ""}`;
+			if (record.action === "failed")
+				return `${time} keeping the cache warm failed: ${record.reason}${used}${budget}${ended}${record.leftToPi ? `; ${record.leftToPi}` : ""}`;
+			if (record.action === "pi-stopped")
+				return `${time} told Pi's own idle warming to stop: ${record.reason}${budget}`;
 			if (record.action === "left") return `${time} keep-warm: left to Pi's own warming, ${record.reason}`;
-			if (record.action === "cancelled") return `${time} a refresh of the cache was cancelled: ${record.reason}${used}${budget}${ended}${record.leftToPi ? `; ${record.leftToPi}` : ""}`;
-			if (record.stop) return `${time} cache expires in ${record.secondsLeft}s: keep-warm ended (${stopLabel(record.stop)}), ${record.reason}${budget}`;
-			if (record.handedOver) return `${time} cache expires in ${record.secondsLeft}s: left to Pi's own warming from now, ${record.reason}`;
+			if (record.action === "cancelled")
+				return `${time} a refresh of the cache was cancelled: ${record.reason}${used}${budget}${ended}${record.leftToPi ? `; ${record.leftToPi}` : ""}`;
+			if (record.stop)
+				return `${time} cache expires in ${record.secondsLeft}s: keep-warm ended (${stopLabel(record.stop)}), ${record.reason}${budget}`;
+			if (record.handedOver)
+				return `${time} cache expires in ${record.secondsLeft}s: left to Pi's own warming from now, ${record.reason}`;
 			return `${time} cache expires in ${record.secondsLeft}s: not keeping it warm, ${record.reason}`;
 		}
 		case "data":
@@ -442,26 +533,41 @@ export function describeTrace(record: TraceRecord): string {
 				? `${time} model data from providers.dev: ${record.models} model${record.models === 1 ? "" : "s"} updated in models.json`
 				: `${time} model data from providers.dev: nothing to change`;
 		case "full": {
-			const mark = record.tokens === undefined ? `${record.percent}% (${formatTokens(record.threshold)})` : `the ${formatTokens(record.tokens)}-token cap`;
+			const mark =
+				record.tokens === undefined
+					? `${record.percent}% (${formatTokens(record.threshold)})`
+					: `the ${formatTokens(record.tokens)}-token cap`;
 			const where = `context at ${formatTokens(record.contextTokens)}, past ${mark}`;
-			return record.action === "compact" ? `${time} ${where}: compacting` : `${time} ${where}: not compacting, ${record.reason}`;
+			return record.action === "compact"
+				? `${time} ${where}: compacting`
+				: `${time} ${where}: not compacting, ${record.reason}`;
 		}
 	}
 }
 
-const VIA_LABELS: Record<NonNullable<ColdTrace["via"]>, string> = { sub: "subscription", api: "API key", "sub or api": "subscription or API key" };
+const VIA_LABELS: Record<NonNullable<ColdTrace["via"]>, string> = {
+	sub: "subscription",
+	api: "API key",
+	"sub or api": "subscription or API key",
+};
 
 export function traceDetails(record: CompactTrace): string[] {
 	const lines: string[] = [];
 	const { cache, lastRequest, request, response, mismatch, cold } = record;
 	if (cache) {
-		const lifetime = cache.lifetimeSeconds === undefined ? "lifetime unknown" : `lifetime ${formatDuration(cache.lifetimeSeconds * 1000)} (${cache.source})`;
-		const left = cache.expiresInSeconds === undefined ? "" : `, ${formatDuration(cache.expiresInSeconds * 1000)} left`;
+		const lifetime =
+			cache.lifetimeSeconds === undefined
+				? "lifetime unknown"
+				: `lifetime ${formatDuration(cache.lifetimeSeconds * 1000)} (${cache.source})`;
+		const left =
+			cache.expiresInSeconds === undefined ? "" : `, ${formatDuration(cache.expiresInSeconds * 1000)} left`;
 		lines.push(`cache: ${lifetime}${left}`);
 	}
 	if (lastRequest) {
 		const sent = lastRequest.promptTokens ? `, ${formatTokens(lastRequest.promptTokens)} prompt tokens` : "";
-		lines.push(`last request: ${formatDuration(lastRequest.secondsAgo * 1000)} ago, ${lastRequest.messages} messages${sent}, ${lastRequest.newMessages} new since`);
+		lines.push(
+			`last request: ${formatDuration(lastRequest.secondsAgo * 1000)} ago, ${lastRequest.messages} messages${sent}, ${lastRequest.newMessages} new since`,
+		);
 	}
 	if (request) {
 		const extras = [
@@ -472,12 +578,16 @@ export function traceDetails(record: CompactTrace): string[] {
 		lines.push(`request: thinking ${request.thinking}${extras.map((extra) => `, ${extra}`).join("")}`);
 	}
 	if (response?.error) lines.push(`error: ${response.error}`);
-	if (mismatch?.captured !== undefined) lines.push(`last request had: ${mismatch.captured}`, `summary request had: ${mismatch.rebuilt ?? "(nothing)"}`);
+	if (mismatch?.captured !== undefined)
+		lines.push(`last request had: ${mismatch.captured}`, `summary request had: ${mismatch.rebuilt ?? "(nothing)"}`);
 	if (cold) {
 		// The cost line's rule: a cost recorded is an API key's, also on a route announced as a subscription.
 		const shown = cold.via !== undefined && (cold.response?.usage.cost ?? 0) > 0 ? "api" : cold.via;
 		const via = shown === undefined ? "" : ` (${VIA_LABELS[shown]})`;
-		const size = cold.needTokens === undefined ? "" : `, about ${formatTokens(cold.needTokens)} tokens${cold.window ? ` of a ${formatWindow(cold.window)} window` : ""}`;
+		const size =
+			cold.needTokens === undefined
+				? ""
+				: `, about ${formatTokens(cold.needTokens)} tokens${cold.window ? ` of a ${formatWindow(cold.window)} window` : ""}`;
 		const parts = [
 			`fallback model: ${cold.model}${via}`,
 			...(cold.thinking === undefined ? [] : [`thinking ${cold.thinking}`]),

@@ -5,8 +5,21 @@
  */
 import * as R from "./readings/index.ts";
 import {
-	accountsRoute, addsUnknown, askedLifetimeFor, namesOf, optionValue, piApiToReadingsApi,
-	priceSizes, reached, resolveRegion, retentionValues, shownValues, withoutAdds, type PriceCard, type Route, type Situation,
+	accountsRoute,
+	addsUnknown,
+	askedLifetimeFor,
+	namesOf,
+	optionValue,
+	piApiToReadingsApi,
+	priceSizes,
+	reached,
+	resolveRegion,
+	retentionValues,
+	shownValues,
+	withoutAdds,
+	type PriceCard,
+	type Route,
+	type Situation,
 } from "./shown.ts";
 
 export type PaidKind = "refresh" | "summary";
@@ -89,33 +102,40 @@ export interface Quote {
 declare const APPROVED: unique symbol;
 export type Approved = Quote & { readonly [APPROVED]: true };
 
-export type Verdict =
-	| { ok: true; quote: Approved }
-	| { ok: false; reason: string; halt: boolean };
+export type Verdict = { ok: true; quote: Approved } | { ok: false; reason: string; halt: boolean };
 
 export const REFUSED = {
-	modelDataOff: "model data from providers.dev is off (or was turned off in this session), so this extension takes no paid action; it is left to Pi",
+	modelDataOff:
+		"model data from providers.dev is off (or was turned off in this session), so this extension takes no paid action; it is left to Pi",
 	noEntry: "no providers.dev entry serves the request",
 	severalAccounts: "more than one account can serve the request, so its price is not known before it leaves",
-	severalEntries: "more than one providers.dev entry may serve the request, so its price is not known before it leaves",
+	severalEntries:
+		"more than one providers.dev entry may serve the request, so its price is not known before it leaves",
 	routeChanged: "the route changed since the answer this rests on",
 	lifetime: "providers.dev publishes no cache lifetime for this request",
 	window: "the model's context window is unknown (providers.dev publishes none for it)",
 	output: "the model's output limit is unknown (providers.dev publishes none for it)",
 	price: "providers.dev publishes no complete price for this request (input, output, cache read, and the cache write for its lifetime)",
-	budget: "another refresh would pass the idle period's limit: as many refreshes as one cache miss pays for at the period's quote, or a tenth of the context written by refreshes",
-	lifetimeZero: "providers.dev publishes a cache lifetime of 0 seconds for this request, so there is no cache to keep warm",
+	budget:
+		"another refresh would pass the idle period's limit: as many refreshes as one cache miss pays for at the period's quote, or a tenth of the context written by refreshes",
+	lifetimeZero:
+		"providers.dev publishes a cache lifetime of 0 seconds for this request, so there is no cache to keep warm",
 	nearTier: `the request's size is within ${TIER_MARGIN * 100}% under a published price tier boundary, so the price it is billed at is not known before it leaves`,
 	summaryTier: `a published price tier boundary lies between ${SUMMARY_SPAN.below} and ${SUMMARY_SPAN.above} times the summary's estimated size, so the price it is billed at is not known before it leaves`,
-	registeredHandler: "an extension registered this model's provider with a stream handler of its own for its API, so the request may not go through the transport this extension checks at its send",
-	retentionPrices: "providers.dev publishes no cache-write price for every option of this entry's cache-retention control, so a change of retention before the request leaves would send it at an unknown price",
-	hourOption: "the latest answer wrote all of it to the 1-hour cache, and providers.dev publishes no 1-hour option for this entry, so the write price of the lifetime the request reached the provider with is not known",
-	sentLifetime: "the request as built carries another cache lifetime than the one it was quoted at (the retention changed before it left)",
+	registeredHandler:
+		"an extension registered this model's provider with a stream handler of its own for its API, so the request may not go through the transport this extension checks at its send",
+	retentionPrices:
+		"providers.dev publishes no cache-write price for every option of this entry's cache-retention control, so a change of retention before the request leaves would send it at an unknown price",
+	hourOption:
+		"the latest answer wrote all of it to the 1-hour cache, and providers.dev publishes no 1-hour option for this entry, so the write price of the lifetime the request reached the provider with is not known",
+	sentLifetime:
+		"the request as built carries another cache lifetime than the one it was quoted at (the retention changed before it left)",
 	noAnswerEntry: "the latest answer named its account but no providers.dev entry, so its price is not known",
 	addsUnknown:
 		"the gateway says a payload rule set up for the account that serves this model can change a request's cache settings, so how long the cache lasts and what writing it costs are not known",
 	noRows: "the gateway lists no accounts for the model, so which account serves a request is not known",
-	priority: "the gateway gives no priority for an account of the model, so which account serves a request is not known",
+	priority:
+		"the gateway gives no priority for an account of the model, so which account serves a request is not known",
 	noMarker: "the latest answer named no account (no marker), so which account serves a request is not known",
 	unlisted: "the account that answered is not among those the gateway lists for the model",
 	pool: "more than one account shares the top priority (a pool), so which one serves a request, and its price, is not known before it leaves",
@@ -138,7 +158,9 @@ function topAccount(serving: GatewayServing): { reason: string } | { row: Listed
 	const atTop = rows.filter((row) => row.priority === top);
 	if (atTop.length > 1) return { reason: REFUSED.pool };
 	if (atTop[0] !== own[0]) {
-		return { reason: `the latest answer came from a fallback account (${marker}), not the one at the top priority; ${REFUSED.fallback}` };
+		return {
+			reason: `the latest answer came from a fallback account (${marker}), not the one at the top priority; ${REFUSED.fallback}`,
+		};
 	}
 	return { row: own[0] as ListedAccount };
 }
@@ -195,8 +217,10 @@ export function bodyLifetime(input: DispatchInput, entry: string): string | null
 }
 
 /** Whether Pi sends a model's requests through an extension's custom `streamSimple` handler. */
-export const registeredHandlerServes = (config: { api?: string; streamSimple?: unknown } | undefined, api: string): boolean =>
-	typeof config?.streamSimple === "function" && config.api === api;
+export const registeredHandlerServes = (
+	config: { api?: string; streamSimple?: unknown } | undefined,
+	api: string,
+): boolean => typeof config?.streamSimple === "function" && config.api === api;
 
 const completePrice = (p: PriceCard): p is Quote["price"] =>
 	p.input !== null && p.output !== null && p.cache_read !== null && p.cache_write !== null;
@@ -223,7 +247,8 @@ function servingOf(
 			: topAccount(input.gateway);
 		if ("reason" in found) return found;
 		if (!answer?.entry) return { reason: REFUSED.noAnswerEntry };
-		const billingMode = answer.billingMode !== undefined ? answer.billingMode : (found.row.billingMode ?? input.billingMode ?? null);
+		const billingMode =
+			answer.billingMode !== undefined ? answer.billingMode : (found.row.billingMode ?? input.billingMode ?? null);
 		return { route: accountRoute(input.gateway, found.row), marker: found.row.account ?? null, billingMode };
 	}
 	if (input.route.kind === "provimux") return { reason: REFUSED.noRows };
@@ -307,14 +332,25 @@ function gate(input: DispatchInput): Verdict {
 	const reading = R.isRef(entry) ? input.data.lookup(entry) : undefined;
 	const adds = route.kind === "provimux" && route.accounts.length === 1 ? route.accounts[0]!.adds : {};
 	const asked = reading
-		? askedLifetimeFor(reading, lifetime, adds, { api: input.api, billing_mode: billingMode, ...(blockActive ? { claude_block: input.claudeBlock } : {}) })
+		? askedLifetimeFor(reading, lifetime, adds, {
+				api: input.api,
+				billing_mode: billingMode,
+				...(blockActive ? { claude_block: input.claudeBlock } : {}),
+			})
 		: { value: lifetime };
 	const quote: Quote = {
-		kind: input.kind, entry, marker, serviceTier: input.serviceTier,
+		kind: input.kind,
+		entry,
+		marker,
+		serviceTier: input.serviceTier,
 		...(input.api ? { api: input.api } : {}),
 		...(billingMode !== null ? { billingMode } : {}),
-		lifetime: { value: asked.value, seconds }, price: { ...price },
-		size: input.size, window: values.window, max_output: values.max_output, expected,
+		lifetime: { value: asked.value, seconds },
+		price: { ...price },
+		size: input.size,
+		window: values.window,
+		max_output: values.max_output,
+		expected,
 	};
 	if (input.kind === "refresh" && input.budget) {
 		const { refreshes, refreshLimit, written, writeLimit } = input.budget;
@@ -323,10 +359,14 @@ function gate(input: DispatchInput): Verdict {
 	return { ok: true, quote: quote as Approved };
 }
 
-export function refreshLimitOf(quote: Pick<Quote, "price" | "size" | "expected">, fit = Number.POSITIVE_INFINITY): number {
+export function refreshLimitOf(
+	quote: Pick<Quote, "price" | "size" | "expected">,
+	fit = Number.POSITIVE_INFINITY,
+): number {
 	const miss = missCostOf(quote);
 	if (!(miss > 0)) return 0;
-	const paid = quote.expected > 0 ? (miss > quote.expected ? Math.floor(miss / quote.expected) : 0) : Number.POSITIVE_INFINITY;
+	const paid =
+		quote.expected > 0 ? (miss > quote.expected ? Math.floor(miss / quote.expected) : 0) : Number.POSITIVE_INFINITY;
 	return quote.price.cache_read > 0 ? paid : Math.min(paid, fit);
 }
 
@@ -344,7 +384,11 @@ export function samePriceAt(input: DispatchInput, quote: Pick<Quote, "price" | "
 	});
 	if (unknown) return false;
 	const blockActive = route === serving.route && lifetime === input.carried;
-	const there = shownValues(input.data, route, buildSituation(input, size, lifetime, serving.billingMode, blockActive));
+	const there = shownValues(
+		input.data,
+		route,
+		buildSituation(input, size, lifetime, serving.billingMode, blockActive),
+	);
 	return there.entries.length === 1 && there.entries[0] === quote.entry && samePrice(there.price, quote.price);
 }
 
@@ -396,16 +440,30 @@ export function estimate(input: DispatchInput, usage: ReportedUsage): Estimate |
 	const genAt = input.data.snapshot?.generated_at;
 	const reading = R.isRef(entry) ? input.data.lookup(entry) : undefined;
 	if (
-		input.receipt && reading && genAt && input.receipt.entry === entry &&
+		input.receipt &&
+		reading &&
+		genAt &&
+		input.receipt.entry === entry &&
 		reading.pricing.rates.text.length > 0 &&
 		(input.receipt.write_tokens !== null || input.receipt.block_ttls !== null)
 	) {
 		const region = resolveRegion(input.data, route, reached(input.data, route), input.region, input.payloadRegion);
 		const settled = R.settleClaudeWrite(
 			reading,
-			{ at: input.at, batch: false, input_tokens: size, service_tier: input.serviceTier ?? "standard", ...(region ? { region } : {}) },
+			{
+				at: input.at,
+				batch: false,
+				input_tokens: size,
+				service_tier: input.serviceTier ?? "standard",
+				...(region ? { region } : {}),
+			},
 			genAt,
-			{ request_id: input.receipt.request_id, attempt_id: input.receipt.attempt_id, account: input.receipt.account, entry: input.receipt.entry },
+			{
+				request_id: input.receipt.request_id,
+				attempt_id: input.receipt.attempt_id,
+				account: input.receipt.account,
+				entry: input.receipt.entry,
+			},
 			input.receipt,
 			usage.cacheWrite,
 		);
@@ -467,8 +525,14 @@ export const situationOf = (quote: Quote, at: string): Situation => ({
 });
 
 export const FETCH_APIS: ReadonlySet<string> = new Set([
-	"anthropic-messages", "openai-completions", "openai-responses", "azure-openai-responses",
-	"google-generative-ai", "google-vertex", "mistral-conversations", "pi-messages",
+	"anthropic-messages",
+	"openai-completions",
+	"openai-responses",
+	"azure-openai-responses",
+	"google-generative-ai",
+	"google-vertex",
+	"mistral-conversations",
+	"pi-messages",
 ]);
 
 export const WEBSOCKET_APIS: ReadonlySet<string> = new Set(["openai-codex-responses", "provimux-codex-responses"]);

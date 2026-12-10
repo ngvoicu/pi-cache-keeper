@@ -135,7 +135,11 @@ function ageText(ms: number): string {
 // ------------------------------------------------------------------------------------------------- what is shown
 
 /** The cache countdown: warm with the time left, cold, in use while a request runs, or being refreshed. */
-export type Countdown = { state: "warm"; ms: number } | { state: "cold" } | { state: "running" } | { state: "refreshing" };
+export type Countdown =
+	| { state: "warm"; ms: number }
+	| { state: "cold" }
+	| { state: "running" }
+	| { state: "refreshing" };
 
 /**
  * Keeping the cache warm, where it matters to the user: two missed refreshes left the model to Pi's own warming (until
@@ -241,7 +245,10 @@ export interface FooterView {
  * provider's report of its write), else providers.dev's for the tier (`published`, shown.ts). 0 is shown: no cache to
  * rely on.
  */
-export function lifetimesView(published: { short?: number; long?: number } | undefined, inUse: { tier?: Tier; seconds?: number }): LifetimesView {
+export function lifetimesView(
+	published: { short?: number; long?: number } | undefined,
+	inUse: { tier?: Tier; seconds?: number },
+): LifetimesView {
 	const value = (tier: Tier): LifetimeValue => {
 		const seconds = tier === inUse.tier && inUse.seconds !== undefined ? inUse.seconds : published?.[tier];
 		return seconds !== undefined ? { seconds } : {};
@@ -261,7 +268,13 @@ export function lifetimesView(published: { short?: number; long?: number } | und
  *   wrote as 5 minutes reads as the 5-minute tier, and "sent" warns).
  * `route` is in seconds, `countdownMs` in milliseconds.
  */
-export function tierInUse(o: { asked?: Tier; countdownMs?: number; route?: { short?: number; long?: number }; retention: Tier; fallback?: Tier }): Tier | undefined {
+export function tierInUse(o: {
+	asked?: Tier;
+	countdownMs?: number;
+	route?: { short?: number; long?: number };
+	retention: Tier;
+	fallback?: Tier;
+}): Tier | undefined {
 	const routeMs = (tier: Tier) => (o.route?.[tier] === undefined ? undefined : (o.route[tier] as number) * 1000);
 	if (o.countdownMs !== undefined) {
 		if (o.asked) {
@@ -292,10 +305,18 @@ export function sentView(
 	if (cache.unreadable) return { what: "unreadable", conflict: counted };
 	// Only a lifetime the request states; a provider's default for a marker that states none is not one.
 	const statedMs = (m: CacheMarker) => (m.implied ? undefined : m.ms);
-	const lifetimes = [...new Set(cache.markers.flatMap((m) => (statedMs(m) === undefined ? [] : [statedMs(m) as number])))].sort((a, b) => a - b);
+	const lifetimes = [
+		...new Set(cache.markers.flatMap((m) => (statedMs(m) === undefined ? [] : [statedMs(m) as number]))),
+	].sort((a, b) => a - b);
 	// A tier is named only where no marker for it states a lifetime.
 	const stated = new Set(cache.markers.flatMap((m) => (statedMs(m) !== undefined && m.tier ? [m.tier] : [])));
-	const tiers = [...new Set(cache.markers.flatMap((m) => (statedMs(m) === undefined && m.tier && !stated.has(m.tier) ? [m.tier] : [])))].sort().reverse() as Tier[];
+	const tiers = [
+		...new Set(
+			cache.markers.flatMap((m) => (statedMs(m) === undefined && m.tier && !stated.has(m.tier) ? [m.tier] : [])),
+		),
+	]
+		.sort()
+		.reverse() as Tier[];
 	const what: SentView["what"] = cache.markers.length === 0 ? "none" : { lifetimes, tiers };
 	// The lifetime asked for: the one stated, else this route's for the tier asked.
 	const seconds = declared?.[cache.tier];
@@ -303,15 +324,29 @@ export function sentView(
 	// A request that states no lifetime, whose last answer wrote all of it as 1-hour writes, counted as the hour: the route
 	// served it for an hour (Provimux on a Claude login), which is no mistake of the request. Counted as that cache's
 	// lifetime on this route: the data's for the long tier where it is one of that cache (3,300 s for Fable 5.2), else the hour.
-	const routeHour = inUse.wholeHour === true && !cache.mixed && lifetimes.length === 0 && inUse.ms === hourCacheMs(declared?.long === undefined ? undefined : declared.long * 1000);
+	const routeHour =
+		inUse.wholeHour === true &&
+		!cache.mixed &&
+		lifetimes.length === 0 &&
+		inUse.ms === hourCacheMs(declared?.long === undefined ? undefined : declared.long * 1000);
 	const conflict = counted && !routeHour && (cache.mixed || (ms !== undefined && ms !== inUse.ms));
 	return { what, conflict, ...(!conflict && cache.tier !== retention ? { retention } : {}) };
 }
 
 /** The input and output price for a context of `tokens`: the highest tier whose threshold it passes, as Pi prices it. */
-export function priceAt(cost: { input: number; output: number; tiers?: Array<{ inputTokensAbove: number; input: number; output: number }> }, tokens?: number): NonNullable<PriceView["rates"]> {
-	const tier = tokens === undefined ? undefined : [...(cost.tiers ?? [])].sort((a, b) => b.inputTokensAbove - a.inputTokensAbove).find((one) => tokens > one.inputTokensAbove);
-	return tier ? { input: tier.input, output: tier.output, above: tier.inputTokensAbove } : { input: cost.input, output: cost.output };
+export function priceAt(
+	cost: { input: number; output: number; tiers?: Array<{ inputTokensAbove: number; input: number; output: number }> },
+	tokens?: number,
+): NonNullable<PriceView["rates"]> {
+	const tier =
+		tokens === undefined
+			? undefined
+			: [...(cost.tiers ?? [])]
+					.sort((a, b) => b.inputTokensAbove - a.inputTokensAbove)
+					.find((one) => tokens > one.inputTokensAbove);
+	return tier
+		? { input: tier.input, output: tier.output, above: tier.inputTokensAbove }
+		: { input: cost.input, output: cost.output };
 }
 
 // ------------------------------------------------------------------------------------------------------ the parts
@@ -320,7 +355,12 @@ function countdownPart(countdown: Countdown): Part {
 	switch (countdown.state) {
 		case "warm": {
 			const tone = countdown.ms <= WARNING_MS ? "warning" : undefined;
-			return plainPart(PRIORITY.countdown, [formatCacheStatus(countdown.ms), `warm ${formatRemaining(countdown.ms)}`], tone, true);
+			return plainPart(
+				PRIORITY.countdown,
+				[formatCacheStatus(countdown.ms), `warm ${formatRemaining(countdown.ms)}`],
+				tone,
+				true,
+			);
 		}
 		case "cold":
 			return plainPart(PRIORITY.countdown, [formatCacheStatus(0), "cold: full price", "cold"], "dim", true);
@@ -341,11 +381,25 @@ const ENDED_SHORT: Record<WarmStop, (limit: string) => string> = {
 	// Never shown: a stopped period's footer says the stop in its own part, in this one's place.
 	stopped: () => "stopped",
 };
-const ENDED_TINY: Partial<Record<WarmStop, string>> = { missed: "keep-warm missed", failed: "keep-warm failed", unable: "keep-warm stopped", unknown: "keep-warm stopped" };
+const ENDED_TINY: Partial<Record<WarmStop, string>> = {
+	missed: "keep-warm missed",
+	failed: "keep-warm failed",
+	unable: "keep-warm stopped",
+	unknown: "keep-warm stopped",
+};
 
 function keepWarmPart(view: KeepWarmView): Part {
 	if ("fallback" in view) {
-		return plainPart(PRIORITY.warmAlert, ["⚠ keep-warm: Pi's after 2 refreshes without a hit (/cache-keeper-warm)", "⚠ keep-warm: Pi's after 2 without a hit", "⚠ keep-warm: Pi's", ALERT], "warning");
+		return plainPart(
+			PRIORITY.warmAlert,
+			[
+				"⚠ keep-warm: Pi's after 2 refreshes without a hit (/cache-keeper-warm)",
+				"⚠ keep-warm: Pi's after 2 without a hit",
+				"⚠ keep-warm: Pi's",
+				ALERT,
+			],
+			"warning",
+		);
 	}
 	if ("ended" in view) {
 		const { stop, limit, amounts } = view.ended;
@@ -353,15 +407,23 @@ function keepWarmPart(view: KeepWarmView): Part {
 		const mid = `keep-warm ended: ${ENDED_SHORT[stop](limit)}`;
 		const tiny = ENDED_TINY[stop];
 		// The budget and the time limit are the rule at work; the others are something gone wrong.
-		return tiny ? plainPart(PRIORITY.warmAlert, [`⚠ ${wide}`, `⚠ ${mid}`, `⚠ ${tiny}`, ALERT], "warning") : plainPart(PRIORITY.warmNote, [wide, mid], "muted");
+		return tiny
+			? plainPart(PRIORITY.warmAlert, [`⚠ ${wide}`, `⚠ ${mid}`, `⚠ ${tiny}`, ALERT], "warning")
+			: plainPart(PRIORITY.warmNote, [wide, mid], "muted");
 	}
-	if ("leftToPi" in view) return plainPart(PRIORITY.warmNote, [`keep-warm: Pi's (${view.leftToPi})`, "keep-warm: Pi's"], "muted");
+	if ("leftToPi" in view)
+		return plainPart(PRIORITY.warmNote, [`keep-warm: Pi's (${view.leftToPi})`, "keep-warm: Pi's"], "muted");
 	if ("goal" in view) return goalPart(view.goal, true);
 	return plainPart(PRIORITY.warmNote, ["keep-warm: from your next message", "keep-warm: next message"], "muted");
 }
 
 /** The keep-warm limit as the line writes times: "30m", "2h", "1h30m". */
-const goalText = (minutes: number) => (minutes < 60 ? `${minutes}m` : minutes % 60 === 0 ? `${minutes / 60}h` : `${Math.floor(minutes / 60)}h${minutes % 60}m`);
+const goalText = (minutes: number) =>
+	minutes < 60
+		? `${minutes}m`
+		: minutes % 60 === 0
+			? `${minutes / 60}h`
+			: `${Math.floor(minutes / 60)}h${minutes % 60}m`;
 /** A clock time, "16:40", or "tomorrow 09:10": never a duration, so it is not read as the cache's time left. */
 export const clockText = (ms: number) => {
 	const at = new Date(ms);
@@ -375,18 +437,34 @@ export const clockText = (ms: number) => {
  */
 function goalPart(goal: WarmGoal, active: boolean): Part {
 	const setting = `keep-warm ${goalText(goal.minutes)}`;
-	if (!active || goal.until === undefined || goal.until <= Date.now()) return plainPart(PRIORITY.warmGoal, [setting], "muted");
+	if (!active || goal.until === undefined || goal.until <= Date.now())
+		return plainPart(PRIORITY.warmGoal, [setting], "muted");
 	const until = `until ${clockText(goal.until)}`;
 	const budget = goal.budget;
-	const wide = budget ? (budget.refreshes ? `${budget.spent} of ${budget.of} refreshes` : `${budget.spent} spent of ${budget.of}`) : undefined;
+	const wide = budget
+		? budget.refreshes
+			? `${budget.spent} of ${budget.of} refreshes`
+			: `${budget.spent} spent of ${budget.of}`
+		: undefined;
 	const mid = budget ? `${budget.spent}/${budget.of}` : undefined;
-	return plainPart(PRIORITY.warmGoal, [`${setting} ${until}${wide ? `, ${wide}` : ""}`, `keep-warm ${until}${mid ? `, ${mid}` : ""}`, `keep-warm ${until}`], "muted");
+	return plainPart(
+		PRIORITY.warmGoal,
+		[
+			`${setting} ${until}${wide ? `, ${wide}` : ""}`,
+			`keep-warm ${until}${mid ? `, ${mid}` : ""}`,
+			`keep-warm ${until}`,
+		],
+		"muted",
+	);
 }
 
 function lifetimeParts(view: LifetimesView): Part[] {
 	const { short, long } = view;
 	if (short.seconds === undefined && long.seconds === undefined) {
-		const forms = view.unknownWhy === "gateway" ? ["cache lifetime unknown: the gateway may change it", "cache lifetime unknown"] : ["cache lifetime unknown"];
+		const forms =
+			view.unknownWhy === "gateway"
+				? ["cache lifetime unknown: the gateway may change it", "cache lifetime unknown"]
+				: ["cache lifetime unknown"];
 		return [plainPart(PRIORITY.inUse, [...forms, "lifetime unknown", "lifetime –"], "muted")];
 	}
 	const one = (tier: Tier, value: LifetimeValue, inUse: boolean): Part => {
@@ -398,10 +476,20 @@ function lifetimeParts(view: LifetimesView): Part[] {
 			if (inUse && !narrow) form.push(segment(" (in use)", "dim"));
 			return form;
 		});
-		return { forms: forms[0].map((piece) => piece.text).join("") === forms[1].map((piece) => piece.text).join("") ? [forms[0]] : forms, priority: inUse ? PRIORITY.inUse : PRIORITY.other };
+		return {
+			forms:
+				forms[0].map((piece) => piece.text).join("") === forms[1].map((piece) => piece.text).join("")
+					? [forms[0]]
+					: forms,
+			priority: inUse ? PRIORITY.inUse : PRIORITY.other,
+		};
 	};
 	// The tier in use first; without one (Claude Code picks it), short then long.
-	if (!view.inUse) return [one("short", short, false), one("long", long, false)].map((part, i) => ({ ...part, priority: i === 0 ? PRIORITY.inUse : PRIORITY.other }));
+	if (!view.inUse)
+		return [one("short", short, false), one("long", long, false)].map((part, i) => ({
+			...part,
+			priority: i === 0 ? PRIORITY.inUse : PRIORITY.other,
+		}));
 	const other: Tier = view.inUse === "long" ? "short" : "long";
 	return [one(view.inUse, view[view.inUse], true), one(other, view[other], false)];
 }
@@ -410,10 +498,18 @@ function sentPart(view: SentView): Part {
 	const text = (narrow: boolean) => {
 		if (view.what === "none") return narrow ? "default" : "default cache";
 		if (view.what === "unreadable") return narrow ? "unreadable" : "a cache marker it can't read";
-		return [...view.what.lifetimes.map((ms) => lifetimeText(ms / 1000)), ...view.what.tiers].join(narrow ? "+" : " + ");
+		return [...view.what.lifetimes.map((ms) => lifetimeText(ms / 1000)), ...view.what.tiers].join(
+			narrow ? "+" : " + ",
+		);
 	};
-	if (view.conflict) return plainPart(PRIORITY.sentConflict, [`⚠ sent ${text(false)}`, `⚠ sent ${text(true)}`, ALERT], "warning");
-	if (view.retention) return plainPart(PRIORITY.sent, [`sent ${text(false)} (retention ${view.retention})`, `sent ${text(true)}`], "muted");
+	if (view.conflict)
+		return plainPart(PRIORITY.sentConflict, [`⚠ sent ${text(false)}`, `⚠ sent ${text(true)}`, ALERT], "warning");
+	if (view.retention)
+		return plainPart(
+			PRIORITY.sent,
+			[`sent ${text(false)} (retention ${view.retention})`, `sent ${text(true)}`],
+			"muted",
+		);
 	return plainPart(PRIORITY.sent, [`sent ${text(false)}`, `sent ${text(true)}`], "dim");
 }
 
@@ -422,25 +518,43 @@ function pricePart(view: PriceView): Part {
 	const comma = view.via ? `${view.via}, ` : "";
 	const narrowLead = view.via === "sub or api" ? "sub/api " : view.via ? `${view.via} ` : "";
 	// Row 10: no per-token price (billing not applicable), whatever rates there are.
-	if (view.billing === "not_applicable") return view.via ? plainPart(PRIORITY.price, [`${view.via}, no per-token price`, view.via], "muted") : plainPart(PRIORITY.price, ["no per-token price"], "muted");
+	if (view.billing === "not_applicable")
+		return view.via
+			? plainPart(PRIORITY.price, [`${view.via}, no per-token price`, view.via], "muted")
+			: plainPart(PRIORITY.price, ["no per-token price"], "muted");
 	if (view.rates) {
 		const { input, output, above } = view.rates;
 		const amounts = `${usd(input)}/${usd(output)}`;
 		const per = ` per M${above === undefined ? "" : ` above ${tokenCount(above)}`}`;
 		// A reference price: what a subscription is counted at, the API list price of `priceFrom`, not billed per token.
 		if (view.billing === "reference") {
-			const forms: Form[] = [[segment(`${comma}counted at ${amounts}`, "muted"), segment(per, "dim")], [segment(`${comma}counted ${amounts}`, "muted")]];
+			const forms: Form[] = [
+				[segment(`${comma}counted at ${amounts}`, "muted"), segment(per, "dim")],
+				[segment(`${comma}counted ${amounts}`, "muted")],
+			];
 			if (view.via) forms.push([segment(view.via, "muted")]);
 			return { forms, priority: PRIORITY.price };
 		}
 		// Rates whose billing providers.dev has not established: shown as listed, and said so.
 		if (view.billing === "unknown" || view.billing === null) {
-			return { forms: [[segment(`${lead}${amounts}`), segment(per, "dim"), segment(", billing not established", "dim")], [segment(`${narrowLead}${amounts}`), segment(" ?", "dim")]], priority: PRIORITY.price };
+			return {
+				forms: [
+					[segment(`${lead}${amounts}`), segment(per, "dim"), segment(", billing not established", "dim")],
+					[segment(`${narrowLead}${amounts}`), segment(" ?", "dim")],
+				],
+				priority: PRIORITY.price,
+			};
 		}
 		const wide: Form = [segment(`${lead}${amounts}`), segment(per, "dim")];
 		return { forms: [wide, [segment(`${narrowLead}${amounts}`)]], priority: PRIORITY.price };
 	}
-	return { forms: [[segment(comma), segment("price unknown", "dim")], [segment(narrowLead), segment("$–", "dim")]], priority: PRIORITY.price };
+	return {
+		forms: [
+			[segment(comma), segment("price unknown", "dim")],
+			[segment(narrowLead), segment("$–", "dim")],
+		],
+		priority: PRIORITY.price,
+	};
 }
 
 /** Unnamed, narrow: "⚠ API key answered". */
@@ -449,7 +563,11 @@ const SERVED_NARROW: Record<Via, string> = { api: "API key", sub: "login", "sub 
 /** "⚠ answered by devin (login)", narrow "⚠ devin login"; unnamed "⚠ answered by a login", narrow "⚠ login answered". */
 function servedPart(view: ServedView): Part {
 	const kind = SERVED_NAMED[view.via];
-	const narrow = view.by ? (kind ? `⚠ ${view.by} ${kind}` : `⚠ by ${view.by}`) : `⚠ ${SERVED_NARROW[view.via]} answered`;
+	const narrow = view.by
+		? kind
+			? `⚠ ${view.by} ${kind}`
+			: `⚠ by ${view.by}`
+		: `⚠ ${SERVED_NARROW[view.via]} answered`;
 	return plainPart(PRIORITY.served, [`⚠ answered by ${servedText(view)}`, narrow, ALERT], "warning");
 }
 
@@ -460,27 +578,55 @@ export function footerParts(view: FooterView): Part[] {
 	if (view.countdown) parts.push(countdownPart(view.countdown));
 	// Only beside a countdown that says how long the cache lasts.
 	if (view.countdownTier && (view.countdown?.state === "warm" || view.countdown?.state === "cold")) {
-		parts.push(plainPart(PRIORITY.countdownAlert, [`⚠ countdown on another model's ${view.countdownTier} tier`, "⚠ countdown: other model", ALERT], "warning"));
+		parts.push(
+			plainPart(
+				PRIORITY.countdownAlert,
+				[`⚠ countdown on another model's ${view.countdownTier} tier`, "⚠ countdown: other model", ALERT],
+				"warning",
+			),
+		);
 	}
 	const warm = view.keepWarm ? keepWarmPart(view.keepWarm) : undefined;
 	if (warm && warm.priority === PRIORITY.warmAlert) parts.push(warm);
 	if (data?.served) parts.push(servedPart(data.served));
-	if (data?.fetch === "failed") parts.push(plainPart(PRIORITY.dataAlert, ["⚠ providers.dev: no data, fetch failed", "⚠ providers.dev failed", ALERT], "warning"));
+	if (data?.fetch === "failed")
+		parts.push(
+			plainPart(
+				PRIORITY.dataAlert,
+				["⚠ providers.dev: no data, fetch failed", "⚠ providers.dev failed", ALERT],
+				"warning",
+			),
+		);
 	if (data?.staleMs !== undefined) {
-		parts.push(plainPart(PRIORITY.dataAlert, [`⚠ providers.dev refresh failed: data ${ageText(data.staleMs)} old`, `⚠ data ${ageText(data.staleMs)} old`, ALERT], "warning"));
+		parts.push(
+			plainPart(
+				PRIORITY.dataAlert,
+				[
+					`⚠ providers.dev refresh failed: data ${ageText(data.staleMs)} old`,
+					`⚠ data ${ageText(data.staleMs)} old`,
+					ALERT,
+				],
+				"warning",
+			),
+		);
 	}
 	// The goal says how far the period stands only beside a warm cache: not while a request runs or once it is cold.
 	const kept = view.countdown?.state === "warm" || view.countdown?.state === "refreshing";
-	if (view.stopped) parts.push(plainPart(PRIORITY.warmNote, ["warming stopped until your next message", "warming stopped"], "muted"));
+	if (view.stopped)
+		parts.push(plainPart(PRIORITY.warmNote, ["warming stopped until your next message", "warming stopped"], "muted"));
 	else if (view.keepWarm && "goal" in view.keepWarm && !kept) parts.push(goalPart(view.keepWarm.goal, false));
 	else if (warm && warm.priority !== PRIORITY.warmAlert) parts.push(warm);
 	if (view.lifetimes) parts.push(...lifetimeParts(view.lifetimes));
 	if (view.sent) parts.push(sentPart(view.sent));
 	if (view.price) parts.push(pricePart(view.price));
-	if (data?.fetch === "offline") parts.push(plainPart(PRIORITY.offline, ["providers.dev: no data (PI_OFFLINE)", "PI_OFFLINE"], "muted"));
+	if (data?.fetch === "offline")
+		parts.push(plainPart(PRIORITY.offline, ["providers.dev: no data (PI_OFFLINE)", "PI_OFFLINE"], "muted"));
 	if (data?.noData) {
 		const named = data.noData.filter((entry): entry is string => entry !== null);
-		const wide = named.length === 0 ? "no data: no providers.dev entry named" : `providers.dev: no data for ${named.map((entry) => outsideText(entry, NOTE_ID_COLUMNS)).join(" or ")}`;
+		const wide =
+			named.length === 0
+				? "no data: no providers.dev entry named"
+				: `providers.dev: no data for ${named.map((entry) => outsideText(entry, NOTE_ID_COLUMNS)).join(" or ")}`;
 		const narrow = named.length === 1 ? `no data for ${outsideText(named[0], FOOTER_ID_COLUMNS)}` : "no data";
 		parts.push(plainPart(PRIORITY.noEntry, [wide, narrow, "no data"], "dim"));
 	} else if (data?.noEntry) parts.push(plainPart(PRIORITY.noEntry, ["providers.dev: no data for this model"], "dim"));
@@ -551,13 +697,19 @@ export function fitParts(parts: Part[], width: number): Array<number | undefined
 }
 
 /** The footer text, fitted to `width` columns; `paint` colours a segment in its tone. Undefined when there is nothing to show. */
-export function formatFooter(view: FooterView, width = Number.POSITIVE_INFINITY, paint: (text: string, tone: Tone) => string = (text) => text): string | undefined {
+export function formatFooter(
+	view: FooterView,
+	width = Number.POSITIVE_INFINITY,
+	paint: (text: string, tone: Tone) => string = (text) => text,
+): string | undefined {
 	const parts = footerParts(view);
 	if (parts.length === 0) return undefined;
 	const chosen = fitParts(parts, width);
 	const shown = parts.flatMap((part, i) => {
 		const form = chosen[i];
-		return form === undefined ? [] : [part.forms[form].map((piece) => (piece.tone ? paint(piece.text, piece.tone) : piece.text)).join("")];
+		return form === undefined
+			? []
+			: [part.forms[form].map((piece) => (piece.tone ? paint(piece.text, piece.tone) : piece.text)).join("")];
 	});
 	return shown.join(SEPARATOR);
 }
