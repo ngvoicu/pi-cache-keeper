@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.13.5] - 2026-12-11
+
+Reads profile `stamp.source` trust metadata from `providers.dev` v2 cache profiles, marks imported catalog lifetimes in the footer and `/cache-keeper`, and refuses automated paid keep-warm refreshes on unverified imported lifetimes.
+
+- **Tolerant `rely_on_source` & trust-tier evidence (`readings/profile-evidence.ts`).** Reads `stamp.source` on `providers.dev` v2 cache profiles outside `cacheProfileSchema` (keeping `reading-schema.ts` and `examples.json` unchanged) and combines route trust fail-closed (lowest trust tier wins: `measured` > `providers.dev` / `provider-docs` > `models.dev` / `pi.dev`).
+- **`(imported)` footer mark & paid keep-warm gate.** Marks unverified imported catalog lifetimes (`models.dev` / `pi.dev`) as `(imported)` in wide footer forms (`cache 5m (imported)`, `short 5m (in use, imported)`), never combining `~` with `(imported)`, prints `(imported from <source>, not checked)` in `/cache-keeper`, and refuses automated paid (`raw_billing !== "included"`) keep-warm refreshes on imported lifetimes (`REFUSED.importedLifetime`, non-halting so countdowns and cached compaction before expiry continue normally; subscription routes, unstamped compatibility shards, and wire-reported 1h writes remain allowed).
+- **Modular cleanup & docs.** Extracts `shown-price.ts` keeping every production module `<= 450` LOC and updates `README.md`, `docs/reference.md`, `docs/keep-warm.md`, and `docs/maintainers.md`.
+
+**Update** with `pi update --extension npm:pi-cache-keeper`, then restart Pi.
+
 ## [0.13.4] - 2026-12-11
 
 Reads optional `hit_rate_inside` and counted `checks` totals from `providers.dev` v2 cache profiles and replaces bare `0s` / missing single-tier footer labels with explicit per-tier cache lifetime states.
