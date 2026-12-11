@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.13.4] - 2026-12-11
+
+Reads optional `hit_rate_inside` and counted `checks` totals from `providers.dev` v2 cache profiles and replaces bare `0s` / missing single-tier footer labels with explicit per-tier cache lifetime states.
+
+- **Tolerant profile evidence readers (`readings/profile-evidence.ts`).** Adds optional readers for `hit_rate_inside` and counted `checks` totals on `providers.dev` v2 cache profiles while keeping `reading-schema.ts` unchanged and backward-compatible with older shards, reporting `rely_on_checks` through `evaluateReading` and combining evidence across accounts in `combineRoute`.
+- **Generic per-tier footer states & unstated-control `long` display.** Classifies each tier (`timed` with `~` when best-effort `< 95%`, `unsafe` showing `no safe cache lifetime · hit X/Y` when exact counts are available, `none` showing `no cache`, `absent` omitting unsupported or single-tier `long`, and `unknown`), collapses identical single-tier states (`cache 30m`, `cache ~30m`, `no cache`, `no safe cache lifetime`), and resolves published `long` profiles for display when cache controls are unstated while preserving API-scoped restrictions.
+- **No false cold countdown warnings on `0s` / `no cache` tiers.** Suppresses `cache cold · next message full price` warnings on `0s` / `no cache` tiers while keeping `warm`, `in use`, and `refreshing` indicators intact, leaving `dispatch.ts` keep-warm budget / stop-on-miss logic and `models.json` behavior unchanged.
+- **Documentation.** Updates `README.md` and `docs/reference.md` with the per-tier and single-tier footer states.
+
+**Update** with `pi update --extension npm:pi-cache-keeper`, then restart Pi.
+
 ## [0.13.3] - 2026-12-11
 
 Mirrors the shared `readings/` modules with `pi-provimux`, completes the modular flat-layout refactor with Biome formatting, and aligns dev pins and tests on Pi `1.9.0`.
