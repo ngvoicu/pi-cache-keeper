@@ -22,11 +22,38 @@ import {
 } from "./profile-state.ts";
 import * as R from "./readings/index.ts";
 
+type ModelId = { provider: string; id: string };
+type PaidOutcome = { seq: number; receipt: R.AnsweredAttempt; upstreams: Upstream[] };
+type AnswerRouteData = { model?: unknown; at?: unknown; entry?: unknown; upstreams?: unknown; billingMode?: unknown };
+type AnswerRouteEntry = SessionEntry & { customType: string; data: AnswerRouteData };
+
+const modelKeyOf = (model: ModelId): string => `${model.provider}/${model.id}`;
+
+/** Whether `entry` is the answer route written for the model `key` answering at `at`. */
+function isAnswerRouteOf(entry: SessionEntry, key: string, at: number): entry is AnswerRouteEntry {
+	const custom = entry as SessionEntry & { customType?: string; data?: AnswerRouteData };
+	return (
+		custom.type === "custom" &&
+		custom.customType === ANSWER_ROUTE_TYPE &&
+		custom.data?.model === key &&
+		custom.data.at === at
+	);
+}
+
+const receiptIdentity = (providerId: string, modelId: string, receipt: R.AnsweredAttempt): string =>
+	canonical({
+		provider: providerId,
+		model: modelId,
+		account: receipt.account,
+		entry: receipt.entry,
+		billing_mode: receipt.billing_mode,
+	});
+
 export class AnswerLedger {
 	readonly answeredBy = new Map<string, Upstream[]>();
 	readonly unattributedKeys = new Set<string>();
 	readonly provenAnswers = new Map<string, ProvenAnswer>();
-	readonly paidOutcomes = new Map<string, { seq: number; receipt: R.AnsweredAttempt; upstreams: Upstream[] }>();
+	readonly paidOutcomes = new Map<string, PaidOutcome>();
 	readonly namedAnswers = new Map<string, NamedAnswer>();
 	readonly answerEnds = new Map<string, number>();
 	readonly reports = new Map<string, RouteReport>();
@@ -46,35 +73,36 @@ export class AnswerLedger {
 
 	private isGatewayProvider = (provider: string): boolean => this.bridge.providerId() === provider;
 
-	answeredFor = (model: { provider: string; id: string } | undefined): Upstream[] | undefined =>
-		model ? this.answeredBy.get(`${model.provider}/${model.id}`) : undefined;
+	/** Whether an outcome belongs to another session than the one this keeper is in. */
+	private isOtherSession = (event: { sessionId?: string }): boolean =>
+		event.sessionId !== undefined && this.state.sessionId !== undefined && event.sessionId !== this.state.sessionId;
+
+	/** The clock of the held period when that period is taken and fixed on the model `key`. */
+	private takenClockOf = (key: string) => {
+		const period = this.state.period;
+		if (period?.clock && period.taken && period.fixed?.model === key) return period.clock;
+		return undefined;
+	};
+
+	answeredFor = (model: ModelId | undefined): Upstream[] | undefined =>
+		model ? this.answeredBy.get(modelKeyOf(model)) : undefined;
 
 	/** Latest confirmed ordinary protocol-3 answer for `model` (cleared on `unattributed_ordinary`). */
-	provenAnswerOf = (model: { provider: string; id: string } | undefined): ProvenAnswer | undefined =>
-		model ? this.provenAnswers.get(`${model.provider}/${model.id}`) : undefined;
+	provenAnswerOf = (model: ModelId | undefined): ProvenAnswer | undefined =>
+		model ? this.provenAnswers.get(modelKeyOf(model)) : undefined;
 
 	recordOf = (ctx: ExtensionContext, key: string, at: number): NamedAnswer | undefined => {
-		const kept = this.namedAnswers.get(`${key} ${at}`);
-		if (kept) return kept;
-		let all: SessionEntry[];
+		const cached = this.namedAnswers.get(`${key} ${at}`);
+		if (cached) return cached;
+		let entries: SessionEntry[];
 		try {
-			all = ctx.sessionManager.getEntries();
+			entries = ctx.sessionManager.getEntries();
 		} catch {
 			return undefined;
 		}
-		for (let i = all.length - 1; i >= 0; i--) {
-			const entry = all[i] as SessionEntry & {
-				customType?: string;
-				data?: { model?: unknown; at?: unknown; entry?: unknown; upstreams?: unknown; billingMode?: unknown };
-			};
-			if (
-				entry.type !== "custom" ||
-				entry.customType !== ANSWER_ROUTE_TYPE ||
-				entry.data?.model !== key ||
-				entry.data.at !== at
-			) {
-				continue;
-			}
+		for (let index = entries.length - 1; index >= 0; index--) {
+			const entry = entries[index];
+			if (!isAnswerRouteOf(entry, key, at)) continue;
 			const upstreams = parseStoredUpstreams(entry.data.upstreams);
 			const namedEntry = entry.data.entry === null ? null : (cleanEntryId(entry.data.entry) ?? null);
 			if (!upstreams) return undefined;
@@ -86,39 +114,36 @@ export class AnswerLedger {
 		return undefined;
 	};
 
-	namedFor = (ctx: ExtensionContext, model: { provider: string; id: string }): NamedAnswer | undefined => {
+	namedFor = (ctx: ExtensionContext, model: ModelId): NamedAnswer | undefined => {
 		if (!this.isGatewayProvider(model.provider)) return undefined;
-		const key = `${model.provider}/${model.id}`;
-		const latest =
-			this.liveNamed?.key === key && this.answeredFor(model) === this.liveNamed.named.upstreams
-				? this.liveNamed
-				: undefined;
-		if (latest && (this.state.running || latest.seq > (this.answerEnds.get(key) ?? -1))) return latest.named;
+		const key = modelKeyOf(model);
+		const live = this.liveNamed;
+		if (live?.key === key && this.answeredFor(model) === live.named.upstreams) {
+			if (this.state.running || live.seq > (this.answerEnds.get(key) ?? -1)) return live.named;
+		}
 		let branch: SessionEntry[];
 		try {
 			branch = ctx.sessionManager.getBranch();
 		} catch {
 			return undefined;
 		}
-		const last = lastAnswerOf(branch, model);
-		return last ? this.recordOf(ctx, key, last.at) : undefined;
+		const lastAnswer = lastAnswerOf(branch, model);
+		return lastAnswer ? this.recordOf(ctx, key, lastAnswer.at) : undefined;
 	};
 
-	namedUpstreams = (named: NamedAnswer): Upstream[] =>
-		(named.upstreams.length > 0 ? named.upstreams : [{ provider: named.entry?.split("/")[0] ?? "provimux" }]).map(
-			(one) => ({
-				...one,
-				entry: named.entry,
-				...(named.billingMode !== undefined && one.billingMode === undefined
-					? { billingMode: named.billingMode }
-					: {}),
-			}),
-		);
+	namedUpstreams = (named: NamedAnswer): Upstream[] => {
+		const upstreams: Upstream[] =
+			named.upstreams.length > 0 ? named.upstreams : [{ provider: named.entry?.split("/")[0] ?? "provimux" }];
+		return upstreams.map((upstream) => {
+			const inheritsBillingMode = named.billingMode !== undefined && upstream.billingMode === undefined;
+			return { ...upstream, entry: named.entry, ...(inheritsBillingMode ? { billingMode: named.billingMode } : {}) };
+		});
+	};
 
 	lastServed = (ctx: ExtensionContext, model: Model<Api>): Upstream[] | undefined => {
 		const reported = this.answeredFor(model);
 		if (reported) return reported;
-		if (this.unattributedKeys.has(`${model.provider}/${model.id}`)) return undefined;
+		if (this.unattributedKeys.has(modelKeyOf(model))) return undefined;
 		const named = this.namedFor(ctx, model);
 		return named ? this.namedUpstreams(named) : undefined;
 	};
@@ -127,23 +152,17 @@ export class AnswerLedger {
 		const model = ctx.model;
 		if (!model) return;
 		try {
-			const key = `${model.provider}/${model.id}`;
-			const last = lastAnswerOf(ctx.sessionManager.getBranch(), model);
-			const named = last && this.namedAnswers.get(`${key} ${last.at}`);
-			if (!last || !named) return;
-			const written = ctx.sessionManager.getEntries().some((entry) => {
-				const custom = entry as SessionEntry & { customType?: string; data?: { model?: unknown; at?: unknown } };
-				return (
-					custom.type === "custom" &&
-					custom.customType === ANSWER_ROUTE_TYPE &&
-					custom.data?.model === key &&
-					custom.data.at === last.at
-				);
-			});
-			if (!written) {
+			const key = modelKeyOf(model);
+			const lastAnswer = lastAnswerOf(ctx.sessionManager.getBranch(), model);
+			if (!lastAnswer) return;
+			const named = this.namedAnswers.get(`${key} ${lastAnswer.at}`);
+			if (!named) return;
+			const entries = ctx.sessionManager.getEntries();
+			const alreadyWritten = entries.some((entry) => isAnswerRouteOf(entry, key, lastAnswer.at));
+			if (!alreadyWritten) {
 				this.state.pi.appendEntry(ANSWER_ROUTE_TYPE, {
 					model: key,
-					at: last.at,
+					at: lastAnswer.at,
 					entry: named.entry,
 					upstreams: named.upstreams,
 					...(named.billingMode !== undefined ? { billingMode: named.billingMode } : {}),
@@ -152,35 +171,31 @@ export class AnswerLedger {
 		} catch {}
 	};
 
-	paidOutcomeSince = (model: { provider: string; id: string }, since: number) => {
-		const hit = this.paidOutcomes.get(`${model.provider}/${model.id}`);
-		return hit && hit.seq > since ? hit : undefined;
+	paidOutcomeSince = (model: ModelId, since: number): PaidOutcome | undefined => {
+		const outcome = this.paidOutcomes.get(modelKeyOf(model));
+		return outcome && outcome.seq > since ? outcome : undefined;
 	};
 
-	receiptAt = (
-		ctx: ExtensionContext | undefined,
-		model: { provider: string; id: string },
-		entries?: SessionEntry[],
-	) => {
+	receiptAt = (ctx: ExtensionContext | undefined, model: ModelId, entries?: SessionEntry[]) => {
 		const branch = entries ?? ctx?.sessionManager.getBranch();
-		const last = branch ? lastAnswerOf(branch, model) : undefined;
-		const rec = last ? this.namedAnswers.get(`${model.provider}/${model.id} ${last.at}`)?.receipt : undefined;
-		return last && rec ? { at: last.at, receipt: rec } : undefined;
+		const lastAnswer = branch ? lastAnswerOf(branch, model) : undefined;
+		if (!lastAnswer) return undefined;
+		const receipt = this.namedAnswers.get(`${modelKeyOf(model)} ${lastAnswer.at}`)?.receipt;
+		return receipt ? { at: lastAnswer.at, receipt } : undefined;
 	};
 
-	reportSince = (model: { provider: string; id: string }, since: number): RouteReport | undefined => {
-		const report = this.reports.get(`${model.provider}/${model.id}`);
+	reportSince = (model: ModelId, since: number): RouteReport | undefined => {
+		const report = this.reports.get(modelKeyOf(model));
 		return report && report.seq > since ? report : undefined;
 	};
 
 	/** Clear cached answering account after an unattributed `keeper_paid` turn without altering ordinary `provenAnswers`. */
-	clearAnsweredOnUnattributed = (model: { provider: string; id: string }, reason: string): void => {
-		const key = `${model.provider}/${model.id}`;
+	clearAnsweredOnUnattributed = (model: ModelId, reason: string): void => {
+		const key = modelKeyOf(model);
 		this.answeredBy.delete(key);
 		this.paidOutcomes.delete(key);
-		const p = this.state.period;
-		if (p?.clock && p.taken && p.fixed?.model === key)
-			p.clock.served(`unattributed keeper_paid (${reason}) (#${++this.order})`);
+		const clock = this.takenClockOf(key);
+		if (clock) clock.served(`unattributed keeper_paid (${reason}) (#${++this.order})`);
 	};
 
 	private storeReceipt = (
@@ -192,13 +207,7 @@ export class AnswerLedger {
 	) => {
 		const key = `${providerId}/${modelId}`;
 		const upstreams = upstreamFromReceipt(receipt, this.bridge.getModelRoute(modelId));
-		const identity = canonical({
-			provider: providerId,
-			model: modelId,
-			account: receipt.account,
-			entry: receipt.entry,
-			billing_mode: receipt.billing_mode,
-		});
+		const identity = receiptIdentity(providerId, modelId, receipt);
 		const seq = ++this.order;
 		const report: RouteReport = { at: Date.now(), seq, key, identity, upstreams };
 		this.answeredBy.set(key, upstreams);
@@ -217,24 +226,18 @@ export class AnswerLedger {
 				upstreams,
 			});
 			this.runLog.push(report);
-		} else this.paidOutcomes.set(key, { seq, receipt, upstreams });
-		const p = this.state.period;
-		if (p?.clock && p.taken && p.fixed?.model === key) p.clock.served(identity);
-		const split = receipt.entry ? R.splitRef(receipt.entry) : null;
-		return {
-			unheldProviders: split && !this.catalog().hasProvider(split.provider) ? [split.provider] : [],
-			upstreams,
-		};
+		} else {
+			this.paidOutcomes.set(key, { seq, receipt, upstreams });
+		}
+		this.takenClockOf(key)?.served(identity);
+		const entryRef = receipt.entry ? R.splitRef(receipt.entry) : null;
+		const unheld = entryRef !== null && !this.catalog().hasProvider(entryRef.provider);
+		return { unheldProviders: unheld ? [entryRef.provider] : [], upstreams };
 	};
 
 	/** Apply a per-fetch `keeper_paid` outcome without touching ordinary `provenAnswers`, `liveNamed`, or `runLog`. */
 	applyKeeperOutcome = (event: KeeperTurnOutcome): { unheldProviders: string[]; upstreams?: Upstream[] } => {
-		if (
-			event.sessionId !== undefined &&
-			this.state.sessionId !== undefined &&
-			event.sessionId !== this.state.sessionId
-		)
-			return { unheldProviders: [] };
+		if (this.isOtherSession(event)) return { unheldProviders: [] };
 		if (event.kind === "unattributed") {
 			this.clearAnsweredOnUnattributed({ provider: event.providerId, id: event.modelId }, event.reason);
 			return { unheldProviders: [] };
@@ -244,14 +247,8 @@ export class AnswerLedger {
 
 	/** Apply a post-completion protocol-3 turn outcome (`ordinary`, `builtin_warm`, or `unattributed_ordinary`). */
 	applyConfirmedOutcome = (event: ConfirmedTurnOutcomeEvent): { unheldProviders: string[] } => {
-		if (
-			event.sessionId !== undefined &&
-			this.state.sessionId !== undefined &&
-			event.sessionId !== this.state.sessionId
-		)
-			return { unheldProviders: [] };
+		if (this.isOtherSession(event)) return { unheldProviders: [] };
 		const key = `${event.providerId}/${event.modelId}`;
-		const p = this.state.period;
 		if (event.kind === "unattributed_ordinary") {
 			this.answeredBy.delete(key);
 			this.paidOutcomes.delete(key);
@@ -268,27 +265,16 @@ export class AnswerLedger {
 			};
 			this.reports.set(key, report);
 			this.runLog.push(report);
-			if (p?.clock && p.taken && p.fixed?.model === key) p.clock.served(report.identity);
+			this.takenClockOf(key)?.served(report.identity);
 			return { unheldProviders: [] };
 		}
-		const ownWarm = event.operation === "builtin_warm" && this.state.warming !== undefined && p?.fixed?.model === key;
-		if (event.operation === "builtin_warm" && !ownWarm) {
-			if (p?.clock && p.taken && p.fixed?.model === key) {
-				p.clock.served(
-					canonical({
-						provider: event.providerId,
-						model: event.modelId,
-						account: event.receipt.account,
-						entry: event.receipt.entry,
-						billing_mode: event.receipt.billing_mode,
-					}),
-				);
-			}
+		const isBuiltinWarm = event.operation === "builtin_warm";
+		const ownWarm = isBuiltinWarm && this.state.warming !== undefined && this.state.period?.fixed?.model === key;
+		if (isBuiltinWarm && !ownWarm) {
+			this.takenClockOf(key)?.served(receiptIdentity(event.providerId, event.modelId, event.receipt));
 			return { unheldProviders: [] };
 		}
-		return {
-			unheldProviders: this.storeReceipt(event.providerId, event.modelId, event.receipt, !ownWarm, event.completedAt)
-				.unheldProviders,
-		};
+		const stored = this.storeReceipt(event.providerId, event.modelId, event.receipt, !ownWarm, event.completedAt);
+		return { unheldProviders: stored.unheldProviders };
 	};
 }

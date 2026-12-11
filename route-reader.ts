@@ -7,7 +7,7 @@ import { AnswerLedger } from "./answer-ledger.ts";
 import { toGatewayRouteSnapshot, type ProvimuxBridgeClient } from "./bridge-client.ts";
 import type { Payload } from "./cached-request.ts";
 import { payloadTier } from "./keep-warm.ts";
-import type { GatewayRouteSnapshot, Upstream } from "./models-overrides.ts";
+import type { AccountRow, GatewayRouteSnapshot, Upstream } from "./models-overrides.ts";
 import { canonical, sharedPrefixKey, subscriptionReader, type Asked, type KeeperState } from "./profile-state.ts";
 import type * as R from "./readings/index.ts";
 import {
@@ -32,6 +32,28 @@ import {
 	type ShownValues,
 } from "./shown.ts";
 
+/** The billing mode of a single served account (`null` when it names none); `undefined` unless exactly one served. */
+const servedBillingMode = (served: Upstream[] | undefined): string | null | undefined =>
+	served?.length === 1 ? (served[0]?.billingMode ?? null) : undefined;
+
+/** The listed account rows a served account stands for: its own account marker's row, else the rows naming its entry. */
+function listedRowsOf(listed: AccountRow[], answeredRef: string | undefined, accountMarker: string | undefined) {
+	const ownRows = accountMarker ? listed.filter((row) => row.account === accountMarker) : [];
+	if (ownRows.length === 1) return ownRows;
+	if (!answeredRef) return [];
+	return listed.filter((row) => namesOf(row).includes(answeredRef));
+}
+
+/** Whether a served upstream is the listed one: the same entry, else the same provider, subscription and model. */
+function servedAsListed(upstream: Upstream, listed: Upstream): boolean {
+	if (listed.entry) return upstream.entry === listed.entry;
+	return (
+		upstream.provider === listed.provider &&
+		(listed.subscription === undefined || upstream.subscription === listed.subscription) &&
+		(listed.model === undefined || upstream.model === listed.model)
+	);
+}
+
 export class RouteReader {
 	readonly answers: AnswerLedger;
 
@@ -53,8 +75,9 @@ export class RouteReader {
 		const live = this.bridge.getReadingsCatalog();
 		if (live.snapshot !== null) {
 			this.state.profile.start.heldCatalog = live;
-			if (this.state.profile.start.checkedAt === undefined)
+			if (this.state.profile.start.checkedAt === undefined) {
 				this.state.profile.start.checkedAt = this.bridge.getCheckedAtMs();
+			}
 		}
 		return live;
 	};
@@ -66,10 +89,10 @@ export class RouteReader {
 	gatewayRoutes = (): Record<string, Record<string, GatewayRouteSnapshot>> => {
 		const providerId = this.bridge.providerId();
 		if (!providerId) return {};
-		const raw = this.bridge.getAllModelRoutes();
-		if (raw.size === 0) return {};
+		const modelRoutes = this.bridge.getAllModelRoutes();
+		if (modelRoutes.size === 0) return {};
 		const models: Record<string, GatewayRouteSnapshot> = {};
-		for (const [id, view] of raw) models[id] = toGatewayRouteSnapshot(view);
+		for (const [modelId, view] of modelRoutes) models[modelId] = toGatewayRouteSnapshot(view);
 		return { [providerId]: models };
 	};
 
@@ -103,18 +126,14 @@ export class RouteReader {
 		if (served) {
 			const route = gatewayRoute(model, served);
 			if (!listed || route.kind !== "provimux") return route;
-			const accounts = route.accounts.flatMap((account, i) => {
-				const ref = account.answered[0];
-				const marker = served[i]?.account;
-				const own = marker ? listed.filter((row) => row.account === marker) : [];
-				const rows = own.length === 1 ? own : ref ? listed.filter((row) => namesOf(row).includes(ref)) : [];
-				return rows.length === 0
-					? [account]
-					: rows.map((row) => ({
-							...account,
-							adds: row.adds === null ? null : { ...row.adds },
-							billing_mode: account.billing_mode ?? row.billingMode ?? null,
-						}));
+			const accounts = route.accounts.flatMap((account, index) => {
+				const rows = listedRowsOf(listed, account.answered[0], served[index]?.account);
+				if (rows.length === 0) return [account];
+				return rows.map((row) => ({
+					...account,
+					adds: row.adds === null ? null : { ...row.adds },
+					billing_mode: account.billing_mode ?? row.billingMode ?? null,
+				}));
 			});
 			return { ...route, accounts };
 		}
@@ -131,41 +150,32 @@ export class RouteReader {
 		asked: Asked = {},
 		subscribed?: (model: Model<Api>) => boolean,
 	): { route: Route; values: ShownValues; model: Model<Api> } => {
-		const held = this.catalog();
+		const heldCatalog = this.catalog();
 		const route = this.routeOf(model, served, subscribed);
 		const at = this.state.profile.start.at;
 		const request = asked.request;
 		const carried =
-			asked.lifetime ?? (request?.payload ? carriedLifetime(held, route, request.payload, model.api) : undefined);
-		const tier = typeof request?.payload?.service_tier === "string" ? request.payload.service_tier : null;
+			asked.lifetime ??
+			(request?.payload ? carriedLifetime(heldCatalog, route, request.payload, model.api) : undefined);
+		const serviceTier = typeof request?.payload?.service_tier === "string" ? request.payload.service_tier : null;
 		const claudeBlock = claudeBlockFromPayload(model.api, request?.payload);
 		const payloadRegion = regionFromPayload(request?.payload);
-		const billingMode =
-			asked.billingMode !== undefined
-				? asked.billingMode
-				: served?.length === 1
-					? (served[0]?.billingMode ?? null)
-					: undefined;
-		const optCtx = {
+		const billingMode = asked.billingMode !== undefined ? asked.billingMode : servedBillingMode(served);
+		const routeOptions = {
 			api: model.api,
 			...(billingMode !== undefined ? { billing_mode: billingMode } : {}),
 			...(payloadRegion !== undefined ? { payload_region: payloadRegion } : {}),
 			...(claudeBlock ? { claude_block: claudeBlock } : {}),
 		};
-		const values = shownValues(held, route, {
+		const values = shownValues(heldCatalog, route, {
 			input_tokens: asked.tokens ?? 0,
 			lifetime: carried ?? null,
-			service_tier: tier,
+			service_tier: serviceTier,
 			at,
-			...optCtx,
+			...routeOptions,
 		});
-		const lifetimes = tierLifetimes(
-			held,
-			route,
-			at,
-			request && carried !== undefined ? { tier: request.tier, value: carried } : undefined,
-			optCtx,
-		);
+		const carriedTier = request && carried !== undefined ? { tier: request.tier, value: carried } : undefined;
+		const lifetimes = tierLifetimes(heldCatalog, route, at, carriedTier, routeOptions);
 		return { route, values, model: valuedModel(model, values, lifetimes) };
 	};
 
@@ -174,47 +184,47 @@ export class RouteReader {
 		served?: Upstream[],
 	): "short" | "long" | undefined => {
 		if (!request?.payload) return undefined;
-		const held = this.catalog();
+		const heldCatalog = this.catalog();
 		const activeServed = served ?? this.servedNow(request.model);
 		const route = this.routeOf(request.model, activeServed);
-		const carried = carriedLifetime(held, route, request.payload, request.model.api);
+		const carried = carriedLifetime(heldCatalog, route, request.payload, request.model.api);
 		const claudeBlock = claudeBlockFromPayload(request.model.api, request.payload);
-		const billingMode =
-			activeServed && activeServed.length === 1 ? (activeServed[0]?.billingMode ?? null) : undefined;
-		const profile =
-			carried === undefined
-				? undefined
-				: profileOf(held, route, carried, {
-						api: request.model.api,
-						...(billingMode !== undefined ? { billing_mode: billingMode } : {}),
-						...(claudeBlock ? { claude_block: claudeBlock } : {}),
-					});
-		return profile ?? payloadTier(request.model.api, request.payload);
+		const billingMode = servedBillingMode(activeServed);
+		if (carried !== undefined) {
+			const profile = profileOf(heldCatalog, route, carried, {
+				api: request.model.api,
+				...(billingMode !== undefined ? { billing_mode: billingMode } : {}),
+				...(claudeBlock ? { claude_block: claudeBlock } : {}),
+			});
+			if (profile !== undefined) return profile;
+		}
+		return payloadTier(request.model.api, request.payload);
 	};
 
 	longAskedUnread = (request: { model: Model<Api>; payload?: Payload }, served?: Upstream[]): boolean => {
 		if (!request.payload) return false;
-		const held = this.catalog();
+		const heldCatalog = this.catalog();
 		const route = this.routeOf(request.model, served ?? this.servedNow(request.model));
 		return (
-			carriedLifetime(held, route, request.payload, request.model.api) === null &&
-			profileOf(held, route, null, { api: request.model.api }) === "short"
+			carriedLifetime(heldCatalog, route, request.payload, request.model.api) === null &&
+			profileOf(heldCatalog, route, null, { api: request.model.api }) === "short"
 		);
 	};
 
-	gatewayTier = (route: Route, api?: string): "short" | "long" | undefined =>
-		route.kind === "provimux" &&
-		route.accounts.some((account) => account.adds !== null && account.adds["cache.retention"] !== undefined) &&
-		route.accounts.every((account) => account.adds !== null)
-			? profileOf(this.catalog(), route, null, { api })
-			: undefined;
+	gatewayTier = (route: Route, api?: string): "short" | "long" | undefined => {
+		if (route.kind !== "provimux") return undefined;
+		const setsRetention = route.accounts.some(
+			(account) => account.adds !== null && account.adds["cache.retention"] !== undefined,
+		);
+		if (!setsRetention || !route.accounts.every((account) => account.adds !== null)) return undefined;
+		return profileOf(this.catalog(), route, null, { api });
+	};
 
-	requestOf = (model: Model<Api>) =>
-		this.state.captured &&
-		this.state.captured.model.provider === model.provider &&
-		this.state.captured.model.id === model.id
-			? this.state.captured
-			: undefined;
+	requestOf = (model: Model<Api>) => {
+		const captured = this.state.captured;
+		if (!captured || captured.model.provider !== model.provider || captured.model.id !== model.id) return undefined;
+		return captured;
+	};
 
 	defaultMsOf = (model: Model<Api>, served?: Upstream[]) =>
 		defaultLifetimeMs(this.catalog(), this.routeOf(model, served), { api: model.api });
@@ -226,32 +236,23 @@ export class RouteReader {
 		const route = model ? this.gatewayModelRoute(model.provider, model.id) : undefined;
 		if (!model || !upstreams || !route || upstreams.length === 0) return undefined;
 		const rows = route.accounts ?? [];
-		if (
+		const ranked =
 			rows.length > 0 &&
 			rows.every((row) => row.account !== undefined && row.priority !== undefined) &&
-			upstreams.every((one) => one.account !== undefined)
-		) {
-			const top = Math.max(...rows.map((row) => row.priority as number));
-			const first = new Set(rows.filter((row) => row.priority === top).map((row) => row.account));
-			return upstreams.every((one) => first.has(one.account)) ? undefined : upstreams;
+			upstreams.every((upstream) => upstream.account !== undefined);
+		if (ranked) {
+			const topPriority = Math.max(...rows.map((row) => row.priority as number));
+			const firstChoice = new Set(rows.filter((row) => row.priority === topPriority).map((row) => row.account));
+			return upstreams.every((upstream) => firstChoice.has(upstream.account)) ? undefined : upstreams;
 		}
-		const unlisted = (one: Upstream) =>
-			one.account !== undefined &&
+		const unlisted = (upstream: Upstream) =>
+			upstream.account !== undefined &&
 			rows.length > 0 &&
-			rows.every((row) => row.account !== undefined && row.account !== one.account);
-		return upstreams.every(
-			(one) =>
-				!unlisted(one) &&
-				route.upstreams.some((listed) =>
-					listed.entry
-						? one.entry === listed.entry
-						: one.provider === listed.provider &&
-							(listed.subscription === undefined || one.subscription === listed.subscription) &&
-							(listed.model === undefined || one.model === listed.model),
-				),
-		)
-			? undefined
-			: upstreams;
+			rows.every((row) => row.account !== undefined && row.account !== upstream.account);
+		const asListed = upstreams.every(
+			(upstream) => !unlisted(upstream) && route.upstreams.some((listed) => servedAsListed(upstream, listed)),
+		);
+		return asListed ? undefined : upstreams;
 	};
 
 	servedNow = (model: Model<Api>): Upstream[] | undefined => {
@@ -277,10 +278,11 @@ export class RouteReader {
 	): { key: string; ttl: string } | undefined => {
 		if (!model.baseUrl) return undefined;
 		const key = sharedPrefixKey(cwd, retention);
-		const long = key ? this.longFor(model) : null;
-		return key && long && long.settings.some((one) => one.path === "/prompt_cache_options/ttl")
-			? { key, ttl: long.value }
-			: undefined;
+		if (!key) return undefined;
+		const longRetention = this.longFor(model);
+		if (!longRetention) return undefined;
+		const setsTtl = longRetention.settings.some((setting) => setting.path === "/prompt_cache_options/ttl");
+		return setsTtl ? { key, ttl: longRetention.value } : undefined;
 	};
 
 	standIn = (model: { provider: string; id: string }): string => {
@@ -294,12 +296,11 @@ export class RouteReader {
 	/** Whether `long` retention gains strictly over `short` for `model` when catalog data is active. */
 	allowsLong = (model: Model<Api>): boolean => {
 		if (!this.state.config.modelData) return true;
-		const cat = this.catalog();
-		if (cat.snapshot === null) return true;
+		const heldCatalog = this.catalog();
+		if (heldCatalog.snapshot === null) return true;
 		const route = this.routeOf(model);
-		return (
-			reached(cat, route).length === 0 ||
-			longGains(tierLifetimes(cat, route, this.state.profile.start.at, undefined, { api: model.api }))
-		);
+		if (reached(heldCatalog, route).length === 0) return true;
+		const lifetimes = tierLifetimes(heldCatalog, route, this.state.profile.start.at, undefined, { api: model.api });
+		return longGains(lifetimes);
 	};
 }
