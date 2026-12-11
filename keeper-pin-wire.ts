@@ -1,25 +1,22 @@
 /**
- * Pure wire-format, eligibility, cache-term, HTTP refusal, receipt, and summary-digest helpers
- * for Provimux guarded Claude Messages (`POST /v1/provimux/keeper/messages`, `v8.1.15-pmx.2`).
+ * The guarded dispatch's types and outcome, and pure eligibility, cache-term, HTTP refusal, receipt, and
+ * summary-digest helpers for Provimux guarded Claude Messages (`POST /v1/provimux/keeper/messages`,
+ * `v8.1.15-pmx.2`). The request itself (pin header, target, headers, body) is in `keeper-pin-request.ts`.
  */
 import { createHash } from "node:crypto";
-import type { Api, Model } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { GatewayCapabilities, ModelRouteView, ProvimuxBridgeClient } from "./bridge-client.ts";
 import { cacheSites } from "./cache-sites.ts";
 import { isPlainObject, type Payload } from "./cached-request.ts";
 import type { Quote } from "./dispatch.ts";
+import { isValidKeeperMarker, KEEPER_PIN_HEADER } from "./keeper-pin-request.ts";
 import * as R from "./readings/index.ts";
 import { canonical, type ProvenAnswer } from "./state-types.ts";
 
-export const KEEPER_PIN_HEADER = "X-Provimux-Keeper-Pin" as const;
-export const KEEPER_PIN_PATH = "/v1/provimux/keeper/messages" as const;
 export const KEEPER_PIN_REFUSAL_TYPE = "provimux_keeper_pin_refused" as const;
 export const KEEPER_RECEIPT_FIELD = "provimux_account" as const;
-export const KEEPER_MARKER_RE = /^[as]\.[a-z2-7]{20}$/;
-export const KEEPER_PIN_TARGET_RE = /\/v1\/provimux\/keeper\/messages\/?(?:[?#]|$)/;
 
-const MAX_PIN_HEADER_LEN = 4096;
 const VALID_SERVICE_TIERS = new Set(["auto", "standard_only", "fast"]);
 
 export type KeeperPinErrorCode =
@@ -39,12 +36,6 @@ export class KeeperPinError extends Error {
 		this.name = "KeeperPinError";
 		this.code = code;
 	}
-}
-
-export interface KeeperPinQuote {
-	readonly marker: string;
-	readonly entry: string;
-	readonly cache: R.ClaudeTtl | null;
 }
 
 export type KeeperEligibility =
@@ -78,83 +69,69 @@ export interface SummaryAttemptInput {
 	readonly instruction: string;
 	readonly customInstructions?: string;
 }
-
-/** True when `value` matches Provimux's strict `[as]\.[a-z2-7]{20}` installation marker format. */
-export const isValidKeeperMarker = (value: unknown): value is string =>
-	typeof value === "string" && KEEPER_MARKER_RE.test(value);
-
-const isPrintableAscii = (value: string): boolean => {
-	for (let i = 0; i < value.length; i++) {
-		const code = value.charCodeAt(i);
-		if (code < 0x20 || code > 0x7e) return false;
-	}
-	return true;
-};
-
-/** True when `value` is a non-empty bounded identity string with no control chars or outer whitespace. */
-export const isValidIdentityValue = (value: string): boolean => {
-	if (!value || value.trim() !== value || value.length > 512) return false;
-	for (let i = 0; i < value.length; i++) {
-		const code = value.charCodeAt(i);
-		if (code <= 0x1f || code === 0x7f) return false;
-	}
-	return true;
-};
-
-const escapeSfString = (value: string): string => value.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
-
-/** Format one structured-field `X-Provimux-Keeper-Pin` header matching `keeperpin.Parse`. */
-export function formatKeeperPinHeader(quote: KeeperPinQuote): string | null {
-	if (!isValidKeeperMarker(quote.marker) || !quote.entry || !isPrintableAscii(quote.entry)) return null;
-	if (quote.cache !== null && !R.isClaudeTtl(quote.cache)) return null;
-	const cachePart = quote.cache === null ? "" : `; cache="${quote.cache}"`;
-	const header = `${quote.marker}; entry="${escapeSfString(quote.entry)}"${cachePart}`;
-	return header.length <= MAX_PIN_HEADER_LEN ? header : null;
+export interface KeeperReceiptSnapshot {
+	readonly marker: string | null;
+	readonly stopCount: number;
+	readonly invalidated: boolean;
+	readonly errorEvent?: string;
+}
+export interface GuardedOutcome {
+	readonly mode: "guarded_messages";
+	readonly registered: boolean;
+	readonly sent: boolean;
+	readonly blockedCode?: KeeperPinErrorCode;
+	readonly blockedReason?: string;
+	readonly httpRefusal?: KeeperHttpRefusal;
+	readonly redirectBlocked: boolean;
+	readonly pinHeader?: string;
+	readonly marker?: string;
+	readonly quote?: Quote;
+	readonly receipt: KeeperReceiptSnapshot;
+	readonly duplicateBlockedCount: number;
+}
+export interface SummaryReservation {
+	readonly key: string;
+	markSent(): void;
+	releaseUnsent(): void;
+}
+export interface GuardedDispatchOptions {
+	readonly model: Model<Api>;
+	readonly sessionId?: string;
+	readonly baseFetch?: typeof fetch;
+	readonly beforeSend: (body: Payload) => { ok: true; quote: Quote } | { ok: false; reason: string };
+	readonly reservation?: SummaryReservation;
+	readonly existingOnProviderStreamEvent?: (data: unknown, model: Model<Api>) => void | Promise<void>;
+}
+export interface GuardedDispatchHandle {
+	readonly fetch: typeof fetch;
+	readonly onProviderStreamEvent: (data: unknown, model: Model<Api>) => void | Promise<void>;
+	register(): boolean;
+	release(): void;
+	outcome(): GuardedOutcome;
+	verifyReceipt(
+		res: Pick<AssistantMessage, "stopReason" | "errorMessage"> | undefined,
+		aborted: boolean,
+	): { ok: true; marker: string } | { ok: false; reason: string };
 }
 
-/** Parse one `X-Provimux-Keeper-Pin` header list using the exact rules of `internal/provimux/keeperpin/pin.go`. */
-export function parseKeeperPinHeader(values: readonly string[]): KeeperPinQuote | null {
-	if (values.length !== 1 || values[0]!.length > MAX_PIN_HEADER_LEN) return null;
-	const trimmed = values[0]!.replace(/^[ \t]+|[ \t]+$/g, "");
-	const semi = trimmed.indexOf(";");
-	if (semi < 0) return null;
-	const marker = trimmed.slice(0, semi);
-	if (!isValidKeeperMarker(marker)) return null;
-	let rest = trimmed.slice(semi + 1);
-	let entry = "";
-	let cache: R.ClaudeTtl | null = null;
-	let sawCache = false;
-	for (;;) {
-		rest = rest.replace(/^ +/, "");
-		const eq = rest.indexOf("=");
-		if (eq <= 0 || rest[eq + 1] !== '"') return null;
-		const name = rest.slice(0, eq);
-		const input = rest.slice(eq + 1);
-		let decoded = "";
-		let i = 1;
-		while (i < input.length && input[i] !== '"') {
-			let ch = input[i]!;
-			if (ch === "\\") {
-				i++;
-				if (i >= input.length || (input[i] !== '"' && input[i] !== "\\")) return null;
-				ch = input[i]!;
-			}
-			const code = ch.charCodeAt(0);
-			if (code < 0x20 || code > 0x7e) return null;
-			decoded += ch;
-			i++;
-		}
-		if (i >= input.length || decoded.length === 0) return null;
-		if (name === "entry" && !entry) entry = decoded;
-		else if (name === "cache" && !sawCache && R.isClaudeTtl(decoded)) {
-			cache = decoded;
-			sawCache = true;
-		} else return null;
-		rest = input.slice(i + 1);
-		if (rest === "") return entry ? { marker, entry, cache } : null;
-		if (rest[0] !== ";") return null;
-		rest = rest.slice(1);
-	}
+/** Summarize a non-success `GuardedOutcome` for `warm-runner.ts` and `compact.ts` settlement. */
+export function describeGuardedFailure(
+	out: GuardedOutcome | undefined,
+	kind: "refresh" | "summary",
+): { kind: "zero_cost" | "refusal" | "redirect"; reason: string } | undefined {
+	if (!out) return undefined;
+	if (out.blockedReason && !out.sent) return { kind: "zero_cost", reason: out.blockedReason };
+	if (out.httpRefusal?.zeroCost) return { kind: "zero_cost", reason: out.httpRefusal.message };
+	if (out.httpRefusal) return { kind: "refusal", reason: out.httpRefusal.message };
+	if (out.redirectBlocked) return { kind: "redirect", reason: `guarded keeper ${kind} was redirected (blocked)` };
+	return undefined;
+}
+
+export function isRedirectRejection(error: unknown): boolean {
+	if (error instanceof KeeperPinError) return error.code === "redirect_blocked";
+	if (!(error instanceof Error)) return false;
+	const cause = (error as { cause?: unknown }).cause;
+	return /redirect/i.test(error.message) || (cause instanceof Error && /redirect/i.test(cause.message));
 }
 
 const modelBaseOf = (ref: string): string => ref.slice(ref.lastIndexOf("/") + 1);
@@ -346,29 +323,6 @@ export function deriveKeeperPinCache(
 		return { ok: false, reason: "unknown cache retention evidence for guarded keeper pin" };
 	}
 	return { ok: false, reason: "the request carries no cache_control breakpoint to pin" };
-}
-
-/** Validate a same-origin Claude Messages URL and rewrite it to `keeperMessagesUrl`, preserving `?query`. */
-export function rewriteGuardedUrl(inputUrl: string, keeperMessagesUrl: string): string | null {
-	try {
-		const req = new URL(inputUrl);
-		const keeper = new URL(keeperMessagesUrl);
-		if (!keeper.pathname.endsWith(KEEPER_PIN_PATH)) return null;
-		const prefix = keeper.pathname.slice(0, -KEEPER_PIN_PATH.length);
-		if (req.origin !== keeper.origin) return null;
-		if (req.pathname !== `${prefix}/v1/messages` && req.pathname !== keeper.pathname) return null;
-		return `${keeper.origin}${keeper.pathname}${req.search}`;
-	} catch {
-		return null;
-	}
-}
-
-/** True when a `fetch` call targets `/v1/provimux/keeper/messages` or carries `X-Provimux-Keeper-Pin`. */
-export function isGuardedRequestLike(input: Parameters<typeof fetch>[0], init?: RequestInit): boolean {
-	const url = input instanceof Request ? input.url : input instanceof URL ? input.href : String(input);
-	if (KEEPER_PIN_TARGET_RE.test(url)) return true;
-	if (input instanceof Request && input.headers.has(KEEPER_PIN_HEADER)) return true;
-	return Boolean(init?.headers && new Headers(init.headers).has(KEEPER_PIN_HEADER));
 }
 
 /** Classify HTTP `412` / `400` responses; only the gateway's exact pre-attempt errors certify zero cost. */

@@ -7,170 +7,44 @@
  * `message_stop` `provimux_account` receipts via Pi 1.8's `onProviderStreamEvent`, deduplicates
  * guarded compaction summaries across hooks, and registers Provimux HTTP Responses as `"unpinned_responses"`.
  */
-import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
+import type { Api, Model } from "@earendil-works/pi-ai";
 import type { KeeperTurnOutcome, ProvimuxBridgeClient } from "./bridge-client.ts";
-import { isPlainObject, type Payload } from "./cached-request.ts";
+import { isPlainObject } from "./cached-request.ts";
 import type { Quote } from "./dispatch.ts";
+import {
+	buildGuardedHeaders,
+	decodeSyncBody,
+	formatKeeperPinHeader,
+	isGuardedRequestLike,
+	isValidKeeperMarker,
+	KEEPER_PIN_HEADER,
+	rewriteGuardedUrl,
+} from "./keeper-pin-request.ts";
 import {
 	checkGuardedEligibility,
 	classifyKeeperHttpError,
 	deriveKeeperPinCache,
-	formatKeeperPinHeader,
-	isGuardedRequestLike,
-	isValidIdentityValue,
-	isValidKeeperMarker,
-	KEEPER_PIN_HEADER,
+	isRedirectRejection,
 	KEEPER_RECEIPT_FIELD,
 	KeeperPinError,
-	rewriteGuardedUrl,
+	type GuardedDispatchHandle,
+	type GuardedDispatchOptions,
 	type KeeperEligibility,
 	type KeeperHttpRefusal,
 	type KeeperPinErrorCode,
+	type SummaryReservation,
 } from "./keeper-pin-wire.ts";
 import type { ProvenAnswer } from "./state-types.ts";
 
+export * from "./keeper-pin-request.ts";
 export * from "./keeper-pin-wire.ts";
 
 const MAX_SUMMARY_RESERVATIONS = 512;
-const SESSION_HEADERS = ["x-claude-code-session-id", "x-session-affinity", "x-session-id"] as const;
-const TEXT_DECODER = new TextDecoder();
 
-export interface KeeperReceiptSnapshot {
-	readonly marker: string | null;
-	readonly stopCount: number;
-	readonly invalidated: boolean;
-	readonly errorEvent?: string;
-}
-export interface GuardedOutcome {
-	readonly mode: "guarded_messages";
-	readonly registered: boolean;
-	readonly sent: boolean;
-	readonly blockedCode?: KeeperPinErrorCode;
-	readonly blockedReason?: string;
-	readonly httpRefusal?: KeeperHttpRefusal;
-	readonly redirectBlocked: boolean;
-	readonly pinHeader?: string;
-	readonly marker?: string;
-	readonly quote?: Quote;
-	readonly receipt: KeeperReceiptSnapshot;
-	readonly duplicateBlockedCount: number;
-}
-export interface SummaryReservation {
-	readonly key: string;
-	markSent(): void;
-	releaseUnsent(): void;
-}
-export interface GuardedDispatchOptions {
-	readonly model: Model<Api>;
-	readonly sessionId?: string;
-	readonly baseFetch?: typeof fetch;
-	readonly beforeSend: (body: Payload) => { ok: true; quote: Quote } | { ok: false; reason: string };
-	readonly reservation?: SummaryReservation;
-	readonly existingOnProviderStreamEvent?: (data: unknown, model: Model<Api>) => void | Promise<void>;
-}
-export interface GuardedDispatchHandle {
-	readonly fetch: typeof fetch;
-	readonly onProviderStreamEvent: (data: unknown, model: Model<Api>) => void | Promise<void>;
-	register(): boolean;
-	release(): void;
-	outcome(): GuardedOutcome;
-	verifyReceipt(
-		res: Pick<AssistantMessage, "stopReason" | "errorMessage"> | undefined,
-		aborted: boolean,
-	): { ok: true; marker: string } | { ok: false; reason: string };
-}
 interface GuardedPermit {
 	registered: boolean;
 	consumed: boolean;
 	released: boolean;
-}
-
-/** Summarize a non-success `GuardedOutcome` for `warm-runner.ts` and `compact.ts` settlement. */
-export function describeGuardedFailure(
-	out: GuardedOutcome | undefined,
-	kind: "refresh" | "summary",
-): { kind: "zero_cost" | "refusal" | "redirect"; reason: string } | undefined {
-	if (!out) return undefined;
-	if (out.blockedReason && !out.sent) return { kind: "zero_cost", reason: out.blockedReason };
-	if (out.httpRefusal?.zeroCost) return { kind: "zero_cost", reason: out.httpRefusal.message };
-	if (out.httpRefusal) return { kind: "refusal", reason: out.httpRefusal.message };
-	if (out.redirectBlocked) return { kind: "redirect", reason: `guarded keeper ${kind} was redirected (blocked)` };
-	return undefined;
-}
-
-function decodeSyncBody(raw: BodyInit | null | undefined): { rawBody: BodyInit; parsed: Payload } | null {
-	const text =
-		typeof raw === "string"
-			? raw
-			: ArrayBuffer.isView(raw)
-				? TEXT_DECODER.decode(new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength))
-				: raw instanceof ArrayBuffer
-					? TEXT_DECODER.decode(new Uint8Array(raw))
-					: undefined;
-	if (!text?.trim()) return null;
-	try {
-		const parsed: unknown = JSON.parse(text);
-		return isPlainObject(parsed) ? { rawBody: raw as BodyInit, parsed } : null;
-	} catch {
-		return null;
-	}
-}
-
-function isRedirectRejection(error: unknown): boolean {
-	if (error instanceof KeeperPinError) return error.code === "redirect_blocked";
-	if (!(error instanceof Error)) return false;
-	const cause = (error as { cause?: unknown }).cause;
-	return /redirect/i.test(error.message) || (cause instanceof Error && /redirect/i.test(cause.message));
-}
-
-function buildGuardedHeaders(
-	input: Parameters<typeof fetch>[0],
-	init: RequestInit | undefined,
-	auth: { readonly Authorization: string } | null,
-	sessionId: string | undefined,
-): { headers: Headers } | { error: string } {
-	if (Array.isArray(init?.headers)) {
-		const seen = new Set<string>();
-		for (const pair of init.headers) {
-			const lower = String(pair[0]).toLowerCase();
-			if ((SESSION_HEADERS as readonly string[]).includes(lower)) {
-				if (seen.has(lower)) return { error: "duplicate session identity header on guarded keeper request" };
-				seen.add(lower);
-			}
-		}
-	}
-	const headers = new Headers(input instanceof Request ? input.headers : undefined);
-	if (init?.headers) new Headers(init.headers).forEach((value, key) => headers.set(key, value));
-	if ((headers.get("anthropic-service-tier") ?? "").length > 0) {
-		return { error: "Anthropic-Service-Tier header is unsupported on guarded keeper requests" };
-	}
-	headers.delete(KEEPER_PIN_HEADER);
-	if (auth?.Authorization) {
-		const existingAuth = headers.get("authorization");
-		if (existingAuth !== null && existingAuth !== auth.Authorization) {
-			return { error: "conflicting Authorization header on guarded keeper request" };
-		}
-		const token = auth.Authorization.startsWith("Bearer ") ? auth.Authorization.slice(7) : null;
-		const existingKey = headers.get("x-api-key");
-		if (token !== null && existingKey !== null && existingKey !== token) {
-			return { error: "conflicting X-Api-Key header on guarded keeper request" };
-		}
-		if (existingAuth === null && existingKey === null) headers.set("Authorization", auth.Authorization);
-	}
-	const sessionVals = new Set<string>();
-	for (const name of SESSION_HEADERS) {
-		const v = headers.get(name);
-		if (v === null) continue;
-		if (!isValidIdentityValue(v)) return { error: `invalid ${name} header on guarded keeper request` };
-		sessionVals.add(v);
-	}
-	if (sessionVals.size > 1) return { error: "conflicting session identity headers on guarded keeper request" };
-	if (sessionVals.size === 0) {
-		const sid = sessionId?.trim() ?? "";
-		if (!isValidIdentityValue(sid)) return { error: "missing session identity header for guarded keeper request" };
-		headers.set("x-session-affinity", sid);
-	}
-	return { headers };
 }
 
 /** Instance-scoped guarded fetch permit, receipt verification, and summary deduplication controller. */
