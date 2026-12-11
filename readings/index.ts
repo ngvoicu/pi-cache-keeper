@@ -12,8 +12,8 @@ export {
 	readingsCachePath,
 	writeDiskCacheAtomic,
 } from "./cache.ts";
-export type { EnsureProvidersOptions, ReadingsClientOptions } from "./client.ts";
-export { ReadingsClient } from "./client.ts";
+export type { EnsureProvidersOptions, ReadingsClientOptions, RoundAsk, RoundRouter } from "./client.ts";
+export { ReadingsClient, RefreshFailure } from "./client.ts";
 export type { CombineRouteOptions } from "./combine-route.ts";
 export { combineRoute, compareCodePoints } from "./combine-route.ts";
 export { evaluateReading, kinds, piInput, priceSizeThresholds, registration, writePrice } from "./evaluate.ts";
@@ -25,5 +25,7 @@ export {
 	settleClaudeWrite,
 } from "./observe.ts";
 export { match, normalizeFacts, price, select } from "./select.ts";
+export type { JsonAnswer, ReadingsTransport } from "./source.ts";
+export { ReadingsSource } from "./source.ts";
 export * from "./types.ts";
 export * from "./validate.ts";
