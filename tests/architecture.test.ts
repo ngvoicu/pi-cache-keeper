@@ -30,7 +30,7 @@ const lineCount = (text: string) =>
 
 // Temporary: these crossed 450 only because the 120-column formatter wrapped their lines.
 // Each is to be split back under 450 and removed from this list.
-const PREEXISTING_OVER_450 = new Set(["route-reader.ts", "shown.ts"]);
+const PREEXISTING_OVER_450 = new Set(["route-reader.ts"]);
 
 test("index.ts is <= 250 LOC and readings/cache.ts + all extracted modules are <= 450 LOC", () => {
 	const indexLines = lineCount(readProd("index.ts"));
