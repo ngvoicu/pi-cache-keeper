@@ -87,7 +87,13 @@ Pi's built-in `/compact` also runs through the cached path unless you pass custo
 cache warm · 59m left · long 1h (in use) · short 5m · sent 1h · api $3/$15 per M
 ```
 
-- **Countdown:** `cache warm · 59m left` (warning color under 30 s), `cache in use` during a turn, `cache warm · refreshing` during a refresh, `cache cold · next message full price` once expired, or `cache lifetime unknown`.
+- **Countdown:** `cache warm · 59m left` (warning color under 30 s), `cache in use` during a turn, `cache warm · refreshing` during a refresh, `cache cold · next message full price` once expired (omitted when the tier in use has no safe lifetime or no cache), or `cache lifetime unknown`.
+- **Cache lifetimes:**
+  - **Two-tier routes:** `long 1h (in use) · short 5m` or `short 5m (in use) · long 1h` (best-effort tiers add `~`, e.g. `short ~30m (in use) · long 12h`; unsafe tiers show `no safe lifetime`, e.g. `short no safe lifetime (in use) · long …`).
+  - **Single-tier routes (no `long` profile):** `cache 30m` (narrow `30m`), or `cache ~30m` (narrow `~30m`) when best-effort (`hit_rate_inside < 95%`).
+  - **Measured `0s` on a single-tier route:** `no safe cache lifetime · hit X/Y` (narrow `no safe lifetime`), with no false `cache cold · next message full price` warning.
+  - **No cache (`cache.support === "no"`):** `no cache`.
+  - **Unknown:** `cache lifetime unknown`.
 - **Warnings (`⚠`):** shown immediately after the countdown — e.g. `⚠ answered by openrouter (API key)` when a proxy fallback answered, `⚠ keep-warm ended (a refresh missed the cache)`, `⚠ keep-warm: Pi's after 2 refreshes without a hit (/cache-keeper-warm)`, or `⚠ providers.dev refresh failed: data 26h old`.
 - **Keep-warm / stop notes (muted):** `keep-warm 2h until 16:40, 2 of 11 refreshes`, `keep-warm ended (budget reached): …`, `keep-warm: Pi's (<reason>)`, or `warming stopped until your next message`.
 - **Narrow terminals:** shrinks phrasing first, then drops lower-priority segments; countdown and `⚠` stay visible last.

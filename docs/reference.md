@@ -32,8 +32,14 @@ Menu presets: `compactAtPercent` (`0, 50, 60, 70, 75, 80, 85, 90, 95`), `compact
 
 Full width: `cache warm · 59m left · long 1h (in use) · short 5m · sent 1h · api $3/$15 per M`.
 
-- **Countdown:** `cache warm · <time> left` (`0:25` warning color in final 30 s), `cache in use`, `cache warm · refreshing`, `cache cold · next message full price`, or `cache lifetime unknown`.
-- **Tier & sent marker:** `<tier> <ttl> (in use)` shows the active tier; `short 0s` displays a published zero lifetime (no cache to rely on). `sent <ttl|short|long|default cache>` reflects the captured request's actual markers (`⚠ sent 30m + 12h` warns on mixed or mismatched lifetimes).
+- **Countdown:** `cache warm · <time> left` (`0:25` warning color in final 30 s), `cache in use`, `cache warm · refreshing`, `cache cold · next message full price` (omitted when the tier in use has no safe lifetime or no cache), or `cache lifetime unknown`.
+- **Tier, lifetime & sent marker:**
+  - **Two-tier routes:** `<tier> <ttl> (in use)` shows the active tier alongside the other tier — e.g. `short 5m (in use) · long 1h`, `short ~30m (in use) · long 12h` when best-effort (`hit_rate_inside < 95%`), or `short no safe lifetime (in use) · long …`. Narrow widths drop `(in use)` (`short 5m`, `short ~30m`, `short no safe lifetime`) and shorten `unknown` to `–`.
+  - **Single-tier routes (no `long` profile):** `cache 30m` (narrow `30m`), or `cache ~30m` (narrow `~30m`) when best-effort (`hit_rate_inside < 95%`).
+  - **Measured `0s` on a single-tier route:** `no safe cache lifetime · hit X/Y` (narrow `no safe cache lifetime`, then `no safe lifetime`), with no false `cache cold · next message full price` warning.
+  - **No cache (`cache.support === "no"`):** `no cache`.
+  - **Unknown:** `cache lifetime unknown` (narrow `lifetime unknown`, `lifetime –`; or `cache lifetime unknown: the gateway may change it` when a gateway rule can alter cache settings).
+  - **Sent marker:** `sent <ttl|short|long|default cache>` reflects the captured request's actual markers (`⚠ sent 30m + 12h` warns on mixed or mismatched lifetimes).
 - **Access & price:** `api $in/$out per M`, `sub, counted at $in/$out per M` (reference price from `price_from`, billed by subscription), `sub, no per-token price`, `billing not established`, or `price unknown`.
 - **Warnings (`⚠`):** `⚠ answered by <provider> (login|API key)` when a non-top-priority account answered; `⚠ keep-warm ended (…)` on miss/failure/missing usage/unreplayable; `⚠ keep-warm: Pi's after 2 refreshes without a hit (/cache-keeper-warm)`; `⚠ countdown on another model's long tier`; `⚠ providers.dev: no data, fetch failed`; `⚠ providers.dev refresh failed: data <age> old`.
 - **Width fitting:** shortens labels first (`api $3/$15`, `warm 59m`), then drops lower-priority segments (providers.dev notes → matching `sent` → alternate tier → keep-warm goal → price → active tier → keep-warm notes), keeping countdown and `⚠` last.
@@ -60,7 +66,7 @@ Cached compaction (`/compact`, Pi auto-compaction, `compactAtPercent` / `compact
 | GPT-5.6 / GPT-6 Luna on `opencode-go` | yes | after `compat` flag below | no | after `compat` flag below |
 | Kimi K3 (`moonshotai`, `moonshotai-cn`) | yes | 5m or 1h | no (no split reported) | 1h (`prompt_cache_options` on Chat Completions) |
 | `pi-claude-bridge` | no (no HTTP send gate) | 1h | no | Claude Code decides |
-| `openai-codex` / `provimux-codex-responses` | no (WebSocket-first adapter) | published lifetime (`0s` measured via Provimux for some models) | no | no |
+| `openai-codex` / `provimux-codex-responses` | no (WebSocket-first adapter) | published lifetime (`0s` measured via Provimux for some models, shown as `no safe cache lifetime`) | no | no |
 | Google, Bedrock, Mistral, others | no | when lifetime published + cache used | no | no |
 
 - **GPT 12h shared system prompt:** sent on `openai-responses` only when `"long"` is active, `providers.dev` publishes a `12h` option on `/v1/responses`, `compat.supportsExplicitPromptCacheMode` is true, and the first item is the system prompt (in Pi 1.8.0: `gpt-5.6-cyber`, `gpt-6-cyber`, `gpt-6.2-astra-healthcare`, `gpt-6.2-sol-healthcare`, `gpt-daybreak-blue-latest`, `gpt-daybreak-red-latest`; Luna/Terra/Sol/Astra send `additional_tools` first). Shown as `⚠ sent 30m + 12h`; keep-warm leaves two-lifetime requests to Pi.
