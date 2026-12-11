@@ -171,7 +171,7 @@ export class PaidGate {
 		try {
 			branch = (ctx ?? this.state.sessionCtx ?? this.state.lastCtx)?.sessionManager.getBranch() ?? [];
 		} catch {}
-		const proven = this.routes.provenAnswerOf(ask.model);
+		const proven = this.routes.answers.provenAnswerOf(ask.model);
 		const receipt =
 			ask.receipt ??
 			(proven && (!served || (served.length === 1 && served[0]?.account === proven.account))
@@ -180,7 +180,8 @@ export class PaidGate {
 		const latestRec = ask.receipt
 			? ask.receipt
 			: receipt
-				? (this.routes.receiptAt(ctx ?? this.state.sessionCtx ?? this.state.lastCtx, ask.model, branch) ?? receipt)
+				? (this.routes.answers.receiptAt(ctx ?? this.state.sessionCtx ?? this.state.lastCtx, ask.model, branch) ??
+					receipt)
 				: undefined;
 		return {
 			kind,
@@ -256,9 +257,9 @@ export class PaidGate {
 		if (!modelRoute || !Array.isArray(modelRoute.accounts) || modelRoute.accounts.length !== 1) return false;
 		const soleAccount = modelRoute.accounts[0]?.account;
 		if (!soleAccount) return false;
-		const answered = this.routes.answeredFor(model);
+		const answered = this.routes.answers.answeredFor(model);
 		if (answered !== undefined && (answered.length !== 1 || answered[0]?.account !== soleAccount)) return false;
-		const proven = this.routes.provenAnswerOf(model);
+		const proven = this.routes.answers.provenAnswerOf(model);
 		if (proven !== undefined && proven.account !== soleAccount) return false;
 		return true;
 	};
@@ -281,14 +282,15 @@ export class PaidGate {
 			sameSession &&
 			(out?.sessionId === undefined || this.state.sessionId === undefined || out.sessionId === this.state.sessionId);
 		if (!billed) {
-			if (matchesSession && out?.kind === "unattributed") this.routes.clearAnsweredOnUnattributed(model, out.reason);
+			if (matchesSession && out?.kind === "unattributed")
+				this.routes.answers.clearAnsweredOnUnattributed(model, out.reason);
 			return undefined;
 		}
 		if (out?.kind === "attributed") return undefined;
 		if (out === undefined && (!handle.outcomesSupported || !completedCleanly)) return undefined;
 		if (this.allowLegacySingleAccountLength(model, out, stopReason)) return undefined;
 		const why = out?.kind === "unattributed" ? out.reason : "no_outcome";
-		if (matchesSession) this.routes.clearAnsweredOnUnattributed(model, why);
+		if (matchesSession) this.routes.answers.clearAnsweredOnUnattributed(model, why);
 		const reason = `the ${kind} completed without an attributed protocol-3 receipt (${why}); ${REFUSED.fallback}`;
 		if (sameSession) this.state.paidHalted = reason;
 		return reason;
@@ -301,7 +303,7 @@ export class PaidGate {
 		served?: QuoteAsk["served"],
 		halt = true,
 	): { reason: string } | undefined => {
-		const answer = served ?? this.routes.answeredFor(model);
+		const answer = served ?? this.routes.answers.answeredFor(model);
 		const now = answer && answer.length === 1 ? answer[0] : undefined;
 		if (!now || quote.marker === null || (now.account ?? null) === quote.marker) return undefined;
 		const reason = `the ${kind} was answered by another account (${now.account ?? "not named"}) than ${quote.marker}; ${REFUSED.fallback}`;
@@ -319,7 +321,7 @@ export class PaidGate {
 		receipt?: QuoteAsk["receipt"],
 	): Estimate | null => {
 		if (!usage) return null;
-		const answer = served ?? this.routes.answeredFor(model);
+		const answer = served ?? this.routes.answers.answeredFor(model);
 		let input: ReturnType<PaidGate["dispatchInput"]>;
 		try {
 			input = this.dispatchInput(
@@ -349,7 +351,7 @@ export class PaidGate {
 		served?: QuoteAsk["served"],
 	): boolean => {
 		try {
-			const answer = served ?? this.routes.answeredFor(request.model);
+			const answer = served ?? this.routes.answers.answeredFor(request.model);
 			const input = this.dispatchInput(
 				quote.kind,
 				ctx,

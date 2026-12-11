@@ -185,9 +185,9 @@ export function startIdlePeriod(
 	const key = model ? `${model.provider}/${model.id}` : "";
 	const asked =
 		answerRequest && `${answerRequest.model.provider}/${answerRequest.model.id}` === key ? answerRequest : undefined;
-	const sentSeq = asked?.sentSeq ?? routes.order;
-	const answeredSeq = asked?.answeredSeq ?? routes.order;
-	const ofModel = routes.runLog.filter((r) => r.key === key);
+	const sentSeq = asked?.sentSeq ?? routes.answers.order;
+	const answeredSeq = asked?.answeredSeq ?? routes.answers.order;
+	const ofModel = routes.answers.runLog.filter((r) => r.key === key);
 	const inWindow = ofModel.filter((r) => r.seq > sentSeq && r.seq < answeredSeq);
 	const reported = inWindow[0];
 	const later = ofModel.filter((r) => r.seq > answeredSeq);
@@ -216,7 +216,7 @@ export function startIdlePeriod(
 				chosen ? routes.servedModel(model, chosen.upstreams, asking) : routes.configuredModel(model, asking),
 				branch,
 				requested,
-				routes.receiptAt(ctx, model, branch),
+				routes.answers.receiptAt(ctx, model, branch),
 			)
 		: undefined;
 	const answeredAt = facts?.answeredAt;

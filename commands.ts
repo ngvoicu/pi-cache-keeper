@@ -208,7 +208,7 @@ export function registerCommands(deps: CommandDeps): void {
 			const ruled =
 				model !== undefined &&
 				addsUnknown(
-					routes.routeOf(model, routes.lastServed(ctx, model)),
+					routes.routeOf(model, routes.answers.lastServed(ctx, model)),
 					claudeBlockFromPayload(model.api, req?.payload),
 				);
 			let cache = `lifetime unknown${ruled ? ` (${REFUSED.addsUnknown})` : ""}, so no countdown; this extension neither compacts before expiry nor keeps it warm`;

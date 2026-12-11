@@ -28,10 +28,6 @@ const readProd = (rel: string) => readFileSync(resolve(rootDir, rel), "utf8");
 const lineCount = (text: string) =>
 	text.length === 0 ? 0 : text.endsWith("\n") ? text.split("\n").length - 1 : text.split("\n").length;
 
-// Temporary: these crossed 450 only because the 120-column formatter wrapped their lines.
-// Each is to be split back under 450 and removed from this list.
-const PREEXISTING_OVER_450 = new Set(["route-reader.ts"]);
-
 test("index.ts is <= 250 LOC and readings/cache.ts + all extracted modules are <= 450 LOC", () => {
 	const indexLines = lineCount(readProd("index.ts"));
 	assert.ok(indexLines <= 250, `index.ts has ${indexLines} LOC (limit: 250)`);
@@ -39,7 +35,6 @@ test("index.ts is <= 250 LOC and readings/cache.ts + all extracted modules are <
 	assert.ok(cacheLines <= 450, `readings/cache.ts has ${cacheLines} LOC (limit: 450)`);
 
 	for (const rel of listProdFiles()) {
-		if (PREEXISTING_OVER_450.has(rel)) continue;
 		const lines = lineCount(readProd(rel));
 		assert.ok(lines <= 450, `${rel} has ${lines} LOC (limit: 450)`);
 	}

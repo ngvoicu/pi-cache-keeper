@@ -168,7 +168,7 @@ export function settleRefresh(
 		responsesOutcome?.kind === "attributed"
 			? { receipt: responsesOutcome.receipt, upstreams: attempt.responsesUpstreams }
 			: undefined;
-	const paid = responsesGuard ? attributed : runner.routes.paidOutcomeSince(request.model, orderBefore);
+	const paid = responsesGuard ? attributed : runner.routes.answers.paidOutcomeSince(request.model, orderBefore);
 	const fallbackAnswer =
 		!unattributed && attempt.out && reportedPrompt > 0 && reportedUsage
 			? runner.gate.fellToFallback("refresh", attempt.sentQuote, request.model, paid?.upstreams, sameSession)

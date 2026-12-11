@@ -108,7 +108,7 @@ test("F-1: RouteReader consumes keeper_paid and active-warm builtin_warm without
 	const model = { provider: "provimux", id: "gpt-5" };
 
 	// Ordinary turn proves acct-a.
-	routes.applyConfirmedOutcome({
+	routes.answers.applyConfirmedOutcome({
 		version: 3,
 		kind: "attributed",
 		agentDir: R.canonicalDir(dir),
@@ -134,12 +134,12 @@ test("F-1: RouteReader consumes keeper_paid and active-warm builtin_warm without
 		},
 		settlement: { billing: null, reference: null, writeUsd: null, totalUsd: null, priceUnknown: false },
 	});
-	assert.equal(routes.provenAnswerOf(model)?.account, "acct-a");
-	const beforeKeeper = routes.order;
-	const runLogLen = routes.runLog.length;
+	assert.equal(routes.answers.provenAnswerOf(model)?.account, "acct-a");
+	const beforeKeeper = routes.answers.order;
+	const runLogLen = routes.answers.runLog.length;
 
 	// keeper_paid attributed failover updates answeredBy + paidOutcomes without overwriting provenAnswers or runLog.
-	routes.applyKeeperOutcome({
+	routes.answers.applyKeeperOutcome({
 		version: 3,
 		kind: "attributed",
 		agentDir: R.canonicalDir(dir),
@@ -165,14 +165,14 @@ test("F-1: RouteReader consumes keeper_paid and active-warm builtin_warm without
 		},
 		settlement: { billing: null, reference: null, writeUsd: null, totalUsd: null, priceUnknown: false },
 	});
-	assert.equal(routes.provenAnswerOf(model)?.account, "acct-a");
-	assert.equal(routes.liveNamed?.named.upstreams[0]?.account, "acct-a");
-	assert.equal(routes.runLog.length, runLogLen);
-	assert.equal(routes.answeredFor(model)?.[0]?.account, "acct-b");
-	assert.equal(routes.paidOutcomeSince(model, beforeKeeper)?.receipt.account, "acct-b");
+	assert.equal(routes.answers.provenAnswerOf(model)?.account, "acct-a");
+	assert.equal(routes.answers.liveNamed?.named.upstreams[0]?.account, "acct-a");
+	assert.equal(routes.answers.runLog.length, runLogLen);
+	assert.equal(routes.answers.answeredFor(model)?.[0]?.account, "acct-b");
+	assert.equal(routes.answers.paidOutcomeSince(model, beforeKeeper)?.receipt.account, "acct-b");
 
 	// keeper_paid unattributed outcome clears answeredBy + paidOutcomes without overwriting ordinary provenAnswers.
-	routes.applyKeeperOutcome({
+	routes.answers.applyKeeperOutcome({
 		version: 3,
 		kind: "unattributed",
 		agentDir: R.canonicalDir(dir),
@@ -187,17 +187,19 @@ test("F-1: RouteReader consumes keeper_paid and active-warm builtin_warm without
 		usage: { input: 10, output: 1, cacheRead: 90, cacheWrite: 0 },
 		reason: "no_receipt",
 	});
-	assert.equal(routes.provenAnswerOf(model)?.account, "acct-a");
-	assert.equal(routes.answeredFor(model), undefined);
-	assert.equal(routes.paidOutcomeSince(model, beforeKeeper), undefined);
-	assert.equal(routes.runLog.length, runLogLen);
+	assert.equal(routes.answers.provenAnswerOf(model)?.account, "acct-a");
+	assert.equal(routes.answers.answeredFor(model), undefined);
+	assert.equal(routes.answers.paidOutcomeSince(model, beforeKeeper), undefined);
+	assert.equal(routes.answers.runLog.length, runLogLen);
 
 	// builtin_warm while state.warming is active on matching fixed.model is also tracked as paidOutcome.
-	routes.answeredBy.set("provimux/gpt-5", [{ provider: "claude-subscription", account: "acct-a", entry: primary }]);
-	const beforeWarm = routes.order;
+	routes.answers.answeredBy.set("provimux/gpt-5", [
+		{ provider: "claude-subscription", account: "acct-a", entry: primary },
+	]);
+	const beforeWarm = routes.answers.order;
 	state.warming = new AbortController();
 	state.period = { fixed: { model: "provimux/gpt-5", tier: "short", requested: "short" } } as never;
-	routes.applyConfirmedOutcome({
+	routes.answers.applyConfirmedOutcome({
 		version: 3,
 		kind: "attributed",
 		agentDir: R.canonicalDir(dir),
@@ -223,9 +225,9 @@ test("F-1: RouteReader consumes keeper_paid and active-warm builtin_warm without
 		},
 		settlement: { billing: null, reference: null, writeUsd: null, totalUsd: null, priceUnknown: false },
 	});
-	assert.equal(routes.provenAnswerOf(model)?.account, "acct-a");
-	assert.equal(routes.answeredFor(model)?.[0]?.account, "acct-b");
-	assert.equal(routes.paidOutcomeSince(model, beforeWarm)?.receipt.account, "acct-b");
+	assert.equal(routes.answers.provenAnswerOf(model)?.account, "acct-a");
+	assert.equal(routes.answers.answeredFor(model)?.[0]?.account, "acct-b");
+	assert.equal(routes.answers.paidOutcomeSince(model, beforeWarm)?.receipt.account, "acct-b");
 });
 
 test("F-4: endpoint-region-gated providers fail closed while anthropic/openai, Vertex URLs, and inference_geo resolve accurately", (t) => {

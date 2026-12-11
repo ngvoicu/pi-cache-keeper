@@ -277,7 +277,7 @@ export class Compactor {
 		} else if (eligibility?.mode === "unpinned_responses") {
 			responsesGuard = this.keeperPin!.prepareResponses(checkedFetch, (keeperOutcome) => {
 				if (this.state.sessionId !== originSessionId || keeperOutcome.kind === "unattributed") return;
-				responsesUpstreams = this.routes.applyKeeperOutcome(keeperOutcome).upstreams;
+				responsesUpstreams = this.routes.answers.applyKeeperOutcome(keeperOutcome).upstreams;
 				ifSessionAlive(() => this.clock.showData(ctx));
 			});
 		}
@@ -288,7 +288,7 @@ export class Compactor {
 			return failure.kind === "zero_cost" ? refused(failure.reason) : fallBack(failure.reason);
 		};
 		const started = Date.now();
-		const beforeSeq = this.routes.order;
+		const beforeSeq = this.routes.answers.order;
 		const sent = [...request.transcript, ...trailing, instruction];
 		let response: AssistantMessage;
 		try {
@@ -360,7 +360,7 @@ export class Compactor {
 			responsesOutcome?.kind === "attributed"
 				? { receipt: responsesOutcome.receipt, upstreams: responsesUpstreams }
 				: undefined;
-		const paid = responsesGuard ? attributed : this.routes.paidOutcomeSince(request.model, beforeSeq);
+		const paid = responsesGuard ? attributed : this.routes.answers.paidOutcomeSince(request.model, beforeSeq);
 		if (usageReported && !leftThroughSend && sameSession) this.state.paidHalted = BYPASSED_SEND;
 		if (usageReported && !unattributed)
 			this.gate.fellToFallback("summary", sentQuote, request.model, paid?.upstreams, sameSession);

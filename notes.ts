@@ -228,7 +228,7 @@ export class StatusNotes {
 			...(size !== undefined ? { tokens: size } : {}),
 		});
 		let found = this.describeRead(configured);
-		const last = this.routes.lastServed(ctx, model);
+		const last = this.routes.answers.lastServed(ctx, model);
 		if (last) {
 			const answer = this.describeRead(
 				this.routes.readFor(model, last, {

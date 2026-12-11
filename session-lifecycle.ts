@@ -77,23 +77,23 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 	const unattributedEnds = new Set<string>();
 
 	const unsubOutcome = bridge.onConfirmedTurnOutcome((event) => {
-		const { unheldProviders } = routes.applyConfirmedOutcome(event);
+		const { unheldProviders } = routes.answers.applyConfirmedOutcome(event);
 		const key = `${event.providerId}/${event.modelId}`;
-		if (event.kind === "unattributed_ordinary") unattrSeq.set(key, routes.order);
+		if (event.kind === "unattributed_ordinary") unattrSeq.set(key, routes.answers.order);
 		const ctx = state.sessionCtx;
 		if (!ctx) return;
-		if (event.kind === "attributed" && event.operation === "ordinary" && routes.liveNamed?.key === key) {
+		if (event.kind === "attributed" && event.operation === "ordinary" && routes.answers.liveNamed?.key === key) {
 			ifSessionAlive(() => {
 				const sentSeq = turnSentSeq.get(key);
-				if (sentSeq !== undefined && (routes.answerEnds.get(key) ?? -1) < sentSeq) return;
+				if (sentSeq !== undefined && (routes.answers.answerEnds.get(key) ?? -1) < sentSeq) return;
 				const last = lastAnswerOf(ctx.sessionManager.getBranch(), {
 					provider: event.providerId,
 					id: event.modelId,
 				});
-				if (last && routes.liveNamed) {
+				if (last && routes.answers.liveNamed) {
 					const entryKey = `${key} ${last.at}`;
-					if (!routes.namedAnswers.has(entryKey) && !unattributedEnds.has(entryKey))
-						routes.namedAnswers.set(entryKey, routes.liveNamed.named);
+					if (!routes.answers.namedAnswers.has(entryKey) && !unattributedEnds.has(entryKey))
+						routes.answers.namedAnswers.set(entryKey, routes.answers.liveNamed.named);
 				}
 			});
 		}
@@ -114,7 +114,7 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 			return undefined;
 		}
 		if (typeof event.payload.model === "string" && event.payload.model !== ctx.model.id) return undefined;
-		const reqSeq = ++routes.order;
+		const reqSeq = ++routes.answers.order;
 		turnSentSeq.set(`${ctx.model.provider}/${ctx.model.id}`, reqSeq);
 		const transcript = state.pendingTranscript;
 		state.pendingTranscript = undefined;
@@ -152,7 +152,7 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 					: ctx.model
 						? `${ctx.model.provider}/${ctx.model.id}`
 						: undefined;
-			if (startKey) turnSentSeq.set(startKey, (startSeq = ++routes.order));
+			if (startKey) turnSentSeq.set(startKey, (startSeq = ++routes.answers.order));
 		}
 		if (transcript && event.message.role === "assistant" && ctx.model?.api === BRIDGE_API) {
 			state.captured = {
@@ -160,7 +160,7 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 				model: ctx.model,
 				at: Date.now(),
 				tier: state.effectiveRetention(),
-				sentSeq: startSeq ?? ++routes.order,
+				sentSeq: startSeq ?? ++routes.answers.order,
 			};
 		}
 	});
@@ -169,10 +169,10 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 		const message = event.message;
 		if (message.role === "assistant" && message.stopReason !== "error" && message.stopReason !== "aborted") {
 			const key = `${message.provider}/${message.model}`;
-			const since = routes.answerEnds.get(key) ?? -1;
-			routes.answerEnds.set(key, routes.order);
-			if (routes.liveNamed && routes.liveNamed.key === key && routes.liveNamed.seq > since) {
-				routes.namedAnswers.set(`${key} ${message.timestamp}`, routes.liveNamed.named);
+			const since = routes.answers.answerEnds.get(key) ?? -1;
+			routes.answers.answerEnds.set(key, routes.answers.order);
+			if (routes.answers.liveNamed && routes.answers.liveNamed.key === key && routes.answers.liveNamed.seq > since) {
+				routes.answers.namedAnswers.set(`${key} ${message.timestamp}`, routes.answers.liveNamed.named);
 			} else if ((unattrSeq.get(key) ?? -1) > since) {
 				unattributedEnds.add(`${key} ${message.timestamp}`);
 			}
@@ -180,7 +180,7 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 		if (message.role !== "assistant" || !state.captured || state.captured.answeredAt !== undefined) return;
 		if (message.usage.cacheRead + message.usage.cacheWrite <= 0) return;
 		state.captured.answeredAt = message.timestamp;
-		state.captured.answeredSeq = ++routes.order;
+		state.captured.answeredSeq = ++routes.answers.order;
 		if (message.diagnostics?.some((d) => RESENT_DIAGNOSTICS.has(d.type))) state.captured.resent = true;
 		state.answerRequest = state.captured;
 	});
@@ -192,8 +192,8 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 		state.paidHalted = undefined;
 		const nextSessionId = ctx.sessionManager.getSessionId();
 		if (state.sessionId !== undefined && state.sessionId !== nextSessionId) {
-			routes.provenAnswers.clear();
-			routes.paidOutcomes.clear();
+			routes.answers.provenAnswers.clear();
+			routes.answers.paidOutcomes.clear();
 			turnSentSeq.clear();
 			unattrSeq.clear();
 			unattributedEnds.clear();
@@ -275,8 +275,8 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 	});
 
 	pi.on("agent_start", (_event, ctx) => {
-		routes.liveNamed = undefined;
-		routes.runLog = [];
+		routes.answers.liveNamed = undefined;
+		routes.answers.runLog = [];
 		state.abortWarm();
 		state.running = true;
 		clock.stopTimer(ctx, false);
@@ -286,7 +286,7 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 
 	pi.on("agent_settled", (_event, ctx) => {
 		warmRunner.goIdle(ctx);
-		routes.keepNamed(ctx);
+		routes.answers.keepNamed(ctx);
 		clock.obeyStop(ctx, true);
 		clock.noteLeft(ctx);
 		clock.showData(ctx);
@@ -354,19 +354,19 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 	});
 
 	pi.on("model_select", (_event, ctx) => {
-		routes.answeredBy.clear();
-		routes.paidOutcomes.clear();
-		routes.unattributedKeys.clear();
-		routes.provenAnswers.clear();
+		routes.answers.answeredBy.clear();
+		routes.answers.paidOutcomes.clear();
+		routes.answers.unattributedKeys.clear();
+		routes.answers.provenAnswers.clear();
 		clock.forget(ctx);
 		clock.showData(ctx);
 	});
 
 	pi.on("session_tree", (_event, ctx) => {
-		routes.answeredBy.clear();
-		routes.paidOutcomes.clear();
-		routes.liveNamed = undefined;
-		routes.provenAnswers.clear();
+		routes.answers.answeredBy.clear();
+		routes.answers.paidOutcomes.clear();
+		routes.answers.liveNamed = undefined;
+		routes.answers.provenAnswers.clear();
 		turnSentSeq.clear();
 		unattrSeq.clear();
 		unattributedEnds.clear();

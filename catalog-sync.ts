@@ -91,7 +91,7 @@ export class CatalogSync {
 				needed.add(model.provider);
 			}
 		}
-		for (const upstreams of this.routes.answeredBy.values()) {
+		for (const upstreams of this.routes.answers.answeredBy.values()) {
 			for (const upstream of upstreams) addRef(upstream.entry);
 		}
 		return [...needed].sort();

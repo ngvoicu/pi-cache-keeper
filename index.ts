@@ -60,7 +60,7 @@ export function createCacheKeeperExtension(options?: CacheKeeperExtensionOptions
 		bridge.register();
 
 		const routes = new RouteReader(state, bridge);
-		const keeperPin = new KeeperPinController(bridge, routes.provenAnswerOf, profile.summaryAttempts);
+		const keeperPin = new KeeperPinController(bridge, routes.answers.provenAnswerOf, profile.summaryAttempts);
 		const gate = new PaidGate(state, routes, keeperPin);
 		const clock = new ClockView(state, routes);
 		const catalogSync = new CatalogSync(state, bridge, routes, clock.showData);

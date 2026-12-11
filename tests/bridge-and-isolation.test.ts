@@ -742,7 +742,7 @@ test("onConfirmedTurnOutcome: attributed sets proven account, unattributed_ordin
 	t.after(() => host.dispose());
 	bridge.register();
 	bridge.onConfirmedTurnOutcome((event) => {
-		routes.applyConfirmedOutcome(event);
+		routes.answers.applyConfirmedOutcome(event);
 	});
 
 	const model = makeModel();
@@ -767,11 +767,11 @@ test("onConfirmedTurnOutcome: attributed sets proven account, unattributed_ordin
 		operation: "ordinary",
 		completedAt: "2026-12-06T12:00:00.000Z",
 	});
-	const proven = routes.provenAnswerOf(model);
+	const proven = routes.answers.provenAnswerOf(model);
 	assert.equal(proven?.account, "acct-a");
 	assert.equal(proven?.entry, "claude-subscription/claude-fable-5-2");
 	assert.equal(proven?.billingMode, "included");
-	assert.equal(routes.answeredFor(model)?.[0]?.account, "acct-a");
+	assert.equal(routes.answers.answeredFor(model)?.[0]?.account, "acct-a");
 
 	// 2. builtin_warm outcome for another account stays isolated — does NOT overwrite user-turn attribution.
 	host.emitAttributed({
@@ -782,9 +782,9 @@ test("onConfirmedTurnOutcome: attributed sets proven account, unattributed_ordin
 		operation: "builtin_warm",
 		completedAt: "2026-12-06T12:04:00.000Z",
 	});
-	assert.equal(routes.provenAnswerOf(model)?.account, "acct-a");
-	assert.equal(routes.provenAnswerOf(model)?.billingMode, "included");
-	assert.equal(routes.answeredFor(model)?.[0]?.account, "acct-a");
+	assert.equal(routes.answers.provenAnswerOf(model)?.account, "acct-a");
+	assert.equal(routes.answers.provenAnswerOf(model)?.billingMode, "included");
+	assert.equal(routes.answers.answeredFor(model)?.[0]?.account, "acct-a");
 
 	// 3. unattributed_ordinary clears prior proven account & pin eligibility WITHOUT advancing answeredAt clock.
 	host.emitUnattributed({
@@ -792,8 +792,8 @@ test("onConfirmedTurnOutcome: attributed sets proven account, unattributed_ordin
 		reason: "no_receipt",
 		completedAt: "2026-12-06T12:05:00.000Z",
 	});
-	assert.equal(routes.provenAnswerOf(model), undefined);
-	assert.equal(routes.answeredFor(model), undefined);
+	assert.equal(routes.answers.provenAnswerOf(model), undefined);
+	assert.equal(routes.answers.answeredFor(model), undefined);
 	assert.equal(state.answerRequest.answeredAt, originalAnswerAt, "unattributed_ordinary must not advance cache clock");
 });
 

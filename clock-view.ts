@@ -162,7 +162,7 @@ export class ClockView {
 		const key = `${model.provider}/${model.id}`;
 		const period = this.state.period;
 		const mine = period?.taken === true && period.fixed?.model === key;
-		const own = mine && period ? this.routes.reportSince(model, period.since) : undefined;
+		const own = mine && period ? this.routes.answers.reportSince(model, period.since) : undefined;
 		const served = this.routes.servedModel(model);
 		const request = (mine ? period?.request : undefined) ?? this.routes.requestOf(model);
 		const asking = { request };
@@ -182,7 +182,7 @@ export class ClockView {
 		}
 		const clock = period?.taken && period.fixed?.model === key ? period.clock : undefined;
 		const captured = this.state.captured;
-		const currentRoute = this.routes.routeOf(model, this.routes.lastServed(ctx, model));
+		const currentRoute = this.routes.routeOf(model, this.routes.answers.lastServed(ctx, model));
 		const capturedHere = captured && `${captured.model.provider}/${captured.model.id}` === key;
 		const capturedTier = capturedHere ? this.routes.shownTier(captured) : undefined;
 		const asked = capturedTier ?? this.routes.gatewayTier(currentRoute, model.api);
@@ -199,7 +199,14 @@ export class ClockView {
 						requested: period.fixed.requested,
 					}
 				: undefined;
-		const view = cacheView(served, entries, keptPeriod, asked, retention, this.routes.receiptAt(ctx, model, entries));
+		const view = cacheView(
+			served,
+			entries,
+			keptPeriod,
+			asked,
+			retention,
+			this.routes.answers.receiptAt(ctx, model, entries),
+		);
 		if (period && view.regime === "period" && view.against) this.handTo(ctx, period, view.against, taken, view);
 		const claudeBlock = claudeBlockFromPayload(model.api, request?.payload);
 		if (view.regime === "plain" && addsUnknown(currentRoute, claudeBlock)) {
@@ -234,7 +241,7 @@ export class ClockView {
 			entries,
 			asked,
 			deadline,
-			this.routes.receiptAt(this.state.sessionCtx ?? this.state.lastCtx, model, entries),
+			this.routes.answers.receiptAt(this.state.sessionCtx ?? this.state.lastCtx, model, entries),
 		);
 	};
 

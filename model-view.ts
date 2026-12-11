@@ -84,7 +84,7 @@ export function modelViewOf(
 	const catalog = clock.routes.catalog();
 	const fetched = catalog.snapshot !== null;
 	const request = clock.routes.requestOf(model);
-	const lastAnswer = clock.routes.lastServed(ctx, model);
+	const lastAnswer = clock.routes.answers.lastServed(ctx, model);
 	const otherwise = clock.routes.servedOtherwise(model, lastAnswer);
 	const tokens = inputTokensOf(entries, model);
 	const read = clock.routes.readFor(model, lastAnswer, { request, tokens });
@@ -150,7 +150,8 @@ export function modelViewOf(
 		...(addsUnknown(read.route, claudeBlock) ? { unknownWhy: "gateway" as const } : {}),
 	};
 	const wholeHour =
-		cache !== undefined && latestWrite(entries, model, clock.routes.receiptAt(ctx, model, entries)) === "hour";
+		cache !== undefined &&
+		latestWrite(entries, model, clock.routes.answers.receiptAt(ctx, model, entries)) === "hour";
 	const inUseMs = inUse === undefined ? undefined : inUse * 1000;
 	const sent =
 		cache && tier

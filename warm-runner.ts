@@ -246,7 +246,7 @@ export class WarmRunner {
 			!guarded && eligibility?.mode === "unpinned_responses"
 				? this.keeperPin!.prepareResponses(checkedFetch, (keeperOutcome) => {
 						if (this.state.sessionId !== originSessionId || keeperOutcome.kind === "unattributed") return;
-						attempt.responsesUpstreams = this.routes.applyKeeperOutcome(keeperOutcome).upstreams;
+						attempt.responsesUpstreams = this.routes.answers.applyKeeperOutcome(keeperOutcome).upstreams;
 						ifSessionAlive(() => this.clock.showData(ctx));
 					})
 				: undefined;
@@ -255,7 +255,7 @@ export class WarmRunner {
 		void (async () => {
 			let response: AssistantMessage | undefined;
 			let error: string | undefined;
-			const orderBefore = this.routes.order;
+			const orderBefore = this.routes.answers.order;
 			try {
 				response = await dispatchStream(
 					approved.quote,
