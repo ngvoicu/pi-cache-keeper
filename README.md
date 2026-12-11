@@ -36,7 +36,7 @@ Then run `/reload` in Pi (extensions load at startup or on `/reload`).
 **Off by default:**
 - **Idle keep-warm** (`keepWarmMinutes: 0`): sends one-token refreshes shortly before expiry up to `floor(miss / refresh)` times (and at most 10% of context in cumulative cache writes). Turn it on in `/cache-keeper-settings`.
 
-**Paid requests require published values.** Every refresh or cached summary passes a single gate (`mayDispatch`) before preparation and again synchronously at `fetch` send. Without every required price and limit from `providers.dev`, compaction and warming fall back to Pi's own (and compactions started by this extension are cancelled). Codex adapters (`openai-codex-responses`, `provimux-codex-responses`) and `pi-claude-bridge` cannot be checked at HTTP send and are left to Pi.
+**Paid requests require published values.** Every refresh or cached summary passes a single gate (`mayDispatch`) before preparation and again synchronously at `fetch` send. Without every required price and limit from `providers.dev`, compaction and warming fall back to Pi's own (and compactions started by this extension are cancelled). A refresh you pay for (not included in a subscription) also needs a verified cache lifetime — `measured`, `providers.dev`, or `provider-docs` — not one imported from `models.dev` or `pi.dev` that nobody checked; such a period is left to Pi (`keep-warm: Pi's (imported lifetime)`), while its countdown and cached compaction stay. Codex adapters (`openai-codex-responses`, `provimux-codex-responses`) and `pi-claude-bridge` cannot be checked at HTTP send and are left to Pi.
 
 ### Compared with `pi-cached-compaction` 0.2.0
 
@@ -89,8 +89,9 @@ cache warm · 59m left · long 1h (in use) · short 5m · sent 1h · api $3/$15 
 
 - **Countdown:** `cache warm · 59m left` (warning color under 30 s), `cache in use` during a turn, `cache warm · refreshing` during a refresh, `cache cold · next message full price` once expired (omitted when the tier in use has no safe lifetime or no cache), or `cache lifetime unknown`.
 - **Cache lifetimes:**
-  - **Two-tier routes:** `long 1h (in use) · short 5m` or `short 5m (in use) · long 1h` (best-effort tiers add `~`, e.g. `short ~30m (in use) · long 12h`; unsafe tiers show `no safe lifetime`, e.g. `short no safe lifetime (in use) · long …`).
-  - **Single-tier routes (no `long` profile):** `cache 30m` (narrow `30m`), or `cache ~30m` (narrow `~30m`) when best-effort (`hit_rate_inside < 95%`).
+  - **Two-tier routes:** `long 1h (in use) · short 5m` or `short 5m (in use) · long 1h` (best-effort tiers add `~`, e.g. `short ~30m (in use) · long 12h`; imported tiers say so, e.g. `short 5m (in use, imported) · long 1h (imported)`; unsafe tiers show `no safe lifetime`, e.g. `short no safe lifetime (in use) · long …`).
+  - **Single-tier routes (no `long` profile):** `cache 30m` (narrow `30m`), or `cache ~30m` (narrow `~30m`) when best-effort (`hit_rate_inside < 95%`), or `cache 5m (imported)` (narrow `cache 5m`, `5m`) when imported.
+  - **Imported (`(imported)`):** the lifetime comes from `models.dev` or `pi.dev`, which nobody checked, not from a measurement or the provider's documentation. Shown at full width only; `/cache-keeper` names the source.
   - **Measured `0s` on a single-tier route:** `no safe cache lifetime · hit X/Y` (`· hit X/Y` when exact counts are available; narrow `no safe lifetime`), with no false `cache cold · next message full price` warning.
   - **No cache (`cache.support === "no"`):** `no cache`.
   - **Unknown:** `cache lifetime unknown`.

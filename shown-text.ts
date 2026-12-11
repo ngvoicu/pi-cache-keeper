@@ -2,7 +2,7 @@
  * The words `/cache-keeper` and `/cache-keeper-refresh` use for a route's shown values: which limits are published
  * as lower bounds, and one line describing the entry, its limits, cache lifetime and price.
  */
-import type * as R from "./readings/index.ts";
+import * as R from "./readings/index.ts";
 import { reached, type LowerBounds, type PriceCard, type Route, type ShownValues } from "./shown-routes.ts";
 
 type LimitField = "window" | "max_output";
@@ -65,6 +65,13 @@ function outputWords(values: ShownValues, bounds: LowerBounds): string {
 	return `output ${atLeast}${values.max_output.toLocaleString("en-US")}${listingNote(values, "max_output")}`;
 }
 
+/** A lifetime above 0 that rests on an imported source nobody checked (models.dev, pi.dev): said, with the source. */
+function lifetimeSourceWords(values: ShownValues): string {
+	const source = values.rely_on_source;
+	const imported = values.lifetime_s !== null && values.lifetime_s > 0 && R.isImportedSource(source);
+	return imported ? ` (imported from ${source}, not checked)` : "";
+}
+
 const cacheRateWords = (rate: number | null): string => (rate === null ? "unknown" : dollars(rate));
 
 /** The per-million rates, or `undefined` when the input or output price is unknown. */
@@ -90,7 +97,8 @@ function priceWords(values: ShownValues): string {
 export function describeValues(values: ShownValues, bounds: LowerBounds = {}): string {
 	if (values.entries.length === 0) return noEntryWords(values);
 	const parts = [accessWords(values.access), windowWords(values, bounds), outputWords(values, bounds)];
-	parts.push(values.lifetime_s === null ? "cache lifetime unknown" : `cache ${lifetimeWords(values.lifetime_s)}`);
+	const lifetime = values.lifetime_s === null ? undefined : lifetimeWords(values.lifetime_s);
+	parts.push(lifetime === undefined ? "cache lifetime unknown" : `cache ${lifetime}${lifetimeSourceWords(values)}`);
 	if (values.long_retention) parts.push(`long option ${values.long_retention.value}`);
 	parts.push(priceWords(values));
 	const oneOfThem = values.entries.length > 1 ? " (one of them, not known which)" : "";

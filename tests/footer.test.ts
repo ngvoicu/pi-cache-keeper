@@ -253,7 +253,12 @@ test("the cache lifetimes: the countdown's for the tier in use, providers.dev's 
 	);
 });
 
-const timed = (seconds: number, approx = false): TierState => ({ kind: "timed", seconds, approx });
+const timed = (seconds: number, approx = false, imported = false): TierState => ({
+	kind: "timed",
+	seconds,
+	approx,
+	imported,
+});
 const UNSAFE: TierState = { kind: "unsafe", hits: 28, checks: 52 };
 const NONE: TierState = { kind: "none" };
 const ABSENT: TierState = { kind: "absent" };

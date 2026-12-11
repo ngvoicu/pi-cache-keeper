@@ -65,7 +65,7 @@ function servedAsListed(upstream: Upstream, listed: Upstream): boolean {
 	);
 }
 
-/** A tier's state from the evidence of its lifetime. */
+/** A tier's state from the evidence of its lifetime: imported where the source it rests on is models.dev or pi.dev. */
 function stateOf(evidence: Evidence): TierState {
 	if (evidence.seconds === null) return { kind: "unknown" };
 	if (evidence.seconds === 0) {
@@ -73,7 +73,8 @@ function stateOf(evidence: Evidence): TierState {
 		return counted ? { kind: "unsafe", hits: counted.hits, checks: counted.checks } : { kind: "unsafe" };
 	}
 	const rate = evidence.hit_rate_inside;
-	return { kind: "timed", seconds: evidence.seconds, approx: rate !== null && rate < APPROX_BELOW };
+	const approx = rate !== null && rate < APPROX_BELOW;
+	return { kind: "timed", seconds: evidence.seconds, approx, imported: R.isImportedSource(evidence.rely_on_source) };
 }
 
 /** The seconds a tier's state knows: its lifetime's, 0 where no lifetime is safe. */
@@ -86,8 +87,8 @@ const unstatedLong = (reading: R.Reading): boolean =>
 
 /**
  * The evidence of the long tier the readings publish, for display alone: each reading's long profile as a request
- * reaches it (through a gateway, the gateway's own measured figure where there is one, without a rate and with its
- * own checks), combined as a route's estimate is: the shortest lifetime, unknown where any is.
+ * reaches it (through a gateway, the gateway's own measured figure where there is one, without a rate, with its own
+ * checks and resting on a measurement), combined as a route's estimate is: the shortest lifetime, unknown where any is.
  */
 function publishedLongEvidence(readings: readonly R.Reading[], client: string | null): Evidence {
 	const parts = readings.map((reading) => {
@@ -97,12 +98,13 @@ function publishedLongEvidence(readings: readonly R.Reading[], client: string | 
 			rely_on_s: own ? (profile.through[client] as number) : (profile?.rely_on_s ?? null),
 			hit_rate_inside: own ? null : R.hitRateInside(profile),
 			rely_on_checks: R.checkTotals(profile, own ? client : null),
+			rely_on_source: own ? ("measured" as const) : R.profileStampSource(profile),
 		};
 	});
 	const lifetimes = parts.map((part) => part.rely_on_s);
 	const shortest = lifetimes.some((seconds) => seconds === null) ? null : Math.min(...(lifetimes as number[]));
-	const evidence = R.combineEvidence(parts, shortest);
-	return { seconds: shortest, hit_rate_inside: evidence.hit_rate_inside, checks: evidence.rely_on_checks };
+	const { hit_rate_inside, rely_on_checks, rely_on_source } = R.combineEvidence(parts, shortest);
+	return { seconds: shortest, hit_rate_inside, checks: rely_on_checks, rely_on_source };
 }
 
 /**
@@ -110,7 +112,8 @@ function publishedLongEvidence(readings: readonly R.Reading[], client: string | 
  * 1. Both unknown where the gateway may rewrite a request's cache settings.
  * 2. Both no cache where every reading the route reaches says it has none.
  * 3. Each tier by its lifetime: none known, unknown; 0, no safe lifetime (with the checks it rests on, where exact);
- *    above 0, the lifetime, best effort where its published share of checks that hit inside it is below APPROX_BELOW.
+ *    above 0, the lifetime, best effort where its published share of checks that hit inside it is below APPROX_BELOW,
+ *    imported where the source it rests on is models.dev or pi.dev (R.isImportedSource).
  * 4. Long without a value to ask for it: absent where no reading reached publishes a long tier; where every reading
  *    reached leaves its cache controls unstated and publishes one, its published lifetime, read as in 3 (shown only:
  *    `tierLifetimes` declares no long tier there, so nothing times, warms or writes it); else unknown.

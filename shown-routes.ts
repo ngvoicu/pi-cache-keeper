@@ -68,6 +68,8 @@ export interface ShownValues {
 	hit_rate_inside: number | null;
 	/** The hits and checks `lifetime_s` rests on; `null`: not published, or not the same for every account. */
 	lifetime_checks: R.CheckTotals | null;
+	/** The source `lifetime_s` rests on, the least trusted of the accounts'; `null`: no lifetime, or no readable source. */
+	rely_on_source: R.ProfileSource | null;
 	long_retention: LongRetentionOption | null;
 	from_listing: Array<"window" | "max_output">;
 }
@@ -79,11 +81,12 @@ export interface TierLifetimes {
 
 /**
  * What a tier of a route offers: a lifetime (`approx`: best effort, fewer than `APPROX_BELOW` of its checks hit inside
- * it), a published lifetime of 0 (no safe lifetime, with the checks it rests on where they are exact), no cache at all,
- * no long tier to ask for, or nothing known.
+ * it; `imported`: it rests on an imported source, models.dev or pi.dev, that nobody checked), a published lifetime of
+ * 0 (no safe lifetime, with the checks it rests on where they are exact), no cache at all, no long tier to ask for, or
+ * nothing known.
  */
 export type TierState =
-	| { kind: "timed"; seconds: number; approx: boolean }
+	| { kind: "timed"; seconds: number; approx: boolean; imported: boolean }
 	| { kind: "unsafe"; hits?: number; checks?: number }
 	| { kind: "none" }
 	| { kind: "absent" }

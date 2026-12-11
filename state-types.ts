@@ -294,7 +294,9 @@ export const refusalLabel = (reason: string): string =>
 							? "account unknown"
 							: reason === REFUSED.noEntry
 								? "no entry"
-								: "price unknown";
+								: reason === REFUSED.importedLifetime
+									? "imported lifetime"
+									: "price unknown";
 
 export function subscriptionReader(ctx: ExtensionContext): (model: Model<Api>) => boolean {
 	const registry = ctx.modelRegistry;

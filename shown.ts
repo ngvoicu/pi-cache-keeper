@@ -9,6 +9,7 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import type { Cost, CostTier, Written } from "./models-overrides.ts";
 import * as R from "./readings/index.ts";
 import { longOption, profileValue } from "./shown-controls.ts";
+import { fullyPriced, priceSizes } from "./shown-price.ts";
 import {
 	addsUnknown,
 	CLIENT_PATH,
@@ -27,6 +28,7 @@ import {
 } from "./shown-routes.ts";
 
 export * from "./shown-controls.ts";
+export { fullyPriced, priceSizes, savingsPrice } from "./shown-price.ts";
 export { describeValues, lowerBounds } from "./shown-text.ts";
 export {
 	accountsRoute,
@@ -163,6 +165,7 @@ const emptyValues = (): ShownValues => ({
 	lifetime_s: null,
 	hit_rate_inside: null,
 	lifetime_checks: null,
+	rely_on_source: null,
 	long_retention: null,
 	from_listing: [],
 });
@@ -278,21 +281,23 @@ export function shownValues(catalog: R.ReadingsCatalog, route: Route, situation:
 		lifetime_s: estimate.rely_on_s,
 		hit_rate_inside: estimate.hit_rate_inside,
 		lifetime_checks: estimate.rely_on_checks,
+		rely_on_source: estimate.rely_on_source,
 		long_retention: longOption(catalog, route, resolvedApi),
 		from_listing: estimate.from_listing.map((item) => (item === "input_window" ? "window" : "max_output")),
 	};
 }
 
-/** Price card used for compaction/warming savings display (falls back to inherited subscription reference rates). */
-export function savingsPrice(values: Pick<ShownValues, "price" | "reference_price">): PriceCard {
-	return values.price.input !== null && values.price.output !== null
-		? values.price
-		: (values.reference_price ?? values.price);
-}
-
-/** A lifetime a route may rely on, the share of checks that hit inside it, and the checks it rests on. */
-export type Evidence = { seconds: number | null; hit_rate_inside: number | null; checks: R.CheckTotals | null };
-const NO_EVIDENCE: Evidence = { seconds: null, hit_rate_inside: null, checks: null };
+/**
+ * A lifetime a route may rely on, the share of checks that hit inside it, the checks it rests on, and the source it
+ * rests on (the least trusted of its parts', `R.combineEvidence`).
+ */
+export type Evidence = {
+	seconds: number | null;
+	hit_rate_inside: number | null;
+	checks: R.CheckTotals | null;
+	rely_on_source: R.ProfileSource | null;
+};
+const NO_EVIDENCE: Evidence = { seconds: null, hit_rate_inside: null, checks: null, rely_on_source: null };
 
 /**
  * The lifetime a route may rely on in one situation, with the evidence it rests on: a gateway's combined estimate, else
@@ -300,26 +305,32 @@ const NO_EVIDENCE: Evidence = { seconds: null, hit_rate_inside: null, checks: nu
  */
 export function relyOnEvidence(catalog: R.ReadingsCatalog, route: Route, situation: Situation): Evidence {
 	if (route.kind === "provimux") {
-		const values = shownValues(catalog, route, situation);
-		return { seconds: values.lifetime_s, hit_rate_inside: values.hit_rate_inside, checks: values.lifetime_checks };
+		const { lifetime_s, hit_rate_inside, lifetime_checks, rely_on_source } = shownValues(catalog, route, situation);
+		return { seconds: lifetime_s, hit_rate_inside, checks: lifetime_checks, rely_on_source };
 	}
 	const resolved = resolvePiReadings(catalog, route);
 	if (resolved.incomplete || resolved.entries.length === 0) return NO_EVIDENCE;
 	const api = defaultApiFor(resolved.entries, situation.api);
 	const region = resolveRegion(catalog, route, resolved.entries, situation.region, situation.payload_region);
 	const facts = R.normalizeFacts(buildFacts(situation, api, region));
-	const parts: Array<{ rely_on_s: number; hit_rate_inside: number | null; rely_on_checks: R.CheckTotals | null }> = [];
+	const parts: Array<
+		Pick<R.EvalResult, "hit_rate_inside" | "rely_on_checks" | "rely_on_source"> & { rely_on_s: number }
+	> = [];
 	for (const reading of resolved.entries) {
 		const profileId = R.select(reading.cache.regimes, facts);
 		const profile = profileId === null ? undefined : reading.cache.profiles[profileId];
 		const relyOnSeconds = profile?.rely_on_s ?? null;
 		if (relyOnSeconds === null) return NO_EVIDENCE;
-		const checks = R.checkTotals(profile, null);
-		parts.push({ rely_on_s: relyOnSeconds, hit_rate_inside: R.hitRateInside(profile), rely_on_checks: checks });
+		parts.push({
+			rely_on_s: relyOnSeconds,
+			hit_rate_inside: R.hitRateInside(profile),
+			rely_on_checks: R.checkTotals(profile, null),
+			rely_on_source: R.profileStampSource(profile),
+		});
 	}
 	const shortest = Math.min(...parts.map((part) => part.rely_on_s));
-	const evidence = R.combineEvidence(parts, shortest);
-	return { seconds: shortest, hit_rate_inside: evidence.hit_rate_inside, checks: evidence.rely_on_checks };
+	const { hit_rate_inside, rely_on_checks, rely_on_source } = R.combineEvidence(parts, shortest);
+	return { seconds: shortest, hit_rate_inside, checks: rely_on_checks, rely_on_source };
 }
 
 /** The situation a tier's lifetime is read in: requests carrying `lifetime` (the tier's value), with no input, at `at`. */
@@ -382,31 +393,6 @@ export function valuedModel<M extends Pick<Model<Api>, "contextWindow" | "maxTok
 		},
 		...(Object.keys(promptCache).length > 0 ? { promptCache } : {}),
 	} as M;
-}
-
-/** Whether all four token prices are published (`input`, `output`, `cache_read`, `cache_write`). */
-export const fullyPriced = (price: PriceCard): boolean =>
-	price.input !== null && price.output !== null && price.cache_read !== null && price.cache_write !== null;
-
-/** Published `context_tokens_gt` price-tier thresholds for a route (filtered to `serviceTier ?? "standard"`). */
-export function priceSizes(catalog: R.ReadingsCatalog, route: Route, serviceTier: string | null = null): number[] {
-	const tier = serviceTier ?? "standard";
-	const readings = reached(catalog, route);
-	const rowsOfTier = (reading: R.Reading) =>
-		reading.pricing.rates.text.filter((row) => row.when.service_tier === undefined || row.when.service_tier === tier);
-	const sizes = new Set<number>();
-	for (const reading of readings) {
-		for (const row of rowsOfTier(reading)) {
-			if (row.when.context_tokens_gt === undefined || row.when.context_tokens_gt <= 0) continue;
-			sizes.add(row.when.context_tokens_gt);
-		}
-	}
-	if (sizes.size === 0 && serviceTier === null) {
-		const publishedForTier = (threshold: number) =>
-			readings.some((reading) => rowsOfTier(reading).some((row) => row.when.context_tokens_gt === threshold));
-		return R.priceSizeThresholds(readings).filter((threshold) => threshold > 0 && publishedForTier(threshold));
-	}
-	return [...sizes].sort((smaller, larger) => smaller - larger);
 }
 
 /** Build the `models.json` override object for a direct Pi model from `providers.dev` v2 readings. */

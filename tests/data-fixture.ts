@@ -55,6 +55,8 @@ export interface EntryValues {
 	rate?: { short?: unknown; long?: unknown };
 	/** Published `checks` rows of each profile (any value); omitted: none published. */
 	checks?: { short?: unknown; long?: unknown };
+	/** Published `stamp.source` of each profile (any value); omitted: no stamp published. */
+	source?: { short?: unknown; long?: unknown };
 	/** `cache.support`; omitted: `"yes"` with a profile, else `"unknown"`. */
 	support?: "yes" | "no" | "unknown";
 	/** Lower-bound flags for `input_window` / `max_output`. */
@@ -254,6 +256,9 @@ export function summary(ref: string, values: EntryValues = {}): R.Reading {
 		if (!published) continue;
 		if (values.rate && Object.hasOwn(values.rate, profile)) published.hit_rate_inside = values.rate[profile];
 		if (values.checks && Object.hasOwn(values.checks, profile)) published.checks = values.checks[profile];
+		if (values.source && Object.hasOwn(values.source, profile)) {
+			published.stamp = { source: values.source[profile], date: "2026-12-08" };
+		}
 	}
 	// Ensure any custom profile referenced in ctrl.options exists in cache.profiles.
 	for (const opt of ctrl.options ?? []) {

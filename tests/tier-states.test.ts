@@ -29,7 +29,12 @@ const AT = "2026-12-01T12:00:00.000Z";
 const UNKNOWN: TierState = { kind: "unknown" };
 const ABSENT: TierState = { kind: "absent" };
 const NONE: TierState = { kind: "none" };
-const timed = (seconds: number, approx = false): TierState => ({ kind: "timed", seconds, approx });
+const timed = (seconds: number, approx = false, imported = false): TierState => ({
+	kind: "timed",
+	seconds,
+	approx,
+	imported,
+});
 const row = (client: string, hits: number, checks: number, counts = true) => ({ client, hits, checks, counts });
 
 /** A direct route to `ref`'s own provider (an API key). */

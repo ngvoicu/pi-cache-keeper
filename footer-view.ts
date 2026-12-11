@@ -84,12 +84,14 @@ export interface WarmGoal {
 
 /**
  * A cache lifetime: seconds when known (providers.dev's, or the one the countdown runs on), 0 where none is safe (with
- * the hits and checks that rests on, where exact), `approx` where it is best effort; else no cache (`none`), no long tier
- * (`absent`), or, with nothing, unknown.
+ * the hits and checks that rests on, where exact), `approx` where it is best effort, `imported` where a lifetime above 0
+ * rests on an imported source (models.dev, pi.dev) that nobody checked; else no cache (`none`), no long tier (`absent`),
+ * or, with nothing, unknown.
  */
 export interface LifetimeValue {
 	seconds?: number;
 	approx?: true;
+	imported?: true;
 	state?: "none" | "absent";
 	hits?: number;
 	checks?: number;
@@ -171,7 +173,11 @@ function stateValue(state: TierState): { value: LifetimeValue; seconds?: number 
 	switch (state.kind) {
 		case "timed":
 			return {
-				value: { seconds: state.seconds, ...(state.approx ? { approx: true } : {}) },
+				value: {
+					seconds: state.seconds,
+					...(state.approx ? { approx: true } : {}),
+					...(state.imported && state.seconds > 0 ? { imported: true } : {}),
+				},
 				seconds: state.seconds,
 			};
 		case "unsafe": {
@@ -191,7 +197,7 @@ function stateValue(state: TierState): { value: LifetimeValue; seconds?: number 
  * The lifetimes to show: each tier's state (`states`, route-reader.ts; without them providers.dev's lifetimes,
  * `published`, shown.ts), and for the tier in use the lifetime the countdown runs on (`inUse.seconds`, which may come
  * from the provider's report of its write) where it is another than the tier's own. Where it is the same, the tier's own
- * stays, with what it says beside its seconds (best effort, the checks of a lifetime of 0, no cache).
+ * stays, with what it says beside its seconds (best effort, imported, the checks of a lifetime of 0, no cache).
  */
 export function lifetimesView(
 	published: { short?: number; long?: number } | undefined,

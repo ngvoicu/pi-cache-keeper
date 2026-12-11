@@ -118,6 +118,8 @@ export const REFUSED = {
 		"another refresh would pass the idle period's limit: as many refreshes as one cache miss pays for at the period's quote, or a tenth of the context written by refreshes",
 	lifetimeZero:
 		"providers.dev publishes a cache lifetime of 0 seconds for this request, so there is no cache to keep warm",
+	importedLifetime:
+		"the cache lifetime providers.dev publishes for this request is imported from models.dev or pi.dev and nobody checked it (no measurement, no provider documentation), so this extension does not pay to keep it warm",
 	nearTier: `the request's size is within ${TIER_MARGIN * 100}% under a published price tier boundary, so the price it is billed at is not known before it leaves`,
 	summaryTier: `a published price tier boundary lies between ${SUMMARY_SPAN.below} and ${SUMMARY_SPAN.above} times the summary's estimated size, so the price it is billed at is not known before it leaves`,
 	registeredHandler:
@@ -309,6 +311,9 @@ function gate(input: DispatchInput): Verdict {
 	const seconds = values.lifetime_s ?? (input.evidence === "hour" ? 3600 : null);
 	if (input.kind === "refresh" && seconds === null) return refuse(REFUSED.lifetime);
 	if (input.kind === "refresh" && !((seconds as number) > 0)) return refuse(REFUSED.lifetimeZero);
+	// Paid unless a subscription includes it; not halting, as a summary relies on no lifetime and stays allowed.
+	if (input.kind === "refresh" && values.raw_billing !== "included" && R.isImportedSource(values.rely_on_source))
+		return refuse(REFUSED.importedLifetime, false);
 	if (values.window === null || !(values.window > 0)) return refuse(REFUSED.window);
 	if (values.max_output === null || !(values.max_output > 0)) return refuse(REFUSED.output);
 	const price = values.price;
