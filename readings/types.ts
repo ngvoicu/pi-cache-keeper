@@ -178,6 +178,8 @@ export type Registration = {
 	effort_default: string | null;
 	effort_updates: boolean | null;
 };
+/** Hits and checks summed over published check rows. */
+export type CheckTotals = { hits: number; checks: number };
 type EvalBase = {
 	access: Access;
 	billing: Billing;
@@ -185,6 +187,13 @@ type EvalBase = {
 	price: readonly [number | null, number | null, number | null, number | null];
 	retention_s: number | null;
 	rely_on_s: number | null;
+	/**
+	 * Share of checks that hit inside rely_on_s, 0..1. Null: not published, not measured, or a client's own figure
+	 * (`through`) gave rely_on_s.
+	 */
+	hit_rate_inside: number | null;
+	/** Hits and checks of the runs rely_on_s rests on. Null: none published, or unreadable. */
+	rely_on_checks: CheckTotals | null;
 };
 export type EvalResult = EvalBase & {
 	reference_ref: Ref | null;

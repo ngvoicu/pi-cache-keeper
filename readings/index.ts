@@ -24,6 +24,7 @@ export {
 	observeClaudeAnswer,
 	settleClaudeWrite,
 } from "./observe.ts";
+export { checkTotals, combineEvidence, hitRateInside } from "./profile-evidence.ts";
 export { match, normalizeFacts, price, select } from "./select.ts";
 export type { JsonAnswer, ReadingsTransport } from "./source.ts";
 export { ReadingsSource } from "./source.ts";

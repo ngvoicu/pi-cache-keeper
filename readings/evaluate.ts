@@ -1,3 +1,4 @@
+import { checkTotals, hitRateInside } from "./profile-evidence.ts";
 import { price, type RawFacts, select } from "./select.ts";
 import type { CacheProfile, Card, EvalResult, Offer, Reading, Registration } from "./types.ts";
 
@@ -51,10 +52,17 @@ export function registration(
 	};
 }
 
-/** How long a client may rely on the cache: its own figure when the profile names one, else the profile's. */
-function relyOnSeconds(profile: CacheProfile | undefined, client: string | null): number | null {
-	if (client !== null && profile && Object.hasOwn(profile.through, client)) return profile.through[client]!;
-	return profile?.rely_on_s ?? null;
+/**
+ * How long a client may rely on the cache: its own figure when the profile names one (`own`), else the profile's.
+ */
+function relyOnSeconds(
+	profile: CacheProfile | undefined,
+	client: string | null,
+): { seconds: number | null; own: boolean } {
+	if (client !== null && profile && Object.hasOwn(profile.through, client)) {
+		return { seconds: profile.through[client]!, own: true };
+	}
+	return { seconds: profile?.rely_on_s ?? null, own: false };
 }
 
 /**
@@ -75,6 +83,7 @@ export function evaluateReading(
 	const priceOf = (meter: (card: Card | null) => number | null) => price(rates, facts, generatedAt, meter);
 	const writeRate = (card: Card | null) =>
 		profileId === null ? (card?.cache_write["*"] ?? null) : writePrice(card, profileId);
+	const relyOn = relyOnSeconds(profile, client);
 	return {
 		access: reading.access,
 		billing: select(reading.pricing.billing, facts),
@@ -87,7 +96,10 @@ export function evaluateReading(
 			unknownCache ? null : priceOf(writeRate),
 		],
 		retention_s: profile?.retention_s ?? null,
-		rely_on_s: relyOnSeconds(profile, client),
+		rely_on_s: relyOn.seconds,
+		// A client's own figure has no published rate, and only that client's check rows back it.
+		hit_rate_inside: relyOn.own ? null : hitRateInside(profile),
+		rely_on_checks: checkTotals(profile, relyOn.own ? client : null),
 		recommended_api: reading.recommended_api,
 		registration: registration(reading, reading.offers, api),
 		limits: reading.limits,

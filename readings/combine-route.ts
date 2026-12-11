@@ -1,6 +1,7 @@
 import { evaluateReading } from "./evaluate.ts";
 import { structuralKey } from "./guards.ts";
 import { forecastClaudeBlock } from "./observe.ts";
+import { combineEvidence } from "./profile-evidence.ts";
 import { match, normalizeFacts, type RawFacts } from "./select.ts";
 import type {
 	AccountForecast,
@@ -176,6 +177,8 @@ export function combineRoute(
 	const evaluations = candidates.map((candidate) => candidate.evaluation);
 	const inputWindow = smallest(evaluations.map((evaluation) => evaluation?.limits.input_window ?? null));
 	const maxOutput = smallest(evaluations.map((evaluation) => evaluation?.limits.max_output ?? null));
+	const relyOn = smallest(evaluations.map((evaluation) => evaluation?.rely_on_s ?? null));
+	const known = evaluations.filter((evaluation): evaluation is EvalResult => evaluation !== null);
 	const isListed = (note: "input_window" | "max_output") =>
 		candidates.some((candidate) => candidate.reading?.limit_notes[note].source === "listing");
 	const from_listing: ("input_window" | "max_output")[] = [];
@@ -190,7 +193,8 @@ export function combineRoute(
 		input_window: inputWindow,
 		max_output: maxOutput,
 		retention_s: smallest(evaluations.map((evaluation) => evaluation?.retention_s ?? null)),
-		rely_on_s: smallest(evaluations.map((evaluation) => evaluation?.rely_on_s ?? null)),
+		rely_on_s: relyOn,
+		...combineEvidence(known, relyOn),
 		effort_levels: intersect(evaluations.map((evaluation) => evaluation?.registration.effort_levels ?? null)),
 		effort_default: agreed(evaluations.map((evaluation) => evaluation?.registration.effort_default ?? null)),
 		effort_updates: agreed(evaluations.map((evaluation) => evaluation?.registration.effort_updates ?? null)),
