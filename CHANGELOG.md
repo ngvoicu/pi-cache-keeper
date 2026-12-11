@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.13.3] - 2026-12-11
+
+Mirrors the shared `readings/` modules with `pi-provimux`, completes the modular flat-layout refactor with Biome formatting, and aligns dev pins and tests on Pi `1.9.0`.
+
+- **Mirrored shared `readings/` modules & client fixes.** Splits and mirrors the 12 shared `readings/*.ts` modules byte-for-byte with `pi-provimux` (verified by `tests/readings-shared.sha256` and `tests/readings-shared-sync.test.ts`), carrying the optional `RoundRouter` seam (`pi-cache-keeper` never passes `route`, so standalone installs stay direct-only while paired installs transparently inherit `pi-provimux`'s fallback over `provimux:bridge:v3`) along with unsolicited HTTP `304` rejection (including empty validators), monotonic anti-downgrade commit and `latest` handling across skew retries, and early exit on already-aborted `ensureProviders` calls.
+- **Modular flat-layout refactor & Biome formatting.** Adds formatter-only Biome `2.5.3` config (tabs, 120 columns) wired into `npm run check`, splits every top-level module into focused single-responsibility files at `<= 443` LOC (`index.ts` `96` LOC), removes the over-450-LOC allowlist from `tests/architecture.test.ts` unconditionally, and updates `docs/maintainers.md`.
+- **Pi `1.9.0` compatibility check & test organization.** Updates dev pins to Pi `1.9.0` (`peerDependencies` kept `>= 1.8.0`), adds the `google-interactions` authorization fixture and regenerates `docs/keep-warm-coverage.md`, splits `tests/keep-warm-flow.test.ts` into `tests/keep-warm-{harness,cases}.ts` and 14 domain suites, folds `tests/audit-fixes-p3.test.ts` into domain suites, and updates the sibling `pi-provimux` path in `tests/responses-incomplete.test.ts`.
+
+**Update** with `pi update --extension npm:pi-cache-keeper`, then restart Pi.
+
 ## [0.13.2] - 2026-12-09
 
 Tightens billing `region` scoping for `payload.inference_geo`, aligns Google Vertex global URL matching and dispatch estimation, and clears unknown compaction settlement costs.
