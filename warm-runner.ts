@@ -56,6 +56,28 @@ type GateVerdict =
 	| { hold: "cancelled" | "busy" | "late" | "settling" | "out"; reason: string }
 	| { refuse: string; ended?: Handed; stop?: WarmStop };
 
+/**
+ * One refresh from its quote to its settlement: whether it went out and under which quote, why it was held or refused,
+ * what passed the last gate, and the upstreams a responses guard named.
+ */
+type RefreshAttempt = {
+	sentQuote: Quote;
+	out: boolean;
+	late: boolean;
+	held: boolean;
+	settling: boolean;
+	waitingOut: boolean;
+	refused: string | undefined;
+	refusedEnded: Handed | undefined;
+	refusedStop: WarmStop | undefined;
+	refreshNo: number;
+	passedFor: number | undefined;
+	checkedAtSend: boolean;
+	builtPayload: Payload | undefined;
+	leftFrom: { before: WarmPeriod["warm"]; after: WarmPeriod["warm"] } | undefined;
+	respUpstreams: QuoteAsk["served"];
+};
+
 export type FetchDecorator = (
 	model: Model<Api>,
 	quote: Quote,
@@ -231,54 +253,58 @@ export class WarmRunner {
 		}
 		p.doneFor = expiresAt;
 		const { request } = check;
-		let sentQuote: Quote = approved.quote;
+		const attempt: RefreshAttempt = {
+			sentQuote: approved.quote,
+			out: false,
+			late: false,
+			held: false,
+			settling: false,
+			waitingOut: false,
+			refused: undefined,
+			refusedEnded: undefined,
+			refusedStop: undefined,
+			refreshNo: 0,
+			passedFor: undefined,
+			checkedAtSend: false,
+			builtPayload: undefined,
+			leftFrom: undefined,
+			respUpstreams: undefined,
+		};
 		const sent = request.payload as Payload;
 		const { budget, spending } = p;
-		let out = false;
-		let late = false;
-		let held = false;
-		let settling = false;
-		let waitingOut = false;
-		let refused: string | undefined;
-		let refusedEnded: Handed | undefined;
-		let refusedStop: WarmStop | undefined;
-		let refreshNo = 0;
-		let passedFor: number | undefined;
-		let checkedAtSend = false;
-		let builtPayload: Payload | undefined;
 		const controller = new AbortController();
 		this.state.warming = controller;
 		const refreshId = ++this.state.profile.nextRefreshId;
 		const open = this.state.misses.inFlight.get(p.fixed.model) ?? new Map<number, number>();
 		const started = Date.now();
 		const thinkingLevel = payloadThinking(request.model.api, sent);
-		let leftFrom: { before: WarmPeriod["warm"]; after: WarmPeriod["warm"] } | undefined;
 		const goesOut = () => {
-			out = true;
+			attempt.out = true;
 			const before = p.warm;
 			p.warm = leave(p.warm, refreshId, Date.now());
-			leftFrom = { before, after: p.warm };
+			attempt.leftFrom = { before, after: p.warm };
 			open.set(refreshId, Date.now());
 			this.state.misses.inFlight.set(p.fixed.model, open);
 			spending.refreshes += 1;
-			refreshNo = spending.refreshes;
+			attempt.refreshNo = spending.refreshes;
 		};
 		const takeBack = () => {
-			out = false;
-			if (leftFrom && p.warm === leftFrom.after) p.warm = leftFrom.before;
+			attempt.out = false;
+			if (attempt.leftFrom && p.warm === attempt.leftFrom.after) p.warm = attempt.leftFrom.before;
 			open.delete(refreshId);
 			if (open.size === 0 && this.state.misses.inFlight.get(p.fixed.model) === open)
 				this.state.misses.inFlight.delete(p.fixed.model);
 			spending.refreshes -= 1;
-			refreshNo = 0;
+			attempt.refreshNo = 0;
 		};
 		const originSessionId = this.state.sessionId;
 		const runAtSendCheck = (): { ok: true; quote: Quote } | { ok: false; reason: string; stop?: WarmStop } => {
-			if (passedFor === undefined || !out || checkedAtSend) return { ok: true, quote: sentQuote };
-			checkedAtSend = true;
+			if (attempt.passedFor === undefined || !attempt.out || attempt.checkedAtSend)
+				return { ok: true, quote: attempt.sentQuote };
+			attempt.checkedAtSend = true;
 			let last: ReturnType<WarmRunner["sendCheck"]>;
 			try {
-				last = this.sendCheck(p, passedFor);
+				last = this.sendCheck(p, attempt.passedFor);
 			} catch {
 				last = { refuse: "the session ended before the refresh went out" };
 			}
@@ -291,17 +317,17 @@ export class WarmRunner {
 				ctx,
 				ask(spending.refreshes - 1),
 				sent,
-				builtPayload,
+				attempt.builtPayload,
 				atSend.quote.entry,
 			);
 			if (differs) return { ok: false, reason: differs, stop: "unable" };
-			sentQuote = atSend.quote;
+			attempt.sentQuote = atSend.quote;
 			return { ok: true, quote: atSend.quote };
 		};
 		const rejectSend = (r: { reason: string; stop?: WarmStop }) => {
 			takeBack();
-			refused = r.reason;
-			refusedStop = r.stop;
+			attempt.refused = r.reason;
+			attempt.refusedStop = r.stop;
 			return Promise.reject(new Error(r.reason));
 		};
 		const decorated = this.decorateFetch?.(request.model, approved.quote, (i, init) => globalThis.fetch(i, init));
@@ -321,19 +347,18 @@ export class WarmRunner {
 							const r = runAtSendCheck();
 							if (!r.ok) {
 								takeBack();
-								refused = r.reason;
-								refusedStop = r.stop;
+								attempt.refused = r.reason;
+								attempt.refusedStop = r.stop;
 							}
 							return r;
 						},
 					})
 				: undefined;
-		let respUpstreams: QuoteAsk["served"];
 		const respGuard =
 			!guarded && elig?.mode === "unpinned_responses"
 				? this.keeperPin!.prepareResponses(checkedFetch, (ev) => {
 						if (this.state.sessionId !== originSessionId || ev.kind === "unattributed") return;
-						respUpstreams = this.routes.applyKeeperOutcome(ev).upstreams;
+						attempt.respUpstreams = this.routes.applyKeeperOutcome(ev).upstreams;
 						ifSessionAlive(() => this.clock.showData(ctx));
 					})
 				: undefined;
@@ -357,7 +382,7 @@ export class WarmRunner {
 						sessionId: ctx.sessionManager.getSessionId(),
 						signal: controller.signal,
 						onPayload: (params: unknown) => {
-							if (out) throw new KeeperPinError("permit_reused", "guarded keeper refresh already sent");
+							if (attempt.out) throw new KeeperPinError("permit_reused", "guarded keeper refresh already sent");
 							const built = warmPayload(params, sent);
 							const payload = "payload" in built ? built.payload : undefined;
 							let verdict: GateVerdict;
@@ -374,20 +399,20 @@ export class WarmRunner {
 								verdict = { refuse: "the session ended before the refresh went out" };
 							}
 							if ("hold" in verdict) {
-								if (verdict.hold === "busy") held = true;
-								if (verdict.hold === "settling") settling = true;
-								if (verdict.hold === "out") waitingOut = true;
-								if (verdict.hold === "late") late = true;
+								if (verdict.hold === "busy") attempt.held = true;
+								if (verdict.hold === "settling") attempt.settling = true;
+								if (verdict.hold === "out") attempt.waitingOut = true;
+								if (verdict.hold === "late") attempt.late = true;
 								throw new Error(verdict.reason);
 							}
 							if ("refuse" in verdict) {
-								refused = verdict.refuse;
-								refusedEnded = verdict.ended;
-								refusedStop = verdict.stop;
+								attempt.refused = verdict.refuse;
+								attempt.refusedEnded = verdict.ended;
+								attempt.refusedStop = verdict.stop;
 								throw new Error(verdict.refuse);
 							}
-							passedFor = verdict.sendBy;
-							builtPayload = payload;
+							attempt.passedFor = verdict.sendBy;
+							attempt.builtPayload = payload;
 							goesOut();
 							return payload;
 						},
@@ -409,25 +434,25 @@ export class WarmRunner {
 			const sameSession = this.state.sessionId === originSessionId;
 			const pinFail = describeGuardedFailure(guarded?.outcome(), "refresh");
 			if (pinFail?.kind === "zero_cost") {
-				if (out) takeBack();
-				refused = pinFail.reason;
-				refusedStop = "unable";
+				if (attempt.out) takeBack();
+				attempt.refused = pinFail.reason;
+				attempt.refusedStop = "unable";
 			} else if (pinFail) {
 				error = pinFail.reason;
 				if (pinFail.kind === "redirect" && sameSession) this.state.paidHalted = pinFail.reason;
 			}
 			const used0 = response?.usage;
 			const reportedPrompt = used0 ? used0.input + used0.cacheRead + used0.cacheWrite : 0;
-			const billed = out && used0 !== undefined && reportedPrompt + used0.output > 0;
+			const billed = attempt.out && used0 !== undefined && reportedPrompt + used0.output > 0;
 			const seconds = (Date.now() - started) / 1000;
 			const aborted = controller.signal.aborted || response?.stopReason === "aborted";
 			const baseFailed =
 				!aborted &&
-				!held &&
-				!settling &&
-				!waitingOut &&
-				!refused &&
-				!late &&
+				!attempt.held &&
+				!attempt.settling &&
+				!attempt.waitingOut &&
+				!attempt.refused &&
+				!attempt.late &&
 				(!response || response.stopReason === "error");
 			const respUnattr = this.gate.checkKeeperOutcome(
 				"refresh",
@@ -442,38 +467,38 @@ export class WarmRunner {
 			const respOut = respGuard?.outcome();
 			const paid = respGuard
 				? respOut?.kind === "attributed"
-					? { receipt: respOut.receipt, upstreams: respUpstreams }
+					? { receipt: respOut.receipt, upstreams: attempt.respUpstreams }
 					: undefined
 				: this.routes.paidOutcomeSince(request.model, beforeSeq);
 			const fell =
-				!respUnattr && out && reportedPrompt > 0 && used0
-					? this.gate.fellToFallback("refresh", sentQuote, request.model, paid?.upstreams, sameSession)
+				!respUnattr && attempt.out && reportedPrompt > 0 && used0
+					? this.gate.fellToFallback("refresh", attempt.sentQuote, request.model, paid?.upstreams, sameSession)
 					: undefined;
-			const bypassed = out && !checkedAtSend && billed;
+			const bypassed = attempt.out && !attempt.checkedAtSend && billed;
 			if (bypassed && sameSession) this.state.paidHalted = BYPASSED_SEND;
-			const booked = !out
+			const booked = !attempt.out
 				? 0
 				: billed && !respUnattr
 					? this.gate.ledger("refresh", ctx, request.model, used0, request, paid?.upstreams, paid?.receipt)
 					: null;
 			if (booked === null) spending.unknown = true;
 			else if (booked) spending.spent += booked.total;
-			if (out && used0 && used0.cacheWrite > 0) spending.written += used0.cacheWrite;
+			if (attempt.out && used0 && used0.cacheWrite > 0) spending.written += used0.cacheWrite;
 			const tierMoved =
 				!respUnattr &&
-				out &&
+				attempt.out &&
 				reportedPrompt > 0 &&
-				!this.gate.priceHoldsAt(ctx, request, sentQuote, reportedPrompt, paid?.upstreams);
+				!this.gate.priceHoldsAt(ctx, request, attempt.sentQuote, reportedPrompt, paid?.upstreams);
 			const usage = billed ? traceUsage(used0, booked === null ? null : booked ? booked.total : 0) : undefined;
 			const receiptCheck =
 				guarded &&
-				out &&
+				attempt.out &&
 				!aborted &&
-				!held &&
-				!settling &&
-				!waitingOut &&
-				!refused &&
-				!late &&
+				!attempt.held &&
+				!attempt.settling &&
+				!attempt.waitingOut &&
+				!attempt.refused &&
+				!attempt.late &&
 				!baseFailed &&
 				!pinFail
 					? guarded.verifyReceipt(response, aborted)
@@ -487,13 +512,19 @@ export class WarmRunner {
 				if (sameSession) this.state.paidHalted = receiptCheck.reason;
 			} else if (respUnattr) error = respUnattr;
 			const failed =
-				!aborted && !held && !settling && !waitingOut && !refused && !late && (baseFailed || unconfirmed);
+				!aborted &&
+				!attempt.held &&
+				!attempt.settling &&
+				!attempt.waitingOut &&
+				!attempt.refused &&
+				!attempt.late &&
+				(baseFailed || unconfirmed);
 			const failure = error ?? response?.errorMessage ?? "the request failed";
 			const reached = () =>
-				out && budgetReached(budget, spending)
+				attempt.out && budgetReached(budget, spending)
 					? this.clock.endWarm(p, "budget", this.clock.budgetReason(p, false))
 					: undefined;
-			const share = out && used0 && reportedPrompt > 0 ? used0.cacheRead / reportedPrompt : undefined;
+			const share = attempt.out && used0 && reportedPrompt > 0 ? used0.cacheRead / reportedPrompt : undefined;
 			const verdict = unconfirmed
 				? undefined
 				: share === undefined
@@ -502,15 +533,15 @@ export class WarmRunner {
 						? "miss"
 						: "hit";
 			const missReason = `the refresh read only ${Math.floor(100 * (share ?? 0))}% from the cache, so it wrote the context again`;
-			const unreported = out && verdict === undefined && !aborted && !failed;
+			const unreported = attempt.out && verdict === undefined && !aborted && !failed;
 			const fellBack = verdict
 				? this.state.recordRefresh(p.fixed.model, verdict, started)
 				: unreported
 					? this.state.recordRefresh(p.fixed.model, "unreported", started)
 					: false;
 			let ended: ReturnType<ClockView["endWarm"]> | Partial<Handed> | undefined;
-			if (out && used0) p.clock.wrote(written(used0, paid?.receipt));
-			if (out) {
+			if (attempt.out && used0) p.clock.wrote(written(used0, paid?.receipt));
+			if (attempt.out) {
 				ended = verdict === "miss" ? undefined : reached();
 				const why: [WarmStop, string] | undefined =
 					verdict === "hit"
@@ -536,16 +567,22 @@ export class WarmRunner {
 					if (sameSession) this.state.paidHalted = reason;
 					ended = this.clock.endWarm(p, "unable", reason);
 				}
-			} else if (refused) ended = refusedEnded ?? this.clock.endWarm(p, refusedStop ?? "unable", refused);
+			} else if (attempt.refused)
+				ended = attempt.refusedEnded ?? this.clock.endWarm(p, attempt.refusedStop ?? "unable", attempt.refused);
 			else if (failed) ended = this.clock.endWarm(p, "failed", failure);
 			let after: CacheView | undefined;
 			ifSessionAlive(() => {
 				after = this.clock.look(ctx, {}, (handed) => (ended = { ...ended, ...handed }));
 			});
 			if (fell && ended) ended = { ...ended, reason: fell.reason };
-			if (!out && (aborted || held || settling || waitingOut) && p.doneFor === expiresAt) p.doneFor = undefined;
+			if (
+				!attempt.out &&
+				(aborted || attempt.held || attempt.settling || attempt.waitingOut) &&
+				p.doneFor === expiresAt
+			)
+				p.doneFor = undefined;
 			const fallback = fellBack ? { leftToPi: this.state.fallbackLine(p.fixed.model, started) } : {};
-			const sentAs = out ? { refresh: refreshNo, ...(verdict ? { verdict } : {}) } : {};
+			const sentAs = attempt.out ? { refresh: attempt.refreshNo, ...(verdict ? { verdict } : {}) } : {};
 			const sayFellBack = () => {
 				if (fellBack)
 					this.state.say(ctx, {
@@ -554,7 +591,7 @@ export class WarmRunner {
 					});
 			};
 			if (aborted) {
-				if (!out) return;
+				if (!attempt.out) return;
 				ifSessionAlive(() => {
 					this.state.trace(ctx, {
 						...base,
@@ -574,9 +611,9 @@ export class WarmRunner {
 				return;
 			}
 			ifSessionAlive(() => {
-				if (waitingOut) {
+				if (attempt.waitingOut) {
 					// waits for settlement
-				} else if (settling) {
+				} else if (attempt.settling) {
 					if (p.busyFor !== expiresAt)
 						this.state.trace(ctx, {
 							...base,
@@ -586,7 +623,7 @@ export class WarmRunner {
 							reason: SETTLING_REASON,
 						});
 					p.busyFor = expiresAt;
-				} else if (held) {
+				} else if (attempt.held) {
 					if (p.busyFor !== expiresAt)
 						this.state.trace(ctx, {
 							...base,
@@ -597,16 +634,16 @@ export class WarmRunner {
 								"Pi got busy or a message was queued while the refresh was being prepared, so it was withheld; tried again until the last safe moment",
 						});
 					p.busyFor = expiresAt;
-				} else if (refused) {
+				} else if (attempt.refused) {
 					this.state.trace(ctx, {
 						...base,
 						action: "skip",
 						seconds,
 						...ended,
-						reason: refused,
+						reason: attempt.refused,
 						budget: this.clock.budgetRecord(p),
 					});
-				} else if (late) {
+				} else if (attempt.late) {
 					this.state.trace(ctx, {
 						...base,
 						action: "skip",
