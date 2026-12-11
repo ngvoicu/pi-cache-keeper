@@ -1,4 +1,4 @@
-import { checkTotals, hitRateInside } from "./profile-evidence.ts";
+import { checkTotals, hitRateInside, profileStampSource } from "./profile-evidence.ts";
 import { price, type RawFacts, select } from "./select.ts";
 import type { CacheProfile, Card, EvalResult, Offer, Reading, Registration } from "./types.ts";
 
@@ -100,6 +100,8 @@ export function evaluateReading(
 		// A client's own figure has no published rate, and only that client's check rows back it.
 		hit_rate_inside: relyOn.own ? null : hitRateInside(profile),
 		rely_on_checks: checkTotals(profile, relyOn.own ? client : null),
+		// Only a measurement proves a client lower, so a client's own figure is measured whatever the profile's stamp says.
+		rely_on_source: relyOn.seconds === null ? null : relyOn.own ? "measured" : profileStampSource(profile),
 		recommended_api: reading.recommended_api,
 		registration: registration(reading, reading.offers, api),
 		limits: reading.limits,

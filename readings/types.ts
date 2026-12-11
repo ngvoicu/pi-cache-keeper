@@ -8,6 +8,8 @@ export type Billing = "per_use" | "included" | null;
 export type ClaudeTtl = "5m" | "1h";
 export type RequestOption = "caching:auto" | "caching:other" | "cache:explicit" | "cache:implicit";
 export type Source = "measured" | "providers.dev" | "provider-docs" | "models.dev" | "pi.dev" | "listing";
+/** A source a cache profile's stamp may name: any but a provider's listing, which gives no lifetime. */
+export type ProfileSource = Exclude<Source, "listing">;
 
 export type Snapshot = { contract_version: 2; dataset_version: string; generated_at: Instant };
 export type PiWay = { pi_provider: string; api_key: readonly string[] | null; login: readonly string[] | null };
@@ -194,6 +196,11 @@ type EvalBase = {
 	hit_rate_inside: number | null;
 	/** Hits and checks of the runs rely_on_s rests on. Null: none published, or unreadable. */
 	rely_on_checks: CheckTotals | null;
+	/**
+	 * Where rely_on_s comes from: the profile's `stamp.source`, or `measured` when a client's own figure (`through`)
+	 * gave it, since only a measurement proves a client lower. Null: no rely_on_s, or no readable source.
+	 */
+	rely_on_source: ProfileSource | null;
 };
 export type EvalResult = EvalBase & {
 	reference_ref: Ref | null;
