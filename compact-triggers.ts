@@ -22,6 +22,18 @@ export interface CompactorParts {
 	readonly clock: ClockView;
 }
 
+/** Why Pi's settings keep the extension from compacting: automatic compaction is off, or they could not be read. */
+function autoCompactionOff(state: KeeperState, ctx: ExtensionContext): string | undefined {
+	let compactionOn: boolean;
+	try {
+		compactionOn = autoCompactionEnabled(ctx.isProjectTrusted() ? ctx.cwd : undefined, state.agentDir);
+	} catch (error) {
+		return `Pi's settings could not be read: ${error instanceof Error ? error.message : String(error)}`;
+	}
+	if (!compactionOn) return "automatic compaction is off in Pi's settings";
+	return undefined;
+}
+
 export function compactBeforeExpiry(
 	compactor: CompactorParts,
 	ctx: ExtensionContext,
@@ -41,13 +53,8 @@ export function compactBeforeExpiry(
 		traced.add(reason);
 		return outcome;
 	};
-	let compactionOn: boolean;
-	try {
-		compactionOn = autoCompactionEnabled(ctx.isProjectTrusted() ? ctx.cwd : undefined, compactor.state.agentDir);
-	} catch (error) {
-		return skip(`Pi's settings could not be read: ${error instanceof Error ? error.message : String(error)}`);
-	}
-	if (!compactionOn) return skip("automatic compaction is off in Pi's settings");
+	const compactionOff = autoCompactionOff(compactor.state, ctx);
+	if (compactionOff) return skip(compactionOff);
 	const against = ctx.model
 		? compactor.clock.expiryAgainst(ctx.model, ctx.sessionManager.getBranch(), view)
 		: "no model";
@@ -60,11 +67,12 @@ export function compactBeforeExpiry(
 			`the context holds ${formatTokens(contextTokens)} tokens, under minContextTokens (${formatTokens(minContextTokens)})`,
 		);
 	}
-	const check = compactor.clock.checkCachedPath(ctx, ctx.sessionManager.getBranch(), ctx.model);
-	if ("reason" in check) return skip(check.reason);
-	if (!check.prefix || !FETCH_APIS.has(check.request.model.api)) return skip(unsentApi(check.request.model.api));
+	const cachedPath = compactor.clock.checkCachedPath(ctx, ctx.sessionManager.getBranch(), ctx.model);
+	if ("reason" in cachedPath) return skip(cachedPath.reason);
+	if (!cachedPath.prefix || !FETCH_APIS.has(cachedPath.request.model.api))
+		return skip(unsentApi(cachedPath.request.model.api));
 	const verdict = ctx.model
-		? compactor.gate.quoteFor("summary", ctx, { model: ctx.model, request: check.request, size: contextTokens })
+		? compactor.gate.quoteFor("summary", ctx, { model: ctx.model, request: cachedPath.request, size: contextTokens })
 		: undefined;
 	if (!verdict?.ok) return skip(verdict?.reason ?? "no model");
 	compactor.state.trace(ctx, { event: "expiry", action: "compact", secondsLeft, contextTokens, ...timer });
@@ -94,25 +102,27 @@ export function compactWhenFull(compactor: CompactorParts, ctx: ExtensionContext
 	if (!ctx.hasUI) return false;
 	const { compactAtPercent, compactAtTokens } = compactor.state.inEffect();
 	const mark = `${compactAtPercent}:${compactAtTokens}`;
-	const valued = ctx.model ? compactor.routes.servedModel(ctx.model) : undefined;
+	const servedModel = ctx.model ? compactor.routes.servedModel(ctx.model) : undefined;
 	const threshold =
-		valued && valued.contextWindow > 0 ? fullThreshold(valued, compactAtPercent, compactAtTokens) : undefined;
+		servedModel && servedModel.contextWindow > 0
+			? fullThreshold(servedModel, compactAtPercent, compactAtTokens)
+			: undefined;
 	const contextTokens = ctx.getContextUsage()?.tokens ?? undefined;
 	if (threshold === undefined || contextTokens === undefined || contextTokens < threshold) {
 		compactor.state.lastFullSkip = undefined;
 		compactor.state.fullStuck = undefined;
 		return false;
 	}
-	const cap = compactAtTokens > 0 && threshold === compactAtTokens ? compactAtTokens : undefined;
-	const base = {
+	const tokenCap = compactAtTokens > 0 && threshold === compactAtTokens ? compactAtTokens : undefined;
+	const fullTrace = {
 		contextTokens,
 		threshold,
 		percent: compactAtPercent,
-		...(cap === undefined ? {} : { tokens: cap }),
+		...(tokenCap === undefined ? {} : { tokens: tokenCap }),
 	};
 	const skip = (reason: string) => {
 		if (reason !== compactor.state.lastFullSkip)
-			compactor.state.trace(ctx, { event: "full", action: "skip", reason, ...base });
+			compactor.state.trace(ctx, { event: "full", action: "skip", reason, ...fullTrace });
 		compactor.state.lastFullSkip = reason;
 		return false;
 	};
@@ -121,13 +131,8 @@ export function compactWhenFull(compactor: CompactorParts, ctx: ExtensionContext
 			"the last compaction left the context past the mark (raise compactAtPercent or compactAtTokens, or keep fewer recent tokens)",
 		);
 	}
-	let compactionOn: boolean;
-	try {
-		compactionOn = autoCompactionEnabled(ctx.isProjectTrusted() ? ctx.cwd : undefined, compactor.state.agentDir);
-	} catch (error) {
-		return skip(`Pi's settings could not be read: ${error instanceof Error ? error.message : String(error)}`);
-	}
-	if (!compactionOn) return skip("automatic compaction is off in Pi's settings");
+	const compactionOff = autoCompactionOff(compactor.state, ctx);
+	if (compactionOff) return skip(compactionOff);
 	if (!ctx.isIdle() || ctx.hasPendingMessages()) return skip("Pi is busy or has queued messages");
 	const verdict = ctx.model
 		? compactor.gate.quoteFor("summary", ctx, {
@@ -138,12 +143,14 @@ export function compactWhenFull(compactor: CompactorParts, ctx: ExtensionContext
 		: undefined;
 	if (!verdict?.ok) return skip(verdict?.reason ?? "no model");
 	compactor.state.lastFullSkip = undefined;
-	compactor.state.trace(ctx, { event: "full", action: "compact", ...base });
+	compactor.state.trace(ctx, { event: "full", action: "compact", ...fullTrace });
 	compactor.state.ownTrigger = "full";
 	compactor.clock.stopTimer(ctx);
 	if (ctx.hasUI) {
 		const past =
-			cap === undefined ? `${compactAtPercent}% of the model's window` : `your ${formatTokens(cap)}-token cap`;
+			tokenCap === undefined
+				? `${compactAtPercent}% of the model's window`
+				: `your ${formatTokens(tokenCap)}-token cap`;
 		ctx.ui.notify(
 			`The context holds ${formatTokens(contextTokens)} tokens, past ${past}. Compacting now, while the cache is warm.`,
 			"info",
@@ -153,8 +160,9 @@ export function compactWhenFull(compactor: CompactorParts, ctx: ExtensionContext
 		onComplete: () => {
 			compactor.state.ownTrigger = undefined;
 			ifSessionAlive(() => {
-				const after = ctx.getContextUsage()?.tokens;
-				compactor.state.fullStuck = after !== undefined && after !== null && after >= threshold ? mark : undefined;
+				const tokensAfter = ctx.getContextUsage()?.tokens;
+				compactor.state.fullStuck =
+					tokensAfter !== undefined && tokensAfter !== null && tokensAfter >= threshold ? mark : undefined;
 			});
 		},
 		onError: () => {

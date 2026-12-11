@@ -128,18 +128,18 @@ export class Compactor {
 		const sizeOf = (instructionTokens: number) => ({
 			size: reportedPrompt + Math.max(0, preparation.tokensBefore - reportedPrompt) + instructionTokens,
 		});
-		const first = ctx.model
+		const firstVerdict = ctx.model
 			? this.gate.quoteFor("summary", ctx, {
 					model: ctx.model,
 					request: this.routes.requestOf(ctx.model),
 					...sizeOf(0),
 				})
 			: undefined;
-		if (!first?.ok) return refused(first?.reason ?? "no model");
+		if (!firstVerdict?.ok) return refused(firstVerdict?.reason ?? "no model");
 		if (event.reason === "overflow") return fallBack("the last request overflowed the context window");
-		const check = this.clock.checkCachedPath(ctx, event.branchEntries, ctx.model);
-		if ("reason" in check) return fallBack(check.reason);
-		const { request, prefix, trailing, cache } = check;
+		const cachedPath = this.clock.checkCachedPath(ctx, event.branchEntries, ctx.model);
+		if ("reason" in cachedPath) return fallBack(cachedPath.reason);
+		const { request, prefix, trailing, cache } = cachedPath;
 		if (!prefix || !FETCH_APIS.has(request.model.api)) return fallBack(unsentApi(request.model.api));
 		record.lastRequest = {
 			secondsAgo: Math.round((Date.now() - request.at) / 1000),
@@ -176,7 +176,7 @@ export class Compactor {
 
 		let mismatch: PrefixMismatch | undefined;
 		let expiredAtGate: string | undefined;
-		const gate = () => {
+		const throwIfExpired = () => {
 			if (!fromExpiry) return;
 			let view: CacheView | undefined;
 			try {
@@ -190,11 +190,11 @@ export class Compactor {
 			}
 			const against = this.clock.expiryAgainst(request.model, ctx.sessionManager.getBranch(), view);
 			if (!against && view?.sendBy !== undefined && Date.now() < view.sendBy) return;
-			expiredAtGate = against
-				? `${against}, read again before the summary request left: compacting is left to Pi`
-				: view?.unknown
-					? `the prompt cache's expiry became unknown before the summary request left: ${view.unknown}`
-					: "the prompt cache expired before the summary request left";
+			if (against)
+				expiredAtGate = `${against}, read again before the summary request left: compacting is left to Pi`;
+			else if (view?.unknown)
+				expiredAtGate = `the prompt cache's expiry became unknown before the summary request left: ${view.unknown}`;
+			else expiredAtGate = "the prompt cache expired before the summary request left";
 			throw new Error(expiredAtGate);
 		};
 		const thinkingLevel = this.state.pi.getThinkingLevel();
@@ -210,8 +210,8 @@ export class Compactor {
 			sharedPrefix: false,
 		};
 		record.request = requestInfo;
-		const sized = sizeOf(estimateTokens(instruction));
-		const asked: QuoteAsk = { model: request.model, request, ...sized };
+		const summarySize = sizeOf(estimateTokens(instruction));
+		const asked: QuoteAsk = { model: request.model, request, ...summarySize };
 		const ask = (): Verdict => this.gate.quoteFor("summary", ctx, asked);
 		const approved = ask();
 		if (!approved.ok) return refused(approved.reason);
@@ -223,11 +223,11 @@ export class Compactor {
 		let leftThroughSend = false;
 		let sentQuote: Quote = approved.quote;
 		const checkAtSend = () => {
-			gate();
-			const again = ask();
-			if (!again.ok) {
-				refusedAtSend = again.reason;
-				return again.reason;
+			throwIfExpired();
+			const atSend = ask();
+			if (!atSend.ok) {
+				refusedAtSend = atSend.reason;
+				return atSend.reason;
 			}
 			const differs = this.gate.sentLifetimeDiffers(
 				"summary",
@@ -235,21 +235,21 @@ export class Compactor {
 				asked,
 				request.payload,
 				outgoing,
-				again.quote.entry,
+				atSend.quote.entry,
 			);
 			if (differs) refusedAtSend = differs;
-			else sentQuote = again.quote;
+			else sentQuote = atSend.quote;
 			return differs;
 		};
-		const elig = this.keeperPin?.eligibility(request.model);
+		const eligibility = this.keeperPin?.eligibility(request.model);
 		let guarded: GuardedDispatchHandle | undefined;
-		let respGuard: ReturnType<KeeperPinController["prepareResponses"]> | undefined;
-		let respUpstreams: QuoteAsk["served"];
+		let responsesGuard: ReturnType<KeeperPinController["prepareResponses"]> | undefined;
+		let responsesUpstreams: QuoteAsk["served"];
 		const checkedFetch = sendChecked(checkAtSend, () => {
 			leftThroughSend = true;
 		});
-		if (elig?.mode === "guarded_messages") {
-			if (!elig.ok) return refused(elig.reason);
+		if (eligibility?.mode === "guarded_messages") {
+			if (!eligibility.ok) return refused(eligibility.reason);
 			const key = summaryAttemptKey({
 				sessionId,
 				branchEntries: event.branchEntries,
@@ -274,17 +274,18 @@ export class Compactor {
 					return why ? { ok: false, reason: why } : { ok: true, quote: sentQuote };
 				},
 			});
-		} else if (elig?.mode === "unpinned_responses") {
-			respGuard = this.keeperPin!.prepareResponses(checkedFetch, (ev) => {
-				if (this.state.sessionId !== originSessionId || ev.kind === "unattributed") return;
-				respUpstreams = this.routes.applyKeeperOutcome(ev).upstreams;
+		} else if (eligibility?.mode === "unpinned_responses") {
+			responsesGuard = this.keeperPin!.prepareResponses(checkedFetch, (keeperOutcome) => {
+				if (this.state.sessionId !== originSessionId || keeperOutcome.kind === "unattributed") return;
+				responsesUpstreams = this.routes.applyKeeperOutcome(keeperOutcome).upstreams;
 				ifSessionAlive(() => this.clock.showData(ctx));
 			});
 		}
-		const sendFetch = guarded?.fetch ?? respGuard?.fetch ?? checkedFetch;
-		const exitPinFail = (f: NonNullable<ReturnType<typeof describeGuardedFailure>>) => {
-			if (f.kind === "redirect" && this.state.sessionId === originSessionId) this.state.paidHalted = f.reason;
-			return f.kind === "zero_cost" ? refused(f.reason) : fallBack(f.reason);
+		const sendFetch = guarded?.fetch ?? responsesGuard?.fetch ?? checkedFetch;
+		const exitOnPinFailure = (failure: NonNullable<ReturnType<typeof describeGuardedFailure>>) => {
+			if (failure.kind === "redirect" && this.state.sessionId === originSessionId)
+				this.state.paidHalted = failure.reason;
+			return failure.kind === "zero_cost" ? refused(failure.reason) : fallBack(failure.reason);
 		};
 		const started = Date.now();
 		const beforeSeq = this.routes.order;
@@ -313,7 +314,7 @@ export class Compactor {
 					onPayload: (params: unknown) => {
 						if (guarded && leftThroughSend)
 							throw new KeeperPinError("permit_reused", "guarded keeper summary already sent");
-						gate();
+						throwIfExpired();
 						const built = summaryPayload(params, prefix, shared, cacheNeutral);
 						requestInfo.sharedPrefix = built.sharedPrefix;
 						if ("reason" in built) {
@@ -329,49 +330,49 @@ export class Compactor {
 		} catch (error) {
 			if (expiredAtGate) return fallBack(expiredAtGate);
 			if (refusedAtSend) return refused(refusedAtSend);
-			const f = describeGuardedFailure(guarded?.outcome(), "summary");
-			if (f) return exitPinFail(f);
+			const failure = describeGuardedFailure(guarded?.outcome(), "summary");
+			if (failure) return exitOnPinFailure(failure);
 			return fallBack(`the summary request failed: ${error instanceof Error ? error.message : String(error)}`);
 		} finally {
 			guarded?.release();
-			respGuard?.release();
+			responsesGuard?.release();
 		}
-		const pinFail = describeGuardedFailure(guarded?.outcome(), "summary");
+		const pinFailure = describeGuardedFailure(guarded?.outcome(), "summary");
 		if (refusedAtSend) return refused(refusedAtSend);
-		if (pinFail && pinFail.kind !== "refusal") return exitPinFail(pinFail);
+		if (pinFailure && pinFailure.kind !== "refusal") return exitOnPinFailure(pinFailure);
 		const summary = contentText(response.content).trim();
-		const reported =
+		const usageReported =
 			response.usage &&
 			response.usage.input + response.usage.cacheRead + response.usage.cacheWrite + response.usage.output > 0;
 		const sameSession = this.state.sessionId === originSessionId;
-		const respUnattr = this.gate.checkKeeperOutcome(
+		const unattributed = this.gate.checkKeeperOutcome(
 			"summary",
 			request.model,
-			respGuard,
-			Boolean(reported),
+			responsesGuard,
+			Boolean(usageReported),
 			response.stopReason !== "aborted" && response.stopReason !== "error",
 			sameSession,
 			response.stopReason,
 		);
-		if (respUnattr && sameSession) ifSessionAlive(() => this.clock.showData(ctx));
-		const respOut = respGuard?.outcome();
-		const paid = respGuard
-			? respOut?.kind === "attributed"
-				? { receipt: respOut.receipt, upstreams: respUpstreams }
-				: undefined
-			: this.routes.paidOutcomeSince(request.model, beforeSeq);
-		if (reported && !leftThroughSend && sameSession) this.state.paidHalted = BYPASSED_SEND;
-		if (reported && !respUnattr)
+		if (unattributed && sameSession) ifSessionAlive(() => this.clock.showData(ctx));
+		const responsesOutcome = responsesGuard?.outcome();
+		const attributed =
+			responsesOutcome?.kind === "attributed"
+				? { receipt: responsesOutcome.receipt, upstreams: responsesUpstreams }
+				: undefined;
+		const paid = responsesGuard ? attributed : this.routes.paidOutcomeSince(request.model, beforeSeq);
+		if (usageReported && !leftThroughSend && sameSession) this.state.paidHalted = BYPASSED_SEND;
+		if (usageReported && !unattributed)
 			this.gate.fellToFallback("summary", sentQuote, request.model, paid?.upstreams, sameSession);
 		const cost =
-			reported && !respUnattr
+			usageReported && !unattributed
 				? this.gate.ledger("summary", ctx, request.model, response.usage, request, paid?.upstreams, paid?.receipt)
 				: null;
 		this.state.lastBooked = cost ? cost.total : null;
 		record.response = {
 			stopReason: response.stopReason,
 			seconds: (Date.now() - started) / 1000,
-			usage: traceUsage(response.usage, reported ? this.state.lastBooked : 0),
+			usage: traceUsage(response.usage, usageReported ? this.state.lastBooked : 0),
 			summaryChars: summary.length,
 			error: mismatch ? undefined : response.errorMessage,
 		};
@@ -382,7 +383,7 @@ export class Compactor {
 			return { cancel: true };
 		}
 		if (mismatch) return fallBack(mismatch.reason, mismatch);
-		if (pinFail) return exitPinFail(pinFail);
+		if (pinFailure) return exitOnPinFailure(pinFailure);
 		if (response.stopReason === "error") return fallBack(response.errorMessage ?? "the summary request failed");
 		if (guarded) {
 			const receipt = guarded.verifyReceipt(response, false);
@@ -415,14 +416,14 @@ export class Compactor {
 				request,
 				tokens: piInput,
 			});
-			const refCard = savingsPrice(read.values);
+			const referencePrice = savingsPrice(read.values);
 			const pricedModel = {
 				...read.model,
 				cost: {
-					input: refCard.input ?? 0,
-					output: refCard.output ?? 0,
-					cacheRead: refCard.cache_read ?? 0,
-					cacheWrite: refCard.cache_write ?? 0,
+					input: referencePrice.input ?? 0,
+					output: referencePrice.output ?? 0,
+					cacheRead: referencePrice.cache_read ?? 0,
+					cacheWrite: referencePrice.cache_write ?? 0,
 				},
 			};
 			record.piEstimate = { input: piInput, cost: calculateCost(pricedModel, piUsage).total };
