@@ -9,13 +9,14 @@ import type { Payload } from "./cached-request.ts";
 import { payloadTier } from "./keep-warm.ts";
 import type { AccountRow, GatewayRouteSnapshot, Upstream } from "./models-overrides.ts";
 import { canonical, sharedPrefixKey, subscriptionReader, type Asked, type KeeperState } from "./profile-state.ts";
-import type * as R from "./readings/index.ts";
+import * as R from "./readings/index.ts";
 import {
 	accountsRoute,
 	addsUnknown,
 	APPROX_BELOW,
 	carriedLifetime,
 	claudeBlockFromPayload,
+	CLIENT_PATH,
 	defaultLifetimeMs,
 	EMPTY_CATALOG,
 	endpointOf,
@@ -79,13 +80,40 @@ function stateOf(evidence: Evidence): TierState {
 const knownSeconds = (state: TierState): number | undefined =>
 	state.kind === "timed" ? state.seconds : state.kind === "unsafe" ? 0 : undefined;
 
+/** Whether a reading leaves its cache controls unstated (nothing known asks for a tier) yet publishes a long tier. */
+const unstatedLong = (reading: R.Reading): boolean =>
+	reading.controls["cache.retention"].support === "unknown" && reading.cache.long_profile !== null;
+
+/**
+ * The evidence of the long tier the readings publish, for display alone: each reading's long profile as a request
+ * reaches it (through a gateway, the gateway's own measured figure where there is one, without a rate and with its
+ * own checks), combined as a route's estimate is: the shortest lifetime, unknown where any is.
+ */
+function publishedLongEvidence(readings: readonly R.Reading[], client: string | null): Evidence {
+	const parts = readings.map((reading) => {
+		const profile = reading.cache.profiles[reading.cache.long_profile as string];
+		const own = client !== null && profile !== undefined && Object.hasOwn(profile.through, client);
+		return {
+			rely_on_s: own ? (profile.through[client] as number) : (profile?.rely_on_s ?? null),
+			hit_rate_inside: own ? null : R.hitRateInside(profile),
+			rely_on_checks: R.checkTotals(profile, own ? client : null),
+		};
+	});
+	const lifetimes = parts.map((part) => part.rely_on_s);
+	const shortest = lifetimes.some((seconds) => seconds === null) ? null : Math.min(...(lifetimes as number[]));
+	const evidence = R.combineEvidence(parts, shortest);
+	return { seconds: shortest, hit_rate_inside: evidence.hit_rate_inside, checks: evidence.rely_on_checks };
+}
+
 /**
  * What the short and long tiers of a route offer: shown.ts `tierLifetimes`'s lifetimes, read with their evidence.
  * 1. Both unknown where the gateway may rewrite a request's cache settings.
  * 2. Both no cache where every reading the route reaches says it has none.
  * 3. Each tier by its lifetime: none known, unknown; 0, no safe lifetime (with the checks it rests on, where exact);
  *    above 0, the lifetime, best effort where its published share of checks that hit inside it is below APPROX_BELOW.
- * 4. Long without a value to ask for it: absent where no reading reached publishes a long tier, else unknown.
+ * 4. Long without a value to ask for it: absent where no reading reached publishes a long tier; where every reading
+ *    reached leaves its cache controls unstated and publishes one, its published lifetime, read as in 3 (shown only:
+ *    `tierLifetimes` declares no long tier there, so nothing times, warms or writes it); else unknown.
  * 5. Long lasting less than short: absent, as nothing asks for it.
  */
 export function tierStates(
@@ -107,11 +135,12 @@ export function tierStates(
 	const stateAt = (value: string | null) => stateOf(relyOnEvidence(catalog, bare, tierSituation(at, value, options)));
 	const short = stateAt(valueOf("short"));
 	const longValue = valueOf("long");
-	if (longValue === null) {
-		const published = !every((reading) => reading.cache.long_profile === null);
-		return { short, long: published ? { kind: "unknown" } : { kind: "absent" } };
+	let long: TierState = { kind: "unknown" };
+	if (longValue !== null) long = stateAt(longValue);
+	else if (every((reading) => reading.cache.long_profile === null)) long = { kind: "absent" };
+	else if (every(unstatedLong)) {
+		long = stateOf(publishedLongEvidence(readings, bare.kind === "provimux" ? CLIENT_PATH : null));
 	}
-	const long = stateAt(longValue);
 	const shortSeconds = knownSeconds(short);
 	const longSeconds = knownSeconds(long);
 	const below = shortSeconds !== undefined && longSeconds !== undefined && longSeconds < shortSeconds;

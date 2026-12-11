@@ -36,7 +36,7 @@ Full width: `cache warm · 59m left · long 1h (in use) · short 5m · sent 1h �
 - **Tier, lifetime & sent marker:**
   - **Two-tier routes:** `<tier> <ttl> (in use)` shows the active tier alongside the other tier — e.g. `short 5m (in use) · long 1h`, `short ~30m (in use) · long 12h` when best-effort (`hit_rate_inside < 95%`), or `short no safe lifetime (in use) · long …`. Narrow widths drop `(in use)` (`short 5m`, `short ~30m`, `short no safe lifetime`) and shorten `unknown` to `–`.
   - **Single-tier routes (no `long` profile):** `cache 30m` (narrow `30m`), or `cache ~30m` (narrow `~30m`) when best-effort (`hit_rate_inside < 95%`).
-  - **Measured `0s` on a single-tier route:** `no safe cache lifetime · hit X/Y` (narrow `no safe cache lifetime`, then `no safe lifetime`), with no false `cache cold · next message full price` warning.
+  - **Measured `0s` on a single-tier route:** `no safe cache lifetime · hit X/Y` (`· hit X/Y` when exact counts are available; narrow `no safe cache lifetime`, then `no safe lifetime`), with no false `cache cold · next message full price` warning.
   - **No cache (`cache.support === "no"`):** `no cache`.
   - **Unknown:** `cache lifetime unknown` (narrow `lifetime unknown`, `lifetime –`; or `cache lifetime unknown: the gateway may change it` when a gateway rule can alter cache settings).
   - **Sent marker:** `sent <ttl|short|long|default cache>` reflects the captured request's actual markers (`⚠ sent 30m + 12h` warns on mixed or mismatched lifetimes).

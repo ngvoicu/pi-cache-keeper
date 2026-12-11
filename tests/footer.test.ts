@@ -315,6 +315,28 @@ test("the cache lifetimes by the tiers' states: no cache, both unknown, a short 
 	);
 });
 
+test("`· hit X/Y` only where exact counts are available; a long tier beside a short one with none safe shows its own", () => {
+	const lifetimes = (short: TierState, long: TierState) =>
+		lifetimesView({ short: 0 }, { tier: "short" }, tiers(short, long));
+	assert.equal(formatFooter({ lifetimes: lifetimes(UNSAFE, ABSENT) }), "no safe cache lifetime · hit 28/52");
+	// No counted rows, or accounts whose totals disagree (tierStates gives no counts): the hits are left out.
+	assert.equal(formatFooter({ lifetimes: lifetimes({ kind: "unsafe" }, ABSENT) }), "no safe cache lifetime");
+	assert.equal(
+		formatFooter({ lifetimes: lifetimes({ kind: "unsafe", hits: 28 }, ABSENT) }),
+		"no safe cache lifetime",
+		"hits without checks",
+	);
+	// Two tiers: one part each, the counts not shown.
+	assert.equal(
+		formatFooter({ lifetimes: lifetimes(UNSAFE, timed(14_400)) }),
+		"short no safe lifetime (in use) · long 4h",
+	);
+	assert.equal(
+		formatFooter({ lifetimes: lifetimes({ kind: "unsafe" }, UNKNOWN) }),
+		"short no safe lifetime (in use) · long unknown",
+	);
+});
+
 test("the tier in use: the countdown's lifetime replaces the tier's own only where it is another", () => {
 	// A tier with no safe lifetime is declared 0 in the model's lifetimes: after a request the countdown's 0 is the same,
 	// so its checks stay; no cache stays no cache.

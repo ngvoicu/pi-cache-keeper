@@ -91,7 +91,7 @@ cache warm · 59m left · long 1h (in use) · short 5m · sent 1h · api $3/$15 
 - **Cache lifetimes:**
   - **Two-tier routes:** `long 1h (in use) · short 5m` or `short 5m (in use) · long 1h` (best-effort tiers add `~`, e.g. `short ~30m (in use) · long 12h`; unsafe tiers show `no safe lifetime`, e.g. `short no safe lifetime (in use) · long …`).
   - **Single-tier routes (no `long` profile):** `cache 30m` (narrow `30m`), or `cache ~30m` (narrow `~30m`) when best-effort (`hit_rate_inside < 95%`).
-  - **Measured `0s` on a single-tier route:** `no safe cache lifetime · hit X/Y` (narrow `no safe lifetime`), with no false `cache cold · next message full price` warning.
+  - **Measured `0s` on a single-tier route:** `no safe cache lifetime · hit X/Y` (`· hit X/Y` when exact counts are available; narrow `no safe lifetime`), with no false `cache cold · next message full price` warning.
   - **No cache (`cache.support === "no"`):** `no cache`.
   - **Unknown:** `cache lifetime unknown`.
 - **Warnings (`⚠`):** shown immediately after the countdown — e.g. `⚠ answered by openrouter (API key)` when a proxy fallback answered, `⚠ keep-warm ended (a refresh missed the cache)`, `⚠ keep-warm: Pi's after 2 refreshes without a hit (/cache-keeper-warm)`, or `⚠ providers.dev refresh failed: data 26h old`.
