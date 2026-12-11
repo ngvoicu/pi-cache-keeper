@@ -32,7 +32,7 @@ export interface GateReads {
 export function lastGate(
 	runner: GateReads,
 	ctx: ExtensionContext,
-	p: WarmPeriod & { fixed: NonNullable<WarmPeriod["fixed"]> },
+	period: WarmPeriod & { fixed: NonNullable<WarmPeriod["fixed"]> },
 	signal: AbortSignal,
 	api: string,
 	payload: Payload | undefined,
@@ -42,32 +42,32 @@ export function lastGate(
 	const setting = runner.state.keepWarmSetting(true);
 	if (!setting) return { refuse: "the settings could not be read" };
 	if (setting.minutes <= 0) return { refuse: "keep-warm was turned off" };
-	if (runner.state.period !== p) return { refuse: "a new idle period started" };
-	const stop = runner.state.stopRecord(true);
-	if (stop && "unreadable" in stop) return { refuse: "the stop record could not be read" };
-	runner.clock.obeyStop(ctx, false, stop);
-	if (p.ended) return { refuse: `keep-warm ended: ${p.ended.reason}` };
-	if (!mayLeave(p.warm)) return { hold: "out", reason: OUT_REASON };
-	const fellBackAt = runner.state.misses.fallback.get(p.fixed.model);
-	if (fellBackAt !== undefined) return { refuse: runner.state.fallbackLine(p.fixed.model, fellBackAt) };
-	if (runner.state.unsettled(p.fixed.model)) return { hold: "settling", reason: SETTLING_REASON };
+	if (runner.state.period !== period) return { refuse: "a new idle period started" };
+	const stopRecord = runner.state.stopRecord(true);
+	if (stopRecord && "unreadable" in stopRecord) return { refuse: "the stop record could not be read" };
+	runner.clock.obeyStop(ctx, false, stopRecord);
+	if (period.ended) return { refuse: `keep-warm ended: ${period.ended.reason}` };
+	if (!mayLeave(period.warm)) return { hold: "out", reason: OUT_REASON };
+	const fellBackAt = runner.state.misses.fallback.get(period.fixed.model);
+	if (fellBackAt !== undefined) return { refuse: runner.state.fallbackLine(period.fixed.model, fellBackAt) };
+	if (runner.state.unsettled(period.fixed.model)) return { hold: "settling", reason: SETTLING_REASON };
 	let ended: Handed | undefined;
 	const model = ctx.model;
-	const now = model && `${model.provider}/${model.id}`;
-	if (now !== p.fixed.model) {
+	const modelNow = model && `${model.provider}/${model.id}`;
+	if (modelNow !== period.fixed.model) {
 		const drift = {
-			reason: now
-				? `the model is now ${now}, the cached request was written with ${p.fixed.model}`
-				: `there is no model now, the cached request was written with ${p.fixed.model}`,
+			reason: modelNow
+				? `the model is now ${modelNow}, the cached request was written with ${period.fixed.model}`
+				: `there is no model now, the cached request was written with ${period.fixed.model}`,
 			label: "the model changed",
 		};
-		runner.clock.handTo(ctx, p, drift, (handed) => (ended = handed));
+		runner.clock.handTo(ctx, period, drift, (handed) => (ended = handed));
 		return { refuse: drift.reason, ...(ended ? { ended } : {}) };
 	}
 	const view = runner.clock.look(ctx, {}, (handed) => (ended = handed));
 	if (view.against) return { refuse: view.against.reason, ...(ended ? { ended } : {}) };
 	if (view.sendBy === undefined || !view.lifetime) return { refuse: "the cache's expiry is unknown" };
-	if (!wantsWarm(view.sendBy, p.idleSince, setting.minutes))
+	if (!wantsWarm(view.sendBy, period.idleSince, setting.minutes))
 		return { refuse: runner.clock.limitReason(), stop: "limit" };
 	if (runner.state.running || !ctx.isIdle() || ctx.hasPendingMessages()) {
 		return { hold: "busy", reason: "Pi is busy or has queued messages" };
@@ -76,20 +76,21 @@ export function lastGate(
 	if (Date.now() > lastSafe)
 		return { hold: "late", reason: "the cache was about to expire before the refresh went out" };
 	if (!payload) return { refuse: unbuilt ?? "the refresh payload could not be built" };
-	const cap = limitWithinCap(api, payload);
-	if ("reason" in cap) return { refuse: cap.reason };
+	const withinCap = limitWithinCap(api, payload);
+	if ("reason" in withinCap) return { refuse: withinCap.reason };
 	return { pass: true, sendBy: view.sendBy };
 }
 
 export function sendCheck(
 	runner: GateReads,
-	p: WarmPeriod,
+	period: WarmPeriod,
 	sendBy: number,
 ): { refuse: string; stop?: WarmStop } | undefined {
 	const setting = runner.state.keepWarmSetting(true);
 	if (!setting) return { refuse: "the settings could not be read" };
 	if (setting.minutes <= 0) return { refuse: "keep-warm was turned off" };
 	if (!runner.state.config.modelData) return { refuse: MODEL_DATA_OFF_WARM };
-	if (!wantsWarm(sendBy, p.idleSince, setting.minutes)) return { refuse: runner.clock.limitReason(), stop: "limit" };
+	if (!wantsWarm(sendBy, period.idleSince, setting.minutes))
+		return { refuse: runner.clock.limitReason(), stop: "limit" };
 	return undefined;
 }

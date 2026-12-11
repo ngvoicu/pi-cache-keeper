@@ -67,18 +67,18 @@ export class WarmRunner {
 	};
 
 	keepWarm = (ctx: ExtensionContext, timer: TimerContext): void => {
-		const p = this.state.period;
-		if (!this.clock.owns(p) || !mayLeave(p.warm) || this.state.running) return;
+		const period = this.state.period;
+		if (!this.clock.owns(period) || !mayLeave(period.warm) || this.state.running) return;
 		const view = this.clock.look(ctx);
-		if (p.ended || view.sendBy === undefined || !view.lifetime) return;
-		const expiresAt: number = view.sendBy;
-		if (p.doneFor === expiresAt || !wantsWarm(expiresAt, p.idleSince, this.state.warmMinutes())) return;
-		const base = this.clock.warmBase(ctx, p, expiresAt, timer);
-		const lastSafe = expiresAt - Math.floor(warmLeadMs(view.lifetime.ms, EXPIRY_LEAD_MS) / 2);
+		if (period.ended || view.sendBy === undefined || !view.lifetime) return;
+		const sendBy: number = view.sendBy;
+		if (period.doneFor === sendBy || !wantsWarm(sendBy, period.idleSince, this.state.warmMinutes())) return;
+		const traceBase = this.clock.warmBase(ctx, period, sendBy, timer);
+		const lastSafe = sendBy - Math.floor(warmLeadMs(view.lifetime.ms, EXPIRY_LEAD_MS) / 2);
 		if (Date.now() > lastSafe) {
-			p.doneFor = expiresAt;
+			period.doneFor = sendBy;
 			this.state.trace(ctx, {
-				...base,
+				...traceBase,
 				action: "skip",
 				hold: "late",
 				reason:
@@ -87,66 +87,66 @@ export class WarmRunner {
 			return;
 		}
 		if (!ctx.isIdle() || ctx.hasPendingMessages()) {
-			if (p.busyFor !== expiresAt)
+			if (period.busyFor !== sendBy)
 				this.state.trace(ctx, {
-					...base,
+					...traceBase,
 					action: "skip",
 					hold: "busy",
 					reason: "Pi is busy or has queued messages; tried again until the last safe moment",
 				});
-			p.busyFor = expiresAt;
+			period.busyFor = sendBy;
 			return;
 		}
-		if (this.state.unsettled(p.fixed.model)) {
-			if (p.busyFor !== expiresAt)
-				this.state.trace(ctx, { ...base, action: "skip", hold: "settling", reason: SETTLING_REASON });
-			p.busyFor = expiresAt;
+		if (this.state.unsettled(period.fixed.model)) {
+			if (period.busyFor !== sendBy)
+				this.state.trace(ctx, { ...traceBase, action: "skip", hold: "settling", reason: SETTLING_REASON });
+			period.busyFor = sendBy;
 			return;
 		}
-		const check = this.clock.checkRequestPath(ctx, ctx.sessionManager.getBranch(), ctx.model, p.request);
-		if ("reason" in check) {
+		const requestPath = this.clock.checkRequestPath(ctx, ctx.sessionManager.getBranch(), ctx.model, period.request);
+		if ("reason" in requestPath) {
 			this.state.trace(ctx, {
-				...base,
+				...traceBase,
 				action: "skip",
-				...this.clock.endWarm(p, "unable", check.reason),
-				budget: this.clock.budgetRecord(p),
+				...this.clock.endWarm(period, "unable", requestPath.reason),
+				budget: this.clock.budgetRecord(period),
 			});
 			return;
 		}
-		if (!gateAllows(p.budget, p.spending)) {
+		if (!gateAllows(period.budget, period.spending)) {
 			this.state.trace(ctx, {
-				...base,
+				...traceBase,
 				action: "skip",
-				...this.clock.endWarm(p, "budget", this.clock.budgetReason(p, true)),
-				budget: this.clock.budgetRecord(p),
+				...this.clock.endWarm(period, "budget", this.clock.budgetReason(period, true)),
+				budget: this.clock.budgetRecord(period),
 			});
 			return;
 		}
 		const ask = (refreshes: number): QuoteAsk => ({
-			model: check.request.model,
-			request: check.request,
-			size: p.quote?.size ?? 0,
-			...(p.quote ? { expected: { entry: p.quote.entry, marker: p.quote.marker } } : {}),
+			model: requestPath.request.model,
+			request: requestPath.request,
+			size: period.quote?.size ?? 0,
+			...(period.quote ? { expected: { entry: period.quote.entry, marker: period.quote.marker } } : {}),
 			budget: {
 				refreshes,
-				refreshLimit: p.budget.refreshLimit,
-				written: p.spending.written,
-				writeLimit: p.budget.writeLimit,
+				refreshLimit: period.budget.refreshLimit,
+				written: period.spending.written,
+				writeLimit: period.budget.writeLimit,
 			},
 		});
-		const approved = this.gate.quoteFor("refresh", ctx, ask(p.spending.refreshes));
+		const approved = this.gate.quoteFor("refresh", ctx, ask(period.spending.refreshes));
 		if (!approved.ok) {
 			const stop: WarmStop = approved.reason === REFUSED.budget ? "budget" : "unable";
 			this.state.trace(ctx, {
-				...base,
+				...traceBase,
 				action: "skip",
-				...this.clock.endWarm(p, stop, approved.reason),
-				budget: this.clock.budgetRecord(p),
+				...this.clock.endWarm(period, stop, approved.reason),
+				budget: this.clock.budgetRecord(period),
 			});
 			return;
 		}
-		p.doneFor = expiresAt;
-		const { request } = check;
+		period.doneFor = sendBy;
+		const { request } = requestPath;
 		const attempt: RefreshAttempt = {
 			sentQuote: approved.quote,
 			out: false,
@@ -157,27 +157,27 @@ export class WarmRunner {
 			refused: undefined,
 			refusedEnded: undefined,
 			refusedStop: undefined,
-			refreshNo: 0,
+			refreshNumber: 0,
 			passedFor: undefined,
 			checkedAtSend: false,
 			builtPayload: undefined,
 			leftFrom: undefined,
-			respUpstreams: undefined,
+			responsesUpstreams: undefined,
 		};
 		const sent = request.payload as Payload;
-		const { spending } = p;
+		const { spending } = period;
 		const controller = new AbortController();
 		this.state.warming = controller;
 		const refreshId = ++this.state.profile.nextRefreshId;
-		const open = this.state.misses.inFlight.get(p.fixed.model) ?? new Map<number, number>();
+		const open = this.state.misses.inFlight.get(period.fixed.model) ?? new Map<number, number>();
 		const started = Date.now();
 		const thinkingLevel = payloadThinking(request.model.api, sent);
 		const originSessionId = this.state.sessionId;
 		const run: RefreshRun = {
-			period: p,
+			period,
 			request,
-			base,
-			sendBy: expiresAt,
+			traceBase,
+			sendBy,
 			refreshId,
 			open,
 			started,
@@ -188,13 +188,13 @@ export class WarmRunner {
 			if (attempt.passedFor === undefined || !attempt.out || attempt.checkedAtSend)
 				return { ok: true, quote: attempt.sentQuote };
 			attempt.checkedAtSend = true;
-			let last: ReturnType<typeof sendCheck>;
+			let sendRefusal: ReturnType<typeof sendCheck>;
 			try {
-				last = sendCheck(this.parts, p, attempt.passedFor);
+				sendRefusal = sendCheck(this.parts, period, attempt.passedFor);
 			} catch {
-				last = { refuse: "the session ended before the refresh went out" };
+				sendRefusal = { refuse: "the session ended before the refresh went out" };
 			}
-			if (last) return { ok: false, reason: last.refuse, stop: last.stop };
+			if (sendRefusal) return { ok: false, reason: sendRefusal.refuse, stop: sendRefusal.stop };
 			const atSend = this.gate.quoteFor("refresh", ctx, ask(spending.refreshes - 1));
 			if (!atSend.ok)
 				return { ok: false, reason: atSend.reason, stop: atSend.reason === REFUSED.budget ? "budget" : "unable" };
@@ -210,50 +210,52 @@ export class WarmRunner {
 			attempt.sentQuote = atSend.quote;
 			return { ok: true, quote: atSend.quote };
 		};
-		const rejectSend = (r: { reason: string; stop?: WarmStop }) => {
+		const rejectSend = (refusal: { reason: string; stop?: WarmStop }) => {
 			takeBack(this.parts, run, attempt);
-			attempt.refused = r.reason;
-			attempt.refusedStop = r.stop;
-			return Promise.reject(new Error(r.reason));
+			attempt.refused = refusal.reason;
+			attempt.refusedStop = refusal.stop;
+			return Promise.reject(new Error(refusal.reason));
 		};
-		const decorated = this.decorateFetch?.(request.model, approved.quote, (i, init) => globalThis.fetch(i, init));
-		const leafFetch: typeof fetch = decorated?.fetch ?? ((i, init) => globalThis.fetch(i, init));
-		const checkedFetch: typeof fetch = (i, init) => {
-			const r = runAtSendCheck();
-			return r.ok ? leafFetch(i, init) : rejectSend(r);
+		const decorated = this.decorateFetch?.(request.model, approved.quote, (input, init) =>
+			globalThis.fetch(input, init),
+		);
+		const leafFetch: typeof fetch = decorated?.fetch ?? ((input, init) => globalThis.fetch(input, init));
+		const checkedFetch: typeof fetch = (input, init) => {
+			const checked = runAtSendCheck();
+			return checked.ok ? leafFetch(input, init) : rejectSend(checked);
 		};
-		const elig = this.keeperPin?.eligibility(request.model);
+		const eligibility = this.keeperPin?.eligibility(request.model);
 		const guarded: GuardedDispatchHandle | undefined =
-			elig?.mode === "guarded_messages" && elig.ok
+			eligibility?.mode === "guarded_messages" && eligibility.ok
 				? this.keeperPin!.prepareGuarded({
 						model: request.model,
 						sessionId: ctx.sessionManager.getSessionId(),
 						baseFetch: leafFetch,
 						beforeSend: () => {
-							const r = runAtSendCheck();
-							if (!r.ok) {
+							const checked = runAtSendCheck();
+							if (!checked.ok) {
 								takeBack(this.parts, run, attempt);
-								attempt.refused = r.reason;
-								attempt.refusedStop = r.stop;
+								attempt.refused = checked.reason;
+								attempt.refusedStop = checked.stop;
 							}
-							return r;
+							return checked;
 						},
 					})
 				: undefined;
-		const respGuard =
-			!guarded && elig?.mode === "unpinned_responses"
-				? this.keeperPin!.prepareResponses(checkedFetch, (ev) => {
-						if (this.state.sessionId !== originSessionId || ev.kind === "unattributed") return;
-						attempt.respUpstreams = this.routes.applyKeeperOutcome(ev).upstreams;
+		const responsesGuard =
+			!guarded && eligibility?.mode === "unpinned_responses"
+				? this.keeperPin!.prepareResponses(checkedFetch, (keeperOutcome) => {
+						if (this.state.sessionId !== originSessionId || keeperOutcome.kind === "unattributed") return;
+						attempt.responsesUpstreams = this.routes.applyKeeperOutcome(keeperOutcome).upstreams;
 						ifSessionAlive(() => this.clock.showData(ctx));
 					})
 				: undefined;
-		const sendFetch = guarded?.fetch ?? respGuard?.fetch ?? checkedFetch;
+		const sendFetch = guarded?.fetch ?? responsesGuard?.fetch ?? checkedFetch;
 
 		void (async () => {
 			let response: AssistantMessage | undefined;
 			let error: string | undefined;
-			const beforeSeq = this.routes.order;
+			const orderBefore = this.routes.order;
 			try {
 				response = await dispatchStream(
 					approved.quote,
@@ -276,7 +278,7 @@ export class WarmRunner {
 								verdict = lastGate(
 									this.parts,
 									ctx,
-									p,
+									period,
 									controller.signal,
 									request.model.api,
 									payload,
@@ -311,10 +313,10 @@ export class WarmRunner {
 				error = caught instanceof Error ? caught.message : String(caught);
 			} finally {
 				guarded?.release();
-				respGuard?.release();
+				responsesGuard?.release();
 				decorated?.release();
 			}
-			settleRefresh(this.parts, ctx, run, attempt, { response, error, beforeSeq, guarded, respGuard });
+			settleRefresh(this.parts, ctx, run, attempt, { response, error, orderBefore, guarded, responsesGuard });
 		})();
 	};
 }
