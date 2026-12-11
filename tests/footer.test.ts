@@ -17,6 +17,7 @@ import {
 	type FooterView,
 } from "../footer-view.ts";
 import { requestCache } from "../keep-warm.ts";
+import type { TierState, TierStates } from "../shown.ts";
 
 const MIN = 60_000;
 const HOUR = 3_600_000;
@@ -244,10 +245,169 @@ test("the cache lifetimes: the countdown's for the tier in use, providers.dev's 
 	// Claude Code picks the tier for the bridge: short then long, neither in use.
 	assert.equal(formatFooter({ lifetimes: lifetimesView({ short: 3600, long: 3600 }, {}) }), "short 1h · long 1h");
 
-	// 0 is a value providers.dev publishes: no cache to rely on. Shown, never hidden as unknown.
+	// 0 is a value providers.dev publishes: no safe lifetime. Shown, never hidden as unknown; without the tiers' states the
+	// long tier is unknown.
 	assert.equal(
 		formatFooter({ lifetimes: lifetimesView({ short: 0 }, { tier: "short" }) }),
-		"short 0s (in use) · long unknown",
+		"short no safe lifetime (in use) · long unknown",
+	);
+});
+
+const timed = (seconds: number, approx = false): TierState => ({ kind: "timed", seconds, approx });
+const UNSAFE: TierState = { kind: "unsafe", hits: 28, checks: 52 };
+const NONE: TierState = { kind: "none" };
+const ABSENT: TierState = { kind: "absent" };
+const UNKNOWN: TierState = { kind: "unknown" };
+const tiers = (short: TierState, long: TierState): TierStates => ({ short, long });
+/** Every rendering of every part, widest first. */
+const forms = (view: FooterView) =>
+	footerParts(view).map((part) => part.forms.map((form) => form.map((piece) => piece.text).join("")));
+
+test("the cache lifetimes by the tiers' states: no cache, both unknown, a short tier alone, none safe, then each tier", () => {
+	const shown = (short: TierState, long: TierState, inUse: { tier?: "short" | "long"; seconds?: number } = {}) =>
+		forms({ lifetimes: lifetimesView(undefined, inUse, tiers(short, long)) });
+	// 1. No cache, whatever the long tier.
+	assert.deepEqual(shown(NONE, NONE, { tier: "short" }), [["no cache"]]);
+	assert.deepEqual(shown(NONE, timed(3600)), [["no cache"]]);
+	// 2. Both unknown, or short unknown and no long tier: as before.
+	assert.deepEqual(shown(UNKNOWN, UNKNOWN), [["cache lifetime unknown", "lifetime unknown", "lifetime –"]]);
+	assert.deepEqual(shown(UNKNOWN, ABSENT, { tier: "short" }), [
+		["cache lifetime unknown", "lifetime unknown", "lifetime –"],
+	]);
+	// 3. A short tier alone (the route publishes no long tier): its lifetime, best effort with "~".
+	assert.deepEqual(shown(timed(1800), ABSENT, { tier: "short" }), [["cache 30m", "30m"]]);
+	assert.deepEqual(shown(timed(1800, true), ABSENT, { tier: "short" }), [["cache ~30m", "~30m"]]);
+	// 4. No safe lifetime on a short tier alone: the checks it rests on where they are exact.
+	assert.deepEqual(shown(UNSAFE, ABSENT, { tier: "short" }), [
+		["no safe cache lifetime · hit 28/52", "no safe cache lifetime", "no safe lifetime"],
+	]);
+	assert.deepEqual(shown({ kind: "unsafe" }, ABSENT), [["no safe cache lifetime", "no safe lifetime"]]);
+	// 5. Any other pair: one part per tier, the tier in use first, "(in use)" only wide.
+	assert.deepEqual(shown(timed(1800, true), timed(43_200), { tier: "short" }), [
+		["short ~30m (in use)", "short ~30m"],
+		["long 12h"],
+	]);
+	assert.deepEqual(shown(UNSAFE, timed(14_400), { tier: "short" }), [
+		["short no safe lifetime (in use)", "short no safe lifetime"],
+		["long 4h"],
+	]);
+	assert.deepEqual(shown(UNKNOWN, timed(1800), { tier: "long" }), [
+		["long 30m (in use)", "long 30m"],
+		["short unknown", "short –"],
+	]);
+	assert.deepEqual(shown(timed(300), timed(3600), { tier: "short" }), [
+		["short 5m (in use)", "short 5m"],
+		["long 1h"],
+	]);
+	assert.deepEqual(shown(timed(3600), timed(3600)), [["short 1h"], ["long 1h"]]);
+	assert.equal(
+		formatFooter({ lifetimes: lifetimesView(undefined, { tier: "short" }, tiers(timed(1800, true), ABSENT)) }, 8),
+		"~30m",
+	);
+	// One part, muted, kept as long as the tier in use.
+	assert.equal(
+		formatFooter({ lifetimes: lifetimesView(undefined, {}, tiers(timed(1800, true), ABSENT)) }, Infinity, paint),
+		"<muted>cache ~30m</>",
+	);
+	assert.equal(
+		formatFooter({ lifetimes: lifetimesView(undefined, {}, tiers(NONE, NONE)) }, Infinity, paint),
+		"<muted>no cache</>",
+	);
+});
+
+test("the tier in use: the countdown's lifetime replaces the tier's own only where it is another", () => {
+	// A tier with no safe lifetime is declared 0 in the model's lifetimes: after a request the countdown's 0 is the same,
+	// so its checks stay; no cache stays no cache.
+	assert.deepEqual(lifetimesView({ short: 0 }, { tier: "short", seconds: 0 }, tiers(UNSAFE, ABSENT)), {
+		inUse: "short",
+		short: { seconds: 0, hits: 28, checks: 52 },
+		long: { state: "absent" },
+	});
+	assert.equal(
+		formatFooter({ lifetimes: lifetimesView({ short: 0 }, { tier: "short", seconds: 0 }, tiers(UNSAFE, ABSENT)) }),
+		"no safe cache lifetime · hit 28/52",
+	);
+	assert.equal(
+		formatFooter({ lifetimes: lifetimesView({ short: 0 }, { tier: "short", seconds: 0 }, tiers(NONE, NONE)) }),
+		"no cache",
+	);
+	// A best-effort lifetime in use with the same seconds keeps its "~"; with others (the provider reported its write) it
+	// is the countdown's, without "~".
+	const bestEffort = tiers(timed(1800, true), timed(43_200));
+	assert.deepEqual(lifetimesView({ short: 1800 }, { tier: "short", seconds: 1800 }, bestEffort).short, {
+		seconds: 1800,
+		approx: true,
+	});
+	assert.equal(
+		formatFooter({ lifetimes: lifetimesView({ short: 1800 }, { tier: "short", seconds: 1800 }, bestEffort) }),
+		"short ~30m (in use) · long 12h",
+	);
+	assert.equal(
+		formatFooter({ lifetimes: lifetimesView({ short: 1800 }, { tier: "short", seconds: 3600 }, bestEffort) }),
+		"short 1h (in use) · long 12h",
+	);
+	assert.equal(
+		formatFooter({
+			lifetimes: lifetimesView({ short: 1800 }, { tier: "short", seconds: 3600 }, tiers(timed(1800, true), ABSENT)),
+		}),
+		"cache 1h",
+	);
+	// The other tier keeps its own state; an unknown tier in use takes the countdown's lifetime.
+	assert.deepEqual(lifetimesView(undefined, { tier: "long", seconds: 1800 }, tiers(timed(300, true), UNKNOWN)), {
+		inUse: "long",
+		short: { seconds: 300, approx: true },
+		long: { seconds: 1800 },
+	});
+});
+
+test("a cold countdown is not shown where the tier in use has no lifetime to rely on; warm, in use and refreshing are", () => {
+	const unsafe = lifetimesView({ short: 0 }, { tier: "short", seconds: 0 }, tiers(UNSAFE, ABSENT));
+	const none = lifetimesView({ short: 0 }, { tier: "short", seconds: 0 }, tiers(NONE, NONE));
+	const cold = { state: "cold" } as const;
+	assert.equal(formatFooter({ countdown: cold, lifetimes: unsafe }), "no safe cache lifetime · hit 28/52");
+	assert.equal(formatFooter({ countdown: cold, lifetimes: none }), "no cache");
+	// Nor its warning that it runs on another model's tier.
+	assert.equal(
+		formatFooter({ countdown: cold, countdownTier: "long", lifetimes: unsafe }),
+		"no safe cache lifetime · hit 28/52",
+	);
+	// Without a tier in use (Claude Code picks it), the short tier's.
+	assert.equal(
+		formatFooter({ countdown: cold, lifetimes: lifetimesView(undefined, {}, tiers(NONE, NONE)) }),
+		"no cache",
+	);
+	// The long tier in use with no safe lifetime, the short one with one.
+	assert.equal(
+		formatFooter({
+			countdown: cold,
+			lifetimes: lifetimesView(undefined, { tier: "long", seconds: 0 }, tiers(timed(300), UNSAFE)),
+		}),
+		"long no safe lifetime (in use) · short 5m",
+	);
+	// A lifetime to rely on: the cold countdown stays.
+	assert.equal(
+		formatFooter({
+			countdown: cold,
+			lifetimes: lifetimesView({ short: 1800 }, { tier: "short", seconds: 1800 }, tiers(timed(1800), ABSENT)),
+		}),
+		"cache cold · next message full price · cache 30m",
+	);
+	assert.equal(
+		formatFooter({
+			countdown: cold,
+			lifetimes: lifetimesView(undefined, { tier: "short" }, tiers(UNKNOWN, UNKNOWN)),
+		}),
+		"cache cold · next message full price · cache lifetime unknown",
+	);
+	// What an answer reported is shown, whatever the lifetime.
+	assert.equal(
+		formatFooter({ countdown: { state: "warm", ms: 4 * MIN }, lifetimes: unsafe }),
+		"cache warm · 4m left · no safe cache lifetime · hit 28/52",
+	);
+	assert.equal(formatFooter({ countdown: { state: "running" }, lifetimes: none }), "cache in use · no cache");
+	assert.equal(
+		formatFooter({ countdown: { state: "refreshing" }, lifetimes: unsafe }),
+		"cache warm · refreshing · no safe cache lifetime · hit 28/52",
 	);
 });
 

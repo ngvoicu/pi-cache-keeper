@@ -48,6 +48,8 @@ export interface Situation {
 	request_option?: R.RequestOption;
 	claude_block?: R.ClaudeBlock;
 }
+/** What a tier's lifetime is read with beside the route and its value. */
+export type TierOptions = Pick<Situation, "api" | "billing_mode" | "region" | "payload_region" | "claude_block">;
 
 export interface ShownValues {
 	entries: string[];
@@ -62,6 +64,10 @@ export interface ShownValues {
 	window: number | null;
 	max_output: number | null;
 	lifetime_s: number | null;
+	/** Share of checks that hit inside `lifetime_s`, 0 to 1; `null`: not published. */
+	hit_rate_inside: number | null;
+	/** The hits and checks `lifetime_s` rests on; `null`: not published, or not the same for every account. */
+	lifetime_checks: R.CheckTotals | null;
 	long_retention: LongRetentionOption | null;
 	from_listing: Array<"window" | "max_output">;
 }
@@ -70,6 +76,24 @@ export interface TierLifetimes {
 	short: number | null;
 	long: number | null;
 }
+
+/**
+ * What a tier of a route offers: a lifetime (`approx`: best effort, fewer than `APPROX_BELOW` of its checks hit inside
+ * it), a published lifetime of 0 (no safe lifetime, with the checks it rests on where they are exact), no cache at all,
+ * no long tier to ask for, or nothing known.
+ */
+export type TierState =
+	| { kind: "timed"; seconds: number; approx: boolean }
+	| { kind: "unsafe"; hits?: number; checks?: number }
+	| { kind: "none" }
+	| { kind: "absent" }
+	| { kind: "unknown" };
+export interface TierStates {
+	short: TierState;
+	long: TierState;
+}
+/** A lifetime whose published share of checks that hit inside it is below this is best effort (`~`). */
+export const APPROX_BELOW = 0.95;
 
 export interface LowerBounds {
 	window?: boolean;

@@ -23,6 +23,7 @@ import {
 	type ShownValues,
 	type Situation,
 	type TierLifetimes,
+	type TierOptions,
 } from "./shown-routes.ts";
 
 export * from "./shown-controls.ts";
@@ -30,6 +31,7 @@ export { describeValues, lowerBounds } from "./shown-text.ts";
 export {
 	accountsRoute,
 	addsUnknown,
+	APPROX_BELOW,
 	claudeBlockFromPayload,
 	CLIENT_PATH,
 	EMPTY_CATALOG,
@@ -53,6 +55,9 @@ export {
 	type ShownValues,
 	type Situation,
 	type TierLifetimes,
+	type TierOptions,
+	type TierState,
+	type TierStates,
 } from "./shown-routes.ts";
 
 const BASE_AT = new Date(0).toISOString();
@@ -156,6 +161,8 @@ const emptyValues = (): ShownValues => ({
 	window: null,
 	max_output: null,
 	lifetime_s: null,
+	hit_rate_inside: null,
+	lifetime_checks: null,
 	long_retention: null,
 	from_listing: [],
 });
@@ -269,6 +276,8 @@ export function shownValues(catalog: R.ReadingsCatalog, route: Route, situation:
 		window: estimate.input_window,
 		max_output: estimate.max_output,
 		lifetime_s: estimate.rely_on_s,
+		hit_rate_inside: estimate.hit_rate_inside,
+		lifetime_checks: estimate.rely_on_checks,
 		long_retention: longOption(catalog, route, resolvedApi),
 		from_listing: estimate.from_listing.map((item) => (item === "input_window" ? "window" : "max_output")),
 	};
@@ -281,24 +290,49 @@ export function savingsPrice(values: Pick<ShownValues, "price" | "reference_pric
 		: (values.reference_price ?? values.price);
 }
 
-function relyOnForRoute(catalog: R.ReadingsCatalog, route: Route, situation: Situation): number | null {
+/** A lifetime a route may rely on, the share of checks that hit inside it, and the checks it rests on. */
+export type Evidence = { seconds: number | null; hit_rate_inside: number | null; checks: R.CheckTotals | null };
+const NO_EVIDENCE: Evidence = { seconds: null, hit_rate_inside: null, checks: null };
+
+/**
+ * The lifetime a route may rely on in one situation, with the evidence it rests on: a gateway's combined estimate, else
+ * the shortest of a direct route's readings.
+ */
+export function relyOnEvidence(catalog: R.ReadingsCatalog, route: Route, situation: Situation): Evidence {
 	if (route.kind === "provimux") {
-		return shownValues(catalog, route, situation).lifetime_s;
+		const values = shownValues(catalog, route, situation);
+		return { seconds: values.lifetime_s, hit_rate_inside: values.hit_rate_inside, checks: values.lifetime_checks };
 	}
 	const resolved = resolvePiReadings(catalog, route);
-	if (resolved.incomplete || resolved.entries.length === 0) return null;
+	if (resolved.incomplete || resolved.entries.length === 0) return NO_EVIDENCE;
 	const api = defaultApiFor(resolved.entries, situation.api);
 	const region = resolveRegion(catalog, route, resolved.entries, situation.region, situation.payload_region);
 	const facts = R.normalizeFacts(buildFacts(situation, api, region));
-	let shortest: number | null = null;
+	const parts: Array<{ rely_on_s: number; hit_rate_inside: number | null; rely_on_checks: R.CheckTotals | null }> = [];
 	for (const reading of resolved.entries) {
 		const profileId = R.select(reading.cache.regimes, facts);
-		const relyOnSeconds = profileId === null ? null : (reading.cache.profiles[profileId]?.rely_on_s ?? null);
-		if (relyOnSeconds === null) return null;
-		shortest = shortest === null ? relyOnSeconds : Math.min(shortest, relyOnSeconds);
+		const profile = profileId === null ? undefined : reading.cache.profiles[profileId];
+		const relyOnSeconds = profile?.rely_on_s ?? null;
+		if (relyOnSeconds === null) return NO_EVIDENCE;
+		const checks = R.checkTotals(profile, null);
+		parts.push({ rely_on_s: relyOnSeconds, hit_rate_inside: R.hitRateInside(profile), rely_on_checks: checks });
 	}
-	return shortest;
+	const shortest = Math.min(...parts.map((part) => part.rely_on_s));
+	const evidence = R.combineEvidence(parts, shortest);
+	return { seconds: shortest, hit_rate_inside: evidence.hit_rate_inside, checks: evidence.rely_on_checks };
 }
+
+/** The situation a tier's lifetime is read in: requests carrying `lifetime` (the tier's value), with no input, at `at`. */
+export const tierSituation = (at: string, lifetime: string | null, options: TierOptions): Situation => ({
+	input_tokens: 0,
+	lifetime,
+	service_tier: null,
+	at,
+	...(options.api ? { api: options.api } : {}),
+	...(options.billing_mode !== undefined ? { billing_mode: options.billing_mode } : {}),
+	...(options.region !== undefined ? { region: options.region } : {}),
+	...(options.payload_region !== undefined ? { payload_region: options.payload_region } : {}),
+});
 
 /** The safe lifetime (seconds) of the short and long tiers for a route. */
 export function tierLifetimes(
@@ -306,13 +340,7 @@ export function tierLifetimes(
 	route: Route,
 	at: string,
 	carried?: { tier: "short" | "long"; value: string | null },
-	options: {
-		api?: string;
-		billing_mode?: string | null;
-		region?: string | null;
-		payload_region?: string | null;
-		claude_block?: R.ClaudeBlock;
-	} = {},
+	options: TierOptions = {},
 ): TierLifetimes {
 	if (addsUnknown(route, options.claude_block)) return { short: null, long: null };
 	const routeWithoutAdds = withoutAdds(route);
@@ -320,16 +348,7 @@ export function tierLifetimes(
 		const carriedValue = carried?.tier === tier ? carried.value : null;
 		const value = carriedValue !== null ? carriedValue : profileValue(catalog, routeWithoutAdds, tier, options.api);
 		if (tier === "long" && value === null) return null;
-		return relyOnForRoute(catalog, routeWithoutAdds, {
-			input_tokens: 0,
-			lifetime: value,
-			service_tier: null,
-			at,
-			...(options.api ? { api: options.api } : {}),
-			...(options.billing_mode !== undefined ? { billing_mode: options.billing_mode } : {}),
-			...(options.region !== undefined ? { region: options.region } : {}),
-			...(options.payload_region !== undefined ? { payload_region: options.payload_region } : {}),
-		});
+		return relyOnEvidence(catalog, routeWithoutAdds, tierSituation(at, value, options)).seconds;
 	};
 	return { short: lifetime("short"), long: lifetime("long") };
 }

@@ -454,7 +454,7 @@ test("next session start reuses fresh shared cache with zero network requests an
 		"short 5m · long unknown · sub or api $2/$10 per M, billing not established",
 	);
 	h.select("openai-codex", "gpt-6.1-sol");
-	assert.equal(h.statuses.get("cache-keeper"), "short 5m · long unknown · sub, counted at $2/$10 per M");
+	assert.equal(h.statuses.get("cache-keeper"), "cache 5m · sub, counted at $2/$10 per M");
 	h.select("provimux", "devin/swe-2");
 	assert.equal(h.statuses.get("cache-keeper"), "cache lifetime unknown · sub, no per-token price");
 	h.select("openai-codex", "unknown-model");
@@ -490,12 +490,12 @@ test("standalone /cache-keeper-refresh fetches again, keeps user edits, reports 
 	assert.equal(readFileSync(modelsPath, "utf8"), before);
 	assert.match(
 		h.statuses.get("cache-keeper")!,
-		/^⚠ providers\.dev refresh failed: data .* old · short 5m · long unknown · sub, counted at \$2\/\$10 per M$/,
+		/^⚠ providers\.dev refresh failed: data .* old · cache 5m · sub, counted at \$2\/\$10 per M$/,
 	);
 
 	h.state.online = true;
 	await h.commands.get("cache-keeper-refresh")!("", h.ctx);
-	assert.equal(h.statuses.get("cache-keeper"), "short 5m · long unknown · sub, counted at $2/$10 per M");
+	assert.equal(h.statuses.get("cache-keeper"), "cache 5m · sub, counted at $2/$10 per M");
 
 	h.notices.length = 0;
 	await h.commands.get("cache-keeper-refresh")!("now", h.ctx);

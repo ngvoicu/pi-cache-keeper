@@ -7,7 +7,16 @@ import { cacheState, expiryEvidence, latestWrite } from "../cache-state.ts";
 import { agrees, FIVE_MINUTES_MS, ONE_HOUR_MS, written, writtenMs } from "../lifetime-evidence.ts";
 import * as R from "../readings/index.ts";
 import { bindRuntimeRetention, streamRetentionOverride } from "../retention.ts";
-import { longGains, longOption, piRoute, publishedOverride, shownValues, valuedModel } from "../shown.ts";
+import {
+	CLIENT_PATH,
+	longGains,
+	longOption,
+	piRoute,
+	publishedOverride,
+	shownValues,
+	valuedModel,
+	type Route,
+} from "../shown.ts";
 import { catalogOf, summary } from "./data-fixture.ts";
 
 const AT = "2026-12-01T12:00:00.000Z";
@@ -169,4 +178,49 @@ test("receipt.write_tokens 5m-only yields 'five'", () => {
 	assert.equal(cacheState(model, entries, undefined, false, "long", "long", rec).lifetime?.ms, FIVE_MINUTES_MS);
 	const against = expiryEvidence(model, entries, "long", undefined, rec);
 	assert.match(against ?? "", /5-minute cache/);
+});
+
+test("shownValues carries the hit rate inside the lifetime and the counted checks it rests on, null when unpublished", () => {
+	const rows = [
+		{ client: CLIENT_PATH, hits: 3, checks: 10, counts: true },
+		{ client: "direct", hits: 25, checks: 42, counts: true },
+		{ client: "direct", hits: 0, checks: 9, counts: false },
+	];
+	const measured = summary("acme/measured", {
+		short: 1800,
+		retention: null,
+		rate: { short: 0.83 },
+		checks: { short: rows },
+	});
+	const own = summary("acme/own", {
+		short: 1800,
+		retention: null,
+		rate: { short: 0.83 },
+		checks: { short: rows },
+		lifetimes: [{ retention_profile: "short", client: CLIENT_PATH, lifetime_s: 0 }],
+	});
+	const bare = summary("acme/bare", { short: 1800, retention: null });
+	const cat = catalogOf([measured, own, bare]);
+	const at = { input_tokens: 0, lifetime: null, service_tier: null, at: AT };
+	const through = (ref: string): Route => ({
+		kind: "provimux",
+		model: "m",
+		accounts: [{ access: "key", answered: [ref], expected: null, adds: {} }],
+	});
+	const direct = shownValues(cat, piRoute({ provider: "acme", id: "measured" }, false), at);
+	assert.equal(direct.lifetime_s, 1800);
+	assert.equal(direct.hit_rate_inside, 0.83);
+	assert.deepEqual(direct.lifetime_checks, { hits: 28, checks: 52 });
+	// The gateway's own measured figure: no rate, and only its rows.
+	const gateway = shownValues(cat, through("acme/own"), at);
+	assert.equal(gateway.lifetime_s, 0);
+	assert.equal(gateway.hit_rate_inside, null);
+	assert.deepEqual(gateway.lifetime_checks, { hits: 3, checks: 10 });
+	const unpublished = shownValues(cat, through("acme/bare"), at);
+	assert.equal(unpublished.lifetime_s, 1800);
+	assert.equal(unpublished.hit_rate_inside, null);
+	assert.equal(unpublished.lifetime_checks, null);
+	const unknown = shownValues(cat, piRoute({ provider: "acme", id: "missing" }, false), at);
+	assert.equal(unknown.hit_rate_inside, null);
+	assert.equal(unknown.lifetime_checks, null);
 });

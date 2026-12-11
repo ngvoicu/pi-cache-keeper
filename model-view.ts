@@ -146,7 +146,7 @@ export function modelViewOf(
 	const inUse = fixed ? counted && counted.ms / 1000 : (reportedHere ?? declared ?? countedHere);
 	const claudeBlock = claudeBlockFromPayload(model.api, request?.payload);
 	const lifetimes = {
-		...lifetimesView(served.promptCache, { tier, seconds: inUse }),
+		...lifetimesView(served.promptCache, { tier, seconds: inUse }, read.tiers),
 		...(addsUnknown(read.route, claudeBlock) ? { unknownWhy: "gateway" as const } : {}),
 	};
 	const wholeHour =

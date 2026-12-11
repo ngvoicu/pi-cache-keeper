@@ -12,6 +12,8 @@ import { canonical, sharedPrefixKey, subscriptionReader, type Asked, type Keeper
 import type * as R from "./readings/index.ts";
 import {
 	accountsRoute,
+	addsUnknown,
+	APPROX_BELOW,
 	carriedLifetime,
 	claudeBlockFromPayload,
 	defaultLifetimeMs,
@@ -23,13 +25,21 @@ import {
 	namesOf,
 	piRoute,
 	profileOf,
+	profileValue,
 	reached,
 	regionFromPayload,
+	relyOnEvidence,
 	shownValues,
 	tierLifetimes,
+	tierSituation,
 	valuedModel,
+	withoutAdds,
+	type Evidence,
 	type Route,
 	type ShownValues,
+	type TierOptions,
+	type TierState,
+	type TierStates,
 } from "./shown.ts";
 
 /** The billing mode of a single served account (`null` when it names none); `undefined` unless exactly one served. */
@@ -52,6 +62,60 @@ function servedAsListed(upstream: Upstream, listed: Upstream): boolean {
 		(listed.subscription === undefined || upstream.subscription === listed.subscription) &&
 		(listed.model === undefined || upstream.model === listed.model)
 	);
+}
+
+/** A tier's state from the evidence of its lifetime. */
+function stateOf(evidence: Evidence): TierState {
+	if (evidence.seconds === null) return { kind: "unknown" };
+	if (evidence.seconds === 0) {
+		const counted = evidence.checks;
+		return counted ? { kind: "unsafe", hits: counted.hits, checks: counted.checks } : { kind: "unsafe" };
+	}
+	const rate = evidence.hit_rate_inside;
+	return { kind: "timed", seconds: evidence.seconds, approx: rate !== null && rate < APPROX_BELOW };
+}
+
+/** The seconds a tier's state knows: its lifetime's, 0 where no lifetime is safe. */
+const knownSeconds = (state: TierState): number | undefined =>
+	state.kind === "timed" ? state.seconds : state.kind === "unsafe" ? 0 : undefined;
+
+/**
+ * What the short and long tiers of a route offer: shown.ts `tierLifetimes`'s lifetimes, read with their evidence.
+ * 1. Both unknown where the gateway may rewrite a request's cache settings.
+ * 2. Both no cache where every reading the route reaches says it has none.
+ * 3. Each tier by its lifetime: none known, unknown; 0, no safe lifetime (with the checks it rests on, where exact);
+ *    above 0, the lifetime, best effort where its published share of checks that hit inside it is below APPROX_BELOW.
+ * 4. Long without a value to ask for it: absent where no reading reached publishes a long tier, else unknown.
+ * 5. Long lasting less than short: absent, as nothing asks for it.
+ */
+export function tierStates(
+	catalog: R.ReadingsCatalog,
+	route: Route,
+	at: string,
+	carried?: { tier: "short" | "long"; value: string | null },
+	options: TierOptions = {},
+): TierStates {
+	if (addsUnknown(route, options.claude_block)) return { short: { kind: "unknown" }, long: { kind: "unknown" } };
+	const bare = withoutAdds(route);
+	const readings = reached(catalog, bare);
+	const every = (holds: (reading: R.Reading) => boolean) => readings.length > 0 && readings.every(holds);
+	if (every((reading) => reading.cache.support === "no")) return { short: { kind: "none" }, long: { kind: "none" } };
+	const valueOf = (tier: "short" | "long"): string | null => {
+		const carriedValue = carried?.tier === tier ? carried.value : null;
+		return carriedValue !== null ? carriedValue : profileValue(catalog, bare, tier, options.api);
+	};
+	const stateAt = (value: string | null) => stateOf(relyOnEvidence(catalog, bare, tierSituation(at, value, options)));
+	const short = stateAt(valueOf("short"));
+	const longValue = valueOf("long");
+	if (longValue === null) {
+		const published = !every((reading) => reading.cache.long_profile === null);
+		return { short, long: published ? { kind: "unknown" } : { kind: "absent" } };
+	}
+	const long = stateAt(longValue);
+	const shortSeconds = knownSeconds(short);
+	const longSeconds = knownSeconds(long);
+	const below = shortSeconds !== undefined && longSeconds !== undefined && longSeconds < shortSeconds;
+	return { short, long: below ? { kind: "absent" } : long };
 }
 
 export class RouteReader {
@@ -149,7 +213,7 @@ export class RouteReader {
 		served?: Upstream[],
 		asked: Asked = {},
 		subscribed?: (model: Model<Api>) => boolean,
-	): { route: Route; values: ShownValues; model: Model<Api> } => {
+	): { route: Route; values: ShownValues; model: Model<Api>; readonly tiers: TierStates } => {
 		const heldCatalog = this.catalog();
 		const route = this.routeOf(model, served, subscribed);
 		const at = this.state.profile.start.at;
@@ -176,7 +240,15 @@ export class RouteReader {
 		});
 		const carriedTier = request && carried !== undefined ? { tier: request.tier, value: carried } : undefined;
 		const lifetimes = tierLifetimes(heldCatalog, route, at, carriedTier, routeOptions);
-		return { route, values, model: valuedModel(model, values, lifetimes) };
+		return {
+			route,
+			values,
+			model: valuedModel(model, values, lifetimes),
+			// Read when asked for: only the footer's view needs the tiers' states.
+			get tiers() {
+				return tierStates(heldCatalog, route, at, carriedTier, routeOptions);
+			},
+		};
 	};
 
 	shownTier = (

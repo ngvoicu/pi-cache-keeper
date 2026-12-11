@@ -4,7 +4,7 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import type { CacheMarker } from "./keep-warm.ts";
 import { hourCacheMs } from "./lifetime-evidence.ts";
 import { accessVia, type Upstream, type Via } from "./models-overrides.ts";
-import type { ShownBilling } from "./shown.ts";
+import type { ShownBilling, TierState, TierStates } from "./shown.ts";
 import type { WarmStop } from "./trace.ts";
 
 export type Tier = "short" | "long";
@@ -82,9 +82,17 @@ export interface WarmGoal {
 	budget?: { spent: string; of: string; refreshes?: true };
 }
 
-/** A cache lifetime: seconds when known (providers.dev's, or the one the countdown runs on); none: unknown. */
+/**
+ * A cache lifetime: seconds when known (providers.dev's, or the one the countdown runs on), 0 where none is safe (with
+ * the hits and checks that rests on, where exact), `approx` where it is best effort; else no cache (`none`), no long tier
+ * (`absent`), or, with nothing, unknown.
+ */
 export interface LifetimeValue {
 	seconds?: number;
+	approx?: true;
+	state?: "none" | "absent";
+	hits?: number;
+	checks?: number;
 }
 /** The two cache lifetimes of the model and the tier in use (none for Claude through pi-claude-bridge: Claude Code picks it). */
 export interface LifetimesView {
@@ -158,18 +166,43 @@ export interface FooterView {
 	data?: DataView;
 }
 
+/** A tier's state as the footer shows it, with the seconds it stands for (0 for no safe lifetime and for no cache). */
+function stateValue(state: TierState): { value: LifetimeValue; seconds?: number } {
+	switch (state.kind) {
+		case "timed":
+			return {
+				value: { seconds: state.seconds, ...(state.approx ? { approx: true } : {}) },
+				seconds: state.seconds,
+			};
+		case "unsafe": {
+			const counted = state.hits !== undefined && state.checks !== undefined;
+			return { value: { seconds: 0, ...(counted ? { hits: state.hits, checks: state.checks } : {}) }, seconds: 0 };
+		}
+		case "none":
+			return { value: { state: "none" }, seconds: 0 };
+		case "absent":
+			return { value: { state: "absent" } };
+		case "unknown":
+			return { value: {} };
+	}
+}
+
 /**
- * The lifetimes to show: the one the countdown runs on for the tier in use (`inUse.seconds`, which may come from the
- * provider's report of its write), else providers.dev's for the tier (`published`, shown.ts). 0 is shown: no cache to
- * rely on.
+ * The lifetimes to show: each tier's state (`states`, route-reader.ts; without them providers.dev's lifetimes,
+ * `published`, shown.ts), and for the tier in use the lifetime the countdown runs on (`inUse.seconds`, which may come
+ * from the provider's report of its write) where it is another than the tier's own. Where it is the same, the tier's own
+ * stays, with what it says beside its seconds (best effort, the checks of a lifetime of 0, no cache).
  */
 export function lifetimesView(
 	published: { short?: number; long?: number } | undefined,
 	inUse: { tier?: Tier; seconds?: number },
+	states?: TierStates,
 ): LifetimesView {
 	const value = (tier: Tier): LifetimeValue => {
-		const seconds = tier === inUse.tier && inUse.seconds !== undefined ? inUse.seconds : published?.[tier];
-		return seconds !== undefined ? { seconds } : {};
+		const seconds = published?.[tier];
+		const own = states ? stateValue(states[tier]) : { value: seconds !== undefined ? { seconds } : {}, seconds };
+		const counted = tier === inUse.tier ? inUse.seconds : undefined;
+		return counted !== undefined && counted !== own.seconds ? { seconds: counted } : own.value;
 	};
 	return { ...(inUse.tier ? { inUse: inUse.tier } : {}), short: value("short"), long: value("long") };
 }

@@ -51,6 +51,12 @@ export interface EntryValues {
 		client: string | null;
 		lifetime_s: number;
 	}>;
+	/** Published `hit_rate_inside` of each profile (any value, so malformed ones can be tested); omitted: none published. */
+	rate?: { short?: unknown; long?: unknown };
+	/** Published `checks` rows of each profile (any value); omitted: none published. */
+	checks?: { short?: unknown; long?: unknown };
+	/** `cache.support`; omitted: `"yes"` with a profile, else `"unknown"`. */
+	support?: "yes" | "no" | "unknown";
 	/** Lower-bound flags for `input_window` / `max_output`. */
 	atLeast?: { window?: boolean; maxOutput?: boolean };
 	/** True for a full providers.dev entry (default); false for a listing-only row. */
@@ -242,6 +248,13 @@ export function summary(ref: string, values: EntryValues = {}): R.Reading {
 			through: longThrough,
 		};
 	}
+	// What a profile publishes beside its lifetime: keys outside the validated shape, read by readings/profile-evidence.ts.
+	for (const profile of ["short", "long"] as const) {
+		const published = profiles[profile] as (R.CacheProfile & Record<string, unknown>) | undefined;
+		if (!published) continue;
+		if (values.rate && Object.hasOwn(values.rate, profile)) published.hit_rate_inside = values.rate[profile];
+		if (values.checks && Object.hasOwn(values.checks, profile)) published.checks = values.checks[profile];
+	}
 	// Ensure any custom profile referenced in ctrl.options exists in cache.profiles.
 	for (const opt of ctrl.options ?? []) {
 		if (opt.profile && !Object.hasOwn(profiles, opt.profile)) {
@@ -356,7 +369,7 @@ export function summary(ref: string, values: EntryValues = {}): R.Reading {
 		apis,
 		controls: { "cache.retention": ctrl, service_tier: EMPTY_CONTROL },
 		cache: {
-			support: Object.keys(profiles).length > 0 ? "yes" : "unknown",
+			support: values.support ?? (Object.keys(profiles).length > 0 ? "yes" : "unknown"),
 			short_profile: Object.hasOwn(profiles, "short") ? "short" : null,
 			long_profile: Object.hasOwn(profiles, "long") ? "long" : null,
 			profiles,

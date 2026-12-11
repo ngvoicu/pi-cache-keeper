@@ -473,10 +473,8 @@ test("gpt-6.2-sol through Provimux uses through['agent+cliproxyapi'] = 0s and in
 		SOL_ENTRY,
 		message("gpt-6.2-sol", 1000, { cacheRead: 4000 }),
 	);
-	assert.equal(
-		f,
-		"cache cold · next message full price · short 0s (in use) · long unknown · sub, counted at $2/$10 per M",
-	);
+	// No safe lifetime on a route with no long tier: one part, and no cold countdown (every message is full price).
+	assert.equal(f, "no safe cache lifetime · sub, counted at $2/$10 per M");
 	assert.match(
 		await h.note(),
 		/^openai-codex\/gpt-6\.2-sol: subscription, .*cache 0 s \(no cache to rely on\), counted at \$2\/\$10 per million in\/out/,
@@ -500,6 +498,41 @@ test("gpt-6.2-sol through Provimux uses through['agent+cliproxyapi'] = 0s and in
 	);
 	assert.match(above, /· sub, counted at \$4\/\$15 per M above 272k$/);
 	h.close();
+});
+
+test("gpt-6.2-sol through Provimux: the checks its 0s rests on, and a best-effort lifetime marked ~", async () => {
+	const routes: Record<string, ModelRouteView> = {
+		"gpt-6.2-sol": {
+			modelId: "gpt-6.2-sol",
+			ownedBy: "openai",
+			registeredApi: "provimux-codex-responses",
+			accounts: [mkAcc(LOGIN_ACCOUNT, 10, "oauth", SOL_ENTRY)],
+		},
+	};
+	/** The base readings, with Sol's short profile also publishing `extra`. */
+	const withSol = (extra: Record<string, unknown>, through?: Record<string, number>) =>
+		baseReadings().map((reading) => {
+			if (`${reading.provider}/${reading.model}` !== SOL_ENTRY) return reading;
+			const short = { ...reading.cache.profiles.short!, ...extra, ...(through ? { through } : {}) };
+			return { ...reading, cache: { ...reading.cache, profiles: { ...reading.cache.profiles, short } } };
+		});
+	const rows = [
+		{ client: CLIENT_PATH, hits: 3, checks: 10, counts: true },
+		{ client: "direct", hits: 25, checks: 42, counts: true },
+	];
+	const counted = harness({ routes, readings: withSol({ checks: rows }) });
+	await counted.start();
+	counted.select("gpt-6.2-sol");
+	const zero = await runTurn(counted, "gpt-6.2-sol", LOGIN_ACCOUNT, SOL_ENTRY, message("gpt-6.2-sol", 1000, {}));
+	assert.equal(zero, "no safe cache lifetime · hit 3/10 · sub, counted at $2/$10 per M");
+	counted.close();
+
+	const bestEffort = harness({ routes, readings: withSol({ rely_on_s: 1800, hit_rate_inside: 0.83 }, {}) });
+	await bestEffort.start();
+	bestEffort.select("gpt-6.2-sol");
+	const approx = await runTurn(bestEffort, "gpt-6.2-sol", LOGIN_ACCOUNT, SOL_ENTRY, message("gpt-6.2-sol", 1000, {}));
+	assert.match(approx, /(^|· )cache ~30m · sub, counted at \$2\/\$10 per M$/);
+	bestEffort.close();
 });
 
 test("Opus 5.5 on two equal-priority accounts (A adds 1h, B adds {}): before answer conservative 5m / $8 write; after answer account-specific", async () => {

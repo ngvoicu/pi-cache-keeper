@@ -195,20 +195,39 @@ function spentText(budget: NonNullable<WarmGoal["budget"]>): string {
 	return `${budget.spent} spent of ${budget.of}`;
 }
 
+/** A known lifetime as the line writes it: "30m", "~30m" where it is best effort. */
+const lifetimeValueText = (value: LifetimeValue) =>
+	`${value.approx ? "~" : ""}${lifetimeText(value.seconds as number)}`;
+
+/**
+ * The cache lifetimes, one part where the pair says one thing (no cache; both unknown; a short tier alone, with a
+ * lifetime or with none safe), else one part per tier, the tier in use first.
+ */
 function lifetimeParts(view: LifetimesView): Part[] {
 	const { short, long } = view;
+	const one = (forms: string[]) => [plainPart(PRIORITY.inUse, forms, "muted")];
+	if (short.state === "none") return one(["no cache"]);
 	if (short.seconds === undefined && long.seconds === undefined) {
 		const forms =
 			view.unknownWhy === "gateway"
 				? ["cache lifetime unknown: the gateway may change it", "cache lifetime unknown"]
 				: ["cache lifetime unknown"];
-		return [plainPart(PRIORITY.inUse, [...forms, "lifetime unknown", "lifetime –"], "muted")];
+		return one([...forms, "lifetime unknown", "lifetime –"]);
+	}
+	if (long.state === "absent" && short.seconds !== undefined && short.seconds > 0) {
+		const text = lifetimeValueText(short);
+		return one([`cache ${text}`, text]);
+	}
+	if (long.state === "absent" && short.seconds === 0) {
+		const counted = short.hits !== undefined && short.checks !== undefined;
+		const counts = counted ? [`no safe cache lifetime · hit ${short.hits}/${short.checks}`] : [];
+		return one([...counts, "no safe cache lifetime", "no safe lifetime"]);
 	}
 	const tierPart = (tier: Tier, value: LifetimeValue, inUse: boolean): Part => {
 		const forms = [false, true].map((narrow): Form => {
 			const known = value.seconds !== undefined;
 			const unknownText = narrow ? "–" : "unknown";
-			const text = known ? lifetimeText(value.seconds as number) : unknownText;
+			const text = !known ? unknownText : value.seconds === 0 ? "no safe lifetime" : lifetimeValueText(value);
 			const base: Tone | undefined = inUse ? undefined : "dim";
 			const form: Form = [segment(`${tier} `, base), segment(text, known ? base : "dim")];
 			if (inUse && !narrow) form.push(segment(" (in use)", "dim"));
@@ -312,9 +331,14 @@ function servedPart(view: ServedView): Part {
 export function footerParts(view: FooterView): Part[] {
 	const parts: Part[] = [];
 	const { data } = view;
-	if (view.countdown) parts.push(countdownPart(view.countdown));
+	// A cold cache says nothing where the tier in use has no lifetime to rely on (none safe, or no cache): every message
+	// is full price. Warm, in use and refreshing rest on what an answer reported, and are shown.
+	const inUse = view.lifetimes?.[view.lifetimes.inUse ?? "short"];
+	const noLifetime = inUse !== undefined && (inUse.seconds === 0 || inUse.state === "none");
+	const countdown = view.countdown?.state === "cold" && noLifetime ? undefined : view.countdown;
+	if (countdown) parts.push(countdownPart(countdown));
 	// Only beside a countdown that says how long the cache lasts.
-	if (view.countdownTier && (view.countdown?.state === "warm" || view.countdown?.state === "cold")) {
+	if (view.countdownTier && (countdown?.state === "warm" || countdown?.state === "cold")) {
 		parts.push(
 			plainPart(
 				PRIORITY.countdownAlert,
@@ -348,7 +372,7 @@ export function footerParts(view: FooterView): Part[] {
 		);
 	}
 	// The goal says how far the period stands only beside a warm cache: not while a request runs or once it is cold.
-	const kept = view.countdown?.state === "warm" || view.countdown?.state === "refreshing";
+	const kept = countdown?.state === "warm" || countdown?.state === "refreshing";
 	if (view.stopped)
 		parts.push(plainPart(PRIORITY.warmNote, ["warming stopped until your next message", "warming stopped"], "muted"));
 	else if (view.keepWarm && "goal" in view.keepWarm && !kept) parts.push(goalPart(view.keepWarm.goal, false));
