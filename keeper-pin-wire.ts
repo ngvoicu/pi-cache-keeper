@@ -109,24 +109,27 @@ export interface GuardedDispatchHandle {
 	release(): void;
 	outcome(): GuardedOutcome;
 	verifyReceipt(
-		res: Pick<AssistantMessage, "stopReason" | "errorMessage"> | undefined,
+		response: Pick<AssistantMessage, "stopReason" | "errorMessage"> | undefined,
 		aborted: boolean,
 	): { ok: true; marker: string } | { ok: false; reason: string };
 }
 
-/** Summarize a non-success `GuardedOutcome` for `warm-runner.ts` and `compact.ts` settlement. */
+/** Summarize a non-success `GuardedOutcome` for `warm-settle.ts` and `compact.ts` settlement. */
 export function describeGuardedFailure(
-	out: GuardedOutcome | undefined,
+	outcome: GuardedOutcome | undefined,
 	kind: "refresh" | "summary",
 ): { kind: "zero_cost" | "refusal" | "redirect"; reason: string } | undefined {
-	if (!out) return undefined;
-	if (out.blockedReason && !out.sent) return { kind: "zero_cost", reason: out.blockedReason };
-	if (out.httpRefusal?.zeroCost) return { kind: "zero_cost", reason: out.httpRefusal.message };
-	if (out.httpRefusal) return { kind: "refusal", reason: out.httpRefusal.message };
-	if (out.redirectBlocked) return { kind: "redirect", reason: `guarded keeper ${kind} was redirected (blocked)` };
+	if (!outcome) return undefined;
+	if (outcome.blockedReason && !outcome.sent) return { kind: "zero_cost", reason: outcome.blockedReason };
+	if (outcome.httpRefusal?.zeroCost) return { kind: "zero_cost", reason: outcome.httpRefusal.message };
+	if (outcome.httpRefusal) return { kind: "refusal", reason: outcome.httpRefusal.message };
+	if (outcome.redirectBlocked) {
+		return { kind: "redirect", reason: `guarded keeper ${kind} was redirected (blocked)` };
+	}
 	return undefined;
 }
 
+/** True when a send failed because it was redirected (the guarded fetch refuses every redirect). */
 export function isRedirectRejection(error: unknown): boolean {
 	if (error instanceof KeeperPinError) return error.code === "redirect_blocked";
 	if (!(error instanceof Error)) return false;
@@ -157,36 +160,36 @@ export function isSingleModelRoute(
 	if (!route || route.accounts.length === 0) {
 		return { ok: false, reason: "the gateway lists no accounts for the model, so keeper-pin cannot verify it" };
 	}
-	const own = route.accounts.filter((a) => a.forecast?.account === proven.account);
+	const own = route.accounts.filter((listed) => listed.forecast?.account === proven.account);
 	if (own.length !== 1 || !own[0]!.forecast) {
 		return { ok: false, reason: "the account that answered is not uniquely listed for this model" };
 	}
-	const fc = own[0]!.forecast;
-	if (fc.expected === null) {
+	const forecast = own[0]!.forecast;
+	if (forecast.expected === null) {
 		return {
 			ok: false,
 			reason:
 				"this Provimux model is a pooled or multi-model alias (no single expected entry), so keeper-pin refuses it",
 		};
 	}
-	if (fc.expected !== proven.entry) {
+	if (forecast.expected !== proven.entry) {
 		return {
 			ok: false,
 			reason: "the answering entry differs from the route's single expected entry (remapped or multi-model alias)",
 		};
 	}
-	if (fc.answered.some((ref) => ref !== proven.entry)) {
+	if (forecast.answered.some((ref) => ref !== proven.entry)) {
 		return {
 			ok: false,
 			reason: "the answering account served multiple entries under this model (pooled or multi-model alias)",
 		};
 	}
 	const models = new Set<string>([modelBaseOf(proven.entry)]);
-	for (const acct of route.accounts) {
-		const rowFc = acct.forecast;
-		if (!rowFc) continue;
-		if (rowFc.expected) models.add(modelBaseOf(rowFc.expected));
-		for (const ref of rowFc.answered) models.add(modelBaseOf(ref));
+	for (const listed of route.accounts) {
+		const rowForecast = listed.forecast;
+		if (!rowForecast) continue;
+		if (rowForecast.expected) models.add(modelBaseOf(rowForecast.expected));
+		for (const ref of rowForecast.answered) models.add(modelBaseOf(ref));
 	}
 	if (models.size > 1) {
 		return {
@@ -213,8 +216,8 @@ export function checkGuardedEligibility(
 			reason: "the Provimux bridge is still settling startup authentication (rebind pending)",
 		};
 	}
-	const caps: GatewayCapabilities | undefined = bridge.getCapabilities();
-	if (!caps || !caps.keeperPinSupported || !caps.keeperMessagesUrl) return { mode: "none" };
+	const capabilities: GatewayCapabilities | undefined = bridge.getCapabilities();
+	if (!capabilities || !capabilities.keeperPinSupported || !capabilities.keeperMessagesUrl) return { mode: "none" };
 	if (!proven) {
 		return {
 			mode: "guarded_messages",
@@ -227,7 +230,7 @@ export function checkGuardedEligibility(
 	return {
 		mode: "guarded_messages",
 		ok: true,
-		keeperMessagesUrl: caps.keeperMessagesUrl,
+		keeperMessagesUrl: capabilities.keeperMessagesUrl,
 		proven: proven as ProvenAnswer & { readonly entry: R.Ref },
 	};
 }
@@ -260,18 +263,21 @@ export function deriveKeeperPinCache(
 	let bodyCount = 0;
 	for (const { node } of cacheSites(body)) {
 		if (!Object.hasOwn(node, "cache_control")) continue;
-		const cc = node.cache_control;
-		if (!isPlainObject(cc) || cc.type !== "ephemeral") {
+		const cacheControl = node.cache_control;
+		if (!isPlainObject(cacheControl) || cacheControl.type !== "ephemeral") {
 			return { ok: false, reason: "unreadable cache_control marker on guarded keeper request" };
 		}
-		if (cc.scope !== undefined && cc.scope !== "global") {
+		if (cacheControl.scope !== undefined && cacheControl.scope !== "global") {
 			return { ok: false, reason: "unsupported cache_control scope on guarded keeper request" };
 		}
-		if (cc.ttl === undefined) bodyTtls.add("5m");
-		else if (R.isClaudeTtl(cc.ttl)) {
-			bodyTtls.add(cc.ttl);
+		if (cacheControl.ttl === undefined) {
+			bodyTtls.add("5m");
+		} else if (R.isClaudeTtl(cacheControl.ttl)) {
+			bodyTtls.add(cacheControl.ttl);
 			bodyExplicit = true;
-		} else return { ok: false, reason: "unsupported cache_control ttl on guarded keeper request" };
+		} else {
+			return { ok: false, reason: "unsupported cache_control ttl on guarded keeper request" };
+		}
 		bodyCount++;
 	}
 	if (bodyTtls.size > 1) return { ok: false, reason: "mixed cache lifetimes on guarded keeper request" };
@@ -279,12 +285,14 @@ export function deriveKeeperPinCache(
 	let receiptTtl: R.ClaudeTtl | null = null;
 	const blockTtls = proven.receipt.block_ttls;
 	if (blockTtls !== null) {
-		if (blockTtls.length === 0)
+		if (blockTtls.length === 0) {
 			return { ok: false, reason: "the ordinary answer carried no cache breakpoint on the wire" };
+		}
 		const seen = new Set<R.ClaudeTtl>();
 		for (const item of blockTtls) {
-			if (!R.isClaudeTtl(item))
+			if (!R.isClaudeTtl(item)) {
 				return { ok: false, reason: "the ordinary answer carried an unreadable cache breakpoint TTL" };
+			}
 			seen.add(item);
 		}
 		if (seen.size > 1) return { ok: false, reason: "the ordinary answer carried mixed cache lifetimes" };
@@ -336,17 +344,18 @@ export function classifyKeeperHttpError(
 	} catch {
 		parsed = undefined;
 	}
-	const errObj =
+	const errorObject =
 		isPlainObject(parsed) && parsed.type === "error" && isPlainObject(parsed.error) ? parsed.error : undefined;
-	const errType = typeof errObj?.type === "string" ? errObj.type : undefined;
-	const errMsg = typeof errObj?.message === "string" && errObj.message ? errObj.message : undefined;
+	const errorType = typeof errorObject?.type === "string" ? errorObject.type : undefined;
+	const errorMessage =
+		typeof errorObject?.message === "string" && errorObject.message ? errorObject.message : undefined;
 	if (status === 412) {
-		if (errType === KEEPER_PIN_REFUSAL_TYPE) {
+		if (errorType === KEEPER_PIN_REFUSAL_TYPE) {
 			return {
 				refusal: true,
 				zeroCost: true,
 				kind: "pin_refused_412",
-				message: errMsg ?? "The requested account cannot serve this conversation.",
+				message: errorMessage ?? "The requested account cannot serve this conversation.",
 			};
 		}
 		return {
@@ -357,15 +366,16 @@ export function classifyKeeperHttpError(
 		};
 	}
 	if (status === 400) {
-		const isPinHeaderError = errType === "invalid_request_error" && Boolean(errMsg?.includes(KEEPER_PIN_HEADER));
+		const isPinHeaderError =
+			errorType === "invalid_request_error" && Boolean(errorMessage?.includes(KEEPER_PIN_HEADER));
 		return {
 			refusal: true,
 			zeroCost: isPinHeaderError,
 			kind: "pin_rejected_400",
-			message: errMsg ?? "HTTP 400 rejected on guarded keeper route",
+			message: errorMessage ?? "HTTP 400 rejected on guarded keeper route",
 		};
 	}
-	return { refusal: false, zeroCost: false, kind: "other", message: errMsg ?? `HTTP ${status}` };
+	return { refusal: false, zeroCost: false, kind: "other", message: errorMessage ?? `HTTP ${status}` };
 }
 
 /** Read verified `provimux_account` receipt from a completed non-streaming Claude Message JSON object. */
@@ -375,31 +385,33 @@ export function extractMessageReceipt(message: unknown): string | null {
 	return isValidKeeperMarker(value) ? value : null;
 }
 
-const normalizeContent = (value: unknown): unknown =>
-	typeof value === "string"
-		? value
-		: !Array.isArray(value)
-			? (value ?? null)
-			: value.map((item) => {
-					if (!isPlainObject(item)) return item ?? null;
-					if (item.type === "text") return { type: "text", text: item.text ?? "" };
-					if (item.type === "thinking") return { type: "thinking", thinking: item.thinking ?? "" };
-					if (item.type === "toolCall" || item.type === "tool_use") {
-						return { type: "toolCall", name: item.name ?? "", arguments: item.arguments ?? item.input ?? {} };
-					}
-					if (item.type === "image")
-						return { type: "image", mimeType: item.mimeType ?? null, data: item.data ?? null };
-					return { type: item.type ?? "unknown", text: item.text ?? null };
-				});
+const normalizePart = (item: unknown): unknown => {
+	if (!isPlainObject(item)) return item ?? null;
+	if (item.type === "text") return { type: "text", text: item.text ?? "" };
+	if (item.type === "thinking") return { type: "thinking", thinking: item.thinking ?? "" };
+	if (item.type === "toolCall" || item.type === "tool_use") {
+		return { type: "toolCall", name: item.name ?? "", arguments: item.arguments ?? item.input ?? {} };
+	}
+	if (item.type === "image") return { type: "image", mimeType: item.mimeType ?? null, data: item.data ?? null };
+	return { type: item.type ?? "unknown", text: item.text ?? null };
+};
 
-const normalizeMessage = (msg: unknown): unknown =>
-	!isPlainObject(msg)
-		? (msg ?? null)
-		: {
-				role: msg.role ?? null,
-				...(msg.role === "toolResult" ? { toolName: msg.toolName ?? null, isError: Boolean(msg.isError) } : {}),
-				content: normalizeContent(msg.content),
-			};
+const normalizeContent = (value: unknown): unknown => {
+	if (typeof value === "string") return value;
+	if (!Array.isArray(value)) return value ?? null;
+	return value.map((item) => normalizePart(item));
+};
+
+const normalizeMessage = (message: unknown): unknown => {
+	if (!isPlainObject(message)) return message ?? null;
+	return {
+		role: message.role ?? null,
+		...(message.role === "toolResult"
+			? { toolName: message.toolName ?? null, isError: Boolean(message.isError) }
+			: {}),
+		content: normalizeContent(message.content),
+	};
+};
 
 /**
  * Compute a session-level deduplication digest across `session_before_compact` hooks (`keeper-pin.md`).

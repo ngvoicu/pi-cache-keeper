@@ -18,6 +18,7 @@ import {
 	isGuardedRequestLike,
 	isValidKeeperMarker,
 	KEEPER_PIN_HEADER,
+	requestUrlOf,
 	rewriteGuardedUrl,
 } from "./keeper-pin-request.ts";
 import {
@@ -71,8 +72,8 @@ export class KeeperPinController {
 		return this.disposed ? { mode: "none" } : checkGuardedEligibility(model, this.bridge, this.getProven(model));
 	}
 
-	isRegisteredFetch(fn: typeof fetch): boolean {
-		const permit = this.activePermits.get(fn);
+	isRegisteredFetch(transport: typeof fetch): boolean {
+		const permit = this.activePermits.get(transport);
 		return Boolean(!this.disposed && permit && permit.registered && !permit.released);
 	}
 
@@ -123,9 +124,9 @@ export class KeeperPinController {
 	}
 
 	/** Create an initially UNREGISTERED guarded handle (invoking `fetch` before `register()` fails closed). */
-	createUnregisteredGuardedFetch(opts: GuardedDispatchOptions): GuardedDispatchHandle {
+	createUnregisteredGuardedFetch(options: GuardedDispatchOptions): GuardedDispatchHandle {
 		const permit: GuardedPermit = { registered: false, consumed: false, released: false };
-		const baseFetch = opts.baseFetch ?? globalThis.fetch;
+		const baseFetch = options.baseFetch ?? globalThis.fetch;
 		const receipt = {
 			marker: null as string | null,
 			stopCount: 0,
@@ -168,15 +169,14 @@ export class KeeperPinController {
 			const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
 			if (method !== "POST")
 				return failLocal("invalid_target", `guarded keeper request must be POST (got ${method})`);
-			const elig = this.eligibility(opts.model);
-			if (elig.mode !== "guarded_messages" || !elig.ok) {
+			const eligibility = this.eligibility(options.model);
+			if (eligibility.mode !== "guarded_messages" || !eligibility.ok) {
 				return failLocal(
 					"ineligible",
-					elig.mode === "guarded_messages" ? elig.reason : "keeper-pin is not active for this model",
+					eligibility.mode === "guarded_messages" ? eligibility.reason : "keeper-pin is not active for this model",
 				);
 			}
-			const rawUrl = input instanceof Request ? input.url : input instanceof URL ? input.href : String(input);
-			const targetUrl = rewriteGuardedUrl(rawUrl, elig.keeperMessagesUrl);
+			const targetUrl = rewriteGuardedUrl(requestUrlOf(input), eligibility.keeperMessagesUrl);
 			if (!targetUrl)
 				return failLocal("invalid_target", "guarded keeper request URL is not a same-origin Messages endpoint");
 			const decoded = decodeSyncBody(init?.body);
@@ -185,83 +185,87 @@ export class KeeperPinController {
 					"invalid_body",
 					"guarded keeper request requires a non-empty synchronous JSON object body",
 				);
-			if (decoded.parsed.model !== opts.model.id)
+			if (decoded.parsed.model !== options.model.id)
 				return failLocal(
 					"invalid_body",
-					`guarded keeper body model (${String(decoded.parsed.model)}) differs from ${opts.model.id}`,
+					`guarded keeper body model (${String(decoded.parsed.model)}) differs from ${options.model.id}`,
 				);
-			const hdrRes = buildGuardedHeaders(input, init, this.bridge.getAuthHeaders(), opts.sessionId);
-			if ("error" in hdrRes) return failLocal("invalid_headers", hdrRes.error);
+			const guardedHeaders = buildGuardedHeaders(input, init, this.bridge.getAuthHeaders(), options.sessionId);
+			if ("error" in guardedHeaders) return failLocal("invalid_headers", guardedHeaders.error);
 			let verdict: ReturnType<GuardedDispatchOptions["beforeSend"]>;
 			try {
-				verdict = opts.beforeSend(decoded.parsed);
+				verdict = options.beforeSend(decoded.parsed);
 			} catch (error) {
 				return failLocal("ineligible", error instanceof Error ? error.message : String(error));
 			}
 			if (!verdict.ok) return failLocal("ineligible", verdict.reason);
-			if (verdict.quote.marker !== elig.proven.account || verdict.quote.entry !== elig.proven.entry)
+			if (verdict.quote.marker !== eligibility.proven.account || verdict.quote.entry !== eligibility.proven.entry)
 				return failLocal("ineligible", "the approved quote no longer matches the proven ordinary answer");
-			const cacheRes = deriveKeeperPinCache(elig.proven, decoded.parsed, verdict.quote);
-			if (!cacheRes.ok) return failLocal("ineligible", cacheRes.reason);
+			const pinCache = deriveKeeperPinCache(eligibility.proven, decoded.parsed, verdict.quote);
+			if (!pinCache.ok) return failLocal("ineligible", pinCache.reason);
 			const formatted = formatKeeperPinHeader({
-				marker: elig.proven.account,
-				entry: elig.proven.entry,
-				cache: cacheRes.cache,
+				marker: eligibility.proven.account,
+				entry: eligibility.proven.entry,
+				cache: pinCache.cache,
 			});
 			if (!formatted) return failLocal("invalid_headers", "failed to format valid X-Provimux-Keeper-Pin header");
-			hdrRes.headers.set(KEEPER_PIN_HEADER, formatted);
+			guardedHeaders.headers.set(KEEPER_PIN_HEADER, formatted);
 
 			// Atomically consume summary reservation + one-shot permit synchronously with no intervening await.
-			opts.reservation?.markSent();
+			options.reservation?.markSent();
 			permit.consumed = true;
 			sent = true;
 			pinHeader = formatted;
-			sentMarker = elig.proven.account;
+			sentMarker = eligibility.proven.account;
 			sentQuote = verdict.quote;
 
 			const nextInit: RequestInit = {
 				...init,
 				method: "POST",
-				headers: hdrRes.headers,
+				headers: guardedHeaders.headers,
 				body: decoded.rawBody,
 				redirect: "error",
 			};
 			return Promise.resolve()
 				.then(() => baseFetch(targetUrl, nextInit))
 				.then(
-					async (res) => {
-						if (res.redirected || (res.status >= 300 && res.status < 400)) {
+					async (response) => {
+						if (response.redirected || (response.status >= 300 && response.status < 400)) {
 							redirectBlocked = true;
-							await res.body?.cancel().catch(() => {});
+							await response.body?.cancel().catch(() => {});
 							throw new KeeperPinError(
 								"redirect_blocked",
-								`guarded keeper request rejected redirect (HTTP ${res.status})`,
+								`guarded keeper request rejected redirect (HTTP ${response.status})`,
 							);
 						}
-						if (res.status !== 412 && res.status !== 400) return res;
-						const text = await res.text();
-						const classified = classifyKeeperHttpError(res.status, text);
+						if (response.status !== 412 && response.status !== 400) return response;
+						const text = await response.text();
+						const classified = classifyKeeperHttpError(response.status, text);
 						if (
 							classified.refusal &&
 							(classified.kind === "pin_refused_412" || classified.kind === "pin_rejected_400")
 						) {
 							httpRefusal = {
-								status: res.status,
+								status: response.status,
 								zeroCost: classified.zeroCost,
 								kind: classified.kind,
 								message: classified.message,
 							};
 						}
-						const outHeaders = new Headers(res.headers);
-						outHeaders.delete("content-encoding");
-						outHeaders.delete("content-length");
-						return new Response(text, { status: res.status, statusText: res.statusText, headers: outHeaders });
+						const responseHeaders = new Headers(response.headers);
+						responseHeaders.delete("content-encoding");
+						responseHeaders.delete("content-length");
+						return new Response(text, {
+							status: response.status,
+							statusText: response.statusText,
+							headers: responseHeaders,
+						});
 					},
-					(err) => {
-						if (!isRedirectRejection(err)) throw err;
+					(error) => {
+						if (!isRedirectRejection(error)) throw error;
 						redirectBlocked = true;
-						throw err instanceof KeeperPinError
-							? err
+						throw error instanceof KeeperPinError
+							? error
 							: new KeeperPinError("redirect_blocked", "guarded keeper request rejected redirect");
 					},
 				);
@@ -273,12 +277,12 @@ export class KeeperPinController {
 			permit.registered = false;
 			this.activePermits.delete(guardedFetch);
 			this.activeReleases.delete(release);
-			const unreg = unregisterBridge;
+			const unregister = unregisterBridge;
 			unregisterBridge = undefined;
 			try {
-				unreg?.();
+				unregister?.();
 			} catch {}
-			if (!sent) opts.reservation?.releaseUnsent();
+			if (!sent) options.reservation?.releaseUnsent();
 		};
 
 		const register = (): boolean => {
@@ -320,7 +324,7 @@ export class KeeperPinController {
 					receipt.invalidated = true;
 				}
 			}
-			return opts.existingOnProviderStreamEvent?.(data, model);
+			return options.existingOnProviderStreamEvent?.(data, model);
 		};
 
 		const verifyReceipt: GuardedDispatchHandle["verifyReceipt"] = (response, aborted) => {
@@ -372,8 +376,8 @@ export class KeeperPinController {
 	}
 
 	/** Create and register a one-shot guarded dispatch handle via `bridge.registerKeeperFetch(..., "guarded_messages")`. */
-	prepareGuarded(opts: GuardedDispatchOptions): GuardedDispatchHandle {
-		const handle = this.createUnregisteredGuardedFetch(opts);
+	prepareGuarded(options: GuardedDispatchOptions): GuardedDispatchHandle {
+		const handle = this.createUnregisteredGuardedFetch(options);
 		handle.register();
 		return handle;
 	}
@@ -400,11 +404,11 @@ export class KeeperPinController {
 		let released = false;
 		let latest: KeeperTurnOutcome | undefined;
 		const outcomesSupported = !this.disposed && this.bridge.supportsKeeperOutcomes();
-		const handleOutcome = (ev: KeeperTurnOutcome) => {
+		const handleOutcome = (outcome: KeeperTurnOutcome) => {
 			if (latest !== undefined) return;
-			latest = ev;
+			latest = outcome;
 			try {
-				onOutcome?.(ev);
+				onOutcome?.(outcome);
 			} catch {}
 		};
 		const unregister =

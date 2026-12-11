@@ -10,7 +10,7 @@ export const KEEPER_PIN_PATH = "/v1/provimux/keeper/messages" as const;
 export const KEEPER_MARKER_RE = /^[as]\.[a-z2-7]{20}$/;
 export const KEEPER_PIN_TARGET_RE = /\/v1\/provimux\/keeper\/messages\/?(?:[?#]|$)/;
 
-const MAX_PIN_HEADER_LEN = 4096;
+const MAX_PIN_HEADER_LENGTH = 4096;
 const SESSION_HEADERS = ["x-claude-code-session-id", "x-session-affinity", "x-session-id"] as const;
 const TEXT_DECODER = new TextDecoder();
 
@@ -25,8 +25,8 @@ export const isValidKeeperMarker = (value: unknown): value is string =>
 	typeof value === "string" && KEEPER_MARKER_RE.test(value);
 
 const isPrintableAscii = (value: string): boolean => {
-	for (let i = 0; i < value.length; i++) {
-		const code = value.charCodeAt(i);
+	for (let index = 0; index < value.length; index++) {
+		const code = value.charCodeAt(index);
 		if (code < 0x20 || code > 0x7e) return false;
 	}
 	return true;
@@ -35,63 +35,66 @@ const isPrintableAscii = (value: string): boolean => {
 /** True when `value` is a non-empty bounded identity string with no control chars or outer whitespace. */
 export const isValidIdentityValue = (value: string): boolean => {
 	if (!value || value.trim() !== value || value.length > 512) return false;
-	for (let i = 0; i < value.length; i++) {
-		const code = value.charCodeAt(i);
+	for (let index = 0; index < value.length; index++) {
+		const code = value.charCodeAt(index);
 		if (code <= 0x1f || code === 0x7f) return false;
 	}
 	return true;
 };
 
-const escapeSfString = (value: string): string => value.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
+const escapeStructuredFieldString = (value: string): string => value.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
 
 /** Format one structured-field `X-Provimux-Keeper-Pin` header matching `keeperpin.Parse`. */
 export function formatKeeperPinHeader(quote: KeeperPinQuote): string | null {
 	if (!isValidKeeperMarker(quote.marker) || !quote.entry || !isPrintableAscii(quote.entry)) return null;
 	if (quote.cache !== null && !R.isClaudeTtl(quote.cache)) return null;
 	const cachePart = quote.cache === null ? "" : `; cache="${quote.cache}"`;
-	const header = `${quote.marker}; entry="${escapeSfString(quote.entry)}"${cachePart}`;
-	return header.length <= MAX_PIN_HEADER_LEN ? header : null;
+	const header = `${quote.marker}; entry="${escapeStructuredFieldString(quote.entry)}"${cachePart}`;
+	return header.length <= MAX_PIN_HEADER_LENGTH ? header : null;
 }
 
 /** Parse one `X-Provimux-Keeper-Pin` header list using the exact rules of `internal/provimux/keeperpin/pin.go`. */
 export function parseKeeperPinHeader(values: readonly string[]): KeeperPinQuote | null {
-	if (values.length !== 1 || values[0]!.length > MAX_PIN_HEADER_LEN) return null;
+	if (values.length !== 1 || values[0]!.length > MAX_PIN_HEADER_LENGTH) return null;
 	const trimmed = values[0]!.replace(/^[ \t]+|[ \t]+$/g, "");
-	const semi = trimmed.indexOf(";");
-	if (semi < 0) return null;
-	const marker = trimmed.slice(0, semi);
+	const semicolon = trimmed.indexOf(";");
+	if (semicolon < 0) return null;
+	const marker = trimmed.slice(0, semicolon);
 	if (!isValidKeeperMarker(marker)) return null;
-	let rest = trimmed.slice(semi + 1);
+	let rest = trimmed.slice(semicolon + 1);
 	let entry = "";
 	let cache: R.ClaudeTtl | null = null;
 	let sawCache = false;
 	for (;;) {
 		rest = rest.replace(/^ +/, "");
-		const eq = rest.indexOf("=");
-		if (eq <= 0 || rest[eq + 1] !== '"') return null;
-		const name = rest.slice(0, eq);
-		const input = rest.slice(eq + 1);
+		const equals = rest.indexOf("=");
+		if (equals <= 0 || rest[equals + 1] !== '"') return null;
+		const name = rest.slice(0, equals);
+		const input = rest.slice(equals + 1);
 		let decoded = "";
-		let i = 1;
-		while (i < input.length && input[i] !== '"') {
-			let ch = input[i]!;
-			if (ch === "\\") {
-				i++;
-				if (i >= input.length || (input[i] !== '"' && input[i] !== "\\")) return null;
-				ch = input[i]!;
+		let index = 1;
+		while (index < input.length && input[index] !== '"') {
+			let character = input[index]!;
+			if (character === "\\") {
+				index++;
+				if (index >= input.length || (input[index] !== '"' && input[index] !== "\\")) return null;
+				character = input[index]!;
 			}
-			const code = ch.charCodeAt(0);
+			const code = character.charCodeAt(0);
 			if (code < 0x20 || code > 0x7e) return null;
-			decoded += ch;
-			i++;
+			decoded += character;
+			index++;
 		}
-		if (i >= input.length || decoded.length === 0) return null;
-		if (name === "entry" && !entry) entry = decoded;
-		else if (name === "cache" && !sawCache && R.isClaudeTtl(decoded)) {
+		if (index >= input.length || decoded.length === 0) return null;
+		if (name === "entry" && !entry) {
+			entry = decoded;
+		} else if (name === "cache" && !sawCache && R.isClaudeTtl(decoded)) {
 			cache = decoded;
 			sawCache = true;
-		} else return null;
-		rest = input.slice(i + 1);
+		} else {
+			return null;
+		}
+		rest = input.slice(index + 1);
 		if (rest === "") return entry ? { marker, entry, cache } : null;
 		if (rest[0] !== ";") return null;
 		rest = rest.slice(1);
@@ -101,35 +104,43 @@ export function parseKeeperPinHeader(values: readonly string[]): KeeperPinQuote 
 /** Validate a same-origin Claude Messages URL and rewrite it to `keeperMessagesUrl`, preserving `?query`. */
 export function rewriteGuardedUrl(inputUrl: string, keeperMessagesUrl: string): string | null {
 	try {
-		const req = new URL(inputUrl);
+		const requested = new URL(inputUrl);
 		const keeper = new URL(keeperMessagesUrl);
 		if (!keeper.pathname.endsWith(KEEPER_PIN_PATH)) return null;
 		const prefix = keeper.pathname.slice(0, -KEEPER_PIN_PATH.length);
-		if (req.origin !== keeper.origin) return null;
-		if (req.pathname !== `${prefix}/v1/messages` && req.pathname !== keeper.pathname) return null;
-		return `${keeper.origin}${keeper.pathname}${req.search}`;
+		if (requested.origin !== keeper.origin) return null;
+		if (requested.pathname !== `${prefix}/v1/messages` && requested.pathname !== keeper.pathname) return null;
+		return `${keeper.origin}${keeper.pathname}${requested.search}`;
 	} catch {
 		return null;
 	}
 }
 
+/** The URL a `fetch` call names, whichever form it is given in. */
+export function requestUrlOf(input: Parameters<typeof fetch>[0]): string {
+	if (input instanceof Request) return input.url;
+	if (input instanceof URL) return input.href;
+	return String(input);
+}
+
 /** True when a `fetch` call targets `/v1/provimux/keeper/messages` or carries `X-Provimux-Keeper-Pin`. */
 export function isGuardedRequestLike(input: Parameters<typeof fetch>[0], init?: RequestInit): boolean {
-	const url = input instanceof Request ? input.url : input instanceof URL ? input.href : String(input);
-	if (KEEPER_PIN_TARGET_RE.test(url)) return true;
+	if (KEEPER_PIN_TARGET_RE.test(requestUrlOf(input))) return true;
 	if (input instanceof Request && input.headers.has(KEEPER_PIN_HEADER)) return true;
 	return Boolean(init?.headers && new Headers(init.headers).has(KEEPER_PIN_HEADER));
 }
 
+/** The text of a body given whole (a string or bytes); `undefined` for a stream, a form or anything else. */
+function syncBodyText(raw: BodyInit | null | undefined): string | undefined {
+	if (typeof raw === "string") return raw;
+	if (ArrayBuffer.isView(raw)) return TEXT_DECODER.decode(new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength));
+	if (raw instanceof ArrayBuffer) return TEXT_DECODER.decode(new Uint8Array(raw));
+	return undefined;
+}
+
+/** The body as sent and as a parsed JSON object, or `null` unless it is a whole, non-empty JSON object. */
 export function decodeSyncBody(raw: BodyInit | null | undefined): { rawBody: BodyInit; parsed: Payload } | null {
-	const text =
-		typeof raw === "string"
-			? raw
-			: ArrayBuffer.isView(raw)
-				? TEXT_DECODER.decode(new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength))
-				: raw instanceof ArrayBuffer
-					? TEXT_DECODER.decode(new Uint8Array(raw))
-					: undefined;
+	const text = syncBodyText(raw);
 	if (!text?.trim()) return null;
 	try {
 		const parsed: unknown = JSON.parse(text);
@@ -139,6 +150,10 @@ export function decodeSyncBody(raw: BodyInit | null | undefined): { rawBody: Bod
 	}
 }
 
+/**
+ * The headers a guarded request leaves with (the caller's, minus any pin, plus the gateway's `Authorization` when
+ * the caller sent no key, and exactly one valid session identity), or why they are refused.
+ */
 export function buildGuardedHeaders(
 	input: Parameters<typeof fetch>[0],
 	init: RequestInit | undefined,
@@ -148,10 +163,10 @@ export function buildGuardedHeaders(
 	if (Array.isArray(init?.headers)) {
 		const seen = new Set<string>();
 		for (const pair of init.headers) {
-			const lower = String(pair[0]).toLowerCase();
-			if ((SESSION_HEADERS as readonly string[]).includes(lower)) {
-				if (seen.has(lower)) return { error: "duplicate session identity header on guarded keeper request" };
-				seen.add(lower);
+			const lowerName = String(pair[0]).toLowerCase();
+			if ((SESSION_HEADERS as readonly string[]).includes(lowerName)) {
+				if (seen.has(lowerName)) return { error: "duplicate session identity header on guarded keeper request" };
+				seen.add(lowerName);
 			}
 		}
 	}
@@ -173,18 +188,20 @@ export function buildGuardedHeaders(
 		}
 		if (existingAuth === null && existingKey === null) headers.set("Authorization", auth.Authorization);
 	}
-	const sessionVals = new Set<string>();
+	const sessionValues = new Set<string>();
 	for (const name of SESSION_HEADERS) {
-		const v = headers.get(name);
-		if (v === null) continue;
-		if (!isValidIdentityValue(v)) return { error: `invalid ${name} header on guarded keeper request` };
-		sessionVals.add(v);
+		const value = headers.get(name);
+		if (value === null) continue;
+		if (!isValidIdentityValue(value)) return { error: `invalid ${name} header on guarded keeper request` };
+		sessionValues.add(value);
 	}
-	if (sessionVals.size > 1) return { error: "conflicting session identity headers on guarded keeper request" };
-	if (sessionVals.size === 0) {
-		const sid = sessionId?.trim() ?? "";
-		if (!isValidIdentityValue(sid)) return { error: "missing session identity header for guarded keeper request" };
-		headers.set("x-session-affinity", sid);
+	if (sessionValues.size > 1) return { error: "conflicting session identity headers on guarded keeper request" };
+	if (sessionValues.size === 0) {
+		const affinity = sessionId?.trim() ?? "";
+		if (!isValidIdentityValue(affinity)) {
+			return { error: "missing session identity header for guarded keeper request" };
+		}
+		headers.set("x-session-affinity", affinity);
 	}
 	return { headers };
 }
