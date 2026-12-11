@@ -179,14 +179,14 @@ export function requestLifetime(
 	route: Route,
 	evidence: WriteEvidence,
 	carried: string | null,
-	opts: { api?: string; claudeBlock?: R.ClaudeBlock } = {},
+	options: { api?: string; claudeBlock?: R.ClaudeBlock } = {},
 ): { route: Route; lifetime: string | null; unknown?: true } {
-	if (addsUnknown(route, opts.claudeBlock)) return { route, lifetime: carried, unknown: true };
-	if (opts.claudeBlock?.ttl && opts.claudeBlock.preserved && addsUnknown(route)) {
-		return { route: withoutAdds(route), lifetime: opts.claudeBlock.ttl };
+	if (addsUnknown(route, options.claudeBlock)) return { route, lifetime: carried, unknown: true };
+	if (options.claudeBlock?.ttl && options.claudeBlock.preserved && addsUnknown(route)) {
+		return { route: withoutAdds(route), lifetime: options.claudeBlock.ttl };
 	}
 	if (evidence === "hour") {
-		const shown = optionValue(data, route, "long", opts.api);
+		const shown = optionValue(data, route, "long", options.api);
 		return shown ? { route: withoutAdds(route), lifetime: shown } : { route, lifetime: carried, unknown: true };
 	}
 	return { route, lifetime: carried };
@@ -206,12 +206,12 @@ export function bodyLifetime(input: DispatchInput, entry: string): string | null
 		route.kind === "provimux" && route.accounts.length === 1
 			? (route.accounts[0]!.billing_mode ?? input.billingMode ?? null)
 			: (input.billingMode ?? null);
-	const res = askedLifetimeFor(reading, input.carried, adds, {
+	const asked = askedLifetimeFor(reading, input.carried, adds, {
 		api: input.api,
 		billing_mode: billingMode,
 		claude_block: input.claudeBlock,
 	});
-	return res.unknown ? undefined : res.value;
+	return asked.unknown ? undefined : asked.value;
 }
 
 /** Whether Pi sends a model's requests through an extension's custom `streamSimple` handler. */
@@ -220,14 +220,26 @@ export const registeredHandlerServes = (
 	api: string,
 ): boolean => typeof config?.streamSimple === "function" && config.api === api;
 
-const completePrice = (p: PriceCard): p is Quote["price"] =>
-	p.input !== null && p.output !== null && p.cache_read !== null && p.cache_write !== null;
-const samePrice = (a: PriceCard, b: PriceCard): boolean =>
-	a.input === b.input && a.output === b.output && a.cache_read === b.cache_read && a.cache_write === b.cache_write;
+const completePrice = (price: PriceCard): price is Quote["price"] =>
+	price.input !== null && price.output !== null && price.cache_read !== null && price.cache_write !== null;
+const samePrice = (one: PriceCard, other: PriceCard): boolean =>
+	one.input === other.input &&
+	one.output === other.output &&
+	one.cache_read === other.cache_read &&
+	one.cache_write === other.cache_write;
 
 /** The single pure gate for all paid actions. */
 export function mayDispatch(input: DispatchInput): Verdict {
 	return gate(input);
+}
+
+/** The row of the account that answered, among all the listed ones, or why it is not listed exactly once. */
+function answeringAccount(
+	rows: readonly ListedAccount[],
+	marker: string | null | undefined,
+): { reason: string } | { row: ListedAccount } {
+	const own = rows.filter((row) => row.account !== undefined && row.account === marker);
+	return own.length === 1 ? { row: own[0] as ListedAccount } : { reason: REFUSED.unlisted };
 }
 
 export function servingOf(
@@ -237,12 +249,7 @@ export function servingOf(
 	if (input.gateway) {
 		const rows = input.gateway.rows ?? [];
 		const answer = input.gateway.answer;
-		const own = rows.filter((row) => row.account !== undefined && row.account === answer?.marker);
-		const found = anyAccount
-			? own.length === 1
-				? { row: own[0] as ListedAccount }
-				: { reason: REFUSED.unlisted }
-			: topAccount(input.gateway);
+		const found = anyAccount ? answeringAccount(rows, answer?.marker) : topAccount(input.gateway);
 		if ("reason" in found) return found;
 		if (!answer?.entry) return { reason: REFUSED.noAnswerEntry };
 		const billingMode =
@@ -275,13 +282,13 @@ export function buildSituation(
 }
 
 function gate(input: DispatchInput): Verdict {
-	const no = (reason: string, halt = true): Verdict => ({ ok: false, reason, halt });
-	if (!input.modelDataOn) return no(REFUSED.modelDataOff);
-	if (input.registeredHandler) return no(REFUSED.registeredHandler);
+	const refuse = (reason: string, halt = true): Verdict => ({ ok: false, reason, halt });
+	if (!input.modelDataOn) return refuse(REFUSED.modelDataOff);
+	if (input.registeredHandler) return refuse(REFUSED.registeredHandler);
 	const serving = servingOf(input, false);
-	if ("reason" in serving) return no(serving.reason);
+	if ("reason" in serving) return refuse(serving.reason);
 	const { marker, billingMode } = serving;
-	if (addsUnknown(serving.route, input.claudeBlock)) return no(REFUSED.addsUnknown);
+	if (addsUnknown(serving.route, input.claudeBlock)) return refuse(REFUSED.addsUnknown);
 	const { route, lifetime, unknown } = requestLifetime(input.data, serving.route, input.evidence, input.carried, {
 		api: input.api,
 		claudeBlock: input.claudeBlock,
@@ -290,41 +297,46 @@ function gate(input: DispatchInput): Verdict {
 	const situation = (size: number, hint: string | null = lifetime, useBlock = blockActive && hint === lifetime) =>
 		buildSituation(input, size, hint, billingMode, useBlock);
 	const values = shownValues(input.data, route, situation(input.size));
-	if (values.entries.length === 0) return no(REFUSED.noEntry);
-	if (values.entries.length > 1) return no(REFUSED.severalEntries);
-	if (unknown) return no(REFUSED.hourOption);
+	if (values.entries.length === 0) return refuse(REFUSED.noEntry);
+	if (values.entries.length > 1) return refuse(REFUSED.severalEntries);
+	if (unknown) return refuse(REFUSED.hourOption);
 	const entry = values.entries[0] as string;
 	if (input.expected && (input.expected.entry !== entry || input.expected.marker !== marker)) {
 		const was = `${input.expected.entry}${input.expected.marker ? ` (account ${input.expected.marker})` : ""}`;
 		const now = `${entry}${marker ? ` (account ${marker})` : ""}`;
-		return no(`${REFUSED.routeChanged}: ${was}, now ${now}`);
+		return refuse(`${REFUSED.routeChanged}: ${was}, now ${now}`);
 	}
 	const seconds = values.lifetime_s ?? (input.evidence === "hour" ? 3600 : null);
-	if (input.kind === "refresh" && seconds === null) return no(REFUSED.lifetime);
-	if (input.kind === "refresh" && !((seconds as number) > 0)) return no(REFUSED.lifetimeZero);
-	if (values.window === null || !(values.window > 0)) return no(REFUSED.window);
-	if (values.max_output === null || !(values.max_output > 0)) return no(REFUSED.output);
+	if (input.kind === "refresh" && seconds === null) return refuse(REFUSED.lifetime);
+	if (input.kind === "refresh" && !((seconds as number) > 0)) return refuse(REFUSED.lifetimeZero);
+	if (values.window === null || !(values.window > 0)) return refuse(REFUSED.window);
+	if (values.max_output === null || !(values.max_output > 0)) return refuse(REFUSED.output);
 	const price = values.price;
-	if (!completePrice(price)) return no(REFUSED.price);
+	if (!completePrice(price)) return refuse(REFUSED.price);
 	for (const value of retentionValues(input.data, route, input.api)) {
-		const optSit: Situation = {
+		const optionSituation: Situation = {
 			...situation(input.size, value),
 			...(piApiToReadingsApi(input.api) === "messages" && R.isClaudeTtl(value)
 				? { claude_block: { ttl: value, preserved: true, eligible: true, client_default: null } }
 				: {}),
 		};
-		const option = shownValues(input.data, withoutAdds(route), optSit);
-		if (option.price.cache_write === null) return no(REFUSED.retentionPrices);
+		const option = shownValues(input.data, withoutAdds(route), optionSituation);
+		if (option.price.cache_write === null) return refuse(REFUSED.retentionPrices);
 	}
 	const boundaries = priceSizes(input.data, route, input.serviceTier);
-	if (input.kind === "refresh" && boundaries.some((b) => b >= input.size && input.size > b * (1 - TIER_MARGIN))) {
-		return no(REFUSED.nearTier);
+	if (
+		input.kind === "refresh" &&
+		boundaries.some((boundary) => boundary >= input.size && input.size > boundary * (1 - TIER_MARGIN))
+	) {
+		return refuse(REFUSED.nearTier);
 	}
 	if (
 		input.kind === "summary" &&
-		boundaries.some((b) => b >= input.size * SUMMARY_SPAN.below && b <= input.size * SUMMARY_SPAN.above)
+		boundaries.some(
+			(boundary) => boundary >= input.size * SUMMARY_SPAN.below && boundary <= input.size * SUMMARY_SPAN.above,
+		)
 	) {
-		return no(REFUSED.summaryTier);
+		return refuse(REFUSED.summaryTier);
 	}
 	const expected = (input.size * price.cache_read + price.output) / PER_MILLION;
 	const reading = R.isRef(entry) ? input.data.lookup(entry) : undefined;
@@ -352,7 +364,7 @@ function gate(input: DispatchInput): Verdict {
 	};
 	if (input.kind === "refresh" && input.budget) {
 		const { refreshes, refreshLimit, written, writeLimit } = input.budget;
-		if (refreshes >= refreshLimit || written >= writeLimit) return no(REFUSED.budget, false);
+		if (refreshes >= refreshLimit || written >= writeLimit) return refuse(REFUSED.budget, false);
 	}
 	return { ok: true, quote: quote as Approved };
 }
@@ -363,8 +375,8 @@ export function refreshLimitOf(
 ): number {
 	const miss = missCostOf(quote);
 	if (!(miss > 0)) return 0;
-	const paid =
-		quote.expected > 0 ? (miss > quote.expected ? Math.floor(miss / quote.expected) : 0) : Number.POSITIVE_INFINITY;
+	let paid = Number.POSITIVE_INFINITY;
+	if (quote.expected > 0) paid = miss > quote.expected ? Math.floor(miss / quote.expected) : 0;
 	return quote.price.cache_read > 0 ? paid : Math.min(paid, fit);
 }
 
@@ -397,7 +409,7 @@ export function missCostOf(quote: Pick<Quote, "price" | "size">): number {
 }
 
 export function quoteText(quote: Quote): string {
-	const dollars = (n: number) => `$${Number(n.toPrecision(4))}`;
+	const dollars = (amount: number) => `$${Number(amount.toPrecision(4))}`;
 	const account = quote.marker ? ` via account ${quote.marker}` : "";
 	const tier = quote.serviceTier ? `, ${quote.serviceTier} service tier` : "";
 	return `${quote.entry}${account}: ${dollars(quote.price.input)}/${dollars(quote.price.output)} per M in/out at ${quote.size.toLocaleString("en-US")} tokens${tier}, cache read ${dollars(quote.price.cache_read)}, cache write ${dollars(quote.price.cache_write)} (${quote.lifetime.value ?? "default"} cache)`;

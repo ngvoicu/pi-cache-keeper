@@ -30,6 +30,13 @@ export interface Estimate {
 	total: number;
 }
 
+/** What `tokens` cost at `price` per million: 0 for none, `null` when they are billed at an unpublished price. */
+function costOf(tokens: number, price: number | null): number | null {
+	if (!(tokens > 0)) return 0;
+	if (price === null) return null;
+	return (tokens * price) / PER_MILLION;
+}
+
 /**
  * Display-only cost ledger estimated at `providers.dev`'s published prices from reported usage
  * (supports exact Claude write settlement when a protocol-3 receipt or `cacheWrite1h` split is present).
@@ -39,7 +46,7 @@ export function estimate(input: DispatchInput, usage: ReportedUsage): Estimate |
 	const serving = servingOf(input, true);
 	if ("reason" in serving) return null;
 	const size = usage.input + usage.cacheRead + usage.cacheWrite;
-	const at = (route: Route, lifetime: string | null, claudeBlock?: R.ClaudeBlock) =>
+	const valuesAt = (route: Route, lifetime: string | null, claudeBlock?: R.ClaudeBlock) =>
 		shownValues(input.data, route, {
 			...buildSituation(input, size, lifetime, serving.billingMode, false),
 			...(claudeBlock ? { claude_block: claudeBlock } : {}),
@@ -50,19 +57,17 @@ export function estimate(input: DispatchInput, usage: ReportedUsage): Estimate |
 	});
 	if (unknown) return null;
 	const blockActive = route === serving.route && lifetime === input.carried;
-	const values = at(route, lifetime, blockActive ? input.claudeBlock : undefined);
+	const values = valuesAt(route, lifetime, blockActive ? input.claudeBlock : undefined);
 	if (values.entries.length !== 1) return null;
 	const entry = values.entries[0]!;
-	const part = (tokens: number, price: number | null): number | null =>
-		tokens > 0 ? (price === null ? null : (tokens * price) / PER_MILLION) : 0;
 
 	let write: number | null;
-	const genAt = input.data.snapshot?.generated_at;
+	const generatedAt = input.data.snapshot?.generated_at;
 	const reading = R.isRef(entry) ? input.data.lookup(entry) : undefined;
 	if (
 		input.receipt &&
 		reading &&
-		genAt &&
+		generatedAt &&
 		input.receipt.entry === entry &&
 		reading.pricing.rates.text.length > 0 &&
 		(input.receipt.write_tokens !== null || input.receipt.block_ttls !== null)
@@ -77,7 +82,7 @@ export function estimate(input: DispatchInput, usage: ReportedUsage): Estimate |
 				service_tier: input.serviceTier ?? "standard",
 				...(region ? { region } : {}),
 			},
-			genAt,
+			generatedAt,
 			{
 				request_id: input.receipt.request_id,
 				attempt_id: input.receipt.attempt_id,
@@ -89,37 +94,39 @@ export function estimate(input: DispatchInput, usage: ReportedUsage): Estimate |
 		);
 		write = usage.cacheWrite === 0 ? 0 : settled.write_usd;
 	} else {
-		const bucket = (tokens: number, profile: "short" | "long"): number | null => {
+		const bucketCost = (tokens: number, profile: "short" | "long"): number | null => {
 			if (!(tokens > 0)) return 0;
 			const value = optionValue(input.data, serving.route, profile, input.api);
 			if (!value) return null;
-			const blk =
+			const block =
 				piApiToReadingsApi(input.api) === "messages" && R.isClaudeTtl(value)
 					? ({ ttl: value, preserved: true, eligible: true, client_default: null } satisfies R.ClaudeBlock)
 					: undefined;
-			const shown = at(withoutAdds(serving.route), value, blk);
-			return shown.entries.length === 1 && shown.entries[0] === entry ? part(tokens, shown.price.cache_write) : null;
+			const shown = valuesAt(withoutAdds(serving.route), value, block);
+			return shown.entries.length === 1 && shown.entries[0] === entry
+				? costOf(tokens, shown.price.cache_write)
+				: null;
 		};
-		const hour =
+		const hourTokens =
 			usage.cacheWrite1h === undefined || !(usage.cacheWrite1h > 0)
 				? undefined
 				: Math.min(usage.cacheWrite, usage.cacheWrite1h);
 		write =
-			hour === undefined
-				? part(usage.cacheWrite, values.price.cache_write)
-				: sum([bucket(usage.cacheWrite - hour, "short"), bucket(hour, "long")]);
+			hourTokens === undefined
+				? costOf(usage.cacheWrite, values.price.cache_write)
+				: sum([bucketCost(usage.cacheWrite - hourTokens, "short"), bucketCost(hourTokens, "long")]);
 	}
 	const parts = [
-		part(usage.input, values.price.input),
-		part(usage.output, values.price.output),
-		part(usage.cacheRead, values.price.cache_read),
+		costOf(usage.input, values.price.input),
+		costOf(usage.output, values.price.output),
+		costOf(usage.cacheRead, values.price.cache_read),
 		write,
 	];
 	const total = sum(parts);
 	if (total === null) return null;
-	const [i, o, r, w] = parts as number[];
-	return { input: i!, output: o!, cacheRead: r!, cacheWrite: w!, total };
+	const [inputCost, outputCost, readCost, writeCost] = parts as number[];
+	return { input: inputCost!, output: outputCost!, cacheRead: readCost!, cacheWrite: writeCost!, total };
 }
 
 const sum = (parts: Array<number | null>): number | null =>
-	parts.some((one) => one === null) ? null : (parts as number[]).reduce((a, b) => a + b, 0);
+	parts.some((one) => one === null) ? null : (parts as number[]).reduce((total, one) => total + one, 0);
