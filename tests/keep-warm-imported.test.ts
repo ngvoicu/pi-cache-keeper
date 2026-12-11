@@ -87,16 +87,17 @@ test("an imported lifetime, paid per use: the footer marks it, the extension lea
 });
 
 // Pi's compaction stood in for, as in keep-warm-compaction.test.ts: the extension's session_before_compact handler called
-// as Pi calls it.
-test("an imported lifetime: the refused refresh halts nothing, so compacting before expiry still sends its cached summary", async (t) => {
+// as Pi calls it. Keep-warm is on (2 hours): the period's refresh is refused, and that refusal halts nothing.
+test("an imported lifetime with keep-warm on: no refresh is sent, and compacting before expiry still sends its cached summary", async (t) => {
 	t.after(() => mock.timers.reset());
-	for (const source of ["models.dev", "pi.dev", "measured"]) {
+	for (const source of ["models.dev", "pi.dev"]) {
 		clock();
-		fresh({ keepWarmMinutes: 0, minContextTokens: 100_000 });
+		fresh({ keepWarmMinutes: 120, minContextTokens: 100_000 });
 		saveStamped({ short: 300, long: 300 }, source);
 		const summaries: number[] = [];
 		let compaction: Promise<unknown> | undefined;
 		const h = harness({
+			ui: true,
 			lifetime: 300,
 			cost: WITH_WRITE,
 			answer: FIVE_MINUTE_SLICE,
@@ -134,7 +135,9 @@ test("an imported lifetime: the refused refresh halts nothing, so compacting bef
 			}) as Promise<unknown>;
 		};
 		h.emit("agent_settled");
+		assert.match(lastFooter(h) ?? "", /^cache warm · 5m left · keep-warm: Pi's \(imported lifetime\) · /, source);
 		await h.idle(HOUR);
+		assert.equal(refreshesOf(h).length, 0, `${source}: no refresh sent`);
 		assert.equal(h.state.compacts, 1, `${source}: compaction before expiry started`);
 		await compaction;
 		assert.deepEqual(summaries, [281_000], `${source}: the summary left while the cache was warm`);

@@ -65,7 +65,10 @@ function servedAsListed(upstream: Upstream, listed: Upstream): boolean {
 	);
 }
 
-/** A tier's state from the evidence of its lifetime: imported where the source it rests on is models.dev or pi.dev. */
+/**
+ * A tier's state from the evidence of its lifetime: imported where the source it rests on is models.dev or pi.dev, and
+ * then never best effort, as no measurement's rate is the rate of an imported lifetime.
+ */
 function stateOf(evidence: Evidence): TierState {
 	if (evidence.seconds === null) return { kind: "unknown" };
 	if (evidence.seconds === 0) {
@@ -73,8 +76,13 @@ function stateOf(evidence: Evidence): TierState {
 		return counted ? { kind: "unsafe", hits: counted.hits, checks: counted.checks } : { kind: "unsafe" };
 	}
 	const rate = evidence.hit_rate_inside;
-	const approx = rate !== null && rate < APPROX_BELOW;
-	return { kind: "timed", seconds: evidence.seconds, approx, imported: R.isImportedSource(evidence.rely_on_source) };
+	const imported = R.isImportedSource(evidence.rely_on_source);
+	return {
+		kind: "timed",
+		seconds: evidence.seconds,
+		approx: !imported && rate !== null && rate < APPROX_BELOW,
+		imported,
+	};
 }
 
 /** The seconds a tier's state knows: its lifetime's, 0 where no lifetime is safe. */

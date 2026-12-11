@@ -147,12 +147,14 @@ test("two tiers: the wide form says (in use, imported) or (imported); the narrow
 	);
 });
 
-test("footer forms for every pairing of best effort and imported; imported never marks 0 or no cache", () => {
+test("footer forms for every pairing of best effort and imported; imported never marks 0 or no cache, and never ~", () => {
 	const shown = (short: TierState, long: TierState, inUse: { tier?: "short" | "long"; seconds?: number } = {}) =>
 		forms({ lifetimes: lifetimesView(undefined, inUse, { short, long }) });
+	// A state that says both (stateOf never builds it, but it is read safely): "~" is a measurement's, so it is dropped.
 	assert.deepEqual(shown(timed(1800, true, true), ABSENT, { tier: "short" }), [
-		["cache ~30m (imported)", "cache ~30m", "~30m"],
+		["cache 30m (imported)", "cache 30m", "30m"],
 	]);
+	assert.deepEqual(shown(timed(1800, false, true), ABSENT, { tier: "short" }), [["cache ~30m", "~30m"]]);
 	assert.deepEqual(shown(timed(1800, true), ABSENT, { tier: "short" }), [
 		["cache 30m (imported)", "cache 30m", "30m"],
 	]);
@@ -162,7 +164,11 @@ test("footer forms for every pairing of best effort and imported; imported never
 	]);
 	assert.deepEqual(shown(timed(1800, true, true), timed(43_200, true), { tier: "long" }), [
 		["long 12h (in use, imported)", "long 12h"],
-		["short ~30m (imported)", "short ~30m"],
+		["short 30m (imported)", "short 30m"],
+	]);
+	assert.deepEqual(shown(timed(1800, false, true), timed(43_200, true), { tier: "long" }), [
+		["long 12h (in use, imported)", "long 12h"],
+		["short ~30m"],
 	]);
 	// A value that says imported on 0 seconds (never built so, but read safely): no mark.
 	const zero = { seconds: 0, imported: true } as const;
@@ -289,6 +295,82 @@ test("accounts measured and from models.dev: the combined lifetime is imported; 
 	assert.ok(mayDispatch(answeredBy("a.a")).ok, "the measured account answered");
 	assert.deepEqual(mayDispatch(answeredBy("a.b")), REFUSED_IMPORTED, "the imported account answered");
 	assert.ok(mayDispatch({ ...answeredBy("a.b"), kind: "summary" }).ok);
+});
+
+// The review's route: one model through two accounts, one reaching an entry measured at 1,500 s with 81.82% of its checks
+// hitting inside it, the other an entry whose 300 s comes from models.dev, unmeasured. The combined lifetime is the
+// imported 300 s; the measured entry's rate is no rate of it, so it is never shown as best effort ("~").
+test("regression: a measured best-effort account beside an imported one never puts ~ on the imported lifetime", () => {
+	const measured = summary("openrouter/moonshotai/kimi-k3.1-pro", {
+		window: 262_144,
+		maxOutput: 65_536,
+		short: 1500,
+		retention: null,
+		cost: COST,
+		rate: { short: 0.8182 },
+		source: { short: "measured" },
+	});
+	const imported = summary("moonshotai/kimi-k3.1-pro", {
+		window: 262_144,
+		maxOutput: 65_536,
+		short: 300,
+		cost: COST,
+		source: { short: "models.dev" },
+	});
+	const data = catalogOf([measured, imported]);
+	const route: Route = accountsRoute({ id: "kimi-k3.1-pro" }, [
+		{
+			account: "or",
+			subscription: false,
+			answered: ["openrouter/moonshotai/kimi-k3.1-pro"],
+			expected: null,
+			adds: {},
+		},
+		{ account: "ms", subscription: false, answered: ["moonshotai/kimi-k3.1-pro"], expected: null, adds: {} },
+	]);
+	const values = shownValues(data, route, AT_REST);
+	assert.deepEqual(
+		[values.lifetime_s, values.hit_rate_inside, values.rely_on_source],
+		[300, 0.8182, "models.dev"],
+		"the combined evidence still carries the measured account's rate",
+	);
+	const states = tierStates(data, route, AT);
+	assert.deepEqual(states, { short: timed(300, true), long: { kind: "unknown" } });
+	const view = { lifetimes: lifetimesView({ short: 300 }, { tier: "short", seconds: 300 }, states) };
+	assert.deepEqual(forms(view), [
+		["short 5m (in use, imported)", "short 5m"],
+		["long unknown", "long –"],
+	]);
+	assert.equal(formatFooter(view), "short 5m (in use, imported) · long unknown");
+	assert.equal(formatFooter(view, 8), "short 5m");
+	for (const width of [Number.POSITIVE_INFINITY, 40, 20, 8]) assert.doesNotMatch(formatFooter(view, width) ?? "", /~/);
+	// The paid refresh, quoted by the account that answered at the top priority: refused on the imported entry.
+	const rows: ListedAccount[] = [
+		{
+			account: "or",
+			priority: 1,
+			subscription: false,
+			answered: ["openrouter/moonshotai/kimi-k3.1-pro"],
+			expected: null,
+			adds: {},
+		},
+		{
+			account: "ms",
+			priority: 5,
+			subscription: false,
+			answered: ["moonshotai/kimi-k3.1-pro"],
+			expected: null,
+			adds: {},
+		},
+	];
+	const input: DispatchInput = {
+		...neonInput("models.dev"),
+		data,
+		route,
+		gateway: { model: "kimi-k3.1-pro", rows, answer: { marker: "ms", entry: "moonshotai/kimi-k3.1-pro" } },
+	};
+	assert.deepEqual(mayDispatch(input), REFUSED_IMPORTED);
+	assert.ok(mayDispatch({ ...input, kind: "summary" }).ok);
 });
 
 test("a gateway's own measured figure (through) rests on a measurement, whatever the profile's stamp", () => {

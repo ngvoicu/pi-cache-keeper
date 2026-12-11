@@ -195,16 +195,16 @@ function spentText(budget: NonNullable<WarmGoal["budget"]>): string {
 	return `${budget.spent} spent of ${budget.of}`;
 }
 
-/** A known lifetime as the line writes it: "30m", "~30m" where it is best effort. */
-const lifetimeValueText = (value: LifetimeValue) =>
-	`${value.approx ? "~" : ""}${lifetimeText(value.seconds as number)}`;
 /** Whether a lifetime above 0 rests on an imported source nobody checked (models.dev, pi.dev): "(imported)", wide. */
 const importedValue = (value: LifetimeValue) => value.imported === true && (value.seconds ?? 0) > 0;
+/** A known lifetime as the line writes it: "30m", "~30m" where it is best effort (never an imported one). */
+const lifetimeValueText = (value: LifetimeValue) =>
+	`${value.approx && !importedValue(value) ? "~" : ""}${lifetimeText(value.seconds as number)}`;
 
 /**
  * The cache lifetimes, one part where the pair says one thing (no cache; both unknown; a short tier alone, with a
- * lifetime or with none safe), else one part per tier, the tier in use first. "~" marks a best-effort lifetime in every
- * rendering; "(imported)", wide only, one that rests on models.dev or pi.dev, which nobody checked.
+ * lifetime or with none safe), else one part per tier, the tier in use first. "~" marks a measured best-effort lifetime
+ * in every rendering; "(imported)", wide only, one that rests on models.dev or pi.dev, which nobody checked (never "~").
  */
 function lifetimeParts(view: LifetimesView): Part[] {
 	const { short, long } = view;
