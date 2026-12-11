@@ -13,6 +13,6 @@
 		"lineWidth": 120
 	},
 	"files": {
-		"includes": ["*.ts", "tests/*.ts", "!readings", "!node_modules"]
+		"includes": ["*.ts", "readings/*.ts", "tests/*.ts", "!node_modules"]
 	}
 }

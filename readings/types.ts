@@ -1,33 +1,29 @@
-type S = string;
-type Sn = S | null;
-type Nn = number | null;
-type Bn = boolean | null;
-type Ss = readonly S[];
-type Rec<T> = Readonly<Record<S, T>>;
+// The providers.dev v2 contract as types: what the API sends, and what the readings make of it for one request.
 
-export type Ref = `${S}/${S}`;
-export type Instant = S;
+/** An entry: `provider/model`. */
+export type Ref = `${string}/${string}`;
+export type Instant = string;
 export type Access = "api" | "subscription" | null;
 export type Billing = "per_use" | "included" | null;
 export type ClaudeTtl = "5m" | "1h";
 export type RequestOption = "caching:auto" | "caching:other" | "cache:explicit" | "cache:implicit";
 export type Source = "measured" | "providers.dev" | "provider-docs" | "models.dev" | "pi.dev" | "listing";
 
-export type Snapshot = { contract_version: 2; dataset_version: S; generated_at: Instant };
-export type PiWay = { pi_provider: S; api_key: Ss | null; login: Ss | null };
-export type Directory = { providers: Ss; pi_routes: readonly PiWay[] };
+export type Snapshot = { contract_version: 2; dataset_version: string; generated_at: Instant };
+export type PiWay = { pi_provider: string; api_key: readonly string[] | null; login: readonly string[] | null };
+export type Directory = { providers: readonly string[]; pi_routes: readonly PiWay[] };
 export type Meta = Snapshot & { directory: Directory };
 export type One<T> = { meta: Snapshot; data: T };
-export type DateRange = { from: Sn; until: Sn };
+export type DateRange = { from: string | null; until: string | null };
 export type UtcWindow = { days: readonly number[]; start: number; end: number };
 export type When = {
-	billing_mode?: S;
-	api?: S;
-	service_tier?: S;
+	billing_mode?: string;
+	api?: string;
+	service_tier?: string;
 	batch?: boolean;
 	context_tokens_gt?: number;
-	region?: S;
-	cache_hint?: S;
+	region?: string;
+	cache_hint?: string;
 	request_option?: RequestOption;
 	utc_window?: UtcWindow;
 	date_range?: DateRange;
@@ -39,145 +35,180 @@ export type RequestFacts = Omit<When, "context_tokens_gt" | "utc_window" | "date
 export type Facts = RequestFacts;
 export type Rule<T> = { when: When; value: T };
 export type Table<T> = readonly Rule<T>[];
-export type Card = { input: Nn; output: Nn; cache_read: Nn; cache_write: Rec<Nn> };
-export type Meter = { meter: S; currency: Sn; unit: Sn; per: Nn; rates: Table<Nn> };
-export type Withheld = { meter: S; when: When; reason: "unsupported_condition"; fields: Ss };
+export type Card = {
+	input: number | null;
+	output: number | null;
+	cache_read: number | null;
+	cache_write: Readonly<Record<string, number | null>>;
+};
+export type Meter = {
+	meter: string;
+	currency: string | null;
+	unit: string | null;
+	per: number | null;
+	rates: Table<number | null>;
+};
+export type Withheld = { meter: string; when: When; reason: "unsupported_condition"; fields: readonly string[] };
 export type Rates = { text: Table<Card | null>; other: readonly Meter[]; withheld: readonly Withheld[] };
 export type Reference =
 	| { status: "known"; ref: Ref; rates?: Rates }
 	| { status: "unknown"; ref: null; reason: "not_listed" | "no_api_model" | "not_established" | "unpriced" };
-export type Stamp = { source: Source | null; date: Sn };
+export type Stamp = { source: Source | null; date: string | null };
 export type Pricing = {
 	rates: Rates;
 	billing: Table<Billing>;
 	reference: Reference | null;
 	stamp: Stamp;
-	conditions: Ss;
+	conditions: readonly string[];
 };
-export type CacheProfile = { retention_s: Nn; rely_on_s: Nn; through: Rec<number> };
+export type CacheProfile = {
+	retention_s: number | null;
+	rely_on_s: number | null;
+	through: Readonly<Record<string, number>>;
+};
 export type Cache = {
 	support: "yes" | "no" | "unknown";
-	short_profile: Sn;
-	long_profile: Sn;
-	profiles: Rec<CacheProfile>;
-	regimes: Table<Sn>;
+	short_profile: string | null;
+	long_profile: string | null;
+	profiles: Readonly<Record<string, CacheProfile>>;
+	regimes: Table<string | null>;
 };
-export type CacheMode = { supported: Bn; min_tokens: Nn; max_breakpoints: Nn; targets: Ss | null };
+export type CacheMode = {
+	supported: boolean | null;
+	min_tokens: number | null;
+	max_breakpoints: number | null;
+	targets: readonly string[] | null;
+};
 export type ApiSpec = {
-	effort_default: Sn;
-	effort_updates: Bn;
-	effort_levels: Ss | null;
+	effort_default: string | null;
+	effort_updates: boolean | null;
+	effort_levels: readonly string[] | null;
 	cache: { implicit: CacheMode; explicit: CacheMode };
 };
 export type ControlSetting = {
 	location: "header" | "body" | "query";
-	path: S;
+	path: string;
 	scope: "request" | "content_block";
 	value: unknown;
 };
-export type ControlOption = { value: S; when: When; settings: readonly ControlSetting[]; profile: Sn };
+export type ControlOption = { value: string; when: When; settings: readonly ControlSetting[]; profile: string | null };
 export type Control = {
 	support: "supported" | "unsupported" | "unknown";
-	default: Table<Sn>;
+	default: Table<string | null>;
 	options: readonly ControlOption[] | null;
 };
 export type Offer = {
-	id: S;
-	entry: { provider: S; model: S } | null;
+	id: string;
+	entry: { provider: string; model: string } | null;
 	position: number;
-	name: Sn;
-	aliases: Ss;
-	variants: Ss;
-	input_modalities: Ss | null;
-	output_modalities: Ss | null;
-	reasoning: { supported: Bn; levels: Ss | null } | null;
+	name: string | null;
+	aliases: readonly string[];
+	variants: readonly string[];
+	input_modalities: readonly string[] | null;
+	output_modalities: readonly string[] | null;
+	reasoning: { supported: boolean | null; levels: readonly string[] | null } | null;
 };
-export type PiPair = { provider: S; sign_in: "api_key" | "login"; model: S };
-export type Limits = { context: Nn; input_cap: Nn; input_window: Nn; max_output: Nn };
-export type LimitNote = Stamp & { at_least: boolean; reason: Sn };
+export type PiPair = { provider: string; sign_in: "api_key" | "login"; model: string };
+export type Limits = {
+	context: number | null;
+	input_cap: number | null;
+	input_window: number | null;
+	max_output: number | null;
+};
+export type LimitNote = Stamp & { at_least: boolean; reason: string | null };
 export type Reading = {
-	provider: S;
-	model: S;
-	name: S;
+	provider: string;
+	model: string;
+	name: string;
 	access: Access;
-	canonical_id: Sn;
+	canonical_id: string | null;
 	entry: boolean;
 	offers: readonly Offer[];
 	pi: readonly PiPair[];
 	limits: Limits;
 	limit_notes: { input_window: LimitNote; max_output: LimitNote };
-	modalities: { input: Ss | null; output: Ss | null };
-	recommended_api: Sn;
-	apis: Rec<ApiSpec>;
+	modalities: { input: readonly string[] | null; output: readonly string[] | null };
+	recommended_api: string | null;
+	apis: Readonly<Record<string, ApiSpec>>;
 	controls: { "cache.retention": Control; service_tier: Control };
 	cache: Cache;
 	pricing: Pricing;
 };
 export type ProviderReadings = {
-	provider: S;
-	listing: { basis: S; listed_at: Sn } | null;
+	provider: string;
+	listing: { basis: string; listed_at: string | null } | null;
 	readings: readonly Reading[];
 };
-export type WriteTokens = { "5m": Nn; "1h": Nn };
+export type WriteTokens = { "5m": number | null; "1h": number | null };
 export type AccountForecast = {
 	gateway_protocol: 3;
-	account: S;
-	model: S;
+	account: string;
+	model: string;
 	answered: readonly Ref[];
 	expected: Ref | null;
 	adds: { "cache.retention"?: ClaudeTtl } | null;
-	billing_mode: Sn;
+	billing_mode: string | null;
 };
 export type AnsweredAttempt = {
 	gateway_protocol: 3;
-	request_id: S;
-	attempt_id: S;
-	account: S;
+	request_id: string;
+	attempt_id: string;
+	account: string;
 	entry: Ref | null;
-	api: Sn;
-	billing_mode: Sn;
+	api: string | null;
+	billing_mode: string | null;
 	block_ttls: readonly (ClaudeTtl | null)[] | null;
 	write_tokens: WriteTokens | null;
 };
 export type ClaudeBlock = {
 	ttl: ClaudeTtl | null;
 	preserved: boolean;
-	eligible: Bn;
+	eligible: boolean | null;
 	client_default: "claude:plan-default" | "claude:subagent-default" | null;
 };
-export type ClaudeObservation = { body: unknown; credential_attributed: boolean; status: Sn; overage: Sn };
-export type Registration = { input_kinds: Ss | null; effort_levels: Ss | null; effort_default: Sn; effort_updates: Bn };
+export type ClaudeObservation = {
+	body: unknown;
+	credential_attributed: boolean;
+	status: string | null;
+	overage: string | null;
+};
+export type Registration = {
+	input_kinds: readonly string[] | null;
+	effort_levels: readonly string[] | null;
+	effort_default: string | null;
+	effort_updates: boolean | null;
+};
 type EvalBase = {
 	access: Access;
 	billing: Billing;
 	reference: Reference | null;
-	price: readonly [Nn, Nn, Nn, Nn];
-	retention_s: Nn;
-	rely_on_s: Nn;
+	price: readonly [number | null, number | null, number | null, number | null];
+	retention_s: number | null;
+	rely_on_s: number | null;
 };
 export type EvalResult = EvalBase & {
 	reference_ref: Ref | null;
-	recommended_api: Sn;
+	recommended_api: string | null;
 	registration: Registration;
 	limits: Limits;
-	output_kinds: Ss | null;
+	output_kinds: readonly string[] | null;
 	withheld: readonly Withheld[];
-	conditions: Ss;
+	conditions: readonly string[];
 };
 export type ClaudeSettled = {
-	settled_mode: Sn;
+	settled_mode: string | null;
 	billing: Billing;
 	block_ttls: readonly (ClaudeTtl | null)[] | null;
 	write_tokens: WriteTokens | null;
-	write_usd: Nn;
+	write_usd: number | null;
 };
 export type RouteAccount = { forecast: AccountForecast | null };
 export type RouteEstimate = EvalBase &
 	Registration & {
 		entries: readonly Ref[];
-		input_window: Nn;
-		max_output: Nn;
-		service_tiers: Ss | null;
+		input_window: number | null;
+		max_output: number | null;
+		service_tiers: readonly string[] | null;
 		from_listing: readonly ("input_window" | "max_output")[];
 		ambiguous: boolean;
 	};
@@ -185,18 +216,18 @@ export type ReadingsDiskCache = {
 	format: 1;
 	checked_at: Instant;
 	snapshot: Snapshot;
-	meta: { etag: Sn; body: Meta };
-	providers: Rec<{ etag: Sn; body: One<ProviderReadings> }>;
+	meta: { etag: string | null; body: Meta };
+	providers: Readonly<Record<string, { etag: string | null; body: One<ProviderReadings> }>>;
 };
 export interface ReadingsCatalog {
 	readonly snapshot: Snapshot | null;
 	readonly meta: Meta | null;
 	readonly latest: boolean;
-	hasProvider(provider: S): boolean;
-	isListedProvider(provider: S): boolean;
+	hasProvider(provider: string): boolean;
+	isListedProvider(provider: string): boolean;
 	lookup(ref: Ref): Reading | undefined;
-	offers(provider: S): readonly Offer[] | undefined;
-	piLookup(piProvider: S, signIn: "api_key" | "login", piModel: S): readonly Reading[];
+	offers(provider: string): readonly Offer[] | undefined;
+	piLookup(piProvider: string, signIn: "api_key" | "login", piModel: string): readonly Reading[];
 }
 
 export const PROVIDER_RE = /^[a-z0-9][a-z0-9._-]*$/;
