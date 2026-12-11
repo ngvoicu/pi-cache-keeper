@@ -37,7 +37,6 @@ const PREEXISTING_OVER_450 = new Set([
 	"keeper-pin.ts",
 	"route-reader.ts",
 	"shown.ts",
-	"warm-runner.ts",
 ]);
 
 test("index.ts is <= 250 LOC and readings/cache.ts + all extracted modules are <= 450 LOC", () => {
