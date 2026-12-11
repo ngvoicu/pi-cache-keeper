@@ -9,6 +9,17 @@
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
+	PROVIMUX_BRIDGE_CHANNEL,
+	PROVIMUX_BRIDGE_VERSION,
+	type ConfirmedTurnOutcomeEvent,
+	type GatewayCapabilities,
+	type KeeperFetchMode,
+	type KeeperTurnOutcome,
+	type ModelRouteView,
+	type ProvimuxBridgeMessage,
+	type ProvimuxBridgeV3,
+} from "./bridge-contract.ts";
+import {
 	cleanEntryId,
 	cleanReportedId,
 	type AccountRow,
@@ -18,161 +29,25 @@ import {
 import * as R from "./readings/index.ts";
 import { getStandaloneClient, type ProfileRuntime } from "./runtime.ts";
 
-export const PROVIMUX_BRIDGE_CHANNEL = "provimux:bridge:v3" as const;
-export const PROVIMUX_BRIDGE_VERSION = 3 as const;
-
-export type GatewayProtocolStatus =
-	| { readonly supported: true; readonly version: 3 }
-	| {
-			readonly supported: false;
-			readonly reason:
-				| "http_406"
-				| "not_protocol_3"
-				| "offline_no_protocol_3"
-				| "offline_key_changed"
-				| "rebind_pending"
-				| "unreachable"
-				| "not_configured";
-	  };
-
-export type KeeperFetchMode = "guarded_messages" | "unpinned_responses";
-export type TurnOperationKind = "ordinary" | "builtin_warm";
-export type UnattributedReason = "no_receipt" | "uncorrelated" | "invalid_receipt" | "protocol_unnegotiated";
-
-export interface GatewayAccountView {
-	readonly provider: string;
-	readonly kind: "oauth" | "apikey" | "unknown";
-	readonly priority: number;
-	readonly host: string | null;
-	readonly forecast: R.AccountForecast | null;
-}
-
-export interface ModelRouteView {
-	readonly modelId: string;
-	readonly ownedBy: string | null;
-	readonly accounts: readonly GatewayAccountView[];
-	readonly registeredApi: string;
-}
-
-export interface GatewayEndpointsView {
-	readonly rootOrigin: string;
-	readonly messagesBaseUrl: string;
-	readonly responsesBaseUrl: string;
-	readonly inferenceBaseUrl: string;
-	readonly keeperMessagesUrl: string;
-}
-
-export interface GatewayCapabilities {
-	readonly protocol: GatewayProtocolStatus;
-	readonly rebindPending: boolean;
-	readonly keeperPinSupported: boolean;
-	readonly keeperOutcomesSupported?: boolean;
-	readonly sessionRouteSupported: boolean;
-	readonly keeperMessagesUrl: string | null;
-	readonly endpoints: GatewayEndpointsView | null;
-	getAuthHeaders(): { readonly Authorization: string } | null;
-}
-
-export interface ConfirmedTurnBase {
-	readonly version: 3;
-	readonly agentDir: string;
-	readonly instanceScope?: string;
-	readonly sessionId: string | undefined;
-	readonly providerId: string;
-	readonly modelId: string;
-	readonly registeredApi: string;
-	readonly operation: TurnOperationKind;
-	readonly dispatchAt: R.Instant;
-	readonly completedAt: R.Instant;
-	readonly sentFacts: Readonly<Partial<R.RequestFacts>>;
-	readonly usage: Readonly<Record<"input" | "output" | "cacheRead" | "cacheWrite", number>>;
-}
-
-export type ConfirmedTurnOutcomeEvent =
-	| (ConfirmedTurnBase & {
-			readonly kind: "attributed";
-			readonly receipt: R.AnsweredAttempt;
-			readonly settlement: {
-				readonly billing: R.Billing;
-				readonly reference: R.Reference | null;
-				readonly writeUsd: number | null;
-				readonly totalUsd: number | null;
-				readonly priceUnknown: boolean;
-			};
-	  })
-	| (ConfirmedTurnBase & {
-			readonly kind: "unattributed_ordinary";
-			readonly operation: "ordinary";
-			readonly reason: UnattributedReason;
-	  });
-
-export type KeeperTurnBase = Omit<ConfirmedTurnBase, "operation"> & {
-	readonly operation: "keeper_paid";
-	readonly stopReason?: string;
-};
-export type KeeperTurnOutcome =
-	| (KeeperTurnBase & {
-			readonly kind: "attributed";
-			readonly receipt: R.AnsweredAttempt;
-			readonly settlement: {
-				readonly billing: R.Billing;
-				readonly reference: R.Reference | null;
-				readonly writeUsd: number | null;
-				readonly totalUsd: number | null;
-				readonly priceUnknown: boolean;
-			};
-	  })
-	| (KeeperTurnBase & { readonly kind: "unattributed"; readonly reason: UnattributedReason });
-
-export interface DeclaredLifetimes {
-	short?: number;
-	long?: number;
-}
-
-export interface WarmGuardView {
-	isAccountMarkedAgainst(account: string): boolean;
-	getDeclaredLifetimes(modelId: string): DeclaredLifetimes | undefined;
-	setKeeperActive(active: boolean): void;
-}
-
-export interface ProvimuxBridgeV3 {
-	readonly version: 3;
-	readonly providerId: string;
-	readonly agentDir: string;
-	readonly instanceScope?: string;
-	getReadingsCatalog(): R.ReadingsCatalog;
-	ensureReadingsProviders(
-		providers: readonly string[],
-		options?: Readonly<R.EnsureProvidersOptions>,
-	): Promise<R.ReadingsCatalog>;
-	getCapabilities(): GatewayCapabilities;
-	getModelRoute(modelId: string): ModelRouteView | undefined;
-	getAllModelRoutes(): ReadonlyMap<string, ModelRouteView>;
-	registerKeeperFetch(
-		fetchFn: typeof fetch,
-		mode: KeeperFetchMode,
-		onOutcome?: (outcome: KeeperTurnOutcome) => void,
-	): () => void;
-	onStartupUpdate(listener: () => void): () => void;
-	onConfirmedTurnOutcome(listener: (event: ConfirmedTurnOutcomeEvent) => void): () => void;
-	readonly warmGuard: WarmGuardView;
-}
-
-export type ProvimuxBridgeMessage =
-	| {
-			readonly kind: "discover";
-			readonly version: 3;
-			readonly agentDir: string;
-			readonly instanceScope?: string;
-			readonly reply: (bridge: ProvimuxBridgeV3) => void;
-	  }
-	| {
-			readonly kind: "ready";
-			readonly version: 3;
-			readonly agentDir: string;
-			readonly instanceScope?: string;
-			readonly bridge: ProvimuxBridgeV3;
-	  };
+export { PROVIMUX_BRIDGE_CHANNEL, PROVIMUX_BRIDGE_VERSION } from "./bridge-contract.ts";
+export type {
+	ConfirmedTurnBase,
+	ConfirmedTurnOutcomeEvent,
+	DeclaredLifetimes,
+	GatewayAccountView,
+	GatewayCapabilities,
+	GatewayEndpointsView,
+	GatewayProtocolStatus,
+	KeeperFetchMode,
+	KeeperTurnBase,
+	KeeperTurnOutcome,
+	ModelRouteView,
+	ProvimuxBridgeMessage,
+	ProvimuxBridgeV3,
+	TurnOperationKind,
+	UnattributedReason,
+	WarmGuardView,
+} from "./bridge-contract.ts";
 
 const EMPTY_ROUTES: ReadonlyMap<string, ModelRouteView> = new Map();
 const safeCall = (fn: () => void): void => {

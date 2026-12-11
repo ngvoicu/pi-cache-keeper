@@ -32,7 +32,6 @@ const lineCount = (text: string) =>
 // the 120-column formatter wrapped their lines. Each is to be split back under 450 and removed from this list.
 const PREEXISTING_OVER_450 = new Set([
 	"dispatch.ts",
-	"bridge-client.ts",
 	"keeper-pin-wire.ts",
 	"keeper-pin.ts",
 	"route-reader.ts",
