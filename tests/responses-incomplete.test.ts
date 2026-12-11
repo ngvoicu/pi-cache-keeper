@@ -16,8 +16,8 @@ const ACCT_B = "a.bbbbbbbbbbbbbbbbbbbb";
 const ENTRY_A = "openai/gpt-5" as R.Ref;
 const ENTRY_B = "openrouter/openai/gpt-5" as R.Ref;
 
-const siblingBridgeUrl = new URL("../../pipmx-audit-p3/extensions/bridge.ts", import.meta.url);
-const siblingTransportUrl = new URL("../../pipmx-audit-p3/extensions/protocol3-transport.ts", import.meta.url);
+const siblingBridgeUrl = new URL("../../pi-provimux/extensions/bridge.ts", import.meta.url);
+const siblingTransportUrl = new URL("../../pi-provimux/extensions/protocol3-transport.ts", import.meta.url);
 const HAS_SIBLING_PIPMX = existsSync(siblingBridgeUrl) && existsSync(siblingTransportUrl);
 
 function withTempDir(t: { after: (fn: () => void) => void }, prefix: string): string {

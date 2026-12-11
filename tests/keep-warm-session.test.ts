@@ -7,9 +7,15 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock, test } from "node:test";
+import type { Api, Model } from "@earendil-works/pi-ai";
+import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import type { ModelRouteView } from "../bridge-client.ts";
+import { createCacheKeeperExtension } from "../index.ts";
+import type * as R from "../readings/index.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "pcc-session-"));
-const { resetProcessModelData, storeForModels, viaCaller, writeStore } = await import("./data-fixture.ts");
+const { catalogOf, createFakeProvimuxBridge, resetProcessModelData, storeForModels, summary, viaCaller, writeStore } =
+	await import("./data-fixture.ts");
 process.env.PI_CODING_AGENT_DIR = dir;
 const cwd = join(dir, "project");
 mkdirSync(cwd);
@@ -661,3 +667,383 @@ for (const reloadFirst of [false, true]) {
 		);
 	});
 }
+
+function makeBus() {
+	const map = new Map<string, Set<(data: unknown) => void>>();
+	return {
+		on(ch: string, fn: (data: unknown) => void) {
+			const s = map.get(ch) ?? new Set();
+			s.add(fn);
+			map.set(ch, s);
+			return () => s.delete(fn);
+		},
+		emit(ch: string, data: unknown) {
+			for (const fn of [...(map.get(ch) ?? [])]) fn(data);
+		},
+	};
+}
+
+test("foreign payload.model is untouched, keepWarmMinutes 0 stays inactive, and countdown clears when sendBy becomes unknown", (t) => {
+	const testDir = mkdtempSync(join(tmpdir(), "pck-f8-"));
+	t.after(() => rmSync(testDir, { recursive: true, force: true }));
+	writeFileSync(
+		join(testDir, "settings.json"),
+		JSON.stringify({ cacheKeeper: { cacheRetention: "long", keepWarmMinutes: 0, modelData: true } }),
+	);
+	resetProcessModelData();
+	const bus = makeBus();
+	const pricedRef = "openai/gpt-5" as R.Ref;
+	const readingsCatalog = catalogOf([
+		summary(pricedRef, {
+			short: 300,
+			long: 86_400,
+			cost: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2 },
+			longWrite: 2,
+		}),
+	]);
+	const mkAccount = (account: string, priority: number, entry: R.Ref, adds: Record<string, string> | null = {}) => ({
+		provider: entry.split("/")[0]!,
+		kind: "apikey" as const,
+		priority,
+		host: null,
+		forecast: {
+			gateway_protocol: 3 as const,
+			account,
+			model: "m",
+			answered: [entry],
+			expected: entry,
+			adds,
+			billing_mode: "per_use" as const,
+		},
+	});
+	const routes: Record<string, ModelRouteView> = {
+		"gpt-5": {
+			modelId: "gpt-5",
+			ownedBy: "openai",
+			registeredApi: "openai-responses",
+			accounts: [mkAccount("acct-a", 10, pricedRef, {})],
+		},
+	};
+	const bridge = createFakeProvimuxBridge(bus, {
+		agentDir: testDir,
+		rootOrigin: "http://127.0.0.1:19002",
+		catalog: readingsCatalog,
+		routes,
+	});
+	t.after(() => bridge.dispose());
+
+	const handlers = new Map<string, (e: unknown, ctx: unknown) => unknown>();
+	const statuses: Array<string | undefined> = [];
+	createCacheKeeperExtension({ agentDir: testDir })({
+		on: (ev: string, fn: (e: unknown, ctx: unknown) => unknown) => handlers.set(ev, fn),
+		registerEntryRenderer: () => {},
+		events: bus,
+		registerCommand: () => {},
+		appendEntry: () => {},
+		getThinkingLevel: () => "off",
+	} as never);
+
+	const fableModel = {
+		provider: "provimux",
+		id: "gpt-5",
+		api: "openai-responses",
+		baseUrl: "http://127.0.0.1:19002",
+		contextWindow: 200_000,
+		maxTokens: 16_000,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+	};
+	const now = Date.now();
+	const branch: SessionEntry[] = [];
+	const ctx: Record<string, unknown> = {
+		hasUI: true,
+		mode: "tui",
+		cwd: testDir,
+		model: fableModel,
+		isIdle: () => true,
+		hasPendingMessages: () => false,
+		isProjectTrusted: () => false,
+		getContextUsage: () => ({ tokens: 1000 }),
+		ui: {
+			setStatus: (k: string, v: string | undefined) => {
+				if (k === "cache-keeper") statuses.push(v);
+			},
+			notify: () => {},
+			theme: { fg: (_c: string, s: string) => s, bold: (s: string) => s },
+		},
+		sessionManager: {
+			getBranch: () => branch,
+			getEntries: () => branch,
+			getSessionId: () => "sess-f8",
+			getSessionFile: () => undefined,
+		},
+		modelRegistry: {
+			getAvailable: () => [fableModel],
+			find: () => fableModel,
+			isUsingOAuth: () => false,
+			getProvider: () => ({}),
+		},
+	};
+	handlers.get("session_start")!({ reason: "startup" }, ctx);
+	t.after(() => handlers.get("session_shutdown")!({}, ctx));
+
+	// With keepWarmMinutes: 0, keeperActive must remain false (never set to true).
+	assert.deepEqual(bridge.keeperActiveHistory, []);
+	assert.equal(handlers.get("cache_warming_decision")!({ action: "warm" }, ctx), undefined);
+
+	// Foreign payload.model must NOT be mutated and must NOT steal pendingTranscript.
+	handlers.get("context_with_system")!({ messages: [{ role: "user", content: "hello" }] }, ctx);
+	const foreignPayload: Record<string, unknown> = {
+		model: "auxiliary-classifier",
+		prompt_cache_retention: "24h",
+		input: [{ role: "user", content: "hi" }],
+	};
+	const foreignOut = handlers.get("before_provider_request")!({ payload: foreignPayload }, ctx);
+	assert.equal(foreignOut, undefined);
+	assert.equal(foreignPayload.prompt_cache_options, undefined);
+
+	// Subsequent matching request still receives long retention injection.
+	const ownPayload: Record<string, unknown> = {
+		model: "gpt-5",
+		prompt_cache_retention: "24h",
+		input: [{ role: "user", content: "hi" }],
+	};
+	const ownOut = handlers.get("before_provider_request")!({ payload: ownPayload }, ctx) as
+		| { prompt_cache_options?: { ttl?: string } }
+		| undefined;
+	assert.equal(ownOut?.prompt_cache_options?.ttl, "12h");
+
+	// After a cached answer produces a warm countdown, a startup update introducing adds: null clears countdown.
+	const reply = {
+		type: "message",
+		id: "m-1",
+		parentId: null,
+		timestamp: new Date(now).toISOString(),
+		message: {
+			role: "assistant",
+			provider: "provimux",
+			model: "gpt-5",
+			api: "openai-responses",
+			content: [{ type: "text", text: "ok" }],
+			timestamp: now,
+			stopReason: "stop",
+			usage: {
+				input: 100,
+				output: 10,
+				cacheRead: 2000,
+				cacheWrite: 0,
+				totalTokens: 2110,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			},
+		},
+	} as unknown as SessionEntry;
+	branch.push(reply);
+	bridge.emitAttributed({ modelId: "gpt-5", account: "acct-a", entry: pricedRef });
+	handlers.get("message_end")!({ message: (reply as { message: unknown }).message }, ctx);
+	handlers.get("agent_settled")!({ aborted: false }, ctx);
+	assert.match(statuses.at(-1) ?? "", /cache warm/);
+
+	bridge.setRoutes({
+		"gpt-5": {
+			modelId: "gpt-5",
+			ownedBy: "openai",
+			registeredApi: "openai-responses",
+			accounts: [mkAccount("acct-a", 10, pricedRef, null)],
+		},
+	});
+	bridge.emitStartupUpdate();
+	const afterUnknown = statuses.at(-1) ?? "";
+	assert.doesNotMatch(afterUnknown, /cache warm|cache cold/);
+});
+
+test("headless session updates syncKeeperActive while idle period is owned and releases on shutdown", async (t) => {
+	const testDir = mkdtempSync(join(tmpdir(), "pck-headless-"));
+	t.after(() => rmSync(testDir, { recursive: true, force: true }));
+	const start = 10_000;
+	writeFileSync(
+		join(testDir, "settings.json"),
+		JSON.stringify({
+			cacheKeeper: {
+				cacheRetention: "short",
+				compactAtPercent: 0,
+				minContextTokens: 1000,
+				keepWarmMinutes: 30,
+				modelData: true,
+				compactBeforeExpiry: false,
+			},
+		}),
+	);
+	writeFileSync(join(testDir, "cache-keeper.jsonl"), "");
+	resetProcessModelData();
+	mock.timers.reset();
+	mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"], now: start - 100 });
+	t.after(() => mock.timers.reset());
+
+	const entryA = "openai-codex/gpt-6" as R.Ref;
+	const acctA = "a.aaaaaaaaaaaaaaaaaaaa";
+	const readingsCatalog = catalogOf([
+		summary(entryA, {
+			short: 300,
+			cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2 },
+			window: 400_000,
+			maxOutput: 32_000,
+		}),
+	]);
+	const bus = makeBus();
+	const bridge = createFakeProvimuxBridge(bus, {
+		agentDir: testDir,
+		rootOrigin: "http://127.0.0.1:19111",
+		catalog: readingsCatalog,
+		keeperOutcomesSupported: false,
+		routes: {
+			"gpt-6": {
+				modelId: "gpt-6",
+				ownedBy: "openai",
+				registeredApi: "openai-responses",
+				accounts: [
+					{
+						provider: "openai-codex",
+						kind: "oauth",
+						priority: 10,
+						host: null,
+						forecast: {
+							gateway_protocol: 3,
+							account: acctA,
+							model: "gpt-6",
+							answered: [entryA],
+							expected: entryA,
+							adds: {},
+							billing_mode: null,
+						},
+					},
+				],
+			},
+		},
+	});
+	t.after(() => bridge.dispose());
+
+	const handlers = new Map<string, (ev: unknown, ctx: unknown) => unknown>();
+	createCacheKeeperExtension({ agentDir: testDir })({
+		events: bus,
+		on: (ev: string, fn: (e: unknown, c: unknown) => unknown) => handlers.set(ev, fn),
+		registerCommand: () => {},
+		registerEntryRenderer: () => {},
+		appendEntry: () => {},
+		getThinkingLevel: () => "off",
+	} as never);
+
+	const model: Model<Api> = {
+		id: "gpt-6",
+		name: "GPT-6",
+		api: "openai-responses",
+		provider: "provimux",
+		baseUrl: "http://127.0.0.1:19111/v1",
+		reasoning: false,
+		input: ["text"],
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		contextWindow: 400_000,
+		maxTokens: 32_000,
+	};
+	const sessionId = "sess-headless";
+	const userMsg = {
+		role: "user",
+		content: [{ type: "text", text: "Explain module layout." }],
+		timestamp: start - 100,
+	};
+	const replyMsg = {
+		role: "assistant",
+		content: [{ type: "text", text: "Layout ok." }],
+		timestamp: start,
+		stopReason: "stop",
+		provider: "provimux",
+		model: "gpt-6",
+		api: "openai-responses",
+		usage: {
+			input: 100,
+			output: 20,
+			cacheRead: 100_000,
+			cacheWrite: 0,
+			cacheWrite1h: 0,
+			totalTokens: 100_120,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
+	};
+	const branch: SessionEntry[] = [];
+	const ctx: Any = {
+		hasUI: false,
+		mode: "rpc",
+		cwd: testDir,
+		model,
+		isIdle: () => true,
+		hasPendingMessages: () => false,
+		isProjectTrusted: () => false,
+		getContextUsage: () => ({ tokens: 100_100 }),
+		ui: {
+			setStatus: () => {},
+			notify: () => {},
+			theme: { fg: (_c: string, s: string) => s, bold: (s: string) => s },
+		},
+		sessionManager: {
+			getBranch: () => branch,
+			getEntries: () => branch,
+			getSessionId: () => sessionId,
+			getSessionFile: () => undefined,
+			appendUsage: () => {},
+		},
+		compact: () => {},
+		modelRegistry: {
+			isUsingOAuth: () => false,
+			getProvider: () => undefined,
+			getAvailable: () => [model],
+		},
+	};
+	const emit = (ev: string, payload: unknown = {}) => handlers.get(ev)?.(payload, ctx);
+	const settleTick = () => new Promise<void>((r) => setImmediate(r));
+
+	emit("session_start");
+	emit("agent_start");
+	emit("context_with_system", { messages: [userMsg] });
+	emit("before_provider_request", {
+		payload: {
+			model: "gpt-6",
+			max_output_tokens: 32_000,
+			input: [{ role: "user", content: "Explain module layout." }],
+		},
+	});
+	mock.timers.setTime(start);
+	bridge.emitAttributed({
+		modelId: "gpt-6",
+		account: acctA,
+		entry: entryA,
+		api: "responses",
+		registeredApi: "openai-responses",
+		sessionId,
+	});
+	emit("message_end", { message: replyMsg });
+	branch.push({
+		type: "message",
+		id: "u1",
+		parentId: null,
+		timestamp: new Date(start - 100).toISOString(),
+		message: userMsg,
+	} as SessionEntry);
+	branch.push({
+		type: "message",
+		id: "a1",
+		parentId: "u1",
+		timestamp: new Date(start).toISOString(),
+		message: replyMsg,
+	} as SessionEntry);
+	emit("agent_settled", { aborted: false });
+	while ((Date.now() - start) / 1000 < 30) {
+		mock.timers.tick(5_000);
+		await settleTick();
+		await settleTick();
+	}
+	emit("session_shutdown");
+
+	assert.ok(
+		bridge.keeperActiveHistory.includes(true),
+		"headless showData sets keeperActive=true while idle period is owned",
+	);
+	assert.equal(bridge.keeperActiveHistory.at(-1), false, "shutdown releases keeperActive");
+});

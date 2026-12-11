@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, describe, it } from "node:test";
@@ -16,6 +16,7 @@ import {
 	readingsCachePath,
 	writeDiskCacheAtomic,
 } from "../readings/index.ts";
+import { summary } from "./data-fixture.ts";
 
 process.env.PI_CODING_AGENT_DIR ??= "/nonexistent-pi-cache-keeper-tests";
 
@@ -550,5 +551,74 @@ describe("ReadingsClient HTTP/ETag/skew/coalescing/disk-cache lifecycle", () => 
 		} finally {
 			process.off("unhandledRejection", onUnhandled);
 		}
+	});
+
+	it("preserves prior shards across rollover, flushes uncommitted disk cache within TTL, and guards latest on abort", async () => {
+		const agentDir = makeTempDir();
+		let gen = "2026-12-01";
+		let hangShard = false;
+		const fetchedShards: string[] = [];
+		const shardBody = (provider: string, dv: string) => ({
+			meta: { contract_version: 2, dataset_version: dv, generated_at: `${dv}T00:00:00Z` },
+			data: {
+				provider,
+				listing: null,
+				readings: [
+					summary(`${provider}/m1`, { short: 300, cost: { input: 1, output: 2, cacheRead: 0.1, cacheWrite: 1 } }),
+				],
+			},
+		});
+		const client = new ReadingsClient({
+			agentDir,
+			now: () => Date.parse(`${gen}T00:05:00Z`),
+			fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+				const url = String(input);
+				if (url.includes("/meta")) {
+					return new Response(
+						JSON.stringify({
+							contract_version: 2,
+							dataset_version: gen,
+							generated_at: `${gen}T00:00:00Z`,
+							directory: { providers: ["openai", "anthropic"], pi_routes: [] },
+						}),
+						{ status: 200, headers: { etag: `"m-${gen}"` } },
+					);
+				}
+				if (hangShard) {
+					return await new Promise<Response>((_res, rej) => {
+						init?.signal?.addEventListener("abort", () => rej(new Error("aborted")));
+					});
+				}
+				const prov = url.includes("anthropic") ? "anthropic" : "openai";
+				fetchedShards.push(`${gen}:${prov}`);
+				return new Response(JSON.stringify(shardBody(prov, gen)), {
+					status: 200,
+					headers: { etag: `"${prov}-${gen}"` },
+				});
+			}) as typeof fetch,
+		});
+
+		// Populate memory only (shouldCommit: false), then flush within TTL with missing.length === 0.
+		await client.ensureProviders(["openai"], { shouldCommit: () => false });
+		assert.equal(existsSync(client.cachePath), false);
+		await client.ensureProviders(["openai"], { shouldCommit: () => true });
+		assert.equal(existsSync(client.cachePath), true);
+
+		// Generation rollover asking only for "anthropic" must preserve already-held "openai" shard!
+		gen = "2026-12-02";
+		const rolled = await client.ensureProviders(["anthropic"], { force: true });
+		assert.equal(rolled.hasProvider("anthropic"), true);
+		assert.equal(rolled.hasProvider("openai"), true);
+		assert.ok(fetchedShards.includes("2026-12-02:openai"));
+		assert.ok(fetchedShards.includes("2026-12-02:anthropic"));
+
+		// Aborted refresh on a newer generation must NOT flip catalog.latest to false.
+		gen = "2026-12-03";
+		hangShard = true;
+		const ac = new AbortController();
+		const pending = client.ensureProviders(["openai"], { force: true, signal: ac.signal });
+		await new Promise((r) => setTimeout(r, 15));
+		ac.abort();
+		assert.equal((await pending).latest, true);
 	});
 });

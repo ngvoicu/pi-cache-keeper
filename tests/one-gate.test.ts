@@ -1,8 +1,12 @@
 // The one gate of every paid action (dispatch.ts): a table over its inputs, and a check of the source that no request
 // leaves any other way.
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
+import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import type { ModelRouteView } from "../bridge-client.ts";
 import {
 	FETCH_APIS,
 	mayDispatch,
@@ -19,10 +23,19 @@ import {
 	type GatewayServing,
 	type ListedAccount,
 } from "../dispatch.ts";
+import { createCacheKeeperExtension } from "../index.ts";
 import { estimate } from "../ledger.ts";
+import { withEstimate } from "../paid-gate.ts";
 import type * as R from "../readings/index.ts";
 import { accountsRoute, piRoute, shownValues } from "../shown.ts";
-import { ANTHROPIC_RETENTION, catalogOf, summary, type PiProviderMatch } from "./data-fixture.ts";
+import {
+	ANTHROPIC_RETENTION,
+	catalogOf,
+	createFakeProvimuxBridge,
+	resetProcessModelData,
+	summary,
+	type PiProviderMatch,
+} from "./data-fixture.ts";
 
 const REF = "acme/model";
 // providers.dev v2 reading: 1,000,000 window, 128,000 out, 5 min and 1 h, $4/$20, read $0.2, write $5 (5m) and $8 (1h),
@@ -714,4 +727,171 @@ test("a published zero write price: missCost=0; zero read price: capped by refre
 	}
 	const ordinary = mayDispatch(BASE);
 	assert.ok(ordinary.ok && refreshLimitOf(ordinary.quote, 3) === 23);
+});
+
+test("withEstimate zeroes stored compaction cost when settlement is unknown without altering tokens or mutating input", () => {
+	const raw = {
+		input: 120,
+		output: 45,
+		cacheRead: 10_000,
+		cacheWrite: 500,
+		cacheWrite1h: 200,
+		reasoning: 15,
+		totalTokens: 10_665,
+		cost: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4, total: 10, totalFromProvider: false },
+	};
+	const cleared = withEstimate(raw, null);
+	assert.deepEqual(cleared.cost, {
+		input: 0,
+		output: 0,
+		cacheRead: 0,
+		cacheWrite: 0,
+		total: 0,
+		totalFromProvider: false,
+	});
+	assert.equal(cleared.input, 120);
+	assert.equal(cleared.output, 45);
+	assert.equal(cleared.cacheRead, 10_000);
+	assert.equal(cleared.cacheWrite, 500);
+	assert.equal(cleared.cacheWrite1h, 200);
+	assert.equal(cleared.reasoning, 15);
+	assert.equal(cleared.totalTokens, 10_665);
+	assert.equal(raw.cost.total, 10);
+});
+
+test("piCost returns null for unpriced card and records costUnknown on fallback Pi compaction trace", (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "pck-picost-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	writeFileSync(
+		join(dir, "settings.json"),
+		JSON.stringify({ cacheKeeper: { cacheRetention: "long", keepWarmMinutes: 0, modelData: true } }),
+	);
+	resetProcessModelData();
+	const listeners = new Map<string, Set<(data: unknown) => void>>();
+	const bus = {
+		on(ch: string, fn: (data: unknown) => void) {
+			const s = listeners.get(ch) ?? new Set();
+			s.add(fn);
+			listeners.set(ch, s);
+			return () => s.delete(fn);
+		},
+		emit(ch: string, data: unknown) {
+			for (const fn of [...(listeners.get(ch) ?? [])]) fn(data);
+		},
+	};
+	const unpricedRef = "meta/muse-unpriced" as R.Ref;
+	const catalog = catalogOf([
+		summary(unpricedRef, {
+			textRates: [{ when: {}, value: { input: null, output: null, cache_read: null, cache_write: {} } }],
+		}),
+	]);
+	const routes: Record<string, ModelRouteView> = {
+		"muse-unpriced": {
+			modelId: "muse-unpriced",
+			ownedBy: "meta",
+			registeredApi: "openai-responses",
+			accounts: [
+				{
+					provider: "meta",
+					kind: "apikey",
+					priority: 10,
+					host: null,
+					forecast: {
+						gateway_protocol: 3,
+						account: "acct-m",
+						model: "m",
+						answered: [unpricedRef],
+						expected: unpricedRef,
+						adds: {},
+						billing_mode: "per_use",
+					},
+				},
+			],
+		},
+	};
+	const bridge = createFakeProvimuxBridge(bus, {
+		agentDir: dir,
+		rootOrigin: "http://127.0.0.1:19002",
+		catalog,
+		routes,
+	});
+	t.after(() => bridge.dispose());
+
+	const handlers = new Map<string, (e: unknown, ctx: unknown) => unknown>();
+	createCacheKeeperExtension({ agentDir: dir })({
+		on: (ev: string, fn: (e: unknown, ctx: unknown) => unknown) => handlers.set(ev, fn),
+		registerEntryRenderer: () => {},
+		events: bus,
+		registerCommand: () => {},
+		appendEntry: () => {},
+		getThinkingLevel: () => "off",
+	} as never);
+
+	const unpricedModel = {
+		provider: "provimux",
+		id: "muse-unpriced",
+		api: "openai-responses",
+		baseUrl: "http://127.0.0.1:19002",
+		contextWindow: 200_000,
+		maxTokens: 16_000,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+	};
+	const branch: SessionEntry[] = [];
+	const ctx: Record<string, unknown> = {
+		hasUI: true,
+		mode: "tui",
+		cwd: dir,
+		model: unpricedModel,
+		isIdle: () => true,
+		hasPendingMessages: () => false,
+		isProjectTrusted: () => false,
+		getContextUsage: () => ({ tokens: 1000 }),
+		ui: {
+			setStatus: () => {},
+			notify: () => {},
+			theme: { fg: (_c: string, s: string) => s, bold: (s: string) => s },
+		},
+		sessionManager: {
+			getBranch: () => branch,
+			getEntries: () => branch,
+			getSessionId: () => "sess-picost",
+			getSessionFile: () => undefined,
+		},
+		modelRegistry: {
+			getAvailable: () => [unpricedModel],
+			find: () => unpricedModel,
+			isUsingOAuth: () => false,
+			getProvider: () => ({}),
+		},
+	};
+	handlers.get("session_start")!({ reason: "startup" }, ctx);
+	t.after(() => handlers.get("session_shutdown")!({}, ctx));
+	handlers.get("model_select")!({ model: unpricedModel }, ctx);
+	handlers.get("session_compact")!(
+		{
+			reason: "manual",
+			fromExtension: false,
+			compactionEntry: {
+				id: "c-1",
+				summary: "short summary",
+				tokensBefore: 10_000,
+				usage: {
+					input: 1000,
+					output: 200,
+					cacheRead: 0,
+					cacheWrite: 0,
+					totalTokens: 1200,
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+				},
+			},
+		},
+		ctx,
+	);
+	const lines = readFileSync(join(dir, "cache-keeper.jsonl"), "utf8")
+		.trim()
+		.split("\n")
+		.map((l) => JSON.parse(l));
+	const compactRec = lines.find((l) => l.event === "result" && l.entryId === "c-1");
+	assert.equal(compactRec?.usage?.costUnknown, true);
+	assert.equal(compactRec?.usage?.cost, 0);
 });
