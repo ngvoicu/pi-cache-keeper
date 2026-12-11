@@ -594,7 +594,7 @@ test("no streamSimple or ctx.compact call outside paid-gate.ts's two wrappers, a
 		totalDispatchCompact += calls(text, /\bdispatchCompact\(/g);
 	}
 	assert.equal(totalDispatchStream, 2, "the refresh (warm-runner.ts) and the cached summary (compact.ts)");
-	assert.equal(totalDispatchCompact, 2, "compacting before expiry and compacting when full (compact.ts)");
+	assert.equal(totalDispatchCompact, 2, "compacting before expiry and compacting when full (compact-triggers.ts)");
 	const gate = source("dispatch.ts");
 	assert.equal(calls(gate, /as Approved/g), 1);
 	for (const name of sources.filter((one) => one !== "dispatch.ts")) {

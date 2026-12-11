@@ -33,7 +33,6 @@ const lineCount = (text: string) =>
 const PREEXISTING_OVER_450 = new Set([
 	"dispatch.ts",
 	"bridge-client.ts",
-	"compact.ts",
 	"keeper-pin-wire.ts",
 	"keeper-pin.ts",
 	"route-reader.ts",

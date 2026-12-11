@@ -1,6 +1,6 @@
 /**
- * Proactive cached compaction triggers (`compactBeforeExpiry`, `compactWhenFull`) and
- * `session_before_compact` handler (`handleBeforeCompact`).
+ * The `session_before_compact` handler (`handleBeforeCompact`), and the compactor that hands the proactive triggers
+ * (`compactBeforeExpiry`, `compactWhenFull`, in compact-triggers.ts) what they use.
  *
  * Uses inherited subscription reference prices (`savingsPrice`) for compaction savings comparison
  * (`piEstimate`), passes effective per-session `cacheRetention` when overriding, and enforces
@@ -28,7 +28,8 @@ import {
 	type PrefixMismatch,
 } from "./cached-request.ts";
 import type { ClockView } from "./clock-view.ts";
-import { autoCompactionEnabled, fullThreshold, MIN_SUMMARY_TOKENS, summaryBudget } from "./config.ts";
+import * as triggers from "./compact-triggers.ts";
+import { MIN_SUMMARY_TOKENS, summaryBudget } from "./config.ts";
 import { FETCH_APIS, unsentApi, type Quote, type Verdict } from "./dispatch.ts";
 import { formatTokens } from "./format.ts";
 import {
@@ -38,7 +39,7 @@ import {
 	type GuardedDispatchHandle,
 	type KeeperPinController,
 } from "./keeper-pin.ts";
-import { dispatchCompact, dispatchStream, sendChecked, withEstimate, type PaidGate } from "./paid-gate.ts";
+import { dispatchStream, sendChecked, withEstimate, type PaidGate } from "./paid-gate.ts";
 import {
 	BYPASSED_SEND,
 	COMPACTION_ABORTED,
@@ -62,6 +63,7 @@ export class Compactor {
 	private readonly gate: PaidGate;
 	private readonly clock: ClockView;
 	private readonly keeperPin?: KeeperPinController;
+	private readonly parts: triggers.CompactorParts;
 
 	constructor(
 		state: KeeperState,
@@ -75,6 +77,7 @@ export class Compactor {
 		this.gate = gate;
 		this.clock = clock;
 		this.keeperPin = keeperPin;
+		this.parts = { state, routes, gate, clock };
 	}
 
 	compactBeforeExpiry = (
@@ -83,144 +86,11 @@ export class Compactor {
 		expiresAt: number,
 		view: CacheView,
 		traced: Set<string>,
-		timer: TimerContext = {},
-	): "compacting" | "postponed" | "skipped" => {
-		if (!this.state.inEffect().compactBeforeExpiry) return "skipped";
-		const secondsLeft = Math.ceil(remainingMs / 1000);
-		const contextTokens = ctx.getContextUsage()?.tokens ?? undefined;
-		const skip = (reason: string, outcome: "postponed" | "skipped" = "skipped") => {
-			if (!traced.has(reason)) {
-				this.state.trace(ctx, { event: "expiry", action: "skip", reason, secondsLeft, contextTokens, ...timer });
-			}
-			traced.add(reason);
-			return outcome;
-		};
-		let compactionOn: boolean;
-		try {
-			compactionOn = autoCompactionEnabled(ctx.isProjectTrusted() ? ctx.cwd : undefined, this.state.agentDir);
-		} catch (error) {
-			return skip(`Pi's settings could not be read: ${error instanceof Error ? error.message : String(error)}`);
-		}
-		if (!compactionOn) return skip("automatic compaction is off in Pi's settings");
-		const against = ctx.model
-			? this.clock.expiryAgainst(ctx.model, ctx.sessionManager.getBranch(), view)
-			: "no model";
-		if (against) return skip(`${against}: compacting is left to Pi`);
-		if (!ctx.isIdle() || ctx.hasPendingMessages()) return skip("Pi is busy or has queued messages", "postponed");
-		if (contextTokens === undefined) return skip("the context size is unknown");
-		const { minContextTokens } = this.state.inEffect();
-		if (contextTokens < minContextTokens) {
-			return skip(
-				`the context holds ${formatTokens(contextTokens)} tokens, under minContextTokens (${formatTokens(minContextTokens)})`,
-			);
-		}
-		const check = this.clock.checkCachedPath(ctx, ctx.sessionManager.getBranch(), ctx.model);
-		if ("reason" in check) return skip(check.reason);
-		if (!check.prefix || !FETCH_APIS.has(check.request.model.api)) return skip(unsentApi(check.request.model.api));
-		const verdict = ctx.model
-			? this.gate.quoteFor("summary", ctx, { model: ctx.model, request: check.request, size: contextTokens })
-			: undefined;
-		if (!verdict?.ok) return skip(verdict?.reason ?? "no model");
-		this.state.trace(ctx, { event: "expiry", action: "compact", secondsLeft, contextTokens, ...timer });
-		this.state.ownTrigger = "expiry";
-		this.clock.stopTimer(ctx);
-		if (ctx.hasUI) {
-			ctx.ui.notify(
-				`Prompt cache expires in ${secondsLeft}s with ${formatTokens(contextTokens)} tokens of context. Compacting now, while the cache is warm.`,
-				"info",
-			);
-		}
-		dispatchCompact(verdict.quote, ctx, {
-			onComplete: () => {
-				this.state.ownTrigger = undefined;
-			},
-			onError: () => {
-				this.state.ownTrigger = undefined;
-				ifSessionAlive(() => {
-					if (ctx.isIdle()) this.state.restartTimer(ctx, expiresAt);
-				});
-			},
-		});
-		return "compacting";
-	};
+		timer?: TimerContext,
+	): "compacting" | "postponed" | "skipped" =>
+		triggers.compactBeforeExpiry(this.parts, ctx, remainingMs, expiresAt, view, traced, timer);
 
-	compactWhenFull = (ctx: ExtensionContext): boolean => {
-		if (!ctx.hasUI) return false;
-		const { compactAtPercent, compactAtTokens } = this.state.inEffect();
-		const mark = `${compactAtPercent}:${compactAtTokens}`;
-		const valued = ctx.model ? this.routes.servedModel(ctx.model) : undefined;
-		const threshold =
-			valued && valued.contextWindow > 0 ? fullThreshold(valued, compactAtPercent, compactAtTokens) : undefined;
-		const contextTokens = ctx.getContextUsage()?.tokens ?? undefined;
-		if (threshold === undefined || contextTokens === undefined || contextTokens < threshold) {
-			this.state.lastFullSkip = undefined;
-			this.state.fullStuck = undefined;
-			return false;
-		}
-		const cap = compactAtTokens > 0 && threshold === compactAtTokens ? compactAtTokens : undefined;
-		const base = {
-			contextTokens,
-			threshold,
-			percent: compactAtPercent,
-			...(cap === undefined ? {} : { tokens: cap }),
-		};
-		const skip = (reason: string) => {
-			if (reason !== this.state.lastFullSkip)
-				this.state.trace(ctx, { event: "full", action: "skip", reason, ...base });
-			this.state.lastFullSkip = reason;
-			return false;
-		};
-		if (this.state.fullStuck === mark) {
-			return skip(
-				"the last compaction left the context past the mark (raise compactAtPercent or compactAtTokens, or keep fewer recent tokens)",
-			);
-		}
-		let compactionOn: boolean;
-		try {
-			compactionOn = autoCompactionEnabled(ctx.isProjectTrusted() ? ctx.cwd : undefined, this.state.agentDir);
-		} catch (error) {
-			return skip(`Pi's settings could not be read: ${error instanceof Error ? error.message : String(error)}`);
-		}
-		if (!compactionOn) return skip("automatic compaction is off in Pi's settings");
-		if (!ctx.isIdle() || ctx.hasPendingMessages()) return skip("Pi is busy or has queued messages");
-		const verdict = ctx.model
-			? this.gate.quoteFor("summary", ctx, {
-					model: ctx.model,
-					request: this.routes.requestOf(ctx.model),
-					size: contextTokens,
-				})
-			: undefined;
-		if (!verdict?.ok) return skip(verdict?.reason ?? "no model");
-		this.state.lastFullSkip = undefined;
-		this.state.trace(ctx, { event: "full", action: "compact", ...base });
-		this.state.ownTrigger = "full";
-		this.clock.stopTimer(ctx);
-		if (ctx.hasUI) {
-			const past =
-				cap === undefined ? `${compactAtPercent}% of the model's window` : `your ${formatTokens(cap)}-token cap`;
-			ctx.ui.notify(
-				`The context holds ${formatTokens(contextTokens)} tokens, past ${past}. Compacting now, while the cache is warm.`,
-				"info",
-			);
-		}
-		dispatchCompact(verdict.quote, ctx, {
-			onComplete: () => {
-				this.state.ownTrigger = undefined;
-				ifSessionAlive(() => {
-					const after = ctx.getContextUsage()?.tokens;
-					this.state.fullStuck = after !== undefined && after !== null && after >= threshold ? mark : undefined;
-				});
-			},
-			onError: () => {
-				this.state.ownTrigger = undefined;
-				this.state.fullStuck = mark;
-				ifSessionAlive(() => {
-					if (ctx.isIdle()) this.state.restartTimer(ctx);
-				});
-			},
-		});
-		return true;
-	};
+	compactWhenFull = (ctx: ExtensionContext): boolean => triggers.compactWhenFull(this.parts, ctx);
 
 	handleBeforeCompact = async (
 		event: SessionBeforeCompactEvent,
