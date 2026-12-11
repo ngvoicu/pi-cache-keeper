@@ -7,13 +7,13 @@ import test from "node:test";
 import { toGatewayRouteSnapshot, type ModelRouteView } from "../bridge-client.ts";
 import {
 	bodyLifetime,
-	estimate,
 	mayDispatch,
 	REFUSED,
 	samePriceAt,
 	type DispatchInput,
 	type ListedAccount,
 } from "../dispatch.ts";
+import { estimate } from "../ledger.ts";
 import type * as R from "../readings/index.ts";
 import {
 	accountsRoute,

@@ -10,20 +10,19 @@ import { latestWrite } from "./cache-state.ts";
 import type { Payload } from "./cached-request.ts";
 import {
 	bodyLifetime,
-	estimate,
 	mayDispatch,
 	REFUSED,
 	registeredHandlerServes,
 	samePriceAt,
 	type Approved,
 	type DispatchInput,
-	type Estimate,
 	type GatewayServing,
 	type PaidKind,
 	type Quote,
 	type Verdict,
 } from "./dispatch.ts";
 import type { KeeperPinController } from "./keeper-pin.ts";
+import { estimate, type Estimate } from "./ledger.ts";
 import { written } from "./lifetime-evidence.ts";
 import type { KeeperState, QuoteAsk } from "./profile-state.ts";
 import type { RouteReader } from "./route-reader.ts";

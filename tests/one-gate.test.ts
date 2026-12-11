@@ -4,7 +4,6 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 import {
-	estimate,
 	FETCH_APIS,
 	mayDispatch,
 	missCostOf,
@@ -20,6 +19,7 @@ import {
 	type GatewayServing,
 	type ListedAccount,
 } from "../dispatch.ts";
+import { estimate } from "../ledger.ts";
 import type * as R from "../readings/index.ts";
 import { accountsRoute, piRoute, shownValues } from "../shown.ts";
 import { ANTHROPIC_RETENTION, catalogOf, summary, type PiProviderMatch } from "./data-fixture.ts";

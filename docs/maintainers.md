@@ -12,7 +12,7 @@
 | `providers.dev` v2 client | `readings/types.ts`, `readings/validate.ts`, `readings/select.ts`, `readings/cache.ts`, `readings/index.ts`, `catalog-sync.ts`, `models-overrides.ts` |
 | Provimux & `keeper-pin` | `bridge-contract.ts` (`provimux:bridge:v3` types and constants), `bridge-client.ts` (the bridge consumer), `route-reader.ts`, `keeper-pin-request.ts` (pin header format/parse, guarded target, headers and body check), `keeper-pin-wire.ts` (guarded outcome types and pure eligibility/refusal/receipt/digest helpers), `keeper-pin.ts` (`KeeperPinController`) |
 | Display & inspection | `shown.ts`, `shown-controls.ts`, `shown-routes.ts`, `footer.ts`, `footer-view.ts`, `footer-fit.ts`, `notes.ts`, `commands.ts`, `settings-ui.ts`, `trace.ts`, `trace-log.ts`, `warm-notice.ts`, `format.ts` |
-| Paid gate, clock & warm | `dispatch.ts`, `paid-gate.ts`, `cache-sites.ts`, `cache-state.ts`, `cached-request.ts`, `lifetime-evidence.ts`, `cache-clock.ts`, `clock-view.ts`, `model-view.ts`, `warm-period.ts`, `warm-ownership.ts`, `keep-warm.ts`, `warm-runner.ts`, `warm-gate.ts`, `warm-settle.ts`, `stop-record.ts`, `timer.ts` |
+| Paid gate, clock & warm | `dispatch.ts` (the gate and the `Approved` quote), `ledger.ts` (display-only cost estimate), `paid-gate.ts`, `cache-sites.ts`, `cache-state.ts`, `cached-request.ts`, `lifetime-evidence.ts`, `cache-clock.ts`, `clock-view.ts`, `model-view.ts`, `warm-period.ts`, `warm-ownership.ts`, `keep-warm.ts`, `warm-runner.ts`, `warm-gate.ts`, `warm-settle.ts`, `stop-record.ts`, `timer.ts` |
 | Compaction & lifecycle | `compact.ts`, `compact-triggers.ts`, `session-lifecycle.ts` |
 
 ## Invariants checked by tests
