@@ -2,11 +2,14 @@
 // the route's materialized card. A reference valuation is made only where the route rests on one identified entry,
 // at standard or at a tier that entry's own controls offer this request. Several possible entries stay unknown
 // under R8, and a tier only the API offers stays unknown on the login, in the price, the reference price and the
-// card savings are shown at. The `/cache-keeper` line says the same comparison the footer counts with: a valid
-// reference valuation where billing is a reference, and nothing more. Offline, on synthetic readings shaped like the
-// published Gemini key and login rows.
+// card savings are shown at. The reference's own rates stand in only for a login with no text table of its own,
+// whose billing is included: a missing or withheld row in the login's own table stays missing, and per-use or
+// unestablished billing gets no valuation. The `/cache-keeper` line says the same comparison the footer counts with:
+// a valid reference valuation where billing is a reference, and nothing more. Offline, on synthetic readings shaped
+// like the published Gemini key and login rows.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { mayDispatch } from "../dispatch.ts";
 import * as R from "../readings/index.ts";
 import {
 	describeValues,
@@ -81,6 +84,10 @@ const ZERO_KEY: R.Ref = "zero/zero-neon";
 const ZERO_PLAN: R.Ref = "zero-plan/zero-neon";
 /** A login whose own standard card states a genuine zero for all four prices, referencing the key. */
 const FREE_PLAN: R.Ref = "acme-free/acme-neon";
+/** A login whose own table states its standard price as missing: an explicit null row. */
+const EXPLICIT: R.Ref = "acme-explicit/acme-neon";
+/** A login whose own table withholds priority, which its own controls offer on `responses`, and has no standard row. */
+const WITHHELD: R.Ref = "acme-withheld/acme-neon";
 
 const INCLUDED: R.Table<R.Billing> = [{ when: {}, value: "included" }];
 /** A Claude-style login: included or charged per use by an explicit mode, unknown without one. */
@@ -155,6 +162,12 @@ const catalog = catalogOf([
 	summary(ZERO_KEY, { window: 1_000_000, maxOutput: 64_000, billing: "per_use", textRates: ZERO_RATES }),
 	login(ZERO_PLAN, [], control(null), { ref: ZERO_KEY, text: ZERO_RATES }),
 	login(FREE_PLAN, FREE_RATES, control(null)),
+	login(EXPLICIT, [{ when: { service_tier: "standard" }, value: null }], control(null)),
+	login(
+		WITHHELD,
+		[{ when: { service_tier: "priority" }, value: null }],
+		control([option("priority", { api: "responses" })]),
+	),
 ]);
 
 const situation = (at: string, service_tier: string | null = null, extra: Partial<Situation> = {}): Situation => ({
@@ -227,6 +240,46 @@ function assertReferenceOnly(values: ShownValues, valuation: Price, label: strin
 	assert.equal(values.raw_billing, "included", label);
 	assert.equal(values.billing, "reference", label);
 	assert.equal(values.price_from, from, label);
+}
+
+/** The reference the route rests on stays known beside a missing valuation. */
+function assertKeepsReference(values: ShownValues, label: string): void {
+	assert.equal(values.reference?.status, "known", label);
+	assert.equal(values.reference?.ref, KEY, label);
+}
+
+/** Both paid actions refuse on a direct route whose own card is incomplete, whatever the reference states. */
+function assertRefused(route: Route, at: Situation, label: string): void {
+	for (const kind of ["summary", "refresh"] as const) {
+		const verdict = mayDispatch({
+			kind,
+			modelDataOn: true,
+			data: catalog,
+			route,
+			marker: null,
+			size: 1000,
+			carried: null,
+			evidence: undefined,
+			serviceTier: at.service_tier,
+			at: at.at,
+			...(at.api ? { api: at.api } : {}),
+			...(at.billing_mode !== undefined ? { billingMode: at.billing_mode } : {}),
+		});
+		assert.equal(verdict.ok, false, `${label} ${kind}`);
+	}
+}
+
+/** The price is the last part of the `/cache-keeper` line. */
+function says(values: ShownValues, price: string, label: string): void {
+	const line = describeValues(values);
+	assert.ok(line.endsWith(`, ${price}`), `${label}: ${line}`);
+}
+
+/** Unknown or no per-token price, never a rate or a counted-at comparison. */
+function saysNoRates(values: ShownValues, price: "price unknown" | "no per-token price", label: string): void {
+	const line = describeValues(values);
+	says(values, price, label);
+	assert.doesNotMatch(line, /counted at|per million|\$/, `${label}: ${line}`);
 }
 
 describe("several possible entries stay unknown under R8, whatever the reference states", () => {
@@ -392,11 +445,15 @@ describe("what a route is established to offer keeps its price and valuation", (
 			const included = shownValues(catalog, route, situation(BEFORE, null, { billing_mode: "included" }));
 			assertReferenceOnly(included, STANDARD, `${route.kind} included`);
 		}
+		// Charged per use, or not known how: no price, and no reference valuation for savings or the footer either.
 		for (const billing_mode of ["usage_credits", null]) {
-			const shown = shownValues(catalog, direct(MODES), situation(BEFORE, null, { billing_mode }));
-			assert.equal(shown.raw_billing, billing_mode === null ? null : "per_use");
-			assert.deepEqual(shown.price, card(UNKNOWN));
-			assert.deepEqual(piCost(shown), piForm(UNKNOWN));
+			for (const route of [direct(MODES), gateway({ ref: MODES, billing_mode })]) {
+				const shown = shownValues(catalog, route, situation(BEFORE, null, { billing_mode }));
+				const label = `${route.kind} ${billing_mode}`;
+				assert.equal(shown.raw_billing, billing_mode === null ? null : "per_use", label);
+				assertNoValuation(shown, label);
+				assertKeepsReference(shown, label);
+			}
 		}
 		for (const adds of [{ "cache.retention": "1h" }, null]) {
 			const shown = shownValues(catalog, gateway({ ref: BARE, adds }), situation(BEFORE));
@@ -441,17 +498,6 @@ describe("the /cache-keeper line says the comparison the footer counts with, and
 	const STANDARD_WORDS = "$3/$15 per million in/out, cache read $0.15, cache write unknown";
 	const countedAt = (rates: string, from: R.Ref = KEY) =>
 		`counted at ${rates}, the API list price of ${from} (this account is not billed per token)`;
-	/** The price is the last part of the line. */
-	function says(values: ShownValues, price: string, label: string): void {
-		const line = describeValues(values);
-		assert.ok(line.endsWith(`, ${price}`), `${label}: ${line}`);
-	}
-	/** Unknown or no per-token price, never a rate or a counted-at comparison. */
-	function saysNoRates(values: ShownValues, price: "price unknown" | "no per-token price", label: string): void {
-		const line = describeValues(values);
-		says(values, price, label);
-		assert.doesNotMatch(line, /counted at|per million|\$/, `${label}: ${line}`);
-	}
 
 	it("a login with no table of its own is counted at its reference, while its price stays unknown", () => {
 		const gatewayLine = describeValues(shownValues(catalog, gateway({ ref: BARE }), situation(BEFORE)));
@@ -535,17 +581,21 @@ describe("the /cache-keeper line says the comparison the footer counts with, and
 	it("billed per use, or billing not established: no fallback to the reference", () => {
 		for (const billing_mode of ["usage_credits", null]) {
 			for (const route of [direct(MODES), gateway({ ref: MODES, billing_mode })]) {
-				const shown = shownValues(catalog, route, situation(BEFORE, null, { billing_mode }));
+				const at = situation(BEFORE, null, { billing_mode });
+				const shown = shownValues(catalog, route, at);
 				const label = `${route.kind} ${billing_mode}`;
 				assert.equal(shown.billing, billing_mode === null ? null : "per_use", label);
-				assert.deepEqual(shown.price, card(UNKNOWN), label);
+				assertNoValuation(shown, label);
 				saysNoRates(shown, "price unknown", label);
+				if (route.kind !== "provimux") assertRefused(route, at, label);
 			}
 		}
-		// The control is meaningful: a reference valuation stands beside the per-use and unestablished direct routes.
-		for (const billing_mode of ["usage_credits", null]) {
-			const shown = shownValues(catalog, direct(MODES), situation(BEFORE, null, { billing_mode }));
-			assert.deepEqual(shown.reference_price, card(STANDARD), `${billing_mode}`);
+		// The same login included is valued at the reference: the billing, not the fixture, withholds the valuation.
+		const included = shownValues(catalog, direct(MODES), situation(BEFORE, null, { billing_mode: "included" }));
+		assertReferenceOnly(included, STANDARD, "included");
+		// Beside a valuation, a per-use or unestablished line still reads only the route's own card.
+		for (const billing of ["per_use", null] as const) {
+			saysNoRates({ ...included, billing, price_from: null }, "price unknown", `${billing} beside a valuation`);
 		}
 	});
 
@@ -578,6 +628,56 @@ describe("the /cache-keeper line says the comparison the footer counts with, and
 				const unknown = shownValues(catalog, route, situation(BEFORE, null, { region }));
 				saysNoRates(unknown, "no per-token price", `${route.kind} region ${region}`);
 			}
+		}
+	});
+});
+
+describe("a missing or withheld price in the login's own table stays missing", () => {
+	it("an explicit null row at standard gets no valuation from the reference", () => {
+		for (const route of [gateway({ ref: EXPLICIT }), direct(EXPLICIT), direct(EXPLICIT, false)]) {
+			for (const at of [BEFORE, AT]) {
+				const shown = shownValues(catalog, route, situation(at));
+				const label = `${route.kind} ${at}`;
+				assertNoValuation(shown, label);
+				assertKeepsReference(shown, label);
+				assert.equal(shown.raw_billing, "included", label);
+				assert.equal(shown.billing, "not_applicable", label);
+				saysNoRates(shown, "no per-token price", label);
+			}
+		}
+		for (const at of [BEFORE, AT]) {
+			assert.equal(publishedOverride(catalog, direct(EXPLICIT), at).cost, undefined, at);
+			assertRefused(direct(EXPLICIT), situation(at), at);
+		}
+	});
+
+	it("a withheld tier the login offers, and a tier its table has no row for, get no valuation", () => {
+		for (const route of [gateway({ ref: WITHHELD }), direct(WITHHELD)]) {
+			for (const at of [BEFORE, AT]) {
+				for (const tier of ["priority", null]) {
+					const shown = shownValues(catalog, route, situation(at, tier));
+					const label = `${route.kind} ${tier} ${at}`;
+					assertNoValuation(shown, label);
+					assertKeepsReference(shown, label);
+					assert.equal(shown.billing, "not_applicable", label);
+					saysNoRates(shown, "no per-token price", label);
+				}
+			}
+		}
+		assertRefused(direct(WITHHELD), situation(BEFORE, "priority"), "priority");
+		assert.equal(publishedOverride(catalog, direct(WITHHELD), BEFORE).cost, undefined);
+	});
+
+	it("the same tier and date on a login with no table of its own are still valued", () => {
+		for (const at of [BEFORE, AT]) {
+			const valuation = at === BEFORE ? PRIORITY : PRIORITY_FROM;
+			assertReferenceOnly(
+				shownValues(catalog, direct(TIERS), situation(at, "priority")),
+				valuation,
+				`priority ${at}`,
+			);
+			const standard = at === BEFORE ? STANDARD : STANDARD_FROM;
+			assertReferenceOnly(shownValues(catalog, direct(BARE), situation(at)), standard, `standard ${at}`);
 		}
 	});
 });

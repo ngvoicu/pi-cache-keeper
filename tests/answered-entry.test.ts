@@ -640,3 +640,70 @@ test("ranked protocol-3 accounts: only top priority avoids ⚠ answered by warni
 	await check("a.eeeeeeeeeeeeeeeeeeee", LOGIN_ENTRY, true, "unlisted account");
 	h.close();
 });
+
+test("a login with no price of its own is counted at its API reference only while included, in the footer and the line", async () => {
+	const KEY_REF = "trial/neon" as const;
+	const OWNLESS = "trial-plan/neon" as const;
+	const NULL_ROW = "trial-null/neon" as const;
+	// A login billed by mode whose reference names the key with no rates of its own: the key's table is read.
+	const login = (ref: R.Ref, textRates: R.Table<R.Card | null>): R.Reading => {
+		const base = summary(ref, {
+			window: 200_000,
+			maxOutput: 4_000,
+			access: "subscription",
+			priceFrom: KEY_REF,
+			textRates,
+			billingRules: [
+				{ when: { billing_mode: "included" }, value: "included" },
+				{ when: { billing_mode: "usage_credits" }, value: "per_use" },
+			],
+			piRef: null,
+		});
+		return { ...base, pricing: { ...base.pricing, reference: { status: "known", ref: KEY_REF } } };
+	};
+	const readings = [
+		summary(KEY_REF, {
+			window: 200_000,
+			maxOutput: 4_000,
+			cost: { input: 4, output: 25, cacheRead: 0.2, cacheWrite: 9 },
+			piRef: null,
+		}),
+		login(OWNLESS, []),
+		login(NULL_ROW, [{ when: {}, value: null }]),
+	];
+	const counted = "counted at $4/$25 per million in/out, cache read $0.2, cache write $9";
+	// Model, entry, the account's billing mode, then the footer's price and the line's.
+	const cases: Array<[string, R.Ref, string | null, string, string]> = [
+		[
+			"neon-included",
+			OWNLESS,
+			"included",
+			"sub, counted at $4/$25 per M",
+			`${counted}, the API list price of ${KEY_REF} (this account is not billed per token)`,
+		],
+		["neon-credits", OWNLESS, "usage_credits", "sub, price unknown", "price unknown"],
+		["neon-unestablished", OWNLESS, null, "sub, price unknown", "price unknown"],
+		["neon-null-row", NULL_ROW, "included", "sub, no per-token price", "no per-token price"],
+	];
+	const routes: Record<string, ModelRouteView> = {};
+	for (const [id, entry, billing_mode] of cases) {
+		const listed = mkAcc(LOGIN_ACCOUNT, 10, "oauth", entry);
+		routes[id] = {
+			modelId: id,
+			ownedBy: "trial",
+			registeredApi: "provimux-codex-responses",
+			accounts: [{ ...listed, forecast: { ...listed.forecast, billing_mode } }],
+		};
+	}
+	const h = harness({ readings, routes, models: cases.map(([id]) => proxy(id, "provimux-codex-responses")) });
+	await h.start();
+	for (const [id, , , footer, line] of cases) {
+		h.select(id);
+		const status = h.statuses.get("cache-keeper") ?? "";
+		assert.ok(status === footer || status.endsWith(` · ${footer}`), `${id} footer: ${status}`);
+		// The line, without the note on the dataset that follows it.
+		const note = (await h.note()).replace(/ \(dataset .*\)$/, "");
+		assert.ok(note.endsWith(`, ${line}`), `${id} line: ${note}`);
+	}
+	h.close();
+});

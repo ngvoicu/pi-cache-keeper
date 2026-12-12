@@ -202,12 +202,14 @@ function piRouteAccounts(
 }
 
 /**
- * The reading a route's reference valuation may rest on: the one candidate, named and evaluated, and the request's
- * tier standard or one that reading's own controls offer it (its API and other conditions included). Candidates are
- * counted before entries are de-duplicated, so one entry on two accounts is two and gets none.
+ * The reading a route's reference valuation may rest on: the one candidate, named and evaluated, billed as included
+ * and with no text table of its own (a missing or withheld row there stays missing), and the request's tier standard
+ * or one that reading's own controls offer it (its API and other conditions included). Candidates are counted before
+ * entries are de-duplicated, so one entry on two accounts is two and gets none.
  */
 function valuedReading(estimate: R.RouteEstimate, readings: R.Reading[], tier: unknown): R.Reading | null {
 	if (estimate.ambiguous || estimate.entries.length !== 1 || readings.length !== 1) return null;
+	if (estimate.billing !== "included" || readings[0]!.pricing.rates.text.length > 0) return null;
 	const offered = tier === "standard" || (typeof tier === "string" && estimate.service_tiers?.includes(tier) === true);
 	return offered ? readings[0]! : null;
 }
@@ -250,7 +252,8 @@ export function shownValues(catalog: R.ReadingsCatalog, route: Route, situation:
 	}
 
 	// The price is the route's own card. A reference stands beside it as a valuation, never as its price: the card
-	// itself where it states a rate, else, for one identified entry at a tier it offers, the reference's own rates.
+	// itself where it states a rate, else, for one identified included entry with no table of its own at a tier it
+	// offers, the reference's own rates.
 	const price = toPriceCard(estimate.price);
 	const reference = estimate.reference;
 	let referencePrice: PriceCard | null = null;
