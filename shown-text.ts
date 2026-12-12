@@ -3,6 +3,7 @@
  * as lower bounds, and one line describing the entry, its limits, cache lifetime and price.
  */
 import * as R from "./readings/index.ts";
+import { savingsPrice } from "./shown-price.ts";
 import { reached, type LowerBounds, type PriceCard, type Route, type ShownValues } from "./shown-routes.ts";
 
 type LimitField = "window" | "max_output";
@@ -83,7 +84,8 @@ function rateWords(price: PriceCard): string | undefined {
 
 function priceWords(values: ShownValues): string {
 	if (values.billing === "not_applicable") return "no per-token price";
-	const rates = rateWords(values.price);
+	// A reference price is counted at the card the footer shows: the route's own, else the valuation beside it.
+	const rates = rateWords(values.billing === "reference" ? savingsPrice(values) : values.price);
 	if (!rates) return "price unknown";
 	if (values.billing === "reference") {
 		const listPriceOf = values.price_from ?? "another entry";

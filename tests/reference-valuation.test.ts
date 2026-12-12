@@ -2,11 +2,14 @@
 // the route's materialized card. A reference valuation is made only where the route rests on one identified entry,
 // at standard or at a tier that entry's own controls offer this request. Several possible entries stay unknown
 // under R8, and a tier only the API offers stays unknown on the login, in the price, the reference price and the
-// card savings are shown at. Offline, on synthetic readings shaped like the published Gemini key and login rows.
+// card savings are shown at. The `/cache-keeper` line says the same comparison the footer counts with: a valid
+// reference valuation where billing is a reference, and nothing more. Offline, on synthetic readings shaped like the
+// published Gemini key and login rows.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import * as R from "../readings/index.ts";
 import {
+	describeValues,
 	type GatewayRouteAccount,
 	piRoute,
 	publishedOverride,
@@ -73,6 +76,11 @@ const FULL: Price = [4, 20, 0.4, 5];
 /** A key whose standard card is region-guarded, and a login with no table of its own that references it. */
 const GEO_KEY: R.Ref = "geo/geo-neon";
 const GEO_PLAN: R.Ref = "geo-plan/geo-neon";
+/** A key stating a genuine zero input and cache read price and no write price, and a login with no table of its own. */
+const ZERO_KEY: R.Ref = "zero/zero-neon";
+const ZERO_PLAN: R.Ref = "zero-plan/zero-neon";
+/** A login whose own standard card states a genuine zero for all four prices, referencing the key. */
+const FREE_PLAN: R.Ref = "acme-free/acme-neon";
 
 const INCLUDED: R.Table<R.Billing> = [{ when: {}, value: "included" }];
 /** A Claude-style login: included or charged per use by an explicit mode, unknown without one. */
@@ -128,6 +136,12 @@ const GEO_RATES: R.Table<R.Card | null> = [
 const FULL_RATES: R.Table<R.Card | null> = [
 	{ when: { service_tier: "standard" }, value: { input: 4, output: 20, cache_read: 0.4, cache_write: { "*": 5 } } },
 ];
+const ZERO_RATES: R.Table<R.Card | null> = [
+	{ when: { service_tier: "standard" }, value: { input: 0, output: 1.5, cache_read: 0, cache_write: { "*": null } } },
+];
+const FREE_RATES: R.Table<R.Card | null> = [
+	{ when: { service_tier: "standard" }, value: { input: 0, output: 0, cache_read: 0, cache_write: { "*": 0 } } },
+];
 const catalog = catalogOf([
 	{ ...keyReading, controls: { ...keyReading.controls, service_tier: control([option("flex"), option("priority")]) } },
 	login(PLAN, dated({ service_tier: "standard", batch: false }, [3, 15, 0.15], 15), control(null)),
@@ -138,6 +152,9 @@ const catalog = catalogOf([
 	login(MODES, [], control(null), undefined, BY_MODE),
 	summary(FULL_KEY, { window: 1_000_000, maxOutput: 64_000, billing: "per_use", textRates: FULL_RATES }),
 	login(FULL_PLAN, [], control(null), { ref: FULL_KEY, text: FULL_RATES }),
+	summary(ZERO_KEY, { window: 1_000_000, maxOutput: 64_000, billing: "per_use", textRates: ZERO_RATES }),
+	login(ZERO_PLAN, [], control(null), { ref: ZERO_KEY, text: ZERO_RATES }),
+	login(FREE_PLAN, FREE_RATES, control(null)),
 ]);
 
 const situation = (at: string, service_tier: string | null = null, extra: Partial<Situation> = {}): Situation => ({
@@ -417,5 +434,150 @@ describe("unknown and partial prices keep their guards", () => {
 			}
 		}
 		assert.deepEqual(publishedOverride(catalog, direct(FULL_KEY, false), BEFORE).cost, piForm(FULL));
+	});
+});
+
+describe("the /cache-keeper line says the comparison the footer counts with, and nothing more", () => {
+	const STANDARD_WORDS = "$3/$15 per million in/out, cache read $0.15, cache write unknown";
+	const countedAt = (rates: string, from: R.Ref = KEY) =>
+		`counted at ${rates}, the API list price of ${from} (this account is not billed per token)`;
+	/** The price is the last part of the line. */
+	function says(values: ShownValues, price: string, label: string): void {
+		const line = describeValues(values);
+		assert.ok(line.endsWith(`, ${price}`), `${label}: ${line}`);
+	}
+	/** Unknown or no per-token price, never a rate or a counted-at comparison. */
+	function saysNoRates(values: ShownValues, price: "price unknown" | "no per-token price", label: string): void {
+		const line = describeValues(values);
+		says(values, price, label);
+		assert.doesNotMatch(line, /counted at|per million|\$/, `${label}: ${line}`);
+	}
+
+	it("a login with no table of its own is counted at its reference, while its price stays unknown", () => {
+		const gatewayLine = describeValues(shownValues(catalog, gateway({ ref: BARE }), situation(BEFORE)));
+		assert.equal(
+			gatewayLine,
+			`${BARE}: subscription, window 1,000,000, output 64,000, cache lifetime unknown, ${countedAt(STANDARD_WORDS)}`,
+		);
+		for (const route of [
+			gateway({ ref: BARE }),
+			direct(BARE),
+			direct(BARE, false),
+			gateway({ answered: [BARE, BARE] }),
+		]) {
+			const shown = shownValues(catalog, route, situation(BEFORE));
+			assertReferenceOnly(shown, STANDARD, `${route.kind} values`);
+			says(shown, countedAt(STANDARD_WORDS), `${route.kind} ${JSON.stringify(route)}`);
+		}
+		for (const route of [gateway({ ref: FULL_PLAN }), direct(FULL_PLAN)]) {
+			const words = "$4/$20 per million in/out, cache read $0.4, cache write $5";
+			says(shownValues(catalog, route, situation(BEFORE)), countedAt(words, FULL_KEY), `${route.kind} four prices`);
+		}
+		for (const route of [gateway({ ref: TIERS }), direct(TIERS)]) {
+			const words = "$5.4/$27 per million in/out, cache read $0.27, cache write unknown";
+			says(shownValues(catalog, route, situation(BEFORE, "priority")), countedAt(words), `${route.kind} own option`);
+		}
+		for (const route of [gateway({ ref: MODES, billing_mode: "included" }), direct(MODES)]) {
+			const included = shownValues(catalog, route, situation(BEFORE, null, { billing_mode: "included" }));
+			says(included, countedAt(STANDARD_WORDS), `${route.kind} included by mode`);
+		}
+		for (const route of [gateway({ ref: GEO_PLAN }), direct(GEO_PLAN)]) {
+			const global = shownValues(catalog, route, situation(BEFORE, null, { region: "global" }));
+			says(global, countedAt("$2/$10 per million in/out, cache read $0.2, cache write unknown", GEO_KEY), "global");
+			const europe = shownValues(catalog, route, situation(BEFORE, null, { region: "europe" }));
+			says(
+				europe,
+				countedAt("$2.2/$11 per million in/out, cache read $0.22, cache write unknown", GEO_KEY),
+				"europe",
+			);
+		}
+	});
+
+	it("a genuine zero is said as $0, an absent price as unknown", () => {
+		for (const route of [gateway({ ref: ZERO_PLAN }), direct(ZERO_PLAN)]) {
+			const shown = shownValues(catalog, route, situation(BEFORE));
+			assertReferenceOnly(shown, [0, 1.5, 0, null], `${route.kind} zero reference`, ZERO_KEY);
+			const words = "$0/$1.5 per million in/out, cache read $0, cache write unknown";
+			says(shown, countedAt(words, ZERO_KEY), `${route.kind} zero reference`);
+		}
+		// A login's own zero card is its price, never replaced by the reference's dearer rates.
+		for (const route of [gateway({ ref: FREE_PLAN }), direct(FREE_PLAN)]) {
+			const shown = shownValues(catalog, route, situation(BEFORE));
+			assert.deepEqual(shown.price, card([0, 0, 0, 0]), route.kind);
+			const words = "$0/$0 per million in/out, cache read $0, cache write $0";
+			says(shown, countedAt(words), `${route.kind} own zero card`);
+		}
+	});
+
+	it("the route's own card keeps its wording", () => {
+		for (const route of [gateway({ ref: PLAN }), direct(PLAN)]) {
+			says(shownValues(catalog, route, situation(BEFORE)), countedAt(STANDARD_WORDS), `${route.kind} own card`);
+		}
+		for (const route of [gateway({ ref: KEY }), direct(KEY, false)]) {
+			says(shownValues(catalog, route, situation(BEFORE)), STANDARD_WORDS, `${route.kind} key`);
+			const priority = shownValues(catalog, route, situation(BEFORE, "priority"));
+			says(priority, "$5.4/$27 per million in/out, cache read $0.27, cache write unknown", `${route.kind} priority`);
+		}
+	});
+
+	it("an absent input or output stays unknown: no partial card is completed or said as zero", () => {
+		for (const at of [AT, AFTER]) {
+			for (const route of [gateway({ ref: BARE }), direct(BARE), gateway({ ref: PLAN }), direct(PLAN)]) {
+				const shown = shownValues(catalog, route, situation(at));
+				assert.equal(shown.billing, "reference", `${route.kind} ${at}`);
+				saysNoRates(shown, "price unknown", `${route.kind} ${at}`);
+			}
+			const tier = shownValues(catalog, gateway({ ref: TIERS }), situation(at, "priority"));
+			saysNoRates(tier, "price unknown", `own option ${at}`);
+		}
+	});
+
+	it("billed per use, or billing not established: no fallback to the reference", () => {
+		for (const billing_mode of ["usage_credits", null]) {
+			for (const route of [direct(MODES), gateway({ ref: MODES, billing_mode })]) {
+				const shown = shownValues(catalog, route, situation(BEFORE, null, { billing_mode }));
+				const label = `${route.kind} ${billing_mode}`;
+				assert.equal(shown.billing, billing_mode === null ? null : "per_use", label);
+				assert.deepEqual(shown.price, card(UNKNOWN), label);
+				saysNoRates(shown, "price unknown", label);
+			}
+		}
+		// The control is meaningful: a reference valuation stands beside the per-use and unestablished direct routes.
+		for (const billing_mode of ["usage_credits", null]) {
+			const shown = shownValues(catalog, direct(MODES), situation(BEFORE, null, { billing_mode }));
+			assert.deepEqual(shown.reference_price, card(STANDARD), `${billing_mode}`);
+		}
+	});
+
+	it("several candidates, a tier the login does not offer and an unknown region keep no price", () => {
+		for (const at of [BEFORE, AT]) {
+			for (const ref of [BARE, FULL_PLAN, ZERO_PLAN]) {
+				saysNoRates(
+					shownValues(catalog, gateway({ ref }, { ref }), situation(at)),
+					"no per-token price",
+					`${ref} ${at}`,
+				);
+				const beside = shownValues(catalog, gateway({ ref }, undisclosed), situation(at));
+				assert.doesNotMatch(describeValues(beside), /counted at|per million/, `${ref} ${at} undisclosed`);
+			}
+			const two = shownValues(catalog, gateway({ ref: PLAN }, { ref: PLAN }), situation(AT));
+			assert.doesNotMatch(describeValues(two), /counted at|per million/, `two accounts ${at}`);
+			for (const tier of ["flex", "priority", "ultrafast"]) {
+				for (const route of [gateway({ ref: BARE }), direct(BARE), gateway({ ref: PLAN }), direct(ZERO_PLAN)]) {
+					const label = `${route.kind} ${tier} ${at}`;
+					saysNoRates(shownValues(catalog, route, situation(at, tier)), "no per-token price", label);
+				}
+			}
+		}
+		for (const api of ["chat-completions", "messages"]) {
+			const other = shownValues(catalog, direct(TIERS), situation(BEFORE, "priority", { api }));
+			saysNoRates(other, "no per-token price", api);
+		}
+		for (const route of [gateway({ ref: GEO_PLAN }), direct(GEO_PLAN)]) {
+			for (const region of [null, undefined]) {
+				const unknown = shownValues(catalog, route, situation(BEFORE, null, { region }));
+				saysNoRates(unknown, "no per-token price", `${route.kind} region ${region}`);
+			}
+		}
 	});
 });
