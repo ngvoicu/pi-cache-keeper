@@ -146,11 +146,13 @@ function compareDescending(left: number | null, right: number | null, unknownFir
 }
 
 /**
- * The candidate whose price the route shows, when every input rate is known: the highest input rate, then the
- * highest output rate (unknown last), then the entry, then the highest cache-write rate (unknown first), then the
- * first listed.
+ * The candidate whose price the route shows. One evaluated candidate is it, with every rate it states, known input
+ * or not; one that nothing is known of is none. Of several (R8), none unless every input rate is known: then the
+ * highest input rate, then the highest output rate (unknown last), then the entry, then the highest cache-write rate
+ * (unknown first), then the first listed.
  */
 function priciest(candidates: readonly Candidate[]): Candidate | null {
+	if (candidates.length === 1) return candidates[0]!.evaluation !== null ? candidates[0]! : null;
 	const allPriced =
 		candidates.length > 0 &&
 		candidates.every((candidate) => candidate.evaluation !== null && candidate.evaluation.price[0] !== null);
