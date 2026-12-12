@@ -201,11 +201,15 @@ function piRouteAccounts(
 	}));
 }
 
-/** The reference of the only reading, when there is exactly one and its reference is known. */
-function soleKnownReference(readings: R.Reading[]): R.Reference | null {
-	if (readings.length !== 1) return null;
-	const reference = readings[0]!.pricing.reference;
-	return reference?.status === "known" ? reference : null;
+/**
+ * The reading a route's reference valuation may rest on: the one candidate, named and evaluated, and the request's
+ * tier standard or one that reading's own controls offer it (its API and other conditions included). Candidates are
+ * counted before entries are de-duplicated, so one entry on two accounts is two and gets none.
+ */
+function valuedReading(estimate: R.RouteEstimate, readings: R.Reading[], tier: unknown): R.Reading | null {
+	if (estimate.ambiguous || estimate.entries.length !== 1 || readings.length !== 1) return null;
+	const offered = tier === "standard" || (typeof tier === "string" && estimate.service_tiers?.includes(tier) === true);
+	return offered ? readings[0]! : null;
 }
 
 /** Evaluate one route in one situation against `providers.dev` v2 `ReadingsCatalog`. Pure. */
@@ -245,14 +249,17 @@ export function shownValues(catalog: R.ReadingsCatalog, route: Route, situation:
 		});
 	}
 
+	// The price is the route's own card. A reference stands beside it as a valuation, never as its price: the card
+	// itself where it states a rate, else, for one identified entry at a tier it offers, the reference's own rates.
 	const price = toPriceCard(estimate.price);
-	const effectiveReference = estimate.reference ?? soleKnownReference(readings);
+	const reference = estimate.reference;
 	let referencePrice: PriceCard | null = null;
-	if (effectiveReference?.status === "known") {
-		if (hasAnyRate(price)) referencePrice = { ...price };
-		else if (readings.length === 1) {
+	if (reference?.status === "known" && hasAnyRate(price)) referencePrice = { ...price };
+	else if (reference?.status === "known") {
+		const referenceFacts = buildFacts(situation, resolvedApi, resolvedRegion);
+		const valued = valuedReading(estimate, readings, referenceFacts.service_tier);
+		if (valued) {
 			const unknownRewrite = addsUnknown(route, situation.claude_block);
-			const referenceFacts = buildFacts(situation, resolvedApi, resolvedRegion);
 			if (
 				route.kind === "provimux" &&
 				route.accounts.length === 1 &&
@@ -261,20 +268,18 @@ export function shownValues(catalog: R.ReadingsCatalog, route: Route, situation:
 			) {
 				referenceFacts.cache_hint = route.accounts[0]!.adds["cache.retention"];
 			}
-			referencePrice = resolveReferenceCard(catalog, readings[0]!, referenceFacts, generatedAt, unknownRewrite);
+			referencePrice = resolveReferenceCard(catalog, valued, referenceFacts, generatedAt, unknownRewrite);
 		}
 	}
-	const unpricedIncluded = !hasAnyRate(price) && estimate.billing === "included";
-	const effectivePrice = unpricedIncluded && referencePrice ? referencePrice : price;
-	const { billing, price_from } = mapBilling(estimate.billing, effectiveReference, effectivePrice, referencePrice);
+	const { billing, price_from } = mapBilling(estimate.billing, reference, price, referencePrice);
 	return {
 		entries: [...estimate.entries],
 		access: estimate.access,
 		billing,
 		raw_billing: estimate.billing,
-		reference: effectiveReference,
+		reference,
 		price_from,
-		price: effectivePrice,
+		price,
 		reference_price: referencePrice,
 		window: estimate.input_window,
 		max_output: estimate.max_output,

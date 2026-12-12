@@ -1,0 +1,421 @@
+// A login's API reference is a valuation beside the route's own card, never a price of its own. The shown price is
+// the route's materialized card. A reference valuation is made only where the route rests on one identified entry,
+// at standard or at a tier that entry's own controls offer this request. Several possible entries stay unknown
+// under R8, and a tier only the API offers stays unknown on the login, in the price, the reference price and the
+// card savings are shown at. Offline, on synthetic readings shaped like the published Gemini key and login rows.
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import * as R from "../readings/index.ts";
+import {
+	type GatewayRouteAccount,
+	piRoute,
+	publishedOverride,
+	type Route,
+	type Situation,
+	type ShownValues,
+	savingsPrice,
+	shownValues,
+	valuedModel,
+} from "../shown.ts";
+import { catalogOf, summary } from "./data-fixture.ts";
+
+type Price = readonly [number | null, number | null, number | null, number | null];
+const UNKNOWN: Price = [null, null, null, null];
+const card = (price: Price) => ({ input: price[0], output: price[1], cache_read: price[2], cache_write: price[3] });
+
+const BEFORE = "2027-01-11T23:59:59.999Z";
+const AT = "2027-01-12T00:00:00.000Z";
+const AFTER = "2027-01-13T00:00:00.000Z";
+
+/** One tier's card, withdrawing input and cache read from 2027-01-12 on and keeping output; no write price. */
+const dated = (when: R.When, before: [number, number, number], output: number): R.Rule<R.Card | null>[] => [
+	{
+		when: { ...when, date_range: { from: "2027-01-12", until: null } },
+		value: { input: null, output, cache_read: null, cache_write: { "*": null } },
+	},
+	{
+		when,
+		value: { input: before[0], output: before[1], cache_read: before[2], cache_write: { "*": null } },
+	},
+];
+const STANDARD: Price = [3, 15, 0.15, null];
+const STANDARD_FROM: Price = [null, 15, null, null];
+const PRIORITY: Price = [5.4, 27, 0.27, null];
+const PRIORITY_FROM: Price = [null, 27, null, null];
+const FLEX: Price = [1.5, 7.5, 0.075, null];
+const FLEX_FROM: Price = [null, 7.5, null, null];
+/** The API key's own schedule: standard, priority and flex, each dated. */
+const API_RATES: R.Table<R.Card | null> = [
+	...dated({ service_tier: "standard" }, [3, 15, 0.15], 15),
+	...dated({ service_tier: "priority", batch: false }, [5.4, 27, 0.27], 27),
+	...dated({ service_tier: "flex", batch: false }, [1.5, 7.5, 0.075], 7.5),
+];
+const rates = (text: R.Table<R.Card | null>): R.Rates => ({ text, other: [], withheld: [] });
+const control = (options: R.Control["options"]): R.Control =>
+	options === null
+		? { support: "unknown", default: [], options: null }
+		: { support: "supported", default: [], options };
+const option = (value: string, when: R.When = {}): R.ControlOption => ({ value, when, settings: [], profile: null });
+
+const KEY: R.Ref = "acme/acme-neon";
+/** A login whose own card is standard only and whose tier support is unknown (the Ultra and Copilot shape). */
+const PLAN: R.Ref = "acme-plan/acme-neon";
+/** A login with no table of its own. */
+const BARE: R.Ref = "acme-bare/acme-neon";
+/** A login with no table of its own whose own controls offer priority on `responses` only. */
+const TIERS: R.Ref = "acme-tiers/acme-neon";
+/** A login with no table of its own, billed by an explicit mode. */
+const MODES: R.Ref = "acme-modes/acme-neon";
+/** A key stating all four standard prices, and a login with no table of its own that references it. */
+const FULL_KEY: R.Ref = "full/full-neon";
+const FULL_PLAN: R.Ref = "full-plan/full-neon";
+const FULL: Price = [4, 20, 0.4, 5];
+/** A key whose standard card is region-guarded, and a login with no table of its own that references it. */
+const GEO_KEY: R.Ref = "geo/geo-neon";
+const GEO_PLAN: R.Ref = "geo-plan/geo-neon";
+
+const INCLUDED: R.Table<R.Billing> = [{ when: {}, value: "included" }];
+/** A Claude-style login: included or charged per use by an explicit mode, unknown without one. */
+const BY_MODE: R.Table<R.Billing> = [
+	{ when: { billing_mode: "included" }, value: "included" },
+	{ when: { billing_mode: "usage_credits" }, value: "per_use" },
+];
+
+function login(
+	ref: R.Ref,
+	own: R.Table<R.Card | null>,
+	tiers: R.Control,
+	reference: { ref: R.Ref; text: R.Table<R.Card | null> } = { ref: KEY, text: API_RATES },
+	billing: R.Table<R.Billing> = INCLUDED,
+): R.Reading {
+	const [provider, model] = ref.split("/") as [string, string];
+	const base = summary(ref, {
+		window: 1_000_000,
+		maxOutput: 64_000,
+		access: "subscription",
+		billing: "reference",
+		priceFrom: reference.ref,
+		textRates: own,
+		// Like the Copilot rows: the subscription reading answers both of Pi's sign-ins.
+		pi: [
+			{ provider, sign_in: "login", model },
+			{ provider, sign_in: "api_key", model },
+		],
+	});
+	return {
+		...base,
+		controls: { ...base.controls, service_tier: tiers },
+		pricing: {
+			...base.pricing,
+			rates: rates(own),
+			billing,
+			reference: { status: "known", ref: reference.ref, rates: rates(reference.text) },
+		},
+	};
+}
+
+const keyReading = summary(KEY, { window: 1_000_000, maxOutput: 64_000, billing: "per_use", textRates: API_RATES });
+const GEO_RATES: R.Table<R.Card | null> = [
+	{
+		when: { service_tier: "standard", region: "global" },
+		value: { input: 2, output: 10, cache_read: 0.2, cache_write: { "*": null } },
+	},
+	{
+		when: { service_tier: "standard", region: "europe" },
+		value: { input: 2.2, output: 11, cache_read: 0.22, cache_write: { "*": null } },
+	},
+];
+const FULL_RATES: R.Table<R.Card | null> = [
+	{ when: { service_tier: "standard" }, value: { input: 4, output: 20, cache_read: 0.4, cache_write: { "*": 5 } } },
+];
+const catalog = catalogOf([
+	{ ...keyReading, controls: { ...keyReading.controls, service_tier: control([option("flex"), option("priority")]) } },
+	login(PLAN, dated({ service_tier: "standard", batch: false }, [3, 15, 0.15], 15), control(null)),
+	login(BARE, [], control(null)),
+	login(TIERS, [], control([option("priority", { api: "responses" })])),
+	summary(GEO_KEY, { window: 1_000_000, maxOutput: 64_000, billing: "per_use", textRates: GEO_RATES }),
+	login(GEO_PLAN, [], control(null), { ref: GEO_KEY, text: GEO_RATES }),
+	login(MODES, [], control(null), undefined, BY_MODE),
+	summary(FULL_KEY, { window: 1_000_000, maxOutput: 64_000, billing: "per_use", textRates: FULL_RATES }),
+	login(FULL_PLAN, [], control(null), { ref: FULL_KEY, text: FULL_RATES }),
+]);
+
+const situation = (at: string, service_tier: string | null = null, extra: Partial<Situation> = {}): Situation => ({
+	input_tokens: 0,
+	lifetime: null,
+	service_tier,
+	at,
+	api: "responses",
+	...extra,
+});
+type Account = Partial<GatewayRouteAccount> & { ref?: R.Ref };
+const account = ({ ref, ...rest }: Account, index: number): GatewayRouteAccount => ({
+	access: ref === KEY || ref === GEO_KEY || ref === FULL_KEY ? "key" : "login",
+	account: `acct-${index}`,
+	answered: ref ? [ref] : [],
+	expected: null,
+	adds: {},
+	billing_mode: null,
+	...rest,
+});
+const gateway = (...accounts: Account[]): Route => ({
+	kind: "provimux",
+	model: "acme-neon",
+	accounts: accounts.map(account),
+});
+const direct = (ref: R.Ref, login = true): Route => {
+	const [provider, id] = ref.split("/") as [string, string];
+	return piRoute({ provider, id }, login);
+};
+const undisclosed: Account = { access: "unknown", account: "undisclosed", adds: null };
+
+const piCost = (values: ShownValues) =>
+	valuedModel({ contextWindow: 0, maxTokens: 0, cost: { input: 1, output: 1, cacheRead: 1, cacheWrite: 1 } }, values, {
+		short: null,
+		long: null,
+	}).cost;
+const piForm = (price: Price) => ({
+	input: price[0] ?? 0,
+	output: price[1] ?? 0,
+	cacheRead: price[2] ?? 0,
+	cacheWrite: price[3] ?? 0,
+});
+
+/** No price, no reference valuation, nothing for savings or for Pi's model to count. */
+function assertNoValuation(values: ShownValues, label: string): void {
+	assert.deepEqual(values.price, card(UNKNOWN), label);
+	assert.equal(values.reference_price, null, label);
+	assert.deepEqual(savingsPrice(values), card(UNKNOWN), label);
+	assert.deepEqual(piCost(values), piForm(UNKNOWN), label);
+	assert.equal(values.price_from, null, label);
+}
+
+/** The route's own card, the same card as its reference valuation, priced at the login's API reference. */
+function assertOwnCard(values: ShownValues, price: Price, label: string): void {
+	assert.deepEqual(values.price, card(price), label);
+	assert.deepEqual(values.reference_price, card(price), label);
+	assert.deepEqual(savingsPrice(values), card(price), label);
+	assert.deepEqual(piCost(values), piForm(price), label);
+	assert.equal(values.raw_billing, "included", label);
+	assert.equal(values.billing, "reference", label);
+	assert.equal(values.price_from, KEY, label);
+}
+
+/** No price of the route's own; a reference valuation alone, at the reference's rates for this request. */
+function assertReferenceOnly(values: ShownValues, valuation: Price, label: string, from: R.Ref = KEY): void {
+	assert.deepEqual(values.price, card(UNKNOWN), label);
+	assert.deepEqual(values.reference_price, card(valuation), label);
+	assert.deepEqual(savingsPrice(values), card(valuation), label);
+	assert.deepEqual(piCost(values), piForm(UNKNOWN), label);
+	assert.equal(values.raw_billing, "included", label);
+	assert.equal(values.billing, "reference", label);
+	assert.equal(values.price_from, from, label);
+}
+
+describe("several possible entries stay unknown under R8, whatever the reference states", () => {
+	it("one login entry on two accounts: the output the reference states is not recovered", () => {
+		for (const at of [AT, AFTER]) {
+			for (const accounts of [
+				[{ ref: PLAN }, { ref: PLAN }],
+				[{ ref: PLAN }, { ref: PLAN, adds: { "cache.retention": "1h" } }],
+				[{ ref: PLAN }, { ref: PLAN, adds: null }],
+				[{ ref: PLAN }, { ref: PLAN }, undisclosed],
+				[{ ref: PLAN }, undisclosed],
+				[{ ref: PLAN }, { ref: KEY }],
+				[{ ref: KEY }, { ref: PLAN }],
+				[{ answered: [PLAN, KEY] }],
+			]) {
+				const label = `${at} ${JSON.stringify(accounts)}`;
+				const shown = shownValues(catalog, gateway(...accounts), situation(at));
+				assertNoValuation(shown, label);
+				assert.equal(shown.reference, null, label);
+			}
+		}
+	});
+
+	it("with input known on every candidate, R8 still shows the dearest whole card", () => {
+		const two = shownValues(catalog, gateway({ ref: PLAN }, { ref: PLAN }), situation(BEFORE));
+		assertOwnCard(two, STANDARD, "two accounts before the change");
+		const tie = shownValues(catalog, gateway({ ref: KEY }, { ref: PLAN }), situation(BEFORE));
+		assert.deepEqual(tie.price, card(STANDARD));
+		assert.deepEqual(tie.reference_price, card(STANDARD));
+		assert.equal(tie.raw_billing, null);
+	});
+
+	it("a login with no table of its own on two accounts gets no reference valuation, whatever its mode", () => {
+		for (const at of [BEFORE, AT]) {
+			for (const ref of [BARE, FULL_PLAN]) {
+				assertNoValuation(shownValues(catalog, gateway({ ref }, { ref }), situation(at)), `${ref} ${at}`);
+				const withUnknown = gateway({ ref }, undisclosed);
+				assertNoValuation(
+					shownValues(catalog, withUnknown, situation(at)),
+					`${ref} ${at} beside an undisclosed account`,
+				);
+			}
+			// Billed per use, or not known how: no included price to fill, and still no valuation for savings.
+			for (const billing_mode of [null, "included", "usage_credits"]) {
+				const two = gateway({ ref: MODES, billing_mode }, { ref: MODES, billing_mode });
+				assertNoValuation(shownValues(catalog, two, situation(at)), `${billing_mode} ${at}`);
+			}
+		}
+		const tiers = gateway({ ref: TIERS }, { ref: TIERS });
+		assertNoValuation(shownValues(catalog, tiers, situation(BEFORE, "priority")), "an offered tier on two accounts");
+	});
+
+	it("the same entry answered twice on one account is one candidate", () => {
+		const repeated = gateway({ answered: [PLAN, PLAN] });
+		assertOwnCard(shownValues(catalog, repeated, situation(BEFORE)), STANDARD, "before");
+		assertOwnCard(shownValues(catalog, repeated, situation(AT)), STANDARD_FROM, "from the change");
+		const bare = gateway({ answered: [BARE, BARE] });
+		assertReferenceOnly(shownValues(catalog, bare, situation(BEFORE)), STANDARD, "no table of its own");
+		assertNoValuation(shownValues(catalog, repeated, situation(BEFORE, "priority")), "an unestablished tier");
+	});
+});
+
+describe("a named tier the login's own controls do not establish stays unknown", () => {
+	const routes: [string, Route][] = [
+		["gateway", gateway({ ref: PLAN })],
+		["direct login", direct(PLAN)],
+		["direct key sign-in to the subscription reading", direct(PLAN, false)],
+		["gateway, no table of its own", gateway({ ref: BARE })],
+		["direct, no table of its own", direct(BARE)],
+		["expected, not answered", gateway({ expected: PLAN })],
+		["answered login, expected key", gateway({ ref: PLAN, expected: KEY })],
+	];
+	for (const [label, route] of routes) {
+		it(`${label}: flex, priority and an unnamed tier, before and after the change`, () => {
+			for (const at of [BEFORE, AT, AFTER]) {
+				for (const tier of ["flex", "priority", "ultrafast"]) {
+					const shown = shownValues(catalog, route, situation(at, tier));
+					assertNoValuation(shown, `${label} ${tier} ${at}`);
+					assert.equal(shown.billing, "not_applicable", `${label} ${tier} ${at}`);
+				}
+			}
+		});
+	}
+
+	it("an option offered on another API does not count for this one", () => {
+		for (const route of [gateway({ ref: TIERS }), direct(TIERS)]) {
+			for (const api of ["chat-completions", "messages"]) {
+				assertNoValuation(shownValues(catalog, route, situation(BEFORE, "priority", { api })), api);
+			}
+			assertNoValuation(shownValues(catalog, route, situation(BEFORE, "flex")), "flex is not offered");
+		}
+	});
+
+	it("a gateway that names the login after a key-first fallback gets no API tier price", () => {
+		// The configured key and login: two candidates, the login without priority, so no price.
+		assertNoValuation(
+			shownValues(catalog, gateway({ ref: KEY }, { ref: PLAN }), situation(BEFORE, "priority")),
+			"configured",
+		);
+		// A receipt that names the login narrows the route to it; its controls still do not offer priority.
+		assertNoValuation(shownValues(catalog, gateway({ ref: PLAN }), situation(BEFORE, "priority")), "served");
+	});
+});
+
+describe("what a route is established to offer keeps its price and valuation", () => {
+	it("an API key keeps its own named tiers, before and after the change, direct and through a gateway", () => {
+		for (const route of [direct(KEY, false), gateway({ ref: KEY })]) {
+			for (const [tier, before, from] of [
+				[null, STANDARD, STANDARD_FROM],
+				["priority", PRIORITY, PRIORITY_FROM],
+				["flex", FLEX, FLEX_FROM],
+			] as const) {
+				for (const [at, price] of [
+					[BEFORE, before],
+					[AT, from],
+					[AFTER, from],
+				] as const) {
+					const shown = shownValues(catalog, route, situation(at, tier));
+					const label = `${route.kind} ${tier} ${at}`;
+					assert.deepEqual(shown.price, card(price), label);
+					assert.equal(shown.billing, "per_use", label);
+					assert.equal(shown.reference_price, null, label);
+					assert.deepEqual(piCost(shown), piForm(price), label);
+				}
+			}
+		}
+	});
+
+	it("one identified login keeps its own standard card and its reference", () => {
+		for (const route of [gateway({ ref: PLAN }), direct(PLAN), direct(PLAN, false)]) {
+			assertOwnCard(shownValues(catalog, route, situation(BEFORE)), STANDARD, `${route.kind} before`);
+			assertOwnCard(shownValues(catalog, route, situation(AT)), STANDARD_FROM, `${route.kind} from the change`);
+		}
+	});
+
+	it("a login's own option, matched with its API, is valued at the reference's rates for that tier", () => {
+		for (const route of [gateway({ ref: TIERS }), direct(TIERS)]) {
+			assertReferenceOnly(shownValues(catalog, route, situation(BEFORE, "priority")), PRIORITY, "before");
+			assertReferenceOnly(shownValues(catalog, route, situation(AT, "priority")), PRIORITY_FROM, "from the change");
+			assertReferenceOnly(shownValues(catalog, route, situation(BEFORE)), STANDARD, "standard");
+		}
+	});
+
+	it("a login with no table of its own is valued at its reference at standard: modes, additions, regions", () => {
+		for (const route of [gateway({ ref: BARE }), direct(BARE), direct(BARE, false)]) {
+			assertReferenceOnly(shownValues(catalog, route, situation(BEFORE)), STANDARD, `${route.kind} before`);
+			assertReferenceOnly(
+				shownValues(catalog, route, situation(AT)),
+				STANDARD_FROM,
+				`${route.kind} from the change`,
+			);
+		}
+		for (const route of [gateway({ ref: FULL_PLAN }), direct(FULL_PLAN)]) {
+			assertReferenceOnly(
+				shownValues(catalog, route, situation(BEFORE)),
+				FULL,
+				`${route.kind} four prices`,
+				FULL_KEY,
+			);
+		}
+		// An explicit mode decides the billing; included is valued at the reference, and no mode fills the price.
+		for (const route of [gateway({ ref: MODES, billing_mode: "included" }), direct(MODES)]) {
+			const included = shownValues(catalog, route, situation(BEFORE, null, { billing_mode: "included" }));
+			assertReferenceOnly(included, STANDARD, `${route.kind} included`);
+		}
+		for (const billing_mode of ["usage_credits", null]) {
+			const shown = shownValues(catalog, direct(MODES), situation(BEFORE, null, { billing_mode }));
+			assert.equal(shown.raw_billing, billing_mode === null ? null : "per_use");
+			assert.deepEqual(shown.price, card(UNKNOWN));
+			assert.deepEqual(piCost(shown), piForm(UNKNOWN));
+		}
+		for (const adds of [{ "cache.retention": "1h" }, null]) {
+			const shown = shownValues(catalog, gateway({ ref: BARE, adds }), situation(BEFORE));
+			assertReferenceOnly(shown, STANDARD, JSON.stringify(adds));
+		}
+		// The reference's own region rules apply: a named region prices, an unknown one does not.
+		for (const route of [gateway({ ref: GEO_PLAN }), direct(GEO_PLAN)]) {
+			const global = shownValues(catalog, route, situation(BEFORE, null, { region: "global" }));
+			assertReferenceOnly(global, [2, 10, 0.2, null], `${route.kind} global`, GEO_KEY);
+			const europe = shownValues(catalog, route, situation(BEFORE, null, { region: "europe" }));
+			assertReferenceOnly(europe, [2.2, 11, 0.22, null], `${route.kind} europe`, GEO_KEY);
+			for (const region of [null, undefined]) {
+				const unknown = shownValues(catalog, route, situation(BEFORE, null, { region }));
+				assertNoValuation(unknown, `${route.kind} region ${region}`);
+				assert.equal(unknown.billing, "not_applicable");
+			}
+		}
+	});
+});
+
+describe("unknown and partial prices keep their guards", () => {
+	it("a partial card writes no Pi cost override and leaves the unknown meters unknown", () => {
+		const partial = shownValues(catalog, direct(PLAN), situation(AT));
+		assert.deepEqual(savingsPrice(partial), card(STANDARD_FROM));
+		assert.equal(publishedOverride(catalog, direct(PLAN), AT).cost, undefined);
+		assert.equal(publishedOverride(catalog, direct(KEY, false), AT).cost, undefined);
+		// No write price is published, so even the full card before the change writes no cost.
+		assert.equal(publishedOverride(catalog, direct(PLAN), BEFORE).cost, undefined);
+	});
+
+	it("a reference valuation alone writes no Pi cost override; the key's own four prices do", () => {
+		for (const at of [BEFORE, AT]) {
+			for (const ref of [BARE, TIERS, FULL_PLAN]) {
+				assert.equal(publishedOverride(catalog, direct(ref), at).cost, undefined, `${ref} ${at}`);
+			}
+		}
+		assert.deepEqual(publishedOverride(catalog, direct(FULL_KEY, false), BEFORE).cost, piForm(FULL));
+	});
+});
