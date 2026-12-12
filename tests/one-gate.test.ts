@@ -895,3 +895,275 @@ test("piCost returns null for unpriced card and records costUnknown on fallback 
 	assert.equal(compactRec?.usage?.costUnknown, true);
 	assert.equal(compactRec?.usage?.cost, 0);
 });
+
+test("Pi's compaction cost is unknown where a cache meter it used has no price, and a known zero or an unused meter keeps it", async (t) => {
+	const { describeTrace } = await import("../trace-log.ts");
+	// An API key's own card per row; and a Claude login with no table of its own, valued at its key's $10 5m write and
+	// $16 1h write, through a gateway adding 1h (the reference write is unknown where the sent marker is unreadable).
+	const key = (card: [number | null, number | null, number | null, number | null]) =>
+		summary("acme/neon", {
+			window: 200_000,
+			maxOutput: 16_000,
+			piRef: null,
+			textRates: [
+				{
+					when: {},
+					value: { input: card[0], output: card[1], cache_read: card[2], cache_write: { "*": card[3] } },
+				},
+			],
+		});
+	const CLAUDE_KEY = "anthropic/claude-neon" as R.Ref;
+	const LOGIN = "claude-plan/claude-neon" as R.Ref;
+	const claude = (): R.Reading[] => {
+		const login = summary(LOGIN, {
+			window: 200_000,
+			maxOutput: 16_000,
+			short: 300,
+			long: 3600,
+			access: "subscription",
+			priceFrom: CLAUDE_KEY,
+			textRates: [],
+			billingRules: [{ when: { billing_mode: "included" }, value: "included" }],
+			piRef: null,
+		});
+		const apiKey = summary(CLAUDE_KEY, {
+			window: 200_000,
+			maxOutput: 16_000,
+			short: 300,
+			long: 3600,
+			cost: { input: 8, output: 40, cacheRead: 0.2, cacheWrite: 10 },
+			longWrite: 16,
+			piRef: null,
+		});
+		return [{ ...login, pricing: { ...login.pricing, reference: { status: "known", ref: CLAUDE_KEY } } }, apiKey];
+	};
+	const usage = (over: Record<string, number> = {}) => ({
+		input: 1000,
+		output: 200,
+		cacheRead: 5000,
+		cacheWrite: 3000,
+		totalTokens: 9200,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		...over,
+	});
+	type Row = {
+		readings: R.Reading[];
+		marker?: Record<string, unknown>;
+		usage?: ReturnType<typeof usage>;
+		fromExtension?: boolean;
+	};
+	const compact = async (id: string, row: Row) => {
+		const dir = mkdtempSync(join(tmpdir(), "pck-picost-meter-"));
+		t.after(() => rmSync(dir, { recursive: true, force: true }));
+		writeFileSync(
+			join(dir, "settings.json"),
+			JSON.stringify({ cacheKeeper: { keepWarmMinutes: 0, modelData: true } }),
+		);
+		resetProcessModelData();
+		const listeners = new Map<string, Set<(data: unknown) => void>>();
+		const bus = {
+			on(ch: string, fn: (data: unknown) => void) {
+				const s = listeners.get(ch) ?? new Set();
+				s.add(fn);
+				listeners.set(ch, s);
+				return () => s.delete(fn);
+			},
+			emit(ch: string, data: unknown) {
+				for (const fn of [...(listeners.get(ch) ?? [])]) fn(data);
+			},
+		};
+		const entryRef = `${row.readings[0]!.provider}/${row.readings[0]!.model}` as R.Ref;
+		const login = entryRef === LOGIN;
+		const routes: Record<string, ModelRouteView> = {
+			[id]: {
+				modelId: id,
+				ownedBy: "trial",
+				registeredApi: "anthropic-messages",
+				accounts: [
+					{
+						provider: login ? "claude-plan" : "acme",
+						kind: login ? "oauth" : "apikey",
+						priority: 10,
+						host: null,
+						forecast: {
+							gateway_protocol: 3,
+							account: "acct-m",
+							model: "m",
+							answered: [entryRef],
+							expected: entryRef,
+							adds: login ? { "cache.retention": "1h" } : {},
+							billing_mode: login ? "included" : "per_use",
+						},
+					},
+				],
+			},
+		};
+		const bridge = createFakeProvimuxBridge(bus, {
+			agentDir: dir,
+			rootOrigin: "http://127.0.0.1:19002",
+			catalog: catalogOf(row.readings),
+			routes,
+		});
+		t.after(() => bridge.dispose());
+		const handlers = new Map<string, (e: unknown, ctx: unknown) => unknown>();
+		const cards: unknown[] = [];
+		createCacheKeeperExtension({ agentDir: dir })({
+			on: (ev: string, fn: (e: unknown, ctx: unknown) => unknown) => handlers.set(ev, fn),
+			registerEntryRenderer: () => {},
+			events: bus,
+			registerCommand: () => {},
+			appendEntry: (_type: string, data: { records: unknown[] }) => cards.push(...data.records),
+			getThinkingLevel: () => "off",
+		} as never);
+		const model = {
+			provider: "provimux",
+			id,
+			api: "anthropic-messages",
+			baseUrl: "http://127.0.0.1:19002",
+			contextWindow: 200_000,
+			maxTokens: 16_000,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		};
+		const branch: SessionEntry[] = [];
+		const ctx: Record<string, unknown> = {
+			hasUI: true,
+			mode: "tui",
+			cwd: dir,
+			model,
+			isIdle: () => true,
+			hasPendingMessages: () => false,
+			isProjectTrusted: () => false,
+			getContextUsage: () => ({ tokens: 1000 }),
+			ui: {
+				setStatus: () => {},
+				notify: () => {},
+				theme: { fg: (_c: string, s: string) => s, bold: (s: string) => s },
+			},
+			sessionManager: {
+				getBranch: () => branch,
+				getEntries: () => branch,
+				getSessionId: () => `sess-${id}`,
+				getSessionFile: () => undefined,
+			},
+			modelRegistry: {
+				getAvailable: () => [model],
+				find: () => model,
+				isUsingOAuth: () => false,
+				getProvider: () => ({}),
+			},
+		};
+		handlers.get("session_start")!({ reason: "startup" }, ctx);
+		t.after(() => handlers.get("session_shutdown")!({}, ctx));
+		handlers.get("model_select")!({ model }, ctx);
+		// The request Pi sent last: its cache marker is read for the route's lifetime and reference write.
+		const cached = row.marker ? { cache_control: { type: "ephemeral", ...row.marker } } : {};
+		handlers.get("agent_start")!({}, ctx);
+		handlers.get("context_with_system")!({ messages: [] }, ctx);
+		handlers.get("before_provider_request")!(
+			{ payload: { model: id, system: [{ type: "text", text: "x", ...cached }] } },
+			ctx,
+		);
+		handlers.get("agent_settled")!({}, ctx);
+		handlers.get("session_compact")!(
+			{
+				reason: "manual",
+				fromExtension: row.fromExtension ?? false,
+				compactionEntry: {
+					id: `c-${id}`,
+					summary: "short summary",
+					tokensBefore: 10_000,
+					...(row.usage ? { usage: row.usage } : {}),
+				},
+			},
+			ctx,
+		);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		const record = readFileSync(join(dir, "cache-keeper.jsonl"), "utf8")
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line))
+			.find((line) => line.event === "result" && line.entryId === `c-${id}`);
+		// The card shows the record the trace holds (as JSON: an absent usage is not written).
+		assert.deepEqual(JSON.parse(JSON.stringify(cards.at(-1))), record, `${id}: the card shows the trace's record`);
+		const { cost, costUnknown } = record.usage ?? {};
+		return { id, cost, costUnknown, line: describeTrace(record).replace(/^\S+ +/, "") };
+	};
+	const saved = (cost: string, share = "55% of 9k") =>
+		`Pi's compaction saved: ${share} from cache, 200 out, ${cost}, summary 13 chars`;
+	// Row, then what Pi's compaction costs and the card's line say.
+	const rows: Array<[string, Row, number | undefined, true | undefined, string]> = [
+		["write unpriced", { readings: [key([3, 15, 0.3, null])], usage: usage() }, 0, true, saved("cost unknown")],
+		[
+			"write unpriced, all of it 1h",
+			{ readings: [key([3, 15, 0.3, null])], usage: usage({ cacheWrite1h: 3000 }) },
+			0,
+			true,
+			saved("cost unknown"),
+		],
+		["read unpriced", { readings: [key([3, 15, null, 3.75])], usage: usage() }, 0, true, saved("cost unknown")],
+		[
+			"an unreadable Claude marker",
+			{ readings: claude(), marker: { ttl: 123 }, usage: usage() },
+			0,
+			true,
+			saved("cost unknown"),
+		],
+		[
+			"an unreadable Claude marker, no write",
+			{ readings: claude(), marker: { ttl: 123 }, usage: usage({ cacheWrite: 0, totalTokens: 6200 }) },
+			0.017,
+			undefined,
+			saved("$0.017", "83% of 6k"),
+		],
+		[
+			"a preserved 5m Claude marker",
+			{ readings: claude(), marker: { ttl: "5m" }, usage: usage() },
+			0.047,
+			undefined,
+			saved("$0.047"),
+		],
+		[
+			"an unmarked Claude block, 1h added",
+			{ readings: claude(), marker: {}, usage: usage() },
+			0.065,
+			undefined,
+			saved("$0.065"),
+		],
+		["zero read and write", { readings: [key([3, 15, 0, 0])], usage: usage() }, 0.006, undefined, saved("$0.006")],
+		[
+			"no cache used, read and write unpriced",
+			{ readings: [key([3, 15, null, null])], usage: usage({ cacheRead: 0, cacheWrite: 0, totalTokens: 1200 }) },
+			0.006,
+			undefined,
+			saved("$0.006", "0% of 1k"),
+		],
+		["all four priced", { readings: [key([3, 15, 0.3, 3.75])], usage: usage() }, 0.01875, undefined, saved("$0.019")],
+		["input unpriced", { readings: [key([null, 15, 0.3, 3.75])], usage: usage() }, 0, true, saved("cost unknown")],
+		[
+			"no usage",
+			{ readings: [key([3, 15, 0.3, null])] },
+			undefined,
+			undefined,
+			"Pi's compaction saved, summary 13 chars",
+		],
+		[
+			"the extension's, nothing booked",
+			{ readings: [key([3, 15, 0.3, null])], usage: usage(), fromExtension: true },
+			0,
+			true,
+			"saved, 10k tokens summarized",
+		],
+	];
+	const slug = (name: string) => name.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-");
+	const round = (cost: number | undefined) => (cost === undefined ? undefined : Number(cost.toFixed(6)));
+	const actual = [];
+	for (const [name, row] of rows) {
+		const { id, cost, costUnknown, line } = await compact(slug(name), row);
+		actual.push([id, round(cost), costUnknown, line]);
+	}
+	// The whole table at once, so every row that differs shows.
+	assert.deepEqual(
+		actual,
+		rows.map(([name, , cost, costUnknown, line]) => [slug(name), cost, costUnknown, line]),
+	);
+});

@@ -327,6 +327,33 @@ test("a warm cache: the cached path writes the summary on the session's model; P
 	assert.ok(Math.abs(cost.total - (5 * 5 + 600_000 * 0.5 + 2_000 * 25) / 1e6) < 1e-9, JSON.stringify(cost));
 });
 
+test("the extension's compaction landing: its result keeps the cost the extension booked, not one priced from the entry", async (t) => {
+	clock(t);
+	const h = harness();
+	const result = await h.compaction("manual");
+	const booked = lastRecord().response.usage;
+	assert.equal(booked.costUnknown, undefined);
+	// The entry's usage with 50,000 more tokens written: priced from it, the cost would differ from the booked one.
+	const usage = { ...result.compaction.usage, cacheWrite: 50_000 };
+	h.emit("session_compact", {
+		reason: "manual",
+		fromExtension: true,
+		compactionEntry: { id: "k-booked", summary: "s", tokensBefore: 600_000, usage },
+	});
+	const landed = readFileSync(join(dir, "cache-keeper.jsonl"), "utf8")
+		.split("\n")
+		.filter(Boolean)
+		.map((line) => JSON.parse(line))
+		.find((r) => r.event === "result" && r.entryId === "k-booked");
+	assert.deepEqual(landed.usage, {
+		input: 5,
+		cacheRead: 600_000,
+		cacheWrite: 50_000,
+		output: 2_000,
+		cost: booked.cost,
+	});
+});
+
 // Cut 1: the fallback compaction model is gone in 0.12. A saved fallbackCompactionModel is read as none: no other model is
 // asked, and Pi's own compaction (or, for a compaction the extension started, a cancel) follows.
 test("a saved fallbackCompactionModel is read as none: on a cold cache only Pi's own compaction runs, and nothing is sent", async (t) => {

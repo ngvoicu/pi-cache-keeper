@@ -302,6 +302,10 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 			const read = routes.readFor(ctx.model, routes.servedNow(ctx.model), { request: routes.requestOf(ctx.model) });
 			const card = savingsPrice(read.values);
 			if (card.input === null || card.output === null) return null;
+			// A cache meter the summary used with no price makes the cost unknown; a known zero is a price, and a meter
+			// it did not use leaves the estimate as it is.
+			const { cacheRead, cacheWrite } = entry.usage;
+			if ((cacheRead > 0 && card.cache_read === null) || (cacheWrite > 0 && card.cache_write === null)) return null;
 			return calculateCost(
 				{
 					...read.model,
