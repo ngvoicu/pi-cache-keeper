@@ -707,3 +707,90 @@ test("a login with no price of its own is counted at its API reference only whil
 	}
 	h.close();
 });
+
+test("a Claude login with no price of its own values the cache write at the lifetime its sent marker takes", async () => {
+	const KEY_REF = "anthropic/claude-neon" as const;
+	const BOUND = "claude-plan/claude-neon" as const;
+	const UNBOUND = "claude-bare/claude-neon" as const;
+	// Like the Claude subscription rows: a login billed by mode with an empty table, valued at the key's $10 5m write and
+	// $16 1h write. UNBOUND publishes the hint regimes but no marker bindings, so no lifetime is carried from the body.
+	const login = (ref: R.Ref, retention?: R.Control): R.Reading => {
+		const base = summary(ref, {
+			window: 1_000_000,
+			maxOutput: 128_000,
+			short: 300,
+			long: 3600,
+			access: "subscription",
+			priceFrom: KEY_REF,
+			textRates: [],
+			billingRules: [
+				{ when: { billing_mode: "included" }, value: "included" },
+				{ when: { billing_mode: "usage_credits" }, value: "per_use" },
+			],
+			piRef: null,
+			...(retention
+				? {
+						retention,
+						regimes: [
+							{ when: { cache_hint: "5m" }, value: "short" },
+							{ when: { cache_hint: "1h" }, value: "long" },
+							{ when: { cache_hint: "none" }, value: "short" },
+						],
+					}
+				: {}),
+		});
+		return { ...base, pricing: { ...base.pricing, reference: { status: "known", ref: KEY_REF } } };
+	};
+	const readings = [
+		summary(KEY_REF, {
+			window: 1_000_000,
+			maxOutput: 128_000,
+			short: 300,
+			long: 3600,
+			cost: { input: 8, output: 40, cacheRead: 0.2, cacheWrite: 10 },
+			longWrite: 16,
+			piRef: null,
+		}),
+		login(BOUND),
+		login(UNBOUND, { support: "unknown", default: [], options: null }),
+	];
+	const counted = (write: string) => `counted at $8/$40 per million in/out, cache read $0.2, cache write ${write}, `;
+	const priced = "sub, counted at $8/$40 per M";
+	const hour = { "cache.retention": "1h" as const };
+	// Model, entry, the account's adds and billing mode, the sent marker, then the footer's price and the line's words.
+	const cases: Array<[string, R.Ref, typeof hour | null, string, Record<string, unknown>, string, string[]]> = [
+		["neon-1h", BOUND, hour, "included", {}, priced, ["cache 1 h", counted("$16")]],
+		["neon-5m", BOUND, hour, "included", { ttl: "5m" }, priced, ["cache 5 min", counted("$10")]],
+		["neon-5m-unbound", UNBOUND, hour, "included", { ttl: "5m" }, priced, ["cache 5 min", counted("$10")]],
+		["neon-5m-adds-unknown", UNBOUND, null, "included", { ttl: "5m" }, priced, ["cache 5 min", counted("$10")]],
+		["neon-unreadable", BOUND, hour, "included", { ttl: 123 }, priced, ["lifetime unknown", counted("unknown")]],
+		["neon-adds-unknown", BOUND, null, "included", {}, priced, ["lifetime unknown", counted("unknown")]],
+		["neon-credits", BOUND, hour, "usage_credits", {}, "sub, price unknown", ["cache 1 h", "price unknown"]],
+	];
+	for (const [id, entry, adds, billing_mode, marker, footer, words] of cases) {
+		const listed = mkAcc(LOGIN_ACCOUNT, 10, "oauth", entry, adds);
+		const route: ModelRouteView = {
+			modelId: id,
+			ownedBy: "anthropic",
+			registeredApi: "anthropic-messages",
+			accounts: [{ ...listed, forecast: { ...listed.forecast, billing_mode } }],
+		};
+		const h = harness({ readings, routes: { [id]: route }, models: [proxy(id)] });
+		await h.start();
+		h.select(id);
+		const payload = {
+			model: id,
+			system: [{ type: "text", text: "x", cache_control: { type: "ephemeral", ...marker } }],
+		};
+		h.handlers.get("agent_start")!({}, h.ctx);
+		h.handlers.get("context_with_system")!({ messages: [] }, h.ctx);
+		h.handlers.get("before_provider_request")!({ payload }, h.ctx);
+		h.handlers.get("agent_settled")!({}, h.ctx);
+		await h.settle();
+		const status = h.statuses.get("cache-keeper") ?? "";
+		assert.ok(status.endsWith(` · ${footer}`), `${id} footer: ${status}`);
+		const note = (await h.note()).replace(/ \(dataset .*\)$/, "");
+		for (const said of words) assert.ok(note.includes(said), `${id} line: ${note}`);
+		h.close();
+	}
+});

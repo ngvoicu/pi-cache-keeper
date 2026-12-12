@@ -262,15 +262,16 @@ export function shownValues(catalog: R.ReadingsCatalog, route: Route, situation:
 		const referenceFacts = buildFacts(situation, resolvedApi, resolvedRegion);
 		const valued = valuedReading(estimate, readings, referenceFacts.service_tier);
 		if (valued) {
-			const unknownRewrite = addsUnknown(route, situation.claude_block);
-			if (
-				route.kind === "provimux" &&
-				route.accounts.length === 1 &&
-				route.accounts[0]!.adds?.["cache.retention"] &&
-				(referenceFacts.cache_hint === null || referenceFacts.cache_hint === "none")
-			) {
-				referenceFacts.cache_hint = route.accounts[0]!.adds["cache.retention"];
-			}
+			// The cache hint the one account sends, as `R.combineRoute` read it: a Messages block's effective hint, its
+			// write unknown when the rewrite cannot be told, else the account's added retention in place of none.
+			const one = route.kind === "provimux" && route.accounts.length === 1;
+			const forecast = one ? toRouteAccounts(route, situation.billing_mode)[0]!.forecast : null;
+			const block = forecast && resolvedApi === "messages" ? situation.claude_block : undefined;
+			const effective = forecast && block ? R.forecastClaudeBlock(forecast, block) : null;
+			const added = forecast?.adds?.["cache.retention"];
+			if (effective?.cache_hint !== undefined) referenceFacts.cache_hint = effective.cache_hint;
+			else if (!effective && added && referenceFacts.cache_hint === "none") referenceFacts.cache_hint = added;
+			const unknownRewrite = effective ? effective.unknown_rewrite : addsUnknown(route, situation.claude_block);
 			referencePrice = resolveReferenceCard(catalog, valued, referenceFacts, generatedAt, unknownRewrite);
 		}
 	}

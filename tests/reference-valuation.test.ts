@@ -681,3 +681,112 @@ describe("a missing or withheld price in the login's own table stays missing", (
 		}
 	});
 });
+
+describe("a Messages gateway values the cache write at the lifetime its Claude block takes", () => {
+	// Like the Claude subscription rows: a login with no table of its own, billed by the account's mode, beside an API
+	// key writing $10 for 5m and $16 for 1h. BOUND reads markers through its bindings, UNBOUND has only hint regimes.
+	const MSG_KEY: R.Ref = "msg/msg-neon";
+	const BOUND: R.Ref = "msg-plan/msg-neon";
+	const UNBOUND: R.Ref = "msg-bare/msg-neon";
+	const MSG_RATES: R.Table<R.Card | null> = [
+		{
+			when: { service_tier: "standard" },
+			value: { input: 8, output: 40, cache_read: 0.2, cache_write: { short: 10, long: 16 } },
+		},
+	];
+	const HINTS: R.Table<string | null> = [
+		{ when: { cache_hint: "5m" }, value: "short" },
+		{ when: { cache_hint: "1h" }, value: "long" },
+		{ when: { cache_hint: "none" }, value: "short" },
+	];
+	const messagesLogin = (ref: R.Ref, retention?: R.Control): R.Reading => {
+		const [provider, model] = ref.split("/") as [string, string];
+		const base = summary(ref, {
+			window: 1_000_000,
+			maxOutput: 128_000,
+			short: 300,
+			long: 3600,
+			access: "subscription",
+			priceFrom: MSG_KEY,
+			textRates: [],
+			billingRules: BY_MODE,
+			pi: [{ provider, sign_in: "login", model }],
+			...(retention ? { retention, regimes: HINTS } : {}),
+		});
+		const reference: R.Reference = { status: "known", ref: MSG_KEY, rates: rates(MSG_RATES) };
+		return { ...base, pricing: { ...base.pricing, reference } };
+	};
+	const messages = catalogOf([
+		summary(MSG_KEY, { window: 1_000_000, maxOutput: 128_000, billing: "per_use", textRates: MSG_RATES }),
+		messagesLogin(BOUND),
+		messagesLogin(UNBOUND, control(null)),
+	]);
+	const block = (ttl: R.ClaudeTtl | null, preserved = true): R.ClaudeBlock => ({
+		ttl,
+		preserved,
+		eligible: preserved ? true : null,
+		client_default: null,
+	});
+	const UNREADABLE = block(null, false);
+	const HOUR = { "cache.retention": "1h" as const };
+	const at = (claude_block?: R.ClaudeBlock, lifetime: string | null = null, extra: Partial<Situation> = {}) =>
+		situation(AT, null, { api: "messages", lifetime, ...(claude_block ? { claude_block } : {}), ...extra });
+	const via = (ref: R.Ref, adds: GatewayRouteAccount["adds"], billing_mode: string | null = "included") =>
+		gateway({ ref, adds, billing_mode });
+	const valued = (write: number | null): Price => [8, 40, 0.2, write];
+
+	it("writes at the hint the gateway sends, and an unreadable rewrite's write stays unknown", () => {
+		// The case, its route and request, then the lifetime the route rests on and the write it is valued at.
+		const cases: Array<[string, Route, Situation, number | null, number | null]> = [
+			["adds 1h to an unmarked block", via(BOUND, HOUR), at(block(null)), 3600, 16],
+			["a preserved 5m marker read through its bindings", via(BOUND, HOUR), at(block("5m"), "5m"), 300, 10],
+			["a preserved 5m marker without bindings", via(UNBOUND, HOUR), at(block("5m")), 300, 10],
+			["a preserved 5m marker, adds unknown", via(UNBOUND, null), at(block("5m")), 300, 10],
+			["a preserved 1h marker without bindings", via(UNBOUND, {}), at(block("1h")), 3600, 16],
+			["a preserved 1h marker, adds unknown", via(UNBOUND, null), at(block("1h")), 3600, 16],
+			["an unreadable marker", via(BOUND, HOUR), at(UNREADABLE), null, null],
+			["an unreadable marker without bindings", via(UNBOUND, HOUR), at(UNREADABLE), null, null],
+			["adds unknown to an unmarked block", via(BOUND, null), at(block(null)), null, null],
+		];
+		for (const [label, route, request, lifetime, write] of cases) {
+			const shown = shownValues(messages, route, request);
+			assert.equal(shown.lifetime_s, lifetime, label);
+			assertReferenceOnly(shown, valued(write), label, MSG_KEY);
+			const line = describeValues(shown);
+			assert.ok(line.includes(`, cache write ${write === null ? "unknown" : `$${write}`}, `), `${label}: ${line}`);
+		}
+		const unreadable = describeValues(shownValues(messages, via(BOUND, HOUR), at(UNREADABLE)));
+		assert.match(
+			unreadable,
+			/cache lifetime unknown, .*counted at \$8\/\$40 per million in\/out, cache read \$0\.2, /,
+		);
+		const unbound = describeValues(shownValues(messages, via(UNBOUND, HOUR), at(block("5m"))));
+		assert.match(unbound, /, cache 5 min, .*, cache write \$10, the API list price of msg\/msg-neon /);
+	});
+
+	it("keeps the account's adds without a Claude block, a direct login's own hint and the billing guards", () => {
+		const included = { billing_mode: "included" };
+		const cases: Array<[string, Route, Situation, number | null]> = [
+			["Messages without a marker, adds 1h", via(BOUND, HOUR), at(), 16],
+			["Messages without a marker, adds unknown", via(BOUND, null), at(), null],
+			["Responses, adds 1h", via(BOUND, HOUR), at(undefined, null, { api: "responses" }), 16],
+			["Responses, adds unknown", via(BOUND, null), at(undefined, null, { api: "responses" }), null],
+			["Responses, a carried 5m beside adds 1h", via(BOUND, HOUR), at(undefined, "5m", { api: "responses" }), 10],
+			["a direct login's own 1h hint, not the block", direct(UNBOUND), at(block("5m"), "1h", included), 16],
+			["a direct login with no hint", direct(UNBOUND), at(UNREADABLE, null, included), 10],
+		];
+		for (const [label, route, request, write] of cases) {
+			assertReferenceOnly(shownValues(messages, route, request), valued(write), label, MSG_KEY);
+		}
+		for (const marker of [block(null), block("5m"), UNREADABLE]) {
+			for (const mode of ["usage_credits", null]) {
+				const shown = shownValues(messages, via(UNBOUND, HOUR, mode), at(marker));
+				const label = `${mode} ${marker.ttl} ${marker.preserved}`;
+				assertNoValuation(shown, label);
+				saysNoRates(shown, "price unknown", label);
+			}
+			const one = { ref: UNBOUND, adds: HOUR, billing_mode: "included" };
+			assertNoValuation(shownValues(messages, gateway(one, one), at(marker)), `two accounts ${marker.ttl}`);
+		}
+	});
+});
