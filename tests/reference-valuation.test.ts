@@ -789,4 +789,213 @@ describe("a Messages gateway values the cache write at the lifetime its Claude b
 			assertNoValuation(shownValues(messages, gateway(one, one), at(marker)), `two accounts ${marker.ttl}`);
 		}
 	});
+
+	it("values the write at the one account's own mode where the key prices only the included mode", () => {
+		// The key's only row states billing_mode included. The account's mode is the one `R.combineRoute` sends, before
+		// the situation's, and the block's effective hint still decides the write.
+		const ONLY_INCLUDED: R.Table<R.Card | null> = MSG_RATES.map((rule) => ({
+			...rule,
+			when: { ...rule.when, billing_mode: "included" },
+		}));
+		const conditioned = (reading: R.Reading): R.Reading => ({
+			...reading,
+			pricing: { ...reading.pricing, reference: { status: "known", ref: MSG_KEY, rates: rates(ONLY_INCLUDED) } },
+		});
+		const only = catalogOf([
+			summary(MSG_KEY, { window: 1_000_000, maxOutput: 128_000, billing: "per_use", textRates: ONLY_INCLUDED }),
+			conditioned(messagesLogin(BOUND)),
+			conditioned(messagesLogin(UNBOUND, control(null))),
+		]);
+		const credits = { billing_mode: "usage_credits" };
+		const included = { billing_mode: "included" };
+		const twice = { ref: UNBOUND, adds: HOUR, billing_mode: "included" };
+		// The case, its route and request, then the lifetime the route rests on and the write it is valued at (or none).
+		const cases: Array<[string, Route, Situation, number | null, number | null | "none"]> = [
+			["the account's mode alone, adds 1h to an unmarked block", via(BOUND, HOUR), at(block(null)), 3600, 16],
+			["the account's mode alone, a preserved 5m marker", via(UNBOUND, HOUR), at(block("5m")), 300, 10],
+			["the account's mode alone, a preserved 1h marker", via(UNBOUND, null), at(block("1h")), 3600, 16],
+			["the account's mode alone, an unreadable marker", via(BOUND, HOUR), at(UNREADABLE), null, null],
+			["the account's mode before the situation's", via(UNBOUND, HOUR), at(block("5m"), null, credits), 300, 10],
+			["no account mode, the situation's", via(UNBOUND, HOUR, null), at(block("5m"), null, included), 300, 10],
+			["the account's credits", via(UNBOUND, HOUR, "usage_credits"), at(block("5m")), 300, "none"],
+			["no mode anywhere", via(UNBOUND, HOUR, null), at(block("5m")), 300, "none"],
+			["two accounts", gateway(twice, twice), at(block("5m")), 300, "none"],
+		];
+		const failures: string[] = [];
+		for (const [label, route, request, lifetime, write] of cases) {
+			const shown = shownValues(only, route, request);
+			try {
+				assert.equal(shown.lifetime_s, lifetime, label);
+				if (write === "none") assertNoValuation(shown, label);
+				else {
+					assertReferenceOnly(shown, valued(write), label, MSG_KEY);
+					const said = `, cache write ${write === null ? "unknown" : `$${write}`}, `;
+					assert.ok(describeValues(shown).includes(said), label);
+				}
+			} catch {
+				failures.push(`${label}: ${shown.lifetime_s}s ${shown.billing} ${JSON.stringify(shown.reference_price)}`);
+			}
+		}
+		assert.deepEqual(failures, []);
+	});
+});
+
+describe("a gateway values its reference at the billing mode its one account establishes", () => {
+	// A login with no table of its own whose reference prices standard only where billing_mode is included, as
+	// `R.combineRoute` reads the one account: the mode it states, else the situation's. An included label alone names no
+	// mode, several accounts are never read as one, and the guards on tiers, null, partial and own rows stay.
+	const MODE_KEY: R.Ref = "mode/mode-neon";
+	/** Billed by mode. */
+	const BY_ACCOUNT: R.Ref = "mode-plan/mode-neon";
+	/** Included whatever the mode. */
+	const LABELLED: R.Ref = "mode-label/mode-neon";
+	/** Included whatever the mode, with a reference row for each mode. */
+	const SPLIT: R.Ref = "mode-split/mode-neon";
+	/** Billed by mode, with a standard card of its own. */
+	const OWNED: R.Ref = "mode-own/mode-neon";
+	/** Billed by mode, its own standard row explicitly null. */
+	const WITHDRAWN: R.Ref = "mode-null/mode-neon";
+	/** Billed by mode, the reference's included row explicitly null. */
+	const NULL_REF: R.Ref = "mode-nullref/mode-neon";
+	/** Billed by mode, the reference's included row stating output only. */
+	const PARTIAL_REF: R.Ref = "mode-partial/mode-neon";
+	const MODE_STANDARD: Price = [4, 25, 0.2, 9];
+	const MODE_CREDITS: Price = [5, 30, 0.5, 10];
+	const MODE_PARTIAL: Price = [null, 25, null, null];
+	const OWN_CARD: Price = [2, 10, 0.1, 3];
+	const cardRule = (price: Price | null, when: R.When): R.Rule<R.Card | null> => ({
+		when,
+		value:
+			price === null
+				? null
+				: { input: price[0], output: price[1], cache_read: price[2], cache_write: { "*": price[3] } },
+	});
+	const forMode = (price: Price | null, billing_mode: string) =>
+		cardRule(price, { service_tier: "standard", billing_mode });
+	const INCLUDED_ONLY = [forMode(MODE_STANDARD, "included")];
+	const reference = (text: R.Table<R.Card | null>) => ({ ref: MODE_KEY, text });
+	const modes = catalogOf([
+		summary(MODE_KEY, { window: 1_000_000, maxOutput: 64_000, billing: "per_use", textRates: INCLUDED_ONLY }),
+		login(BY_ACCOUNT, [], control(null), reference(INCLUDED_ONLY), BY_MODE),
+		login(LABELLED, [], control(null), reference(INCLUDED_ONLY), INCLUDED),
+		login(SPLIT, [], control(null), reference([...INCLUDED_ONLY, forMode(MODE_CREDITS, "usage_credits")]), INCLUDED),
+		login(
+			OWNED,
+			[cardRule(OWN_CARD, { service_tier: "standard" })],
+			control(null),
+			reference(INCLUDED_ONLY),
+			BY_MODE,
+		),
+		login(
+			WITHDRAWN,
+			[cardRule(null, { service_tier: "standard" })],
+			control(null),
+			reference(INCLUDED_ONLY),
+			BY_MODE,
+		),
+		login(NULL_REF, [], control(null), reference([forMode(null, "included")]), BY_MODE),
+		login(PARTIAL_REF, [], control(null), reference([forMode(MODE_PARTIAL, "included")]), BY_MODE),
+	]);
+	const one = (ref: R.Ref, billing_mode: string | null) => gateway({ ref, billing_mode });
+	const at = (billing_mode?: string | null, service_tier: string | null = null) =>
+		situation(AT, service_tier, billing_mode === undefined ? {} : { billing_mode });
+
+	it("reads the one account's mode before the situation's, and never a mode it does not state", () => {
+		const both = (ref: R.Ref, first: string | null, second: string | null) =>
+			gateway({ ref, billing_mode: first }, { ref, billing_mode: second });
+		// The case, its route and request, then the reference valuation, the route's own card, or none.
+		const cases: Array<[string, Route, Situation, Price | "own" | null]> = [
+			["the account's included alone", one(BY_ACCOUNT, "included"), at(), MODE_STANDARD],
+			["the account's included, the situation's null", one(BY_ACCOUNT, "included"), at(null), MODE_STANDARD],
+			["the same mode on both", one(BY_ACCOUNT, "included"), at("included"), MODE_STANDARD],
+			["no account mode, the situation's included", one(BY_ACCOUNT, null), at("included"), MODE_STANDARD],
+			["no account mode, the situation's credits row", one(SPLIT, null), at("usage_credits"), MODE_CREDITS],
+			[
+				"the account's included before the situation's credits",
+				one(BY_ACCOUNT, "included"),
+				at("usage_credits"),
+				MODE_STANDARD,
+			],
+			[
+				"the account's included row before the situation's",
+				one(SPLIT, "included"),
+				at("usage_credits"),
+				MODE_STANDARD,
+			],
+			[
+				"the account's credits row before the situation's",
+				one(SPLIT, "usage_credits"),
+				at("included"),
+				MODE_CREDITS,
+			],
+			[
+				"the account's credits before the situation's included",
+				one(LABELLED, "usage_credits"),
+				at("included"),
+				null,
+			],
+			["an unknown account mode before the situation's included", one(LABELLED, "team"), at("included"), null],
+			["an unknown account mode alone", one(LABELLED, "team"), at(), null],
+			["an unknown account mode, billed by mode", one(BY_ACCOUNT, "team"), at("included"), null],
+			["the account's credits alone, an included label", one(LABELLED, "usage_credits"), at(), null],
+			["an included label, no mode anywhere", one(LABELLED, null), at(), null],
+			["an included label, the situation's null", one(LABELLED, null), at(null), null],
+			["billed per use by the account's credits", one(BY_ACCOUNT, "usage_credits"), at("included"), null],
+			[
+				"the account's included, a tier the login does not offer",
+				one(BY_ACCOUNT, "included"),
+				at(undefined, "priority"),
+				null,
+			],
+			["the account's included, an explicitly null reference row", one(NULL_REF, "included"), at(), null],
+			["the account's included, a partial reference row", one(PARTIAL_REF, "included"), at(), MODE_PARTIAL],
+			["the account's included, the login's own null row", one(WITHDRAWN, "included"), at(), null],
+			["the account's included, the login's own card", one(OWNED, "included"), at(), "own"],
+			["two accounts, both included", both(BY_ACCOUNT, "included", "included"), at(), null],
+			["two accounts, an included label", both(LABELLED, "included", "included"), at("included"), null],
+			["two accounts, included and credits", both(SPLIT, "included", "usage_credits"), at(), null],
+			[
+				"included beside an undisclosed account",
+				gateway({ ref: BY_ACCOUNT, billing_mode: "included" }, undisclosed),
+				at(),
+				null,
+			],
+			["a direct login, the situation's included", direct(BY_ACCOUNT), at("included"), MODE_STANDARD],
+			["a direct login, no mode", direct(BY_ACCOUNT), at(), null],
+			["a direct included label, no mode", direct(LABELLED), at(), null],
+		];
+		const failures: string[] = [];
+		for (const [label, route, request, want] of cases) {
+			const shown = shownValues(modes, route, request);
+			const line = describeValues(shown);
+			try {
+				if (want === "own") {
+					assert.deepEqual(shown.price, card(OWN_CARD), label);
+					assert.deepEqual(shown.reference_price, card(OWN_CARD), label);
+					assert.deepEqual(piCost(shown), piForm(OWN_CARD), label);
+					assert.equal(shown.price_from, MODE_KEY, label);
+				} else if (want === null) {
+					assertNoValuation(shown, label);
+					assert.notEqual(shown.billing, "reference", label);
+					assert.doesNotMatch(line, /counted at|per million/, label);
+				} else {
+					assertReferenceOnly(shown, want, label, MODE_KEY);
+					if (want[0] !== null) assert.match(line, /counted at .*the API list price of mode\/mode-neon /, label);
+				}
+			} catch {
+				failures.push(`${label}: ${shown.billing} ${JSON.stringify(shown.reference_price)}`);
+			}
+		}
+		assert.deepEqual(failures, []);
+	});
+
+	it("the account's mode alone is valued as a direct login stating it", () => {
+		const gatewayOnly = shownValues(modes, one(BY_ACCOUNT, "included"), at());
+		const directStated = shownValues(modes, direct(BY_ACCOUNT), at("included"));
+		for (const field of ["billing", "raw_billing", "price_from", "price", "reference_price"] as const) {
+			assert.deepEqual(gatewayOnly[field], directStated[field], field);
+		}
+		assert.deepEqual(savingsPrice(gatewayOnly), card(MODE_STANDARD));
+		assert.deepEqual(piCost(gatewayOnly), piForm(UNKNOWN));
+	});
 });

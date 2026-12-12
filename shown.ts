@@ -262,10 +262,12 @@ export function shownValues(catalog: R.ReadingsCatalog, route: Route, situation:
 		const referenceFacts = buildFacts(situation, resolvedApi, resolvedRegion);
 		const valued = valuedReading(estimate, readings, referenceFacts.service_tier);
 		if (valued) {
-			// The cache hint the one account sends, as `R.combineRoute` read it: a Messages block's effective hint, its
-			// write unknown when the rewrite cannot be told, else the account's added retention in place of none.
+			// The request the one account sends, as `R.combineRoute` read it: its billing mode (the account's, else the
+			// situation's), and its cache hint: a Messages block's effective hint, its write unknown when the rewrite
+			// cannot be told, else the account's added retention in place of none.
 			const one = route.kind === "provimux" && route.accounts.length === 1;
 			const forecast = one ? toRouteAccounts(route, situation.billing_mode)[0]!.forecast : null;
+			if (forecast) referenceFacts.billing_mode = forecast.billing_mode ?? undefined;
 			const block = forecast && resolvedApi === "messages" ? situation.claude_block : undefined;
 			const effective = forecast && block ? R.forecastClaudeBlock(forecast, block) : null;
 			const added = forecast?.adds?.["cache.retention"];

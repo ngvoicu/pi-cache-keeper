@@ -794,3 +794,82 @@ test("a Claude login with no price of its own values the cache write at the life
 		h.close();
 	}
 });
+
+test("a login whose reference prices only the included mode is counted at the mode its one account states", async () => {
+	const KEY_REF = "trial/cond-neon" as const;
+	const BY_MODE = "trial-plan/cond-neon" as const;
+	const LABELLED = "trial-label/cond-neon" as const;
+	// The key's only row states billing_mode included. One login billed by mode and one included whatever the mode, both
+	// with no table of their own; their reference names the key without rates, so the key's table is read.
+	const login = (ref: R.Ref, billingRules: R.Table<R.Billing>): R.Reading => {
+		const base = summary(ref, {
+			window: 200_000,
+			maxOutput: 4_000,
+			access: "subscription",
+			priceFrom: KEY_REF,
+			textRates: [],
+			billingRules,
+			piRef: null,
+		});
+		return { ...base, pricing: { ...base.pricing, reference: { status: "known", ref: KEY_REF } } };
+	};
+	const readings = [
+		summary(KEY_REF, {
+			window: 200_000,
+			maxOutput: 4_000,
+			textRates: [
+				{
+					when: { service_tier: "standard", billing_mode: "included" },
+					value: { input: 4, output: 25, cache_read: 0.2, cache_write: { "*": 9 } },
+				},
+			],
+			piRef: null,
+		}),
+		login(BY_MODE, [
+			{ when: { billing_mode: "included" }, value: "included" },
+			{ when: { billing_mode: "usage_credits" }, value: "per_use" },
+		]),
+		login(LABELLED, [{ when: {}, value: "included" }]),
+	];
+	const counted = "counted at $4/$25 per million in/out, cache read $0.2, cache write $9";
+	const priced = `${counted}, the API list price of ${KEY_REF} (this account is not billed per token)`;
+	// An answer stating credits is the footer's; the line keeps the listed account's included valuation beside it.
+	const answeredCredits = `${priced}; the last answer: ${BY_MODE}: subscription, window 200,000, output 4,000, cache lifetime unknown, price unknown. The footer shows the last answer's values`;
+	// Model, entry, the listed account's billing mode, the mode its answer states (none before an answer), then the
+	// footer's price and the line's.
+	const cases: Array<[string, R.Ref, string | null, string | null | undefined, string, string]> = [
+		["cond-included", BY_MODE, "included", undefined, "sub, counted at $4/$25 per M", priced],
+		["cond-included-answered", BY_MODE, "included", null, "sub, counted at $4/$25 per M", priced],
+		["cond-credits-answered", BY_MODE, "included", "usage_credits", "sub, price unknown", answeredCredits],
+		["cond-credits", BY_MODE, "usage_credits", undefined, "sub, price unknown", "price unknown"],
+		["cond-unestablished", BY_MODE, null, undefined, "sub, price unknown", "price unknown"],
+		["cond-label", LABELLED, null, undefined, "sub, no per-token price", "no per-token price"],
+		["cond-label-credits", LABELLED, "usage_credits", undefined, "sub, no per-token price", "no per-token price"],
+	];
+	const failures: string[] = [];
+	for (const [id, entry, billing_mode, answered, footer, line] of cases) {
+		const listed = mkAcc(LOGIN_ACCOUNT, 10, "oauth", entry);
+		const route: ModelRouteView = {
+			modelId: id,
+			ownedBy: "trial",
+			registeredApi: "provimux-codex-responses",
+			accounts: [{ ...listed, forecast: { ...listed.forecast, billing_mode } }],
+		};
+		const h = harness({ readings, routes: { [id]: route }, models: [proxy(id, "provimux-codex-responses")] });
+		await h.start();
+		h.select(id);
+		if (answered !== undefined) {
+			h.handlers.get("agent_start")!({}, h.ctx);
+			h.bridge.emitAttributed({ modelId: id, account: LOGIN_ACCOUNT, entry, billingMode: answered });
+			h.handlers.get("agent_settled")!({}, h.ctx);
+			await h.settle();
+		}
+		const status = h.statuses.get("cache-keeper") ?? "";
+		// The line, without the note on the dataset that follows it.
+		const note = (await h.note()).replace(/ \(dataset .*\)$/, "");
+		if (!status.endsWith(` · ${footer}`)) failures.push(`${id} footer: ${status}`);
+		if (!note.endsWith(`, ${line}`)) failures.push(`${id} line: ${note}`);
+		h.close();
+	}
+	assert.deepEqual(failures, []);
+});
