@@ -76,7 +76,7 @@ Details (including the `opencode-go` `models.json` `compat` snippet and GPT 12h 
 | `/cache-keeper` | Shows cache time left, next-compaction readiness, active settings, `providers.dev` entry details, and the latest 12 log entries for this session. |
 | `/cache-keeper-settings` | Opens the TUI menu to edit settings for **this session** or **defaults for all sessions** (lists both layers in RPC mode). |
 | `/cache-keeper-refresh` | Fetches fresh `providers.dev` readings now, reports changes, and stages `models.json` updates for the next Pi start. |
-| `/cache-keeper-stop` | Stops new idle refreshes in every Pi window sharing the same agent directory until each window receives your next user message. Does not stop in-flight refreshes or pre-expiry compaction. |
+| `/cache-keeper-stop` | Stops new idle refreshes in every Pi window sharing the same agent directory until each window receives your next user message. Does not stop in-flight refreshes, or pre-expiry compaction where it is on and the model's answers confirm the cache's lifetime. |
 | `/cache-keeper-warm` | Resumes extension warming for models paused after two consecutive refreshes without a cache hit (`< 90%` read or missing usage). Does not lift `/cache-keeper-stop`. |
 
 Pi's built-in `/compact` also runs through the cached path unless you pass custom instructions. Note that `/cache-keeper-refresh` updates `providers.dev` data, while `pi-provimux`'s `/provimux-refresh` reloads gateway models and accounts.

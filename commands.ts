@@ -137,6 +137,7 @@ export function registerCommands(deps: CommandDeps): void {
 					: keeping && p?.budget
 						? `This window: the extension was keeping this idle period warm, and that has ended (${spendingText(p.budget, p.spending)}).`
 						: "This window: the extension was not keeping anything warm; Pi's own warming is told to stop the next time it asks.";
+			const expiryLine = notes.stopExpiryLine(ctx);
 			state.say(ctx, {
 				level: "info",
 				text: [
@@ -144,11 +145,7 @@ export function registerCommands(deps: CommandDeps): void {
 					here,
 					"Other windows: each reads the stop before it sends a cache refresh, and its footer says \"warming stopped\" within about a second where it shows a countdown. How many there are can't be known from here, and a window that has not loaded this version (no /reload since the update) doesn't read it.",
 					"A refresh already on its way is not called back. A stop can't be taken back: a window warms again as usual after the answer to the next message you send it.",
-					...(state.inEffect().compactBeforeExpiry
-						? [
-								"Compacting before the cache expires still runs where it is on (compactBeforeExpiry); it starts no warming again.",
-							]
-						: []),
+					...(expiryLine ? [expiryLine] : []),
 				].join("\n"),
 			});
 		},
@@ -259,7 +256,8 @@ export function registerCommands(deps: CommandDeps): void {
 				"reason" in check
 					? `Pi's own compaction, because ${check.reason}`
 					: `from the cache, as far as can be told now; last request ${formatDuration(Date.now() - check.request.at)} ago with ${check.request.transcript.length} messages, ${check.trailing.length} since. When it runs, it checks that its request begins with the same prefix as your last request, so the cache can be read.`;
-			const stopped = notes.stopNote();
+			const piBlocked = notes.compactionBlocked(ctx);
+			const stopped = notes.stopNote(ctx, view, piBlocked);
 			let log: string[];
 			try {
 				const records = readTraces(state.agentDir, ctx.sessionManager.getSessionId(), 12);
@@ -279,10 +277,10 @@ export function registerCommands(deps: CommandDeps): void {
 					`pi-cache-keeper · ${model ? `${model.provider}/${model.id}` : "no model"}`,
 					`cache: ${cache}`,
 					`next compaction: ${next}`,
-					`compact when full: ${notes.fullNote(model, true, notes.compactionBlocked(ctx))}`,
+					`compact when full: ${notes.fullNote(model, true, piBlocked)}`,
 					`keep warm while you are away${notes.ownMark("keepWarmMinutes")}: ${notes.keepWarmNote(model)}`,
 					...(stopped ? [`stopped: ${stopped}`] : []),
-					`compact before expiry: ${notes.expiryNote(true, notes.compactionBlocked(ctx))}`,
+					`compact before expiry: ${notes.expiryNote(ctx, view, true, piBlocked)}`,
 					`cache retention: ${notes.retentionNote(model)}`,
 					`model data from providers.dev: ${notes.dataNote(ctx)}`,
 					`settings: ${notes.ownKeys().length > 0 ? `this session's own: ${notes.describeOwn(state.own, true)}; every other follows the defaults` : "the defaults (this session has none of its own)"} · change them with /cache-keeper-settings`,

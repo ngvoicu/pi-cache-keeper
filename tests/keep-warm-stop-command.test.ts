@@ -37,7 +37,7 @@ const THEN = [
 ];
 
 const EXPIRY_LINE =
-	"Compacting before the cache expires still runs where it is on (compactBeforeExpiry); it starts no warming again.";
+	"Compacting before the cache expires still runs where it is on and the model's answers confirm the cache's lifetime (compactBeforeExpiry); it starts no warming again.";
 
 test("stop, the command: the record on disk, the same effects at once, the second line by the window's state, the last line only with compactBeforeExpiry on", async (t) => {
 	const canonDir = canonicalDir(dir);
@@ -71,10 +71,10 @@ test("stop, the command: the record on disk, the same effects at once, the secon
 	const firstAt = Date.now() - HOUR;
 	assert.equal((await commandText(h)).split("\n")[1], `This window: already stopped, since ${hhmm(firstAt)}.`);
 
-	// Idle, Pi's own warming (keep-warm off), with compactBeforeExpiry on.
+	// Idle, Pi's own warming (keep-warm off), with compactBeforeExpiry on and confirming write evidence.
 	clock();
 	fresh({ keepWarmMinutes: 0, compactBeforeExpiry: true });
-	const off = harness({ lifetime: 300, cost: WITH_WRITE, ui: true });
+	const off = harness({ lifetime: 300, cost: WITH_WRITE, ui: true, answer: FIVE_MINUTE_SLICE });
 	off.emit("agent_settled");
 	assert.equal(
 		await commandText(off),
@@ -174,10 +174,21 @@ test("stop, after warming ended on a miss: /cache-keeper keeps its keep warm lin
 		shown.split("\n").find((l) => l.startsWith("stopped:")),
 		`stopped: by /cache-keeper-stop at ${hhmm(given.at)}, until your next message: nothing is sent to keep this window's cache warm, and Pi's own warming is told to stop when it asks; this idle period's refreshes: 1 of 11 refreshes, $1.22 spent ${E}, a miss costs $2.07`,
 	);
-	// A period warming as usual: the rule alone, and the stopped line with compacting before expiry.
+	// A period warming as usual: the rule alone, and the stopped line says compacting before expiry still runs only
+	// when the current cache actually has confirming write evidence (not when the last answer wrote nothing).
 	clock();
 	fresh({ compactBeforeExpiry: true });
-	const ok = harness({ lifetime: 300, cost: WITH_WRITE, ui: true });
+	const unconfirmed = harness({ lifetime: 300, cost: WITH_WRITE, ui: true });
+	unconfirmed.emit("agent_settled");
+	const atUnconfirmed = writeStop(Date.now());
+	const unconfirmedLines = (await unconfirmed.command("cache-keeper")).split("\n");
+	assert.equal(
+		unconfirmedLines.find((l) => l.startsWith("stopped:")),
+		`stopped: by /cache-keeper-stop at ${hhmm(atUnconfirmed.at)}, until your next message: nothing is sent to keep this window's cache warm, and Pi's own warming is told to stop when it asks; this idle period's refreshes: 0 of 11 refreshes, $0 spent ${E}, a miss costs $2.07`,
+	);
+	clock();
+	fresh({ compactBeforeExpiry: true });
+	const ok = harness({ lifetime: 300, cost: WITH_WRITE, ui: true, answer: FIVE_MINUTE_SLICE });
 	ok.emit("agent_settled");
 	const at = writeStop(Date.now());
 	const lines = (await ok.command("cache-keeper")).split("\n");

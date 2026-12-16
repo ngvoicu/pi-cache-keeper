@@ -214,7 +214,7 @@ test("the menu opens on this session; values set there are saved in the session 
 			);
 			assert.match(
 				status,
-				/\ncompact before expiry: on, from 140k tokens of context: in the last 20 s before the cache expires, while Pi is idle with no message queued and the cache can be read, it starts a compaction from the still-warm cache; when that succeeds, your next message writes a summary and the recent messages again, not the whole session\ncache retention: short: /,
+				/\ncompact before expiry: on, from 140k tokens of context; waiting on anthropic\/claude-sonnet-4-6: the last answer wrote nothing to the cache, so it reported no lifetime — nothing is compacted before this cache expires\ncache retention: short: /,
 				"a key it didn't set: unmarked",
 			);
 			assert.equal(lineOf(status, "settings:"), OWN);
@@ -423,7 +423,10 @@ test("outside the TUI, /cache-keeper-settings lists both layers", async () => {
 				lines[1],
 				/^compactAtPercent: 0 \[default\] · compactAtTokens: 400000 \[this session; default 0\] \(at the 400k-token cap from your settings on/,
 			);
-			assert.equal(lines[2], "compactBeforeExpiry: true [default] · minContextTokens: 140000 [default]");
+			assert.equal(
+				lines[2],
+				"compactBeforeExpiry: true [default] · minContextTokens: 140000 [default] (waiting on anthropic/claude-sonnet-4-6: the last answer wrote nothing to the cache, so it reported no lifetime)",
+			);
 			assert.match(
 				lines[3],
 				/^keepWarmMinutes: 240 \[this session; default 120\] \(re-sends your last request with a one-token answer shortly before the cache expires, for up to 4 h after Pi goes idle/,
@@ -735,7 +738,7 @@ test("/cache-keeper marks each value by where it comes from", async () => {
 			);
 			assert.equal(
 				lineOf(status, "compact before expiry"),
-				"compact before expiry: on (this session), from 200k tokens of context (this session): in the last 20 s before the cache expires, while Pi is idle with no message queued and the cache can be read, it starts a compaction from the still-warm cache; when that succeeds, your next message writes a summary and the recent messages again, not the whole session",
+				"compact before expiry: on (this session), from 200k tokens of context (this session); waiting on anthropic/claude-sonnet-4-6: the last answer wrote nothing to the cache, so it reported no lifetime — nothing is compacted before this cache expires",
 			);
 			menu = await w.menu();
 			menu.set("Compact when the context is", "off · this session");

@@ -373,7 +373,13 @@ test("with Pi's automatic compaction off, /cache-keeper says this extension's co
 	clock();
 	t.after(() => mock.timers.reset());
 	fresh({ keepWarmMinutes: 0, compactBeforeExpiry: true });
-	const h = harness({ ui: true, lifetime: 300, cached: 120_000, cost: WITH_WRITE });
+	const h = harness({
+		ui: true,
+		lifetime: 300,
+		cached: 120_000,
+		cost: WITH_WRITE,
+		answer: { cacheRead: 119_000, cacheWrite: 1_000, cacheWrite1h: 0 },
+	});
 	const line = async (start: string) =>
 		(await h.command("cache-keeper")).split("\n").find((l) => l.startsWith(start))!;
 	h.emit("agent_settled");

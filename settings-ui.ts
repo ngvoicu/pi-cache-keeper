@@ -88,7 +88,7 @@ export async function openSettingsMenu(ctx: ExtensionCommandContext, deps: Setti
 			name: "compactBeforeExpiry",
 			label: "Compact before the cache expires",
 			describe: () =>
-				"In the last 20 s before the prompt cache expires, when Pi is idle and its automatic compaction is on, compact from the still-warm cache instead of paying to write the whole session again with your next message.",
+				`In the last 20 s before the prompt cache expires, when Pi is idle and its automatic compaction is on, compact from the still-warm cache instead of paying to write the whole session again with your next message. It runs only where the last answer wrote its whole cache in the lifetime providers.dev publishes for the request (today Anthropic's 5-minute and 1-hour caches); elsewhere compaction is left to Pi. ${notes.expiryNow(ctx)}.`,
 		},
 		{
 			name: "keepWarmMinutes",
