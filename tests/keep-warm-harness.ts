@@ -143,7 +143,7 @@ export function harness(options: Options = {}) {
 	// What the transcript shows, in order: notices and saved entries.
 	const transcript: { via: "notice" | "entry"; level: string; text: string }[] = [];
 	const commands = new Map<string, (args: string, ctx: unknown) => unknown>();
-	// Events between extensions (provimux:bridge:v3 for gateway routes).
+	// Events between extensions (provimux:bridge:v4 for gateway routes).
 	const listeners = new Map<string, Array<(payload: unknown) => void>>();
 	const events = {
 		on: (name: string, handler: (payload: unknown) => void) => {

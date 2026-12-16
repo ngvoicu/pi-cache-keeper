@@ -50,7 +50,7 @@ Keep-warm reads cache markers from the **actual captured request**, never from t
 
 ## Provimux guarded warming & Responses warming
 
-- **Claude Messages (`guarded_messages`):** when paired with `pi-provimux` (`provimux:bridge:v3`) and Provimux `>= 8.1.15-pmx.2`, refreshes rewrite to `POST /v1/provimux/keeper/messages` with a single `X-Provimux-Keeper-Pin: <marker>; entry="<entry>"[; cache="<ttl>"]` header, a fail-closed one-shot `fetch` permit registered via `bridge.registerKeeperFetch(fn, "guarded_messages")`, redirects disabled, and terminal `message_stop` `provimux_account` verification via `onProviderStreamEvent`. HTTP `412` (`provimux_keeper_pin_refused`) and `400` release the refresh count (zero-cost local/gateway refusal), end the period without falling back to unpinned `POST /v1/messages`, and keep Pi's idle warmer stopped. Equal-priority multi-account pools (`A`, `B` over fallback `K`) warm safely on whichever login answered; pooled/multi-model aliases and `unattributed_ordinary` turns are refused.
+- **Claude Messages (`guarded_messages`):** when paired with `pi-provimux` (`provimux:bridge:v4`) and Provimux `>= 8.1.15-pmx.2`, refreshes rewrite to `POST /v1/provimux/keeper/messages` with a single `X-Provimux-Keeper-Pin: <marker>; entry="<entry>"[; cache="<ttl>"]` header, a fail-closed one-shot `fetch` permit registered via `bridge.registerKeeperFetch(fn, "guarded_messages")`, redirects disabled, and terminal `message_stop` `provimux_account` verification via `onProviderStreamEvent`. HTTP `412` (`provimux_keeper_pin_refused`) and `400` release the refresh count (zero-cost local/gateway refusal), end the period without falling back to unpinned `POST /v1/messages`, and keep Pi's idle warmer stopped. Equal-priority multi-account pools (`A`, `B` over fallback `K`) warm safely on whichever login answered; pooled/multi-model aliases and `unattributed_ordinary` turns are refused.
 - **HTTP Responses (`unpinned_responses`):** eligible Provimux HTTP Responses models register their refresh `fetch` via `bridge.registerKeeperFetch(fn, "unpinned_responses")` (unregistered in `finally` and `session_shutdown`) so `pi-provimux` strips sideband receipts without publishing ordinary turn outcomes. On unpinned routes, only the sole top-priority account warms (at most one fallback write if the gateway reroutes unexpectedly).
 - **Unknown route or `adds: null`:** if the answering route changes, is unnamed, or reports `adds: null` (gateway payload rule may alter cache markers), expiry is unknown and no refresh or summary leaves.
 
@@ -70,7 +70,7 @@ Every sent refresh appends a dim (or warning) custom entry to the session (`Cach
 
 ## Which sessions it keeps warm
 
-With `keepWarmMinutes > 0` and default settings (`cacheRetention: "long"`), every lifetime and price comes from `providers.dev` v2 readings. Requests with mixed lifetimes, two consecutive misses (until `/cache-keeper-warm`), or prices where a refresh costs at least a miss are always left to Pi.
+With `keepWarmMinutes > 0` and default settings (`cacheRetention: "long"`), every lifetime and price comes from `providers.dev` readings. Requests with mixed lifetimes, two consecutive misses (until `/cache-keeper-warm`), or prices where a refresh costs at least a miss are always left to Pi.
 
 | Provider and request | Who keeps it warm |
 | --- | --- |

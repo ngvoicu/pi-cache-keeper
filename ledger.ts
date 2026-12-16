@@ -69,7 +69,7 @@ export function estimate(input: DispatchInput, usage: ReportedUsage): Estimate |
 		reading &&
 		generatedAt &&
 		input.receipt.entry === entry &&
-		reading.pricing.rates.text.length > 0 &&
+		reading.price.text.length > 0 &&
 		(input.receipt.write_tokens !== null || input.receipt.block_ttls !== null)
 	) {
 		const region = resolveRegion(input.data, route, reached(input.data, route), input.region, input.payloadRegion);

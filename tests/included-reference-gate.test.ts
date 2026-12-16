@@ -11,7 +11,7 @@ import { describe, it } from "node:test";
 import { mayDispatch, REFUSED, type DispatchInput, type PaidKind } from "../dispatch.ts";
 import type * as R from "../readings/index.ts";
 import { piRoute, savingsPrice, shownValues, type Route, type Situation } from "../shown.ts";
-import { catalogOf, summary } from "./data-fixture.ts";
+import { catalogOf, type FixtureReading, summary } from "./data-fixture.ts";
 
 const AT = "2026-12-13T12:00:00.000Z";
 const MODEL = "acme-neon";
@@ -30,7 +30,6 @@ const row = (service_tier: string, card: typeof FULL): R.Rule<R.Card | null> => 
 const API_RATES: R.Table<R.Card | null> = [row("standard", FULL), row("priority", PRIORITY)];
 /** A login's card of its own: the same four prices, at standard only. */
 const OWN_RATES: R.Table<R.Card | null> = [row("standard", FULL)];
-const rates = (text: R.Table<R.Card | null>): R.Rates => ({ text, other: [], withheld: [] });
 
 const INCLUDED: R.Table<R.Billing> = [{ when: {}, value: "included" }];
 /** A Claude-style login: included or charged per use by an explicit mode, unknown without one. */
@@ -39,7 +38,7 @@ const BY_MODE: R.Table<R.Billing> = [
 	{ when: { billing_mode: "usage_credits" }, value: "per_use" },
 ];
 
-function login(ref: R.Ref, own: R.Table<R.Card | null>, billing: R.Table<R.Billing>): R.Reading {
+function login(ref: R.Ref, own: R.Table<R.Card | null>, billing: R.Table<R.Billing>): FixtureReading {
 	const [provider, model] = ref.split("/") as [string, string];
 	const base = summary(ref, {
 		window: 1_000_000,
@@ -55,11 +54,11 @@ function login(ref: R.Ref, own: R.Table<R.Card | null>, billing: R.Table<R.Billi
 	});
 	return {
 		...base,
-		pricing: {
-			...base.pricing,
-			rates: rates(own),
+		price: {
+			...base.price,
+			...(own.length > 0 ? { text: own } : {}),
 			billing,
-			reference: { status: "known", ref: KEY, rates: rates(API_RATES) },
+			reference: { status: "known", ref: KEY, text: API_RATES },
 		},
 	};
 }

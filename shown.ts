@@ -115,14 +115,14 @@ function resolveReferenceCard(
 	generatedAt: string,
 	unknownRewrite: boolean,
 ): PriceCard | null {
-	const reference = reading.pricing.reference;
+	const reference = reading.price.reference;
 	if (!reference || reference.status !== "known") return null;
-	const rates = reference.rates?.text ?? catalog.lookup(reference.ref)?.pricing.rates.text;
+	const rates = R.referenceText(catalog, reference);
 	if (!rates || rates.length === 0) return null;
 	const profileId = unknownRewrite ? null : R.select(reading.cache.regimes, facts);
 	const priceAt = (rateOf: (card: R.Card | null) => number | null) => R.price(rates, facts, generatedAt, rateOf);
 	const cacheWriteRate = (card: R.Card | null): number | null => {
-		if (profileId === null) return card?.cache_write["*"] ?? null;
+		if (profileId === null) return card?.cache_write?.["*"] ?? null;
 		return R.writePrice(card, profileId);
 	};
 	const card: PriceCard = {
@@ -172,8 +172,8 @@ const emptyValues = (): ShownValues => ({
 
 /** A Pi route whose readings are all listing-only: the smallest listed window and output limit, nothing else. */
 function listingOnlyValues(listingOnly: R.Reading[]): ShownValues {
-	const windows = listingOnly.map((reading) => reading.limits.input_window);
-	const outputs = listingOnly.map((reading) => reading.limits.max_output);
+	const windows = listingOnly.map((reading) => reading.limits.input_window?.value ?? null);
+	const outputs = listingOnly.map((reading) => reading.limits.max_output?.value ?? null);
 	const window = windows.every((value) => value !== null) ? Math.min(...(windows as number[])) : null;
 	const max_output = outputs.every((value) => value !== null) ? Math.min(...(outputs as number[])) : null;
 	const from_listing: Array<"window" | "max_output"> = [];
@@ -209,7 +209,7 @@ function piRouteAccounts(
  */
 function valuedReading(estimate: R.RouteEstimate, readings: R.Reading[], tier: unknown): R.Reading | null {
 	if (estimate.ambiguous || estimate.entries.length !== 1 || readings.length !== 1) return null;
-	if (estimate.billing !== "included" || readings[0]!.pricing.rates.text.length > 0) return null;
+	if (estimate.billing !== "included" || readings[0]!.price.text.length > 0) return null;
 	const offered = tier === "standard" || (typeof tier === "string" && estimate.service_tiers?.includes(tier) === true);
 	return offered ? readings[0]! : null;
 }
@@ -336,7 +336,7 @@ export function relyOnEvidence(catalog: R.ReadingsCatalog, route: Route, situati
 			rely_on_s: relyOnSeconds,
 			hit_rate_inside: R.hitRateInside(profile),
 			rely_on_checks: R.checkTotals(profile, null),
-			rely_on_source: R.profileStampSource(profile),
+			rely_on_source: R.profileSource(profile),
 		});
 	}
 	const shortest = Math.min(...parts.map((part) => part.rely_on_s));
@@ -406,7 +406,7 @@ export function valuedModel<M extends Pick<Model<Api>, "contextWindow" | "maxTok
 	} as M;
 }
 
-/** Build the `models.json` override object for a direct Pi model from `providers.dev` v2 readings. */
+/** Build the `models.json` override object for a direct Pi model from `providers.dev` readings. */
 export function publishedOverride(catalog: R.ReadingsCatalog, route: Route, at: string, api?: string): Written {
 	const when = at || BASE_AT;
 	const valuesAt = (inputTokens: number): ShownValues =>

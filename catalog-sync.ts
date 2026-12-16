@@ -1,10 +1,10 @@
 /**
- * Shared-first `providers.dev` v2 shard refresh and direct-provider `models.json` override sync.
+ * Shared-first `providers.dev` shard refresh and direct-provider `models.json` override sync.
  *
  * - Paired with `pi-provimux`: calls `bridge.ensureReadingsProviders(...)` so both extensions share
- *   one `/api/v2/meta`, one `/api/v2/readings/<provider>` per shared shard, and one disk write to
- *   `providers-dev-readings-v2.json` — ZERO `cache-keeper-readings-v2.json` written!
- * - Standalone: uses `pi-cache-keeper`'s lazy `ReadingsClient` saving `cache-keeper-readings-v2.json` (`0600`).
+ *   one `/api/v3/meta`, one `/api/v3/readings/<provider>` per shared shard, and one disk write to
+ *   `providers-dev-readings.json` — ZERO `cache-keeper-readings.json` written!
+ * - Standalone: uses `pi-cache-keeper`'s lazy `ReadingsClient` saving `cache-keeper-readings.json` (`0600`).
  */
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";

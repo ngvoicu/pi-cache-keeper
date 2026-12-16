@@ -1,5 +1,5 @@
 // Model-data ownership record merged under settings lock across multiple windows, toggling modelData off/on
-// in the settings menu (with provimux:bridge:v3 discovery), and aborting in-flight v2 fetches cleanly.
+// in the settings menu (with provimux:bridge:v4 discovery), and aborting in-flight fetches cleanly.
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -110,7 +110,7 @@ const ENTRIES = [
 		retention: OPENAI_RETENTION,
 	}),
 ];
-const SNAP: R.Snapshot = { contract_version: 2, dataset_version: "d1", generated_at: "2026-01-01T00:00:00.000Z" };
+const SNAP: R.Snapshot = { contract_version: 3, dataset_version: "d1", generated_at: "2026-01-01T00:00:00.000Z" };
 const META: R.Meta = {
 	...SNAP,
 	directory: {
@@ -193,13 +193,13 @@ function harness(options: { instanceScope?: string; withBridge?: boolean } = {})
 		(async (input: string | URL | Request, init?: RequestInit) => {
 			const url = String(input);
 			requests.push({ url, headers: new Headers(init?.headers) });
-			assert.ok(url.startsWith("https://providers.dev/api/v2/"), `asked ${url}`);
-			if (url === "https://providers.dev/api/v2/meta") return new Response(JSON.stringify(META), { status: 200 });
-			const prov = decodeURIComponent(url.slice("https://providers.dev/api/v2/readings/".length));
+			assert.ok(url.startsWith("https://providers.dev/api/v3/"), `asked ${url}`);
+			if (url === "https://providers.dev/api/v3/meta") return new Response(JSON.stringify(META), { status: 200 });
+			const prov = decodeURIComponent(url.slice("https://providers.dev/api/v3/readings/".length));
 			return new Response(
 				JSON.stringify({
 					meta: SNAP,
-					data: { provider: prov, listing: null, readings: ENTRIES.filter((e) => e.provider === prov) },
+					data: { provider: prov, readings: ENTRIES.filter((e) => e.provider === prov) },
 				}),
 				{ status: 200 },
 			);
@@ -226,7 +226,7 @@ function harness(options: { instanceScope?: string; withBridge?: boolean } = {})
 	const hostClient = options.withBridge
 		? new R.ReadingsClient({
 				agentDir: dir,
-				cachePath: R.readingsCachePath(dir, "providers-dev-readings-v2.json"),
+				cachePath: R.readingsCachePath(dir, "providers-dev-readings.json"),
 				fetch: (i, init) => globalThis.fetch(i, init),
 				offline: () => false,
 			})
@@ -368,9 +368,9 @@ test("the ownership record is merged under the settings lock across windows, and
 	rmSync(modelsPath, { force: true });
 });
 
-test("turning model data on in the menu fetches via shared provimux:bridge:v3 and updates gateway footer in the same session", async () => {
+test("turning model data on in the menu fetches via shared provimux:bridge:v4 and updates gateway footer in the same session", async () => {
 	rmSync(cachePath, { force: true });
-	rmSync(R.readingsCachePath(dir, "providers-dev-readings-v2.json"), { force: true });
+	rmSync(R.readingsCachePath(dir, "providers-dev-readings.json"), { force: true });
 	rmSync(modelsPath, { force: true });
 	writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { modelData: false } }));
 	const h = harness({ instanceScope: "toggle", withBridge: true });
@@ -382,7 +382,7 @@ test("turning model data on in the menu fetches via shared provimux:bridge:v3 an
 	assert.equal(read(settingsPath).cacheKeeper.modelData, true);
 	assert.ok(h.emitted.includes(PROVIMUX_BRIDGE_CHANNEL));
 	assert.ok(h.requests.length > 0);
-	assert.equal(existsSync(cachePath), false, "paired mode writes zero cache-keeper-readings-v2.json");
+	assert.equal(existsSync(cachePath), false, "paired mode writes zero cache-keeper-readings.json");
 	assert.equal(
 		h.statuses.get("cache-keeper"),
 		"short 5m · long unknown · sub or api $2/$10 per M, billing not established",
@@ -391,7 +391,7 @@ test("turning model data on in the menu fetches via shared provimux:bridge:v3 an
 	writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
 });
 
-test("turning model data off in the menu aborts in-flight v2 /meta request and writes nothing", async () => {
+test("turning model data off in the menu aborts in-flight /meta request and writes nothing", async () => {
 	rmSync(cachePath, { force: true });
 	rmSync(modelsPath, { force: true });
 	writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
@@ -413,13 +413,13 @@ test("turning model data off in the menu aborts in-flight v2 /meta request and w
 	release();
 	await h.settle();
 	assert.equal(existsSync(modelsPath), false, "nothing written after turning modelData off");
-	assert.equal(existsSync(cachePath), false, "shouldCommit prevents writing v2 cache after modelData off");
+	assert.equal(existsSync(cachePath), false, "shouldCommit prevents writing the cache after modelData off");
 	h.handlers.get("session_shutdown")!({}, h.ctx);
 	globalThis.fetch = served;
 	writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
 });
 
-test("off then on before the first refresh settles: aborted refresh is not reported as a failure and new refresh saves v2 cache", async () => {
+test("off then on before the first refresh settles: aborted refresh is not reported as a failure and new refresh saves the cache", async () => {
 	rmSync(cachePath, { force: true });
 	rmSync(modelsPath, { force: true });
 	writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
@@ -451,8 +451,8 @@ test("off then on before the first refresh settles: aborted refresh is not repor
 		h.notices.filter((one) => /could not fetch/.test(one)),
 		[],
 	);
-	assert.ok(existsSync(cachePath), "v2 cache saved by new refresh");
-	assert.ok(h.requests.some((r) => r.url.includes("/api/v2/readings/")));
+	assert.ok(existsSync(cachePath), "cache saved by new refresh");
+	assert.ok(h.requests.some((r) => r.url.includes("/api/v3/readings/")));
 	assert.doesNotMatch(h.statuses.get("cache-keeper") ?? "", /fetch failed/);
 	h.handlers.get("session_shutdown")!({}, h.ctx);
 	globalThis.fetch = served;

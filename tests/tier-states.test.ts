@@ -23,7 +23,14 @@ import {
 	type Route,
 	type TierState,
 } from "../shown.ts";
-import { catalogOf, OPENAI_RETENTION, summary, type EntryValues } from "./data-fixture.ts";
+import {
+	catalogOf,
+	OPENAI_RETENTION,
+	summary,
+	type EntryValues,
+	type FixtureReading,
+	type Retention,
+} from "./data-fixture.ts";
 
 const AT = "2026-12-01T12:00:00.000Z";
 const UNKNOWN: TierState = { kind: "unknown" };
@@ -35,7 +42,6 @@ const timed = (seconds: number, approx = false, imported = false): TierState => 
 	approx,
 	imported,
 });
-const row = (client: string, hits: number, checks: number, counts = true) => ({ client, hits, checks, counts });
 
 /** A direct route to `ref`'s own provider (an API key). */
 const direct = (ref: string): Route => {
@@ -63,17 +69,18 @@ test("1. where the gateway may rewrite a request's cache settings, both tiers ar
 	assert.deepEqual(tierStates(data, gateway(["acme/model-a"]), AT), { short: timed(300), long: timed(3600) });
 });
 
-test("2. where every reading the route reaches has no cache, both tiers are no cache; promptCache keeps the 0", () => {
+test("2. where every reading the route reaches has no cache, both tiers are no cache, with no lifetime to declare", () => {
 	const none = summary("acme/no-cache", shortOnly({ short: 0, support: "no" }));
 	const cached = summary("acme/cached", shortOnly({ short: 1800 }));
 	const data = catalogOf([none, cached]);
 	assert.deepEqual(tierStates(data, direct("acme/no-cache"), AT), { short: NONE, long: NONE });
-	assert.deepEqual(tierLifetimes(data, direct("acme/no-cache"), AT), { short: 0, long: null });
+	// As the published `cache: { support: "no" }` decodes: no regime selects a profile, so no lifetime (null, not 0).
+	assert.deepEqual(tierLifetimes(data, direct("acme/no-cache"), AT), { short: null, long: null });
 	assert.deepEqual(tierStates(data, gateway(["acme/no-cache"]), AT), { short: NONE, long: NONE });
-	// One reading with a cache: not "no cache"; the route's lifetime is the shortest, 0.
+	// One reading with a cache: not "no cache"; the other's lifetime is unknown, so the route's is too.
 	assert.deepEqual(tierStates(data, gateway(["acme/no-cache", "acme/cached"]), AT), {
-		short: { kind: "unsafe" },
-		long: ABSENT,
+		short: UNKNOWN,
+		long: UNKNOWN,
 	});
 	// Nothing reached: nothing known.
 	assert.deepEqual(tierStates(data, direct("acme/missing"), AT), { short: UNKNOWN, long: UNKNOWN });
@@ -96,13 +103,12 @@ test("3. a lifetime is best effort only where the published share of checks that
 });
 
 test("3. a published lifetime of 0 is no safe lifetime, with the counted checks it rests on where they are exact", () => {
-	const checks = [row("agent", 20, 40), row("direct", 8, 12), row("agent", 1, 9, false)];
-	assert.deepEqual(statesOf(shortOnly({ short: 0, checks: { short: checks } })), {
+	assert.deepEqual(statesOf(shortOnly({ short: 0, checks: { short: { hits: 28, checks: 52 } } })), {
 		short: { kind: "unsafe", hits: 28, checks: 52 },
 		long: ABSENT,
 	});
-	assert.deepEqual(statesOf(shortOnly({ short: 0 })).short, { kind: "unsafe" }, "no rows published");
-	const unreadable = [row("agent", 20, 40), row("direct", 13, 12)];
+	assert.deepEqual(statesOf(shortOnly({ short: 0 })).short, { kind: "unsafe" }, "no counts published");
+	const unreadable = { hits: 13, checks: 12 };
 	assert.deepEqual(statesOf(shortOnly({ short: 0, checks: { short: unreadable } })).short, { kind: "unsafe" });
 	// A rate beside a 0 changes nothing.
 	assert.deepEqual(statesOf(shortOnly({ short: 0, rate: { short: 0.5 } })).short, { kind: "unsafe" });
@@ -110,12 +116,12 @@ test("3. a published lifetime of 0 is no safe lifetime, with the counted checks 
 	assert.deepEqual(statesOf({ short: null, long: 3600 }), { short: UNKNOWN, long: timed(3600) });
 });
 
-test("3. the gateway's own measured figure (`through`) carries no rate, and only its own check rows", () => {
+test("3. the gateway's own measured figure (`through`) carries no rate, and only its own checks", () => {
 	const values: EntryValues = shortOnly({
 		short: 1800,
 		rate: { short: 0.99 },
-		checks: { short: [row(CLIENT_PATH, 3, 10), row("direct", 25, 42)] },
-		lifetimes: [{ retention_profile: "short", client: CLIENT_PATH, lifetime_s: 0 }],
+		checks: { short: { hits: 28, checks: 52 } },
+		lifetimes: [{ retention_profile: "short", client: CLIENT_PATH, lifetime_s: 0, hits: 3, checks: 10 }],
 	});
 	assert.deepEqual(statesOf(values, gateway(["acme/model-a"])).short, { kind: "unsafe", hits: 3, checks: 10 });
 	// A direct route reads the published lifetime and its rate.
@@ -131,9 +137,9 @@ test("3. several accounts or readings: the lowest rate of those with a lifetime,
 	const data = catalogOf([
 		summary("acme/model-a", shortOnly({ short: 1800, rate: { short: 0.99 } })),
 		summary("acme/model-b", shortOnly({ short: 3600, rate: { short: 0.8 } })),
-		summary("acme/zero-a", shortOnly({ short: 0, checks: { short: [row("agent", 28, 52)] } })),
-		summary("acme/zero-b", shortOnly({ short: 0, checks: { short: [row("agent", 28, 52)] } })),
-		summary("acme/zero-c", shortOnly({ short: 0, checks: { short: [row("agent", 2, 7)] } })),
+		summary("acme/zero-a", shortOnly({ short: 0, checks: { short: { hits: 28, checks: 52 } } })),
+		summary("acme/zero-b", shortOnly({ short: 0, checks: { short: { hits: 28, checks: 52 } } })),
+		summary("acme/zero-c", shortOnly({ short: 0, checks: { short: { hits: 2, checks: 7 } } })),
 	]);
 	// A longer-lived account with a low rate still marks the line best effort.
 	assert.deepEqual(tierStates(data, gateway(["acme/model-a", "acme/model-b"]), AT).short, timed(1800, true));
@@ -153,15 +159,15 @@ test("3. several accounts or readings: the lowest rate of those with a lifetime,
 	// A direct Pi route over two providers' readings combines the same way.
 	const viaPi = (values: EntryValues): EntryValues => shortOnly({ piRef: "acme-pi/m", ...values });
 	const pi = catalogOf([
-		summary("acme-one/m", viaPi({ short: 600, rate: { short: 0.99 }, checks: { short: [row("agent", 9, 10)] } })),
+		summary("acme-one/m", viaPi({ short: 600, rate: { short: 0.99 }, checks: { short: { hits: 9, checks: 10 } } })),
 		summary("acme-two/m", viaPi({ short: 1200, rate: { short: 0.9 } })),
 	]);
 	const piRouteOf = piRoute({ provider: "acme-pi", id: "m" }, false);
 	assert.deepEqual(tierStates(pi, piRouteOf, AT).short, timed(600, true));
 	assert.deepEqual(tierLifetimes(pi, piRouteOf, AT).short, 600);
 	const piZero = catalogOf([
-		summary("acme-one/m", viaPi({ short: 0, checks: { short: [row("agent", 28, 52)] } })),
-		summary("acme-two/m", viaPi({ short: 1200, checks: { short: [row("agent", 7, 7)] } })),
+		summary("acme-one/m", viaPi({ short: 0, checks: { short: { hits: 28, checks: 52 } } })),
+		summary("acme-two/m", viaPi({ short: 1200, checks: { short: { hits: 7, checks: 7 } } })),
 	]);
 	assert.deepEqual(tierStates(piZero, piRouteOf, AT).short, { kind: "unsafe", hits: 28, checks: 52 });
 });
@@ -188,7 +194,7 @@ test("4-5. the long tier: its state where a value asks for it, absent where no r
 	assert.deepEqual(tierStates(data, direct("acme/model-a"), AT, { tier: "long", value: "24h" }).long, UNKNOWN);
 	assert.deepEqual(tierStates(data, direct("acme/model-a"), AT, { tier: "long", value: "1h" }).long, timed(3600));
 	// The long tier's own rate and checks.
-	const longZero: EntryValues = { short: 0, long: 0, checks: { long: [row("agent", 1, 4)] } };
+	const longZero: EntryValues = { short: 0, long: 0, checks: { long: { hits: 1, checks: 4 } } };
 	assert.deepEqual(statesOf(longZero).long, { kind: "unsafe", hits: 1, checks: 4 });
 	assert.deepEqual(statesOf({ short: 300, long: 3600, rate: { long: 0.7 } }).long, timed(3600, true));
 });
@@ -205,22 +211,27 @@ test("6. a long tier lasting less than the short one is absent; equal lifetimes 
 	assert.deepEqual(tierLifetimes(data, direct("acme/model-a"), AT), { short: 450, long: 300 });
 });
 
-/** A cache profile as a reading publishes it: its lifetime, and beside it a rate, check rows, and a client's own figure. */
-type Published = { seconds: number | null; rate?: number; checks?: unknown[]; through?: Record<string, number> };
-const profileOf = ({ seconds, rate, checks, through }: Published): R.CacheProfile => ({
-	retention_s: null,
-	rely_on_s: seconds,
-	through: through ?? {},
+/** A cache profile as a reading publishes it: its lifetime, and beside it a rate, its counts, and a client's own figure. */
+type Published = {
+	seconds: number | null;
+	rate?: number;
+	hits?: number;
+	checks?: number;
+	through?: R.Profile["through"];
+};
+const profileOf = ({ seconds, rate, hits, checks, through }: Published): R.Profile => ({
+	...(seconds !== null ? { rely_on_s: seconds } : {}),
+	...(through ? { through } : {}),
 	...(rate !== undefined ? { hit_rate_inside: rate } : {}),
+	...(hits !== undefined ? { hits } : {}),
 	...(checks !== undefined ? { checks } : {}),
 });
 /**
- * A reading that leaves its cache controls unstated (`support: "unknown"`, no options) yet publishes an implicit short
- * tier and a long one, its regimes reaching only the short: the shape providers.dev publishes for Muse Wonder.
+ * A reading that leaves its cache controls unstated (no `cache.retention`) yet publishes an implicit short tier and a
+ * long one, its regimes reaching only the short: the shape providers.dev publishes for Muse Wonder.
  */
-function unstated(ref: string, short: Published, long: Published, piRef?: string): R.Reading {
+function unstated(ref: string, short: Published, long: Published, piRef?: string): FixtureReading {
 	const base = summary(ref, { retention: null, ...(piRef ? { piRef } : {}) });
-	assert.deepEqual(base.controls["cache.retention"], { support: "unknown", default: [], options: null });
 	return {
 		...base,
 		cache: {
@@ -232,11 +243,8 @@ function unstated(ref: string, short: Published, long: Published, piRef?: string
 		},
 	};
 }
-const WONDER_SHORT: Published = {
-	seconds: 0,
-	checks: [row(CLIENT_PATH, 16, 23), row("own-client", 0, 22), row(CLIENT_PATH, 22, 22, false)],
-};
-const WONDER_LONG: Published = { seconds: 14_400, rate: 1, checks: [row(CLIENT_PATH, 4, 10)] };
+const WONDER_SHORT: Published = { seconds: 0, hits: 16, checks: 45 };
+const WONDER_LONG: Published = { seconds: 14_400, rate: 1, hits: 4, checks: 10 };
 
 test("4. controls unstated, a long tier published: its lifetime is shown, through a direct route and a gateway", () => {
 	const data = catalogOf([unstated("acme/wonder", WONDER_SHORT, WONDER_LONG)]);
@@ -253,13 +261,19 @@ test("4. controls unstated, a long tier published: its lifetime is shown, throug
 	const own: Published = {
 		seconds: 14_400,
 		rate: 0.5,
-		through: { [CLIENT_PATH]: 7200 },
-		checks: [row(CLIENT_PATH, 3, 10), row("direct", 25, 42)],
+		hits: 28,
+		checks: 52,
+		through: { [CLIENT_PATH]: { rely_on_s: 7200, hits: 3, checks: 10 } },
 	};
 	const ownData = catalogOf([unstated("acme/wonder", WONDER_SHORT, own)]);
 	assert.deepEqual(tierStates(ownData, gateway(["acme/wonder"]), AT).long, timed(7200));
 	assert.deepEqual(tierStates(ownData, direct("acme/wonder"), AT).long, timed(14_400, true));
-	const ownZero = catalogOf([unstated("acme/wonder", WONDER_SHORT, { ...own, through: { [CLIENT_PATH]: 0 } })]);
+	const ownZero = catalogOf([
+		unstated("acme/wonder", WONDER_SHORT, {
+			...own,
+			through: { [CLIENT_PATH]: { rely_on_s: 0, hits: 3, checks: 10 } },
+		}),
+	]);
 	assert.deepEqual(tierStates(ownZero, gateway(["acme/wonder"]), AT).long, { kind: "unsafe", hits: 3, checks: 10 });
 	// A long profile without a lifetime: unknown.
 	const unpublished = catalogOf([unstated("acme/wonder", WONDER_SHORT, { seconds: null, rate: 1 })]);
@@ -276,12 +290,10 @@ test("4/6. controls unstated, a long tier lasting less than the short one: absen
 });
 
 test("4. a long option scoped to another API stays unknown: only unstated controls show the published long tier", () => {
-	const messagesOnly: R.Control = {
-		support: "supported",
-		default: [{ when: { api: "messages" }, value: "5m" }],
+	const messagesOnly: Retention = {
 		options: [
-			{ value: "5m", when: { api: "messages" }, settings: [], profile: "short" },
-			{ value: "1h", when: { api: "messages" }, settings: [], profile: "long" },
+			{ profile: "5m", when: { api: "messages" }, settings: [] },
+			{ profile: "1h", when: { api: "messages" }, settings: [] },
 		],
 	};
 	const scoped = summary("acme/scoped", { short: 300, long: 3600, retention: messagesOnly });
@@ -293,11 +305,6 @@ test("4. a long option scoped to another API stays unknown: only unstated contro
 	// One reading reached states its controls: the unstated one's long tier is not shown for the route.
 	const mixed = gateway(["acme/wonder", "acme/scoped"]);
 	assert.deepEqual(tierStates(data, mixed, AT, undefined, { api: "openai-completions" }).long, UNKNOWN);
-	// Controls stated as unsupported, a long profile named: nothing asks for it, unknown.
-	const unsupported = unstated("acme/fixed", { seconds: 300 }, { seconds: 3600 });
-	const stated: R.Control = { support: "unsupported", default: [], options: null };
-	const fixed: R.Reading = { ...unsupported, controls: { ...unsupported.controls, "cache.retention": stated } };
-	assert.deepEqual(tierStates(catalogOf([fixed]), direct("acme/fixed"), AT).long, UNKNOWN);
 });
 
 test("4. controls unstated over several readings: the shortest long lifetime, the lowest rate, unknown where any is", () => {

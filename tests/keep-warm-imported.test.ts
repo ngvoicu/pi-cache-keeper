@@ -31,13 +31,13 @@ const MODEL = {
 	cost: WITH_WRITE,
 };
 
-/** providers.dev's values for the model, every cache profile's lifetime stamped with `source`. */
+/** providers.dev's values for the model, every cache profile published with `source`. */
 function saveStamped(promptCache: { short: number; long: number }, source: string) {
 	const disk = storeForModels([{ ...MODEL, promptCache }]);
 	for (const shard of Object.values(disk.providers)) {
 		for (const reading of shard.body.data.readings) {
-			for (const profile of Object.values(reading.cache.profiles)) {
-				Object.assign(profile, { stamp: { source, date: "2026-12-08" } });
+			for (const profile of Object.values(reading.cache?.profiles ?? {})) {
+				Object.assign(profile, { source, date: "2026-12-08" });
 			}
 		}
 	}

@@ -22,7 +22,7 @@ process.env.PI_CODING_AGENT_DIR ??= "/nonexistent-pi-cache-keeper-tests";
 
 const FIXTURE_PATH = join(import.meta.dirname, "fixtures", "examples.json");
 const fixture = JSON.parse(readFileSync(FIXTURE_PATH, "utf8")) as {
-	contract_version: 2;
+	contract_version: 3;
 	dataset_version: string;
 	generated_at: string;
 	directory: Meta["directory"];
@@ -34,7 +34,7 @@ const anthropicShard = parseProviderReadings(fixture.providers.find((p) => p.pro
 
 function makeMeta(version: string, generatedAt: string, providers = ["openai", "anthropic"]): Meta {
 	return parseMeta({
-		contract_version: 2,
+		contract_version: 3,
 		dataset_version: version,
 		generated_at: generatedAt,
 		directory: { providers, pi_routes: [] },
@@ -43,7 +43,7 @@ function makeMeta(version: string, generatedAt: string, providers = ["openai", "
 
 function makeEnvelope(meta: Meta, shard: ProviderReadings): One<ProviderReadings> {
 	return {
-		meta: { contract_version: 2, dataset_version: meta.dataset_version, generated_at: meta.generated_at },
+		meta: { contract_version: 3, dataset_version: meta.dataset_version, generated_at: meta.generated_at },
 		data: shard,
 	};
 }
@@ -94,7 +94,7 @@ describe("ReadingsClient HTTP/ETag/skew/coalescing/disk-cache lifecycle", () => 
 		// Unlisted provider "not-listed" must not trigger any 404 fetch
 		const cat1 = await client.ensureProviders(["openai", "not-listed"]);
 		assert.deepEqual(cat1.snapshot, {
-			contract_version: 2,
+			contract_version: 3,
 			dataset_version: "gen-1",
 			generated_at: "2026-12-05T00:00:00.000Z",
 		});
@@ -104,13 +104,13 @@ describe("ReadingsClient HTTP/ETag/skew/coalescing/disk-cache lifecycle", () => 
 		assert.equal(cat1.lookup("openai/gpt-6.2-astra")?.model, "gpt-6.2-astra");
 		assert.deepEqual(
 			calls.map((c) => c.url),
-			["https://providers.dev/api/v2/meta", "https://providers.dev/api/v2/readings/openai"],
+			["https://providers.dev/api/v3/meta", "https://providers.dev/api/v3/readings/openai"],
 		);
 
-		// Disk file exists at <agentDir>/tmp/cache-keeper-readings-v2.json with 0600 permissions
+		// Disk file exists at <agentDir>/tmp/cache-keeper-readings.json with 0600 permissions
 		const path = readingsCachePath(agentDir);
-		assert.equal(basename(path), "cache-keeper-readings-v2.json");
-		assert.equal(basename(readingsCachePath()), "pi-cache-keeper-cache-keeper-readings-v2.json");
+		assert.equal(basename(path), "cache-keeper-readings.json");
+		assert.equal(basename(readingsCachePath()), "pi-cache-keeper-cache-keeper-readings.json");
 		assert.equal(statSync(path).mode & 0o777, 0o600);
 		assert.notEqual(parseDiskCache(JSON.parse(readFileSync(path, "utf8"))), null);
 
@@ -124,7 +124,7 @@ describe("ReadingsClient HTTP/ETag/skew/coalescing/disk-cache lifecycle", () => 
 		const cat3 = await client.ensureProviders(["openai", "anthropic"]);
 		assert.deepEqual(
 			calls.map((c) => c.url),
-			["https://providers.dev/api/v2/readings/anthropic"],
+			["https://providers.dev/api/v3/readings/anthropic"],
 		);
 		assert.equal(cat3.hasProvider("openai"), true);
 		assert.equal(cat3.hasProvider("anthropic"), true);
@@ -158,7 +158,7 @@ describe("ReadingsClient HTTP/ETag/skew/coalescing/disk-cache lifecycle", () => 
 		calls.length = 0;
 		clock += 25 * 60 * 60 * 1000;
 		const cat4 = await client.ensureProviders(["openai"]);
-		assert.deepEqual(calls, [{ url: "https://providers.dev/api/v2/meta", inm: '"meta-1"' }]);
+		assert.deepEqual(calls, [{ url: "https://providers.dev/api/v3/meta", inm: '"meta-1"' }]);
 		assert.equal(cat4.hasProvider("openai"), true);
 		assert.equal(cat4.hasProvider("anthropic"), true);
 	});
@@ -243,7 +243,7 @@ describe("ReadingsClient HTTP/ETag/skew/coalescing/disk-cache lifecycle", () => 
 		assert.equal(recovered.latest, true);
 		assert.equal(phase1MetaHits, 2);
 		// Retry must be unconditional (no If-None-Match)
-		assert.deepEqual(phase1Calls[2], { url: "https://providers.dev/api/v2/meta", inm: null });
+		assert.deepEqual(phase1Calls[2], { url: "https://providers.dev/api/v3/meta", inm: null });
 
 		// Phase 2: Newer generation advertised (gen-3), but shard fails with 503 -> keeps complete gen-2, marks latest: false
 		const warnings: string[] = [];
@@ -296,7 +296,7 @@ describe("ReadingsClient HTTP/ETag/skew/coalescing/disk-cache lifecycle", () => 
 			writeDiskCacheAtomic(path, {
 				format: READINGS_CACHE_FORMAT,
 				checked_at: "2026-12-04T00:00:00.000Z", // >24h old so client revalidates
-				snapshot: { contract_version: 2, dataset_version: "gen-cur", generated_at: "2026-12-05T06:00:00.000Z" },
+				snapshot: { contract_version: 3, dataset_version: "gen-cur", generated_at: "2026-12-05T06:00:00.000Z" },
 				meta: { etag: '"mcur"', body: metaCur },
 				providers: { openai: { etag: '"ocur"', body: makeEnvelope(metaCur, openaiShard) } },
 			}),
@@ -346,9 +346,9 @@ describe("ReadingsClient HTTP/ETag/skew/coalescing/disk-cache lifecycle", () => 
 		writeFileSync(
 			corruptPath,
 			JSON.stringify({
-				format: 1,
+				format: 2,
 				checked_at: "2026-12-05T12:00:00.000Z",
-				snapshot: { contract_version: 2, dataset_version: "gen-cur", generated_at: "2026-12-05T06:00:00.000Z" },
+				snapshot: { contract_version: 3, dataset_version: "gen-cur", generated_at: "2026-12-05T06:00:00.000Z" },
 				meta: { etag: null, body: metaCur },
 				// Mismatched provider snapshot!
 				providers: { openai: { etag: null, body: makeEnvelope(metaOlder, openaiShard) } },
@@ -363,7 +363,7 @@ describe("ReadingsClient HTTP/ETag/skew/coalescing/disk-cache lifecycle", () => 
 			format: READINGS_CACHE_FORMAT,
 			checked_at: "2026-12-05T12:00:00.000Z",
 			snapshot: {
-				contract_version: 2 as const,
+				contract_version: 3 as const,
 				dataset_version: "gen-cur",
 				generated_at: "2026-12-05T06:00:00.000Z",
 			},
@@ -486,7 +486,7 @@ describe("ReadingsClient HTTP/ETag/skew/coalescing/disk-cache lifecycle", () => 
 			"openai-codex",
 		);
 		const piMeta = parseMeta({
-			contract_version: 2,
+			contract_version: 3,
 			dataset_version: fixture.dataset_version,
 			generated_at: fixture.generated_at,
 			directory: fixture.directory,
@@ -559,10 +559,9 @@ describe("ReadingsClient HTTP/ETag/skew/coalescing/disk-cache lifecycle", () => 
 		let hangShard = false;
 		const fetchedShards: string[] = [];
 		const shardBody = (provider: string, dv: string) => ({
-			meta: { contract_version: 2, dataset_version: dv, generated_at: `${dv}T00:00:00Z` },
+			meta: { contract_version: 3, dataset_version: dv, generated_at: `${dv}T00:00:00Z` },
 			data: {
 				provider,
-				listing: null,
 				readings: [
 					summary(`${provider}/m1`, { short: 300, cost: { input: 1, output: 2, cacheRead: 0.1, cacheWrite: 1 } }),
 				],
@@ -576,7 +575,7 @@ describe("ReadingsClient HTTP/ETag/skew/coalescing/disk-cache lifecycle", () => 
 				if (url.includes("/meta")) {
 					return new Response(
 						JSON.stringify({
-							contract_version: 2,
+							contract_version: 3,
 							dataset_version: gen,
 							generated_at: `${gen}T00:00:00Z`,
 							directory: { providers: ["openai", "anthropic"], pi_routes: [] },

@@ -16,9 +16,11 @@ const {
 	ANTHROPIC_RETENTION,
 	createFakeProvimuxBridge,
 	OPENAI_RETENTION,
+	profileIds,
 	resetProcessModelData,
 	store: storeOf,
-	summary: v2Summary,
+	summary: fixtureSummary,
+	wireOf,
 	writeStore,
 } = await import("./data-fixture.ts");
 const realFetch = globalThis.fetch;
@@ -797,7 +799,7 @@ interface Case {
 	/** What each of the run's answers reads and writes (the n-th answer), where it is not the default. */
 	answerServes?: (n: number) => { read: number; write: number; oneHour: number };
 }
-function toV2Reading(one: Any): ReturnType<typeof v2Summary> {
+function toFixtureReading(one: Any): ReturnType<typeof fixtureSummary> {
 	const ref: string = one.ref ?? `${one.provider}/${one.model}`;
 	const provider: string = one.provider;
 	const ctrl = (one.request_controls?.items ?? []).find((item: Any) => item.id === "cache.retention");
@@ -806,12 +808,12 @@ function toV2Reading(one: Any): ReturnType<typeof v2Summary> {
 	let retention: typeof ANTHROPIC_RETENTION | null = null;
 	if (baseOpts.length > 0) {
 		const template = isOpenAi ? OPENAI_RETENTION : ANTHROPIC_RETENTION;
-		const wantedProfiles = new Set(baseOpts.map((o: Any) => o.attributes?.profile));
-		retention = {
-			...template,
-			options: (template.options ?? []).filter((o) => o.profile && wantedProfiles.has(o.profile)),
-		};
+		const templateIds = profileIds(template);
+		const wantedTiers = new Set(baseOpts.map((o: Any) => o.attributes?.profile));
+		const tierOf = (profile: string) => (profile === templateIds.short ? "short" : "long");
+		retention = { options: template.options.filter((o) => wantedTiers.has(tierOf(o.profile))) };
 	}
+	const ids = profileIds(retention);
 	const ratesList: Any[] = one.price_at_publication?.rates ?? [];
 	const findRate = (meter: string) => ratesList.find((r: Any) => r.meter === meter)?.amount ?? null;
 	const writeRates = ratesList.filter((r: Any) => r.meter === "text.cache_write");
@@ -839,8 +841,8 @@ function toV2Reading(one: Any): ReturnType<typeof v2Summary> {
 			writeRates.find((r: Any) => r.lifetime_s == null)?.amount ??
 			null;
 		if (ws !== null || wl !== null) {
-			baseWrite.short = ws;
-			baseWrite.long = wl;
+			baseWrite[ids.short] = ws;
+			if (ids.long !== null) baseWrite[ids.long] = wl;
 		}
 	}
 	const textRates: Array<{ when: Record<string, unknown>; value: ReturnType<typeof cardOf> }> = [];
@@ -852,8 +854,10 @@ function toV2Reading(one: Any): ReturnType<typeof v2Summary> {
 		const tw: Record<string, number | null> =
 			cwl.length > 0
 				? {
-						short: cwl.find((x: Any) => x.lifetime_s === shortSec)?.price ?? null,
-						long: cwl.find((x: Any) => x.lifetime_s === longSec)?.price ?? null,
+						[ids.short]: cwl.find((x: Any) => x.lifetime_s === shortSec)?.price ?? null,
+						...(ids.long !== null
+							? { [ids.long]: cwl.find((x: Any) => x.lifetime_s === longSec)?.price ?? null }
+							: {}),
 					}
 				: t.cache_write != null
 					? { "*": t.cache_write }
@@ -892,7 +896,7 @@ function toV2Reading(one: Any): ReturnType<typeof v2Summary> {
 				? "not_applicable"
 				: "per_use";
 	const priceFrom = one.price_from ?? one.pricing?.reference_ref ?? (billing === "reference" ? ref : null);
-	return v2Summary(ref, {
+	return fixtureSummary(ref, {
 		window: one.safe?.input_window?.value ?? null,
 		maxOutput: one.safe?.max_output?.value ?? null,
 		short: one.safe?.cache_short?.value ?? null,
@@ -937,8 +941,8 @@ async function replay(c: Case, warm: boolean) {
 	}));
 	const prompt = c.prompt ?? PROMPT;
 	const gatewayRoutes = c.gateway && !c.unlisted ? { [id]: { upstreams: [upstream], accounts } } : undefined;
-	const v2Readings = (c.summaries ?? dataset.summaries).map(toV2Reading);
-	const store = storeOf(v2Readings, { piProviders: dataset.piProviders, checkedAt: 1 });
+	const fixtureReadings = (c.summaries ?? dataset.summaries).map(toFixtureReading);
+	const store = storeOf(fixtureReadings, { piProviders: dataset.piProviders, checkedAt: 1 });
 	const named = c.named === undefined ? ref : c.named;
 	const w = await session({
 		model,
@@ -2317,7 +2321,7 @@ test("for 0.13: Fable 5.2 with the request asking the hour (ttl 1h) is as in 0.1
 			{ ...VIA_PROVIMUX, summaries: [...dataset.summaries, fableNoLong] },
 			{ minutes: 60, warm: [["refresh", 3420]], summary: [] },
 		],
-		// In v2 protocol 3 (`forecastClaudeBlock`), an explicit preserved `ttl: "1h"` on Anthropic Messages survives `adds: null`
+		// In protocol 3 (`forecastClaudeBlock`), an explicit preserved `ttl: "1h"` on Anthropic Messages survives `adds: null`
 		// and resolves to the route's published 3,300 s (55 m) measured lifetime through `agent+cliproxyapi`.
 		[
 			"Provimux, adds unknown",
@@ -2474,7 +2478,7 @@ test("a shorter lifetime saved while idle (3,600 s, then 3,300 s): keep-warm goe
 			const disk = modelsOnDisk();
 			disk.providers["claude-subscription"].body.data.readings = disk.providers[
 				"claude-subscription"
-			].body.data.readings.map((one: Any) => (one.model === FABLE_ID ? toV2Reading(fableLogin) : one));
+			].body.data.readings.map((one: Any) => (one.model === FABLE_ID ? wireOf(toFixtureReading(fableLogin)) : one));
 			disk.snapshot.dataset_version = "with-3300";
 			writeFileSync(R.readingsCachePath(dir), JSON.stringify(disk));
 			await w.until(62);
@@ -2540,7 +2544,7 @@ test("an account addition and a shorter lifetime saved while idle leave the star
 			const disk = modelsOnDisk();
 			disk.providers["claude-subscription"].body.data.readings = disk.providers[
 				"claude-subscription"
-			].body.data.readings.map((one: Any) => (one.model === FABLE_ID ? toV2Reading(fableLogin) : one));
+			].body.data.readings.map((one: Any) => (one.model === FABLE_ID ? wireOf(toFixtureReading(fableLogin)) : one));
 			disk.snapshot.dataset_version = "with-3300";
 			writeFileSync(R.readingsCachePath(dir), JSON.stringify(disk));
 			await w.until(100);

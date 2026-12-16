@@ -1,5 +1,5 @@
 /**
- * Pi session event handlers and `provimux:bridge:v3` event subscriptions.
+ * Pi session event handlers and `provimux:bridge:v4` event subscriptions.
  */
 import { randomUUID } from "node:crypto";
 import { calculateCost, type Api, type Model } from "@earendil-works/pi-ai";

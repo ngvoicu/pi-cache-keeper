@@ -73,7 +73,7 @@ export function covers(record: StopRecord, seen: string | null): boolean {
 /**
  * What the Pi process remembers, per `(canonicalAgentDir, instanceScope)` and session id:
  * the record's id in place at the user's latest message to it. Stored inside `runtime.ts`'s
- * single `Symbol.for("pi-cache-keeper.runtime.v2")` host container so reloads share it within
+ * single `Symbol.for("pi-cache-keeper.runtime.v3")` host container so reloads share it within
  * a profile without leaking across concurrent same-process folders or copied session ids.
  */
 /** Sample the record on the first load for this `(agentDir, instanceScope)` in the process. */

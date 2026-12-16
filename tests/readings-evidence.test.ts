@@ -1,5 +1,5 @@
 /**
- * The evidence a cache profile publishes beside its lifetime (`hit_rate_inside`, `checks`, `stamp.source`), read
+ * The evidence a cache profile publishes beside its lifetime (`hit_rate_inside`, `hits` and `checks`, `source`), read
  * tolerantly after validation: per reading, per route of several accounts, and end to end from a shard's JSON through
  * the decode and the readings disk cache.
  */
@@ -10,7 +10,6 @@ import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import {
 	type AccountForecast,
-	type CacheProfile,
 	type CheckTotals,
 	checkTotals,
 	combineEvidence,
@@ -26,7 +25,8 @@ import {
 	parseMeta,
 	parseProviderReadingEnvelope,
 	parseProviderReadings,
-	profileStampSource,
+	type Profile,
+	profileSource,
 	type ReadingsCatalog,
 	ReadingsClient,
 	type Ref,
@@ -37,101 +37,52 @@ import {
 process.env.PI_CODING_AGENT_DIR ??= "/nonexistent-pi-cache-keeper-tests";
 
 const GENERATED_AT = "2026-12-05T00:00:00Z";
-const SNAPSHOT = { contract_version: 2, dataset_version: "evidence-1", generated_at: GENERATED_AT } as const;
+const SNAPSHOT = { contract_version: 3, dataset_version: "evidence-1", generated_at: GENERATED_AT } as const;
 const META = { ...SNAPSHOT, directory: { providers: ["synth"], pi_routes: [] } };
-const NOTE = { source: null, date: null, at_least: false, reason: null };
-const UNKNOWN_CONTROL = { support: "unknown", default: [], options: null };
 
-/** One published check row, shaped as the v2 API sends it. */
-function row(client: string, hits: unknown, checks: unknown, counts: unknown = true): Record<string, unknown> {
-	return {
-		client,
-		label: client,
-		kind: "direct",
-		date: "2026-12-04",
-		seconds: 1800,
-		counts,
-		checks,
-		hits,
-		first_miss_s: null,
-		asked: null,
-	};
-}
-
-/** A profile as JSON: the validated keys, plus whatever else the shard carries. */
+/** A profile as JSON: its lifetime (none for `null`), plus whatever else the shard carries. */
 function profileJson(rely: number | null, extra: Record<string, unknown> = {}): Record<string, unknown> {
-	return { retention_s: rely, rely_on_s: rely, through: {}, ...extra };
+	return { ...(rely !== null ? { retention_s: rely, rely_on_s: rely } : {}), ...extra };
 }
 
-const asProfile = (json: Record<string, unknown>) => json as unknown as CacheProfile;
+const asProfile = (json: Record<string, unknown>) => json as Profile;
 
 /** The five sources a profile may rest on, in their published order. */
 const SOURCES: readonly ProfileSource[] = ["measured", "providers.dev", "provider-docs", "models.dev", "pi.dev"];
 
-/** A profile's stamp as JSON. */
-const stamp = (source: unknown, date: unknown = "2026-12-04") => ({ source, date });
+/** The source a profile names for its lifetime, and its date, as JSON. */
+const sourced = (source: unknown, date: unknown = "2026-12-04") => ({ source, date });
 
 /** A reading of provider `synth` as JSON, its one profile chosen for every request. */
 function readingJson(model: string, profile: Record<string, unknown>): Record<string, unknown> {
 	return {
-		provider: "synth",
 		model,
 		name: model,
 		access: "api",
-		canonical_id: null,
-		entry: true,
-		offers: [],
-		pi: [],
-		limits: { context: null, input_cap: null, input_window: null, max_output: null },
-		limit_notes: { input_window: NOTE, max_output: NOTE },
 		modalities: { input: ["text"], output: ["text"] },
-		recommended_api: null,
-		apis: {},
-		controls: { "cache.retention": UNKNOWN_CONTROL, service_tier: UNKNOWN_CONTROL },
+		price: {
+			text: [{ when: {}, value: { input: 1, output: 2, cache_read: 0.1, cache_write: { "*": 1.25 } } }],
+			billing: [{ when: {}, value: "per_use" }],
+		},
 		cache: {
 			support: "yes",
 			short_profile: "short",
-			long_profile: null,
 			profiles: { short: profile },
 			regimes: [{ when: {}, value: "short" }],
-		},
-		pricing: {
-			rates: {
-				text: [{ when: {}, value: { input: 1, output: 2, cache_read: 0.1, cache_write: { "*": 1.25 } } }],
-				other: [],
-				withheld: [],
-			},
-			billing: [{ when: {}, value: "per_use" }],
-			reference: null,
-			stamp: { source: null, date: null },
-			conditions: [],
 		},
 	};
 }
 
-const shardJson = (readings: Record<string, unknown>[]) => ({ provider: "synth", listing: null, readings });
+const shardJson = (readings: Record<string, unknown>[]) => ({ provider: "synth", readings });
 
 /**
  * The readings the route cases use: a measured pooled 30 min at 0.83, a 1 h at 0.9 from models.dev, a 30 min at 0.97
  * from provider docs, and a bare 30 min.
  */
 const SHARD = shardJson([
-	readingJson(
-		"a",
-		profileJson(1800, {
-			hit_rate_inside: 0.83,
-			checks: [row("pi", 13, 15), row("direct", 8, 10)],
-			stamp: stamp("measured"),
-		}),
-	),
-	readingJson(
-		"b",
-		profileJson(3600, { hit_rate_inside: 0.9, checks: [row("pi", 9, 10)], stamp: stamp("models.dev") }),
-	),
-	readingJson(
-		"c",
-		profileJson(1800, { hit_rate_inside: 0.97, checks: [row("pi", 30, 30)], stamp: stamp("provider-docs") }),
-	),
+	readingJson("a", profileJson(1800, { hit_rate_inside: 0.83, hits: 21, checks: 25, ...sourced("measured") })),
+	readingJson("b", profileJson(3600, { hit_rate_inside: 0.9, hits: 9, checks: 10, ...sourced("models.dev") })),
+	readingJson("c", profileJson(1800, { hit_rate_inside: 0.97, hits: 30, checks: 30, ...sourced("provider-docs") })),
 	readingJson("d", profileJson(1800)),
 ]);
 
@@ -170,85 +121,65 @@ describe("hitRateInside", () => {
 });
 
 describe("checkTotals", () => {
-	const totals = (checks: unknown, client: string | null = null) =>
-		checkTotals(asProfile(profileJson(1800, { checks })), client);
+	const totals = (counts: Record<string, unknown>, client: string | null = null) =>
+		checkTotals(asProfile(profileJson(1800, counts)), client);
 
-	it("is null without a profile, without the key, or when the key is not a list", () => {
+	it("is null without a profile or without counts", () => {
 		assert.equal(checkTotals(undefined, null), null);
 		assert.equal(checkTotals(asProfile(profileJson(1800)), null), null);
-		for (const bad of [null, "21/25", { hits: 21, checks: 25 }, 25]) assert.equal(totals(bad), null);
+		assert.equal(totals({ hits: 21 }), null);
+		assert.equal(totals({ checks: 25 }), null);
 	});
 
-	it("sums the rows that count, passing over rows that do not and entries that are not rows", () => {
-		const rows = [row("pi", 13, 15), row("direct", 8, 10), row("pi", 0, 40, false), row("pi", 1, 2, "true")];
-		assert.deepEqual(totals([...rows, null, "row", 3, [row("pi", 5, 5)]]), { hits: 21, checks: 25 });
+	it("gives the profile's counts, or under `through` the named client's own", () => {
+		const counts = { hits: 21, checks: 25, through: { pi: { rely_on_s: 1200, hits: 13, checks: 15 } } };
+		assert.deepEqual(totals(counts), { hits: 21, checks: 25 });
+		assert.deepEqual(totals(counts, "pi"), { hits: 13, checks: 15 });
+		assert.equal(totals(counts, "direct"), null);
+		assert.equal(totals({ hits: 21, checks: 25, through: { pi: { rely_on_s: 1200 } } }, "pi"), null);
 	});
 
-	it("takes only the named client's rows when a client is named", () => {
-		const rows = [row("pi", 13, 15), row("direct", 8, 10), row("pi", 2, 2)];
-		assert.deepEqual(totals(rows, "pi"), { hits: 15, checks: 17 });
-		assert.deepEqual(totals(rows, "direct"), { hits: 8, checks: 10 });
-		assert.equal(totals(rows, "codex"), null);
-	});
-
-	it("is null when any row taken is unreadable, but not for one passed over", () => {
-		assert.equal(totals([row("pi", 13, 15), row("direct", 11, 10)]), null);
+	it("is null when the counts are unreadable or hold no check", () => {
 		for (const [hits, checks] of [
+			[11, 10],
 			[1.5, 2],
 			[-1, 2],
 			["1", 2],
 			[1, null],
 			[1, Number.MAX_SAFE_INTEGER + 1],
+			[0, 0],
 		]) {
-			assert.equal(totals([row("pi", 13, 15), row("direct", hits, checks)]), null, `${hits}/${checks}`);
+			assert.equal(totals({ hits, checks }), null, `${hits}/${checks}`);
+			assert.equal(
+				totals({ through: { pi: { rely_on_s: 300, hits, checks } } }, "pi"),
+				null,
+				`pi ${hits}/${checks}`,
+			);
 		}
-		assert.deepEqual(totals([row("pi", 13, 15), row("direct", 11, 10, false)]), { hits: 13, checks: 15 });
-		assert.deepEqual(totals([row("pi", 13, 15), row("direct", 11, 10)], "pi"), { hits: 13, checks: 15 });
-	});
-
-	it("is null when no row counts or the rows hold no check", () => {
-		assert.equal(totals([]), null);
-		assert.equal(totals([row("pi", 13, 15, false)]), null);
-		assert.equal(totals([row("pi", 0, 0)]), null);
 	});
 });
 
-describe("profileStampSource", () => {
-	const sourceOf = (extra: Record<string, unknown>) => profileStampSource(asProfile(profileJson(1800, extra)));
+describe("profileSource", () => {
+	const sourceOf = (extra: Record<string, unknown>) => profileSource(asProfile(profileJson(1800, extra)));
 
 	it("gives each of the five sources a profile may rest on, with or without a date", () => {
 		for (const source of SOURCES) {
-			assert.equal(sourceOf({ stamp: stamp(source) }), source);
-			assert.equal(sourceOf({ stamp: stamp(source, null) }), source);
-			assert.equal(sourceOf({ stamp: { source } }), source);
+			assert.equal(sourceOf(sourced(source)), source);
+			assert.equal(sourceOf(sourced(source, null)), source);
+			assert.equal(sourceOf({ source }), source);
 		}
 	});
 
-	it("is null without a profile, without a stamp, or with a stamp that is not an object", () => {
-		assert.equal(profileStampSource(undefined), null);
+	it("is null without a profile or without a source", () => {
+		assert.equal(profileSource(undefined), null);
 		assert.equal(sourceOf({}), null);
-		for (const bad of [null, "measured", 123, true, [], ["measured"], [stamp("measured")]]) {
-			assert.equal(sourceOf({ stamp: bad }), null, JSON.stringify(bad));
-		}
+		assert.equal(sourceOf({ date: "2026-12-04" }), null);
 	});
 
-	it("is null for a source that is null, missing, unknown or malformed, a listing's included", () => {
-		assert.equal(sourceOf({ stamp: { date: "2026-12-04" } }), null);
-		const bad = [
-			null,
-			undefined,
-			"foo",
-			"listing",
-			"Measured",
-			" measured",
-			"",
-			"constructor",
-			"__proto__",
-			123,
-			true,
-		];
+	it("is null for a source that is null, unknown or malformed, a listing's included", () => {
+		const bad = [null, "foo", "listing", "Measured", " measured", "", "constructor", "__proto__", 123, true];
 		for (const source of [...bad, {}, ["measured"], { source: "measured" }]) {
-			assert.equal(sourceOf({ stamp: stamp(source) }), null, JSON.stringify(source));
+			assert.equal(sourceOf(sourced(source)), null, JSON.stringify(source));
 		}
 	});
 });
@@ -423,18 +354,18 @@ describe("combineEvidence: the source the combined lifetime rests on", () => {
 describe("evaluateReading with published evidence", () => {
 	const reading = (profile: Record<string, unknown>) =>
 		catalogOf(shardJson([readingJson("x", profile)])).lookup("synth/x")!;
-	const rows = [row("pi", 13, 15), row("direct", 8, 10), row("codex", 1, 4, false)];
+	const counts = { hits: 21, checks: 25 };
 
-	it("carries the profile's rate and the totals of every row that counts", () => {
+	it("carries the profile's rate and its counts, for any client without a figure of its own", () => {
 		const result = evaluateReading(
-			reading(profileJson(1800, { hit_rate_inside: 0.83, checks: rows })),
+			reading(profileJson(1800, { hit_rate_inside: 0.83, ...counts })),
 			{},
 			GENERATED_AT,
 		);
 		assert.equal(result.rely_on_s, 1800);
 		assert.deepEqual(evidenceOf(result), { hit_rate_inside: 0.83, rely_on_checks: { hits: 21, checks: 25 } });
 		const named = evaluateReading(
-			reading(profileJson(1800, { hit_rate_inside: 0.83, checks: rows })),
+			reading(profileJson(1800, { hit_rate_inside: 0.83, ...counts })),
 			{},
 			GENERATED_AT,
 			"pi",
@@ -442,8 +373,9 @@ describe("evaluateReading with published evidence", () => {
 		assert.deepEqual(evidenceOf(named), { hit_rate_inside: 0.83, rely_on_checks: { hits: 21, checks: 25 } });
 	});
 
-	it("gives no rate when the client's own figure in `through` wins, and only that client's totals", () => {
-		const profile = profileJson(1800, { hit_rate_inside: 0.83, checks: rows, through: { pi: 1200 } });
+	it("gives no rate when the client's own figure in `through` wins, and only that client's counts", () => {
+		const through = { pi: { rely_on_s: 1200, hits: 13, checks: 15 } };
+		const profile = profileJson(1800, { hit_rate_inside: 0.83, ...counts, through });
 		const result = evaluateReading(reading(profile), {}, GENERATED_AT, "pi");
 		assert.equal(result.rely_on_s, 1200);
 		assert.deepEqual(evidenceOf(result), { hit_rate_inside: null, rely_on_checks: { hits: 13, checks: 15 } });
@@ -455,64 +387,64 @@ describe("evaluateReading with published evidence", () => {
 	it("gives neither for a profile without the keys, or when the request's cache settings cannot be known", () => {
 		const bare = evaluateReading(reading(profileJson(1800)), {}, GENERATED_AT);
 		assert.deepEqual(evidenceOf(bare), { hit_rate_inside: null, rely_on_checks: null });
-		const full = reading(profileJson(1800, { hit_rate_inside: 0.83, checks: rows }));
+		const full = reading(profileJson(1800, { hit_rate_inside: 0.83, ...counts }));
 		const unknown = evaluateReading(full, {}, GENERATED_AT, null, true);
 		assert.equal(unknown.rely_on_s, null);
 		assert.deepEqual(evidenceOf(unknown), { hit_rate_inside: null, rely_on_checks: null });
 	});
 
 	it("still validates a shard whose profile carries malformed evidence, and reads it as nothing", () => {
-		const profile = profileJson(1800, { hit_rate_inside: "bad", checks: "bad" });
+		const profile = profileJson(1800, { hit_rate_inside: "bad", hits: "bad", checks: "bad" });
 		const shard = parseProviderReadings(shardJson([readingJson("x", profile)]), "synth");
 		assert.equal(shard.readings.length, 1);
-		const result = evaluateReading(shard.readings[0]!, {}, GENERATED_AT);
+		const result = evaluateReading(reading(profile), {}, GENERATED_AT);
 		assert.equal(result.rely_on_s, 1800);
 		assert.deepEqual(evidenceOf(result), { hit_rate_inside: null, rely_on_checks: null });
 	});
 
-	it("gives the source the profile's stamp names for its lifetime", () => {
-		const imported = evaluateReading(reading(profileJson(300, { stamp: stamp("models.dev") })), {}, GENERATED_AT);
+	it("gives the source the profile names for its lifetime", () => {
+		const imported = evaluateReading(reading(profileJson(300, sourced("models.dev"))), {}, GENERATED_AT);
 		assert.equal(imported.rely_on_s, 300);
 		assert.equal(imported.rely_on_source, "models.dev");
 		for (const source of SOURCES) {
-			const result = evaluateReading(reading(profileJson(300, { stamp: stamp(source) })), {}, GENERATED_AT, "pi");
+			const result = evaluateReading(reading(profileJson(300, sourced(source))), {}, GENERATED_AT, "pi");
 			assert.equal(result.rely_on_source, source);
 		}
-		const zero = evaluateReading(reading(profileJson(0, { stamp: stamp("measured") })), {}, GENERATED_AT);
+		const zero = evaluateReading(reading(profileJson(0, sourced("measured"))), {}, GENERATED_AT);
 		assert.deepEqual([zero.rely_on_s, zero.rely_on_source], [0, "measured"]);
-		const unstamped = evaluateReading(reading(profileJson(300)), {}, GENERATED_AT);
-		assert.deepEqual([unstamped.rely_on_s, unstamped.rely_on_source], [300, null]);
+		const withoutSource = evaluateReading(reading(profileJson(300)), {}, GENERATED_AT);
+		assert.deepEqual([withoutSource.rely_on_s, withoutSource.rely_on_source], [300, null]);
 	});
 
 	it("gives no source without a lifetime, or when the request's cache settings cannot be known", () => {
-		const none = evaluateReading(reading(profileJson(null, { stamp: stamp("measured") })), {}, GENERATED_AT);
+		const none = evaluateReading(reading(profileJson(null, sourced("measured"))), {}, GENERATED_AT);
 		assert.deepEqual([none.rely_on_s, none.rely_on_source], [null, null]);
-		const stamped = reading(profileJson(300, { stamp: stamp("measured") }));
-		const unknown = evaluateReading(stamped, {}, GENERATED_AT, null, true);
+		const withSource = reading(profileJson(300, sourced("measured")));
+		const unknown = evaluateReading(withSource, {}, GENERATED_AT, null, true);
 		assert.deepEqual([unknown.rely_on_s, unknown.rely_on_source], [null, null]);
 	});
 
-	it("calls a client's own figure in `through` measured, whatever the profile's stamp says", () => {
-		const profile = reading(profileJson(1800, { stamp: stamp("models.dev"), through: { pi: 1200 } }));
+	it("calls a client's own figure in `through` measured, whatever source the profile names", () => {
+		const profile = reading(profileJson(1800, { ...sourced("models.dev"), through: { pi: { rely_on_s: 1200 } } }));
 		const own = evaluateReading(profile, {}, GENERATED_AT, "pi");
 		assert.deepEqual([own.rely_on_s, own.rely_on_source], [1200, "measured"]);
 		const other = evaluateReading(profile, {}, GENERATED_AT, "direct");
 		assert.deepEqual([other.rely_on_s, other.rely_on_source], [1800, "models.dev"]);
 		const anyone = evaluateReading(profile, {}, GENERATED_AT);
 		assert.deepEqual([anyone.rely_on_s, anyone.rely_on_source], [1800, "models.dev"]);
-		const unstated = reading(profileJson(null, { stamp: stamp(null, null), through: { pi: 150 } }));
+		const unstated = reading(profileJson(null, { ...sourced(null, null), through: { pi: { rely_on_s: 150 } } }));
 		const ownOnly = evaluateReading(unstated, {}, GENERATED_AT, "pi");
 		assert.deepEqual([ownOnly.rely_on_s, ownOnly.rely_on_source], [150, "measured"]);
 		const nobody = evaluateReading(unstated, {}, GENERATED_AT, "direct");
 		assert.deepEqual([nobody.rely_on_s, nobody.rely_on_source], [null, null]);
 	});
 
-	it("still validates a shard whose profile carries a malformed stamp, and reads its source as unknown", () => {
-		const malformed = ["bad", 123, null, [], stamp("foo"), stamp(123), stamp("listing"), { date: "2026-12-04" }];
+	it("still validates a shard whose profile carries a malformed source, and reads it as unknown", () => {
+		const malformed = [sourced("bad"), sourced(123), sourced(null), sourced([]), sourced("listing"), { date: "x" }];
 		for (const bad of malformed) {
-			const shard = parseProviderReadings(shardJson([readingJson("x", profileJson(1800, { stamp: bad }))]), "synth");
+			const shard = parseProviderReadings(shardJson([readingJson("x", profileJson(1800, bad))]), "synth");
 			assert.equal(shard.readings.length, 1);
-			const result = evaluateReading(shard.readings[0]!, {}, GENERATED_AT);
+			const result = evaluateReading(reading(profileJson(1800, bad)), {}, GENERATED_AT);
 			assert.deepEqual([result.rely_on_s, result.rely_on_source], [1800, null], JSON.stringify(bad));
 		}
 	});
@@ -556,14 +488,14 @@ describe("combineRoute with published sources", () => {
 	/** One 30 min reading per source and a bare one; a 1 h one from models.dev, and one that gives `pi` 20 min. */
 	const catalog = catalogOf(
 		shardJson([
-			readingJson("m", profileJson(1800, { stamp: stamp("measured") })),
-			readingJson("v", profileJson(1800, { stamp: stamp("providers.dev") })),
-			readingJson("p", profileJson(1800, { stamp: stamp("provider-docs") })),
-			readingJson("i", profileJson(1800, { stamp: stamp("models.dev") })),
-			readingJson("k", profileJson(1800, { stamp: stamp("pi.dev") })),
+			readingJson("m", profileJson(1800, sourced("measured"))),
+			readingJson("v", profileJson(1800, sourced("providers.dev"))),
+			readingJson("p", profileJson(1800, sourced("provider-docs"))),
+			readingJson("i", profileJson(1800, sourced("models.dev"))),
+			readingJson("k", profileJson(1800, sourced("pi.dev"))),
 			readingJson("n", profileJson(1800)),
-			readingJson("h", profileJson(3600, { stamp: stamp("models.dev") })),
-			readingJson("t", profileJson(3600, { stamp: stamp("models.dev"), through: { pi: 1200 } })),
+			readingJson("h", profileJson(3600, sourced("models.dev"))),
+			readingJson("t", profileJson(3600, { ...sourced("models.dev"), through: { pi: { rely_on_s: 1200 } } })),
 		]),
 	);
 	const route = (models: readonly string[], client: string | null = null) =>
@@ -596,7 +528,7 @@ describe("combineRoute with published sources", () => {
 		}
 	});
 
-	it("counts a client's own figure as measured, beside the stamps of the other accounts", () => {
+	it("counts a client's own figure as measured, beside the sources of the other accounts", () => {
 		const own = route(["t"], "pi");
 		assert.deepEqual([own.rely_on_s, own.rely_on_source], [1200, "measured"]);
 		const stated = route(["t"]);
@@ -640,8 +572,8 @@ describe("published evidence end to end: shard JSON, decode, disk cache, evaluat
 		assert.equal(estimate.rely_on_source, "models.dev");
 		const docs = combineRoute(catalog, [account("one", "a"), account("two", "c")], { facts: {} });
 		assert.equal(docs.rely_on_source, "provider-docs");
-		const unstamped = combineRoute(catalog, [account("one", "a"), account("two", "d")], { facts: {} });
-		assert.equal(unstamped.rely_on_source, null);
+		const withoutSource = combineRoute(catalog, [account("one", "a"), account("two", "d")], { facts: {} });
+		assert.equal(withoutSource.rely_on_source, null);
 	}
 
 	it("keeps every key through the decode, the atomic write and the checked read back", () => {
@@ -649,7 +581,7 @@ describe("published evidence end to end: shard JSON, decode, disk cache, evaluat
 		const envelope = parseProviderReadingEnvelope(JSON.parse(envelopeText), "synth");
 		const meta = parseMeta(META);
 		const written = writeDiskCacheAtomic(path, {
-			format: 1,
+			format: 2,
 			checked_at: "2026-12-05T12:00:00Z",
 			snapshot: SNAPSHOT,
 			meta: { etag: '"meta"', body: meta },
@@ -657,7 +589,7 @@ describe("published evidence end to end: shard JSON, decode, disk cache, evaluat
 		});
 		assert.equal(written, true);
 		const onDisk = JSON.parse(readFileSync(path, "utf8"));
-		assert.deepEqual(onDisk.providers.synth.body.data.readings[1].cache.profiles.short.stamp, stamp("models.dev"));
+		assert.equal(onDisk.providers.synth.body.data.readings[1].cache.profiles.short.source, "models.dev");
 		const cache = parseDiskCache(onDisk);
 		assert.ok(cache, "disk cache read back");
 		const shards = Object.values(cache.providers).map((shard) => shard.body.data as ProviderReadings);
@@ -683,12 +615,11 @@ describe("published evidence end to end: shard JSON, decode, disk cache, evaluat
 			},
 		});
 		assertEvidence(await online.ensureProviders(["synth"]));
-		assert.deepEqual(fetched, ["https://providers.dev/api/v2/meta", "https://providers.dev/api/v2/readings/synth"]);
+		assert.deepEqual(fetched, ["https://providers.dev/api/v3/meta", "https://providers.dev/api/v3/readings/synth"]);
 		const onDisk = JSON.parse(readFileSync(cachePath, "utf8"));
 		const profile = onDisk.providers.synth.body.data.readings[0].cache.profiles.short;
 		assert.equal(profile.hit_rate_inside, 0.83);
-		assert.equal(profile.checks.length, 2);
-		assert.deepEqual(profile.stamp, stamp("measured"));
+		assert.deepEqual([profile.hits, profile.checks, profile.source], [21, 25, "measured"]);
 		const offline = new ReadingsClient({
 			cachePath,
 			now,
@@ -701,16 +632,13 @@ describe("published evidence end to end: shard JSON, decode, disk cache, evaluat
 	});
 });
 
-describe("profile stamps in the published examples", () => {
-	type RawShard = ProviderReadings & {
-		readings: { cache: { profiles: Record<string, { stamp?: { source?: unknown } }> } }[];
-	};
+describe("profile sources in the published examples", () => {
 	const fixture = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", "examples.json"), "utf8")) as {
-		contract_version: 2;
+		contract_version: 3;
 		dataset_version: string;
 		generated_at: string;
 		directory: unknown;
-		providers: RawShard[];
+		providers: ProviderReadings[];
 	};
 	const shards = fixture.providers.map((shard) => parseProviderReadings(shard, shard.provider));
 	const { contract_version, dataset_version, generated_at, directory } = fixture;
@@ -719,40 +647,24 @@ describe("profile stamps in the published examples", () => {
 
 	it("reads each profile's source as its shard states it, after validation", () => {
 		const tally: Record<string, number> = {};
-		for (const [shardIndex, shard] of shards.entries()) {
-			const raw = fixture.providers[shardIndex]!;
-			assert.equal(shard.readings.length, raw.readings.length, shard.provider);
-			for (const [readingIndex, reading] of shard.readings.entries()) {
-				for (const [id, profile] of Object.entries(reading.cache.profiles)) {
-					const stated = raw.readings[readingIndex]!.cache.profiles[id]!.stamp?.source;
-					const label = `${reading.provider}/${reading.model} ${id}`;
-					assert.equal(profileStampSource(profile), stated, label);
-					const key = `${profile.rely_on_s === null ? "no lifetime" : "lifetime"}: ${stated}`;
+		for (const shard of shards) {
+			for (const raw of shard.readings) {
+				const reading = catalog.lookup(`${shard.provider}/${raw.model}` as Ref)!;
+				for (const [id, stated] of Object.entries(raw.cache?.profiles ?? {})) {
+					const profile = reading.cache.profiles[id];
+					assert.equal(profileSource(profile), stated.source ?? null, `${shard.provider}/${raw.model} ${id}`);
+					const key = `${profile?.rely_on_s === undefined ? "no lifetime" : "lifetime"}: ${stated.source ?? null}`;
 					tally[key] = (tally[key] ?? 0) + 1;
 				}
 			}
 		}
 		// Every profile with a lifetime names its source; none rests on pi.dev in this dataset.
 		assert.deepEqual(tally, {
-			"lifetime: measured": 124,
-			"lifetime: providers.dev": 22,
-			"lifetime: provider-docs": 1,
-			"lifetime: models.dev": 258,
-			"no lifetime: null": 499,
+			"lifetime: measured": 55,
+			"lifetime: providers.dev": 14,
+			"lifetime: provider-docs": 8,
+			"lifetime: models.dev": 142,
+			"no lifetime: null": 16,
 		});
-	});
-
-	it("calls a gateway's own figure measured where the profile's stamp says models.dev", () => {
-		const astra = catalog.lookup("openrouter/openai/gpt-6-astra")!;
-		const facts = { cache_hint: "30m" };
-		const direct = evaluateReading(astra, facts, generated_at);
-		assert.deepEqual([direct.rely_on_s, direct.rely_on_source], [1800, "models.dev"]);
-		const gateway = evaluateReading(astra, facts, generated_at, "cliproxyapi");
-		assert.deepEqual([gateway.rely_on_s, gateway.rely_on_source], [1800, "measured"]);
-		const flash = catalog.lookup("openrouter/deepseek/deepseek-v4.1-flash")!;
-		const unstated = evaluateReading(flash, {}, generated_at);
-		assert.deepEqual([unstated.rely_on_s, unstated.rely_on_source], [null, null]);
-		const own = evaluateReading(flash, {}, generated_at, "cliproxyapi");
-		assert.deepEqual([own.rely_on_s, own.rely_on_source], [150, "measured"]);
 	});
 });

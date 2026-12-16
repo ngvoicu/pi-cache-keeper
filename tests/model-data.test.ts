@@ -1,9 +1,9 @@
-// Unit tests for models.json override ownership (models-overrides.ts), v2 ReadingsClient fetch & disk cache
+// Unit tests for models.json override ownership (models-overrides.ts), ReadingsClient fetch & disk cache
 // (readings/cache.ts), protocol-3 bridge snapshot translation, and shown.ts route/control helpers.
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import { toGatewayRouteSnapshot, type ModelRouteView } from "../bridge-client.ts";
 import {
@@ -27,7 +27,7 @@ import {
 	shownValues,
 	tierLifetimes,
 } from "../shown.ts";
-import { catalogOf, MOONSHOT_RETENTION, OPENAI_RETENTION, summary } from "./data-fixture.ts";
+import { catalogOf, MOONSHOT_RETENTION, OPENAI_RETENTION, summary, wireOf } from "./data-fixture.ts";
 
 const AT = "2027-01-10T06:00:00.000Z";
 
@@ -111,7 +111,7 @@ test("models.json: the user's values are never touched, this extension's own are
 	});
 });
 
-test("written overrides and models.json keep permissions; corrupted v2 cache files are rejected safely", () => {
+test("written overrides and models.json keep permissions; corrupted cache files are rejected safely", () => {
 	const dir = mkdtempSync(join(tmpdir(), "pck-data-"));
 	try {
 		assert.deepEqual(loadWrittenOverrides(dir), {});
@@ -138,11 +138,11 @@ test("written overrides and models.json keep permissions; corrupted v2 cache fil
 	}
 });
 
-test("ReadingsClient fetches /api/v2/meta and per-provider shards once without credentials, caches with 0600, and handles offline/errors", async () => {
-	const dir = mkdtempSync(join(tmpdir(), "pck-v2-client-"));
+test("ReadingsClient fetches /api/v3/meta and per-provider shards once without credentials, caches with 0600, and handles offline/errors", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pck-client-"));
 	try {
 		const calls: string[] = [];
-		const snap: R.Snapshot = { contract_version: 2, dataset_version: "v2", generated_at: AT };
+		const snap: R.Snapshot = { contract_version: 3, dataset_version: "v2", generated_at: AT };
 		const large = summary("acme/acme-large", {
 			window: 200_000,
 			maxOutput: 16_000,
@@ -158,7 +158,7 @@ test("ReadingsClient fetches /api/v2/meta and per-provider shards once without c
 		};
 		const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
 			const url = String(input);
-			calls.push(url.replace("https://providers.dev/api/v2", ""));
+			calls.push(url.replace("https://providers.dev/api/v3", ""));
 			const hdrs = new Headers(init?.headers);
 			assert.equal(hdrs.get("accept"), "application/json");
 			assert.equal(hdrs.has("authorization"), false, "no credentials go to providers.dev");
@@ -169,14 +169,18 @@ test("ReadingsClient fetches /api/v2/meta and per-provider shards once without c
 				});
 			}
 			if (url.endsWith("/readings/acme")) {
-				return new Response(
-					JSON.stringify({ meta: snap, data: { provider: "acme", listing: null, readings: [large] } }),
-					{ status: 200, headers: { "content-type": "application/json", etag: '"a1"' } },
-				);
+				return new Response(JSON.stringify({ meta: snap, data: { provider: "acme", readings: [wireOf(large)] } }), {
+					status: 200,
+					headers: { "content-type": "application/json", etag: '"a1"' },
+				});
 			}
 			return new Response("{}", { status: 404 });
 		}) as typeof fetch;
 
+		// The previous format's cache file is removed on the first load, whatever it holds.
+		const staleFile = join(dirname(R.readingsCachePath(dir)), "cache-keeper-readings-v2.json");
+		mkdirSync(dirname(staleFile), { recursive: true });
+		writeFileSync(staleFile, "{}");
 		const now = Date.parse(AT);
 		const client = new R.ReadingsClient({ agentDir: dir, fetch: fetchImpl, now: () => now, offline: () => false });
 		const fresh = await client.ensureProviders(["acme", "nope"]);
@@ -186,8 +190,10 @@ test("ReadingsClient fetches /api/v2/meta and per-provider shards once without c
 		assert.deepEqual(calls, ["/meta", "/readings/acme"]);
 
 		const cacheFile = R.readingsCachePath(dir);
+		assert.equal(basename(cacheFile), "cache-keeper-readings.json");
 		assert.equal(statSync(cacheFile).mode & 0o777, 0o600);
-		assert.equal(JSON.parse(readFileSync(cacheFile, "utf8")).format, 1);
+		assert.equal(JSON.parse(readFileSync(cacheFile, "utf8")).format, 2);
+		assert.equal(existsSync(staleFile), false);
 
 		const route = piRoute({ provider: "acme", id: "acme-large" }, false);
 		assert.deepEqual(

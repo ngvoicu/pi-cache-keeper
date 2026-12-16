@@ -1,6 +1,6 @@
-// End-to-end model-data flow against v2 ReadingsClient + provimux:bridge:v3:
+// End-to-end model-data flow against ReadingsClient + provimux:bridge:v4:
 // fetches per-provider shards, writes models.json overrides only for direct Pi models (never gateway models),
-// uses shared host ReadingsClient when paired (zero cache-keeper-readings-v2.json written), handles PI_OFFLINE,
+// uses shared host ReadingsClient when paired (zero cache-keeper-readings.json written), handles PI_OFFLINE,
 // comments in models.json, /cache-keeper-refresh, modelData:false removal, and /cache-keeper explanations.
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -23,7 +23,7 @@ const { createFakeProvimuxBridge, OPENAI_RETENTION, resetProcessModelData, summa
 	"./data-fixture.ts"
 );
 const cachePath = R.readingsCachePath(dir);
-const sharedCachePath = R.readingsCachePath(dir, "providers-dev-readings-v2.json");
+const sharedCachePath = R.readingsCachePath(dir, "providers-dev-readings.json");
 
 interface FakeModel {
 	provider: string;
@@ -148,7 +148,7 @@ const ENTRIES = [
 		retention: null,
 	}),
 ];
-const SNAP: R.Snapshot = { contract_version: 2, dataset_version: "d1", generated_at: "2026-01-01T00:00:00.000Z" };
+const SNAP: R.Snapshot = { contract_version: 3, dataset_version: "d1", generated_at: "2026-01-01T00:00:00.000Z" };
 const DEFAULT_PI_ROUTES: R.PiWay[] = [
 	{ pi_provider: "anthropic", api_key: ["anthropic"], login: ["claude-subscription"] },
 	{ pi_provider: "openai-codex", api_key: null, login: ["openai-codex"] },
@@ -257,13 +257,13 @@ function harness(
 		const url = String(input);
 		requests.push({ url, headers: new Headers(init?.headers) });
 		if (!state.online) throw new Error("offline");
-		assert.ok(url.startsWith("https://providers.dev/api/v2/"), `asked ${url}`);
-		if (url === "https://providers.dev/api/v2/meta") return new Response(JSON.stringify(metaBody), { status: 200 });
-		const prov = decodeURIComponent(url.slice("https://providers.dev/api/v2/readings/".length));
+		assert.ok(url.startsWith("https://providers.dev/api/v3/"), `asked ${url}`);
+		if (url === "https://providers.dev/api/v3/meta") return new Response(JSON.stringify(metaBody), { status: 200 });
+		const prov = decodeURIComponent(url.slice("https://providers.dev/api/v3/readings/".length));
 		return new Response(
 			JSON.stringify({
 				meta: SNAP,
-				data: { provider: prov, listing: null, readings: ENTRIES.filter((e) => e.provider === prov) },
+				data: { provider: prov, readings: ENTRIES.filter((e) => e.provider === prov) },
 			}),
 			{ status: 200 },
 		);
@@ -394,13 +394,13 @@ const providersAsked = (h: ReturnType<typeof harness>) =>
 		...new Set(
 			h.requests
 				.map((r) =>
-					r.url.includes("/api/v2/readings/") ? decodeURIComponent(r.url.split("/api/v2/readings/")[1]!) : null,
+					r.url.includes("/api/v3/readings/") ? decodeURIComponent(r.url.split("/api/v3/readings/")[1]!) : null,
 				)
 				.filter((x): x is string => x !== null),
 		),
 	].sort();
 
-test("paired session start fetches via provimux bridge without writing cache-keeper-readings-v2.json, writes overrides only for direct models", async () => {
+test("paired session start fetches via provimux bridge without writing cache-keeper-readings.json, writes overrides only for direct models", async () => {
 	const h = harness({ withBridge: true });
 	assert.equal(h.requests.length, 0);
 	h.handlers.get("session_start")!({ reason: "startup" }, h.ctx);
@@ -412,8 +412,8 @@ test("paired session start fetches via provimux bridge without writing cache-kee
 	assert.ok(providersAsked(h).includes("devin"));
 	assert.ok(providersAsked(h).includes("openai"));
 	assert.ok(providersAsked(h).includes("openai-codex"));
-	assert.equal(existsSync(sharedCachePath), true, "paired host writes providers-dev-readings-v2.json");
-	assert.equal(existsSync(cachePath), false, "paired mode writes zero cache-keeper-readings-v2.json");
+	assert.equal(existsSync(sharedCachePath), true, "paired host writes providers-dev-readings.json");
+	assert.equal(existsSync(cachePath), false, "paired mode writes zero cache-keeper-readings.json");
 
 	assert.deepEqual(h.overrides(), {
 		"openai-codex": {
@@ -475,7 +475,7 @@ test("standalone /cache-keeper-refresh fetches again, keeps user edits, reports 
 	writeFileSync(modelsPath, JSON.stringify(file));
 	h.reload();
 	await h.commands.get("cache-keeper-refresh")!("", h.ctx);
-	assert.ok(existsSync(cachePath), "standalone saves cache-keeper-readings-v2.json");
+	assert.ok(existsSync(cachePath), "standalone saves cache-keeper-readings.json");
 	assert.equal(h.overrides()["openai-codex"].modelOverrides["gpt-6.1-sol"].contextWindow, 400_000);
 	assert.deepEqual(h.overrides().anthropic.modelOverrides["claude-opus-5-5"].promptCache, { short: 3600 });
 	assert.match(
@@ -572,7 +572,7 @@ test("providers.dev unreachable from cold start reports fetch failed without sta
 	h.handlers.get("session_shutdown")!({}, h.ctx);
 });
 
-test("/cache-keeper explains Pi provider mappings from v2 meta.directory.pi_routes", async () => {
+test("/cache-keeper explains Pi provider mappings from meta.directory.pi_routes", async () => {
 	const line = async (h: ReturnType<typeof harness>) => {
 		h.notices.length = 0;
 		await h.commands.get("cache-keeper")!("", h.ctx);

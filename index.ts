@@ -26,7 +26,7 @@ export type {
 	KeeperFetchMode,
 	ModelRouteView,
 	ProvimuxBridgeMessage,
-	ProvimuxBridgeV3,
+	ProvimuxBridgeV4,
 } from "./bridge-client.ts";
 export { PROVIMUX_BRIDGE_CHANNEL, PROVIMUX_BRIDGE_VERSION, ProvimuxBridgeClient } from "./bridge-client.ts";
 export {

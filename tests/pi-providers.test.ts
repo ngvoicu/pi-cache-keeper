@@ -1,4 +1,4 @@
-// providers.dev v2 `meta.directory.pi_routes` routing for direct Pi providers (both api_key and login sign-ins).
+// providers.dev `meta.directory.pi_routes` routing for direct Pi providers (both api_key and login sign-ins).
 // Where the directory was never loaded or omits a provider/sign-in, there is no entry: zero hardcoded table.
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -10,7 +10,7 @@ import * as R from "../readings/index.ts";
 import { piRoute, piRouteProviders, shownValues } from "../shown.ts";
 import { catalogOf, summary, type PiProviderMatch } from "./data-fixture.ts";
 
-// Convert the committed Pi provider mapping snapshot into v2 `PiProviderMatch` (`meta.directory.pi_routes`).
+// Convert the committed Pi provider mapping snapshot into `PiProviderMatch` (`meta.directory.pi_routes`).
 const rawAnswer = JSON.parse(
 	readFileSync(join(dirname(fileURLToPath(import.meta.url)), "fixtures", "providers-dev-pi-providers.json"), "utf8"),
 ) as {
@@ -40,7 +40,7 @@ const at = (provider: string, subscription: boolean, match: PiProviderMatch | un
 		...Object.values(match).flatMap((one) => [...(one.apiKey ?? []), ...(one.login ?? [])]),
 	]);
 	const snap: R.Snapshot = {
-		contract_version: 2,
+		contract_version: 3,
 		dataset_version: "fixture",
 		generated_at: "1970-01-01T00:00:00.000Z",
 	};
@@ -57,7 +57,6 @@ const at = (provider: string, subscription: boolean, match: PiProviderMatch | un
 	};
 	const shards: R.ProviderReadings[] = [...ids].map((id) => ({
 		provider: id,
-		listing: null,
 		readings: [summary(`${id}/m`, { piRef: null })],
 	}));
 	const data = R.createReadingsCatalog(meta, shards, true);
@@ -149,10 +148,10 @@ test("a key reaching two providers takes smallest window and lifetime; price is 
 	assert.deepEqual(shown.price, { input: null, output: null, cache_read: null, cache_write: null });
 });
 
-test("v2 meta validation rejects malformed pi_routes and ReadingsClient persists valid pi_routes to disk", async () => {
+test("meta validation rejects malformed pi_routes and ReadingsClient persists valid pi_routes to disk", async () => {
 	assert.throws(() =>
 		R.parseMeta({
-			contract_version: 2,
+			contract_version: 3,
 			dataset_version: "d1",
 			generated_at: "2026-12-01T00:00:00.000Z",
 			directory: {
@@ -163,7 +162,7 @@ test("v2 meta validation rejects malformed pi_routes and ReadingsClient persists
 	);
 	const dir = mkdtempSync(join(tmpdir(), "pck-match-"));
 	try {
-		const snap: R.Snapshot = { contract_version: 2, dataset_version: "d1", generated_at: "2026-12-01T00:00:00.000Z" };
+		const snap: R.Snapshot = { contract_version: 3, dataset_version: "d1", generated_at: "2026-12-01T00:00:00.000Z" };
 		const meta: R.Meta = {
 			...snap,
 			directory: {
@@ -174,10 +173,9 @@ test("v2 meta validation rejects malformed pi_routes and ReadingsClient persists
 		const fetchImpl = (async (input: string | URL | Request) => {
 			const url = String(input);
 			if (url.endsWith("/meta")) return new Response(JSON.stringify(meta), { status: 200 });
-			return new Response(
-				JSON.stringify({ meta: snap, data: { provider: "zai-coding-plan", listing: null, readings: [] } }),
-				{ status: 200 },
-			);
+			return new Response(JSON.stringify({ meta: snap, data: { provider: "zai-coding-plan", readings: [] } }), {
+				status: 200,
+			});
 		}) as typeof fetch;
 		const client = new R.ReadingsClient({
 			agentDir: dir,

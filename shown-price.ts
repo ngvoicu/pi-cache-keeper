@@ -21,7 +21,7 @@ export function priceSizes(catalog: R.ReadingsCatalog, route: Route, serviceTier
 	const tier = serviceTier ?? "standard";
 	const readings = reached(catalog, route);
 	const rowsOfTier = (reading: R.Reading) =>
-		reading.pricing.rates.text.filter((row) => row.when.service_tier === undefined || row.when.service_tier === tier);
+		reading.price.text.filter((row) => row.when.service_tier === undefined || row.when.service_tier === tier);
 	const sizes = new Set<number>();
 	for (const reading of readings) {
 		for (const row of rowsOfTier(reading)) {

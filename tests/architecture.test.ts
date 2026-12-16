@@ -3,7 +3,7 @@
 // - readings/cache.ts and all new/extracted production modules <= 450 LOC
 // - strictly acyclic import graph across all production .ts files
 // - zero legacy model-upstreams: protocol strings or /api/v1/ providers.dev references
-// - at most one Symbol.for runtime host key (pi-cache-keeper.runtime.v2)
+// - at most one Symbol.for runtime host key (pi-cache-keeper.runtime.v3)
 // - zero writes or deletions of process.env.PI_CACHE_RETENTION (or RETENTION_MARKER)
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
@@ -109,7 +109,7 @@ test("zero legacy model-upstreams:, /api/v1/, or PI_CACHE_RETENTION mutation in 
 		}
 	}
 
-	assert.deepEqual(symbolForSites, ['runtime.ts:"pi-cache-keeper.runtime.v2"']);
+	assert.deepEqual(symbolForSites, ['runtime.ts:"pi-cache-keeper.runtime.v3"']);
 });
 
 test("legacy reading.ts and model-data.ts are deleted", () => {

@@ -23,7 +23,7 @@ import {
 	shownValues,
 	valuedModel,
 } from "../shown.ts";
-import { catalogOf, summary } from "./data-fixture.ts";
+import { catalogOf, type FixtureReading, summary } from "./data-fixture.ts";
 
 type Price = readonly [number | null, number | null, number | null, number | null];
 const UNKNOWN: Price = [null, null, null, null];
@@ -56,19 +56,15 @@ const API_RATES: R.Table<R.Card | null> = [
 	...dated({ service_tier: "priority", batch: false }, [5.4, 27, 0.27], 27),
 	...dated({ service_tier: "flex", batch: false }, [1.5, 7.5, 0.075], 7.5),
 ];
-const rates = (text: R.Table<R.Card | null>): R.Rates => ({ text, other: [], withheld: [] });
-const control = (options: R.Control["options"]): R.Control =>
-	options === null
-		? { support: "unknown", default: [], options: null }
-		: { support: "supported", default: [], options };
-const option = (value: string, when: R.When = {}): R.ControlOption => ({ value, when, settings: [], profile: null });
+/** The service tiers a reading offers; `null` leaves them unknown. */
+type Tiers = readonly string[] | null;
 
 const KEY: R.Ref = "acme/acme-neon";
 /** A login whose own card is standard only and whose tier support is unknown (the Ultra and Copilot shape). */
 const PLAN: R.Ref = "acme-plan/acme-neon";
 /** A login with no table of its own. */
 const BARE: R.Ref = "acme-bare/acme-neon";
-/** A login with no table of its own whose own controls offer priority on `responses` only. */
+/** A login with no table of its own that offers priority. */
 const TIERS: R.Ref = "acme-tiers/acme-neon";
 /** A login with no table of its own, billed by an explicit mode. */
 const MODES: R.Ref = "acme-modes/acme-neon";
@@ -86,7 +82,7 @@ const ZERO_PLAN: R.Ref = "zero-plan/zero-neon";
 const FREE_PLAN: R.Ref = "acme-free/acme-neon";
 /** A login whose own table states its standard price as missing: an explicit null row. */
 const EXPLICIT: R.Ref = "acme-explicit/acme-neon";
-/** A login whose own table withholds priority, which its own controls offer on `responses`, and has no standard row. */
+/** A login whose own table withholds priority, which it offers, and has no standard row. */
 const WITHHELD: R.Ref = "acme-withheld/acme-neon";
 
 const INCLUDED: R.Table<R.Billing> = [{ when: {}, value: "included" }];
@@ -99,10 +95,10 @@ const BY_MODE: R.Table<R.Billing> = [
 function login(
 	ref: R.Ref,
 	own: R.Table<R.Card | null>,
-	tiers: R.Control,
+	tiers: Tiers,
 	reference: { ref: R.Ref; text: R.Table<R.Card | null> } = { ref: KEY, text: API_RATES },
 	billing: R.Table<R.Billing> = INCLUDED,
-): R.Reading {
+): FixtureReading {
 	const [provider, model] = ref.split("/") as [string, string];
 	const base = summary(ref, {
 		window: 1_000_000,
@@ -119,13 +115,8 @@ function login(
 	});
 	return {
 		...base,
-		controls: { ...base.controls, service_tier: tiers },
-		pricing: {
-			...base.pricing,
-			rates: rates(own),
-			billing,
-			reference: { status: "known", ref: reference.ref, rates: rates(reference.text) },
-		},
+		...(tiers ? { service_tiers: tiers } : {}),
+		price: { ...base.price, billing, reference: { status: "known", ref: reference.ref, text: reference.text } },
 	};
 }
 
@@ -150,24 +141,20 @@ const FREE_RATES: R.Table<R.Card | null> = [
 	{ when: { service_tier: "standard" }, value: { input: 0, output: 0, cache_read: 0, cache_write: { "*": 0 } } },
 ];
 const catalog = catalogOf([
-	{ ...keyReading, controls: { ...keyReading.controls, service_tier: control([option("flex"), option("priority")]) } },
-	login(PLAN, dated({ service_tier: "standard", batch: false }, [3, 15, 0.15], 15), control(null)),
-	login(BARE, [], control(null)),
-	login(TIERS, [], control([option("priority", { api: "responses" })])),
+	{ ...keyReading, service_tiers: ["flex", "priority"] },
+	login(PLAN, dated({ service_tier: "standard", batch: false }, [3, 15, 0.15], 15), null),
+	login(BARE, [], null),
+	login(TIERS, [], ["priority"]),
 	summary(GEO_KEY, { window: 1_000_000, maxOutput: 64_000, billing: "per_use", textRates: GEO_RATES }),
-	login(GEO_PLAN, [], control(null), { ref: GEO_KEY, text: GEO_RATES }),
-	login(MODES, [], control(null), undefined, BY_MODE),
+	login(GEO_PLAN, [], null, { ref: GEO_KEY, text: GEO_RATES }),
+	login(MODES, [], null, undefined, BY_MODE),
 	summary(FULL_KEY, { window: 1_000_000, maxOutput: 64_000, billing: "per_use", textRates: FULL_RATES }),
-	login(FULL_PLAN, [], control(null), { ref: FULL_KEY, text: FULL_RATES }),
+	login(FULL_PLAN, [], null, { ref: FULL_KEY, text: FULL_RATES }),
 	summary(ZERO_KEY, { window: 1_000_000, maxOutput: 64_000, billing: "per_use", textRates: ZERO_RATES }),
-	login(ZERO_PLAN, [], control(null), { ref: ZERO_KEY, text: ZERO_RATES }),
-	login(FREE_PLAN, FREE_RATES, control(null)),
-	login(EXPLICIT, [{ when: { service_tier: "standard" }, value: null }], control(null)),
-	login(
-		WITHHELD,
-		[{ when: { service_tier: "priority" }, value: null }],
-		control([option("priority", { api: "responses" })]),
-	),
+	login(ZERO_PLAN, [], null, { ref: ZERO_KEY, text: ZERO_RATES }),
+	login(FREE_PLAN, FREE_RATES, null),
+	login(EXPLICIT, [{ when: { service_tier: "standard" }, value: null }], null),
+	login(WITHHELD, [{ when: { service_tier: "priority" }, value: null }], ["priority"]),
 ]);
 
 const situation = (at: string, service_tier: string | null = null, extra: Partial<Situation> = {}): Situation => ({
@@ -364,11 +351,8 @@ describe("a named tier the login's own controls do not establish stays unknown",
 		});
 	}
 
-	it("an option offered on another API does not count for this one", () => {
+	it("a tier the login does not offer stays unknown", () => {
 		for (const route of [gateway({ ref: TIERS }), direct(TIERS)]) {
-			for (const api of ["chat-completions", "messages"]) {
-				assertNoValuation(shownValues(catalog, route, situation(BEFORE, "priority", { api })), api);
-			}
 			assertNoValuation(shownValues(catalog, route, situation(BEFORE, "flex")), "flex is not offered");
 		}
 	});
@@ -619,10 +603,7 @@ describe("the /cache-keeper line says the comparison the footer counts with, and
 				}
 			}
 		}
-		for (const api of ["chat-completions", "messages"]) {
-			const other = shownValues(catalog, direct(TIERS), situation(BEFORE, "priority", { api }));
-			saysNoRates(other, "no per-token price", api);
-		}
+		saysNoRates(shownValues(catalog, direct(TIERS), situation(BEFORE, "flex")), "no per-token price", "flex");
 		for (const route of [gateway({ ref: GEO_PLAN }), direct(GEO_PLAN)]) {
 			for (const region of [null, undefined]) {
 				const unknown = shownValues(catalog, route, situation(BEFORE, null, { region }));
@@ -691,15 +672,15 @@ describe("a Messages gateway values the cache write at the lifetime its Claude b
 	const MSG_RATES: R.Table<R.Card | null> = [
 		{
 			when: { service_tier: "standard" },
-			value: { input: 8, output: 40, cache_read: 0.2, cache_write: { short: 10, long: 16 } },
+			value: { input: 8, output: 40, cache_read: 0.2, cache_write: { "5m": 10, "1h": 16 } },
 		},
 	];
 	const HINTS: R.Table<string | null> = [
-		{ when: { cache_hint: "5m" }, value: "short" },
-		{ when: { cache_hint: "1h" }, value: "long" },
-		{ when: { cache_hint: "none" }, value: "short" },
+		{ when: { cache_hint: "5m" }, value: "5m" },
+		{ when: { cache_hint: "1h" }, value: "1h" },
+		{ when: { cache_hint: "none" }, value: "5m" },
 	];
-	const messagesLogin = (ref: R.Ref, retention?: R.Control): R.Reading => {
+	const messagesLogin = (ref: R.Ref, unbound = false): FixtureReading => {
 		const [provider, model] = ref.split("/") as [string, string];
 		const base = summary(ref, {
 			window: 1_000_000,
@@ -711,15 +692,14 @@ describe("a Messages gateway values the cache write at the lifetime its Claude b
 			textRates: [],
 			billingRules: BY_MODE,
 			pi: [{ provider, sign_in: "login", model }],
-			...(retention ? { retention, regimes: HINTS } : {}),
+			...(unbound ? { retention: null, ids: { short: "5m", long: "1h" }, regimes: HINTS } : {}),
 		});
-		const reference: R.Reference = { status: "known", ref: MSG_KEY, rates: rates(MSG_RATES) };
-		return { ...base, pricing: { ...base.pricing, reference } };
+		return { ...base, price: { ...base.price, reference: { status: "known", ref: MSG_KEY, text: MSG_RATES } } };
 	};
 	const messages = catalogOf([
 		summary(MSG_KEY, { window: 1_000_000, maxOutput: 128_000, billing: "per_use", textRates: MSG_RATES }),
 		messagesLogin(BOUND),
-		messagesLogin(UNBOUND, control(null)),
+		messagesLogin(UNBOUND, true),
 	]);
 	const block = (ttl: R.ClaudeTtl | null, preserved = true): R.ClaudeBlock => ({
 		ttl,
@@ -797,14 +777,14 @@ describe("a Messages gateway values the cache write at the lifetime its Claude b
 			...rule,
 			when: { ...rule.when, billing_mode: "included" },
 		}));
-		const conditioned = (reading: R.Reading): R.Reading => ({
+		const conditioned = (reading: FixtureReading): FixtureReading => ({
 			...reading,
-			pricing: { ...reading.pricing, reference: { status: "known", ref: MSG_KEY, rates: rates(ONLY_INCLUDED) } },
+			price: { ...reading.price, reference: { status: "known", ref: MSG_KEY, text: ONLY_INCLUDED } },
 		});
 		const only = catalogOf([
 			summary(MSG_KEY, { window: 1_000_000, maxOutput: 128_000, billing: "per_use", textRates: ONLY_INCLUDED }),
 			conditioned(messagesLogin(BOUND)),
-			conditioned(messagesLogin(UNBOUND, control(null))),
+			conditioned(messagesLogin(UNBOUND, true)),
 		]);
 		const credits = { billing_mode: "usage_credits" };
 		const included = { billing_mode: "included" };
@@ -876,25 +856,13 @@ describe("a gateway values its reference at the billing mode its one account est
 	const reference = (text: R.Table<R.Card | null>) => ({ ref: MODE_KEY, text });
 	const modes = catalogOf([
 		summary(MODE_KEY, { window: 1_000_000, maxOutput: 64_000, billing: "per_use", textRates: INCLUDED_ONLY }),
-		login(BY_ACCOUNT, [], control(null), reference(INCLUDED_ONLY), BY_MODE),
-		login(LABELLED, [], control(null), reference(INCLUDED_ONLY), INCLUDED),
-		login(SPLIT, [], control(null), reference([...INCLUDED_ONLY, forMode(MODE_CREDITS, "usage_credits")]), INCLUDED),
-		login(
-			OWNED,
-			[cardRule(OWN_CARD, { service_tier: "standard" })],
-			control(null),
-			reference(INCLUDED_ONLY),
-			BY_MODE,
-		),
-		login(
-			WITHDRAWN,
-			[cardRule(null, { service_tier: "standard" })],
-			control(null),
-			reference(INCLUDED_ONLY),
-			BY_MODE,
-		),
-		login(NULL_REF, [], control(null), reference([forMode(null, "included")]), BY_MODE),
-		login(PARTIAL_REF, [], control(null), reference([forMode(MODE_PARTIAL, "included")]), BY_MODE),
+		login(BY_ACCOUNT, [], null, reference(INCLUDED_ONLY), BY_MODE),
+		login(LABELLED, [], null, reference(INCLUDED_ONLY), INCLUDED),
+		login(SPLIT, [], null, reference([...INCLUDED_ONLY, forMode(MODE_CREDITS, "usage_credits")]), INCLUDED),
+		login(OWNED, [cardRule(OWN_CARD, { service_tier: "standard" })], null, reference(INCLUDED_ONLY), BY_MODE),
+		login(WITHDRAWN, [cardRule(null, { service_tier: "standard" })], null, reference(INCLUDED_ONLY), BY_MODE),
+		login(NULL_REF, [], null, reference([forMode(null, "included")]), BY_MODE),
+		login(PARTIAL_REF, [], null, reference([forMode(MODE_PARTIAL, "included")]), BY_MODE),
 	]);
 	const one = (ref: R.Ref, billing_mode: string | null) => gateway({ ref, billing_mode });
 	const at = (billing_mode?: string | null, service_tier: string | null = null) =>

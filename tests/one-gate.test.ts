@@ -32,15 +32,16 @@ import {
 	ANTHROPIC_RETENTION,
 	catalogOf,
 	createFakeProvimuxBridge,
+	type FixtureReading,
 	resetProcessModelData,
 	summary,
 	type PiProviderMatch,
 } from "./data-fixture.ts";
 
 const REF = "acme/model";
-// providers.dev v2 reading: 1,000,000 window, 128,000 out, 5 min and 1 h, $4/$20, read $0.2, write $5 (5m) and $8 (1h),
+// providers.dev reading: 1,000,000 window, 128,000 out, 5 min and 1 h, $4/$20, read $0.2, write $5 (5m) and $8 (1h),
 // and above 272,000 input tokens $8/$30, read $0.4, write $10 (5m) / $8 (1h).
-const entry = (change: (one: any) => void = () => {}): R.Reading => {
+const entry = (change: (one: any) => void = () => {}): FixtureReading => {
 	const one = structuredClone(
 		summary(REF, {
 			window: 1_000_000,
@@ -58,11 +59,15 @@ const entry = (change: (one: any) => void = () => {}): R.Reading => {
 		}),
 	) as any;
 	change(one);
-	return one as R.Reading;
+	return one as FixtureReading;
 };
-const dataOf = (readings: readonly R.Reading[], piProviders?: PiProviderMatch) =>
+const dataOf = (readings: readonly FixtureReading[], piProviders?: PiProviderMatch) =>
 	catalogOf(readings, piProviders ? { piProviders } : {});
 const DATA = dataOf([entry()]);
+const withoutLifetimes = (one: any) => {
+	delete one.cache.profiles["5m"].rely_on_s;
+	delete one.cache.profiles["1h"].rely_on_s;
+};
 const ROUTE = piRoute({ provider: "acme", id: "model" }, false);
 const BASE: DispatchInput = {
 	kind: "refresh",
@@ -79,9 +84,9 @@ const BASE: DispatchInput = {
 const withoutField = (field: "input" | "output" | "cache_read" | "cache_write") =>
 	dataOf([
 		entry((one) => {
-			for (const row of one.pricing.rates.text) {
+			for (const row of one.price.text) {
 				if (!row.value) continue;
-				if (field === "cache_write") row.value.cache_write = { short: null, long: null };
+				if (field === "cache_write") row.value.cache_write = { "5m": null, "1h": null };
 				else row.value[field] = null;
 			}
 		}),
@@ -89,55 +94,55 @@ const withoutField = (field: "input" | "output" | "cache_read" | "cache_write") 
 const withoutLongWrite = () =>
 	dataOf([
 		entry((one) => {
-			for (const row of one.pricing.rates.text) {
-				if (row.value) row.value.cache_write = { short: row.value.cache_write.short, long: null };
+			for (const row of one.price.text) {
+				if (row.value) row.value.cache_write = { "5m": row.value.cache_write["5m"], "1h": null };
 			}
 		}),
 	]);
 // A "priority" service tier priced $6/$30 (1.5x base), and above 200,000 tokens $12/$45 (base tier at 272,000).
 const withPriority = (one: any) => {
-	one.pricing.rates.text = [
+	one.price.text = [
 		{
 			when: { service_tier: "priority", context_tokens_gt: 200_000 },
-			value: { input: 12, output: 45, cache_read: 0.6, cache_write: { short: 15, long: 15 } },
+			value: { input: 12, output: 45, cache_read: 0.6, cache_write: { "5m": 15, "1h": 15 } },
 		},
 		{
 			when: { service_tier: "priority" },
-			value: { input: 6, output: 30, cache_read: 0.3, cache_write: { short: 7.5, long: 12 } },
+			value: { input: 6, output: 30, cache_read: 0.3, cache_write: { "5m": 7.5, "1h": 12 } },
 		},
-		...one.pricing.rates.text,
+		...one.price.text,
 	];
 };
 // A priority schedule with an interior step: higher from 272,000 to 273,000, base again above.
 const withInteriorStep = (one: any) => {
-	one.pricing.rates.text = [
+	one.price.text = [
 		{
 			when: { service_tier: "priority", context_tokens_gt: 273_000 },
-			value: { input: 4, output: 20, cache_read: 0.2, cache_write: { short: 5, long: 8 } },
+			value: { input: 4, output: 20, cache_read: 0.2, cache_write: { "5m": 5, "1h": 8 } },
 		},
 		{
 			when: { service_tier: "priority", context_tokens_gt: 272_000 },
-			value: { input: 8, output: 30, cache_read: 0.4, cache_write: { short: 10, long: 8 } },
+			value: { input: 8, output: 30, cache_read: 0.4, cache_write: { "5m": 10, "1h": 8 } },
 		},
 		{
 			when: { service_tier: "priority" },
-			value: { input: 4, output: 20, cache_read: 0.2, cache_write: { short: 5, long: 8 } },
+			value: { input: 4, output: 20, cache_read: 0.2, cache_write: { "5m": 5, "1h": 8 } },
 		},
-		...one.pricing.rates.text,
+		...one.price.text,
 	];
 };
 // A dated change already in effect at BASE.at with a price tier at 200,000 tokens.
 const withChange = (one: any) => {
-	one.pricing.rates.text = [
+	one.price.text = [
 		{
 			when: { date_range: { from: "2026-01-01", until: null }, context_tokens_gt: 200_000 },
-			value: { input: 8, output: 30, cache_read: 0.4, cache_write: { short: 10, long: 8 } },
+			value: { input: 8, output: 30, cache_read: 0.4, cache_write: { "5m": 10, "1h": 8 } },
 		},
 		{
 			when: { date_range: { from: "2026-01-01", until: null } },
-			value: { input: 4, output: 20, cache_read: 0.2, cache_write: { short: 5, long: 8 } },
+			value: { input: 4, output: 20, cache_read: 0.2, cache_write: { "5m": 5, "1h": 8 } },
 		},
-		...one.pricing.rates.text,
+		...one.price.text,
 	];
 };
 const row = (account: string) => ({ account, subscription: false, answered: [], expected: REF, adds: {} });
@@ -187,14 +192,12 @@ const cases: Array<[string, Partial<DispatchInput>, string | { ok: true; check?:
 	["model data off (in memory, on disk, or latched)", { modelDataOn: false }, REFUSED.modelDataOff],
 	["model data off, a summary", { kind: "summary", modelDataOn: false }, REFUSED.modelDataOff],
 	["no data", { data: dataOf([]) }, REFUSED.noEntry],
-	["no window", { data: dataOf([entry((one) => (one.limits.input_window = null))]) }, REFUSED.window],
-	["no output limit", { data: dataOf([entry((one) => (one.limits.max_output = null))]) }, REFUSED.output],
+	["no window", { data: dataOf([entry((one) => delete one.limits.input_window)]) }, REFUSED.window],
+	["no output limit", { data: dataOf([entry((one) => delete one.limits.max_output)]) }, REFUSED.output],
 	[
 		"no lifetime, no evidence: no refresh",
 		{
-			data: dataOf([
-				entry((one) => ((one.cache.profiles.short.rely_on_s = null), (one.cache.profiles.long.rely_on_s = null))),
-			]),
+			data: dataOf([entry(withoutLifetimes)]),
 		},
 		REFUSED.lifetime,
 	],
@@ -202,18 +205,14 @@ const cases: Array<[string, Partial<DispatchInput>, string | { ok: true; check?:
 		"no lifetime, a summary needs none",
 		{
 			kind: "summary",
-			data: dataOf([
-				entry((one) => ((one.cache.profiles.short.rely_on_s = null), (one.cache.profiles.long.rely_on_s = null))),
-			]),
+			data: dataOf([entry(withoutLifetimes)]),
 		},
 		{ ok: true },
 	],
 	[
 		"no lifetime published, the answer's whole 1-hour write: an hour",
 		{
-			data: dataOf([
-				entry((one) => ((one.cache.profiles.short.rely_on_s = null), (one.cache.profiles.long.rely_on_s = null))),
-			]),
+			data: dataOf([entry(withoutLifetimes)]),
 			evidence: "hour",
 		},
 		{ ok: true, check: (q) => assert.equal(q.lifetime.seconds, 3600) },
@@ -322,12 +321,9 @@ const cases: Array<[string, Partial<DispatchInput>, string | { ok: true; check?:
 		{
 			data: dataOf([
 				entry((one) => {
-					one.controls["cache.retention"] = {
-						...ANTHROPIC_RETENTION,
-						options: [ANTHROPIC_RETENTION.options![0]!],
-					};
-					for (const r of one.pricing.rates.text) {
-						if (r.value) r.value.cache_write = { short: r.value.cache_write.short, long: null };
+					one.cache.retention = { options: [ANTHROPIC_RETENTION.options[0]!] };
+					for (const r of one.price.text) {
+						if (r.value) r.value.cache_write = { "5m": r.value.cache_write["5m"], "1h": null };
 					}
 				}),
 			]),
@@ -340,10 +336,7 @@ const cases: Array<[string, Partial<DispatchInput>, string | { ok: true; check?:
 			evidence: "hour",
 			data: dataOf([
 				entry((one) => {
-					one.controls["cache.retention"] = {
-						...ANTHROPIC_RETENTION,
-						options: ANTHROPIC_RETENTION.options!.filter((o) => o.profile !== "long"),
-					};
+					one.cache.retention = { options: ANTHROPIC_RETENTION.options.filter((o) => o.profile !== "1h") };
 				}),
 			]),
 		},
@@ -351,7 +344,7 @@ const cases: Array<[string, Partial<DispatchInput>, string | { ok: true; check?:
 	],
 	[
 		"a refresh on a 0-second lifetime",
-		{ data: dataOf([entry((one) => (one.cache.profiles.short.rely_on_s = 0))]) },
+		{ data: dataOf([entry((one) => (one.cache.profiles["5m"].rely_on_s = 0))]) },
 		REFUSED.lifetimeZero,
 	],
 	[
@@ -494,7 +487,7 @@ test("the limit at the period's start: as many refreshes as one miss pays for (2
 		size: 260_000,
 		data: dataOf([
 			entry((one) => {
-				one.pricing.rates.text = [
+				one.price.text = [
 					{ when: {}, value: { input: 2, output: 10, cache_read: 0.1, cache_write: { "*": 2.5 } } },
 				];
 			}),
@@ -538,8 +531,8 @@ test("the ledger: its own tier, its writes by bucket, the answering entry's pric
 		entry(),
 		entry((one) => {
 			one.provider = "acme-key";
-			for (const r of one.pricing.rates.text) {
-				if (r.value) r.value.cache_write = { short: null, long: null };
+			for (const r of one.price.text) {
+				if (r.value) r.value.cache_write = { "5m": null, "1h": null };
 			}
 		}),
 	]);
@@ -697,8 +690,8 @@ test("a published zero write price: missCost=0; zero read price: capped by refre
 		...BASE,
 		data: dataOf([
 			entry((one) => {
-				for (const r of one.pricing.rates.text) {
-					if (r.value) r.value.cache_write = { short: 0, long: 0 };
+				for (const r of one.price.text) {
+					if (r.value) r.value.cache_write = { "5m": 0, "1h": 0 };
 				}
 			}),
 		]),
@@ -712,7 +705,7 @@ test("a published zero write price: missCost=0; zero read price: capped by refre
 		...BASE,
 		data: dataOf([
 			entry((one) => {
-				for (const r of one.pricing.rates.text) {
+				for (const r of one.price.text) {
 					if (r.value) r.value.cache_read = 0;
 				}
 			}),
@@ -914,7 +907,7 @@ test("Pi's compaction cost is unknown where a cache meter it used has no price, 
 		});
 	const CLAUDE_KEY = "anthropic/claude-neon" as R.Ref;
 	const LOGIN = "claude-plan/claude-neon" as R.Ref;
-	const claude = (): R.Reading[] => {
+	const claude = (): FixtureReading[] => {
 		const login = summary(LOGIN, {
 			window: 200_000,
 			maxOutput: 16_000,
@@ -935,7 +928,7 @@ test("Pi's compaction cost is unknown where a cache meter it used has no price, 
 			longWrite: 16,
 			piRef: null,
 		});
-		return [{ ...login, pricing: { ...login.pricing, reference: { status: "known", ref: CLAUDE_KEY } } }, apiKey];
+		return [{ ...login, price: { ...login.price, reference: { status: "known", ref: CLAUDE_KEY } } }, apiKey];
 	};
 	const usage = (over: Record<string, number> = {}) => ({
 		input: 1000,
@@ -947,7 +940,7 @@ test("Pi's compaction cost is unknown where a cache meter it used has no price, 
 		...over,
 	});
 	type Row = {
-		readings: R.Reading[];
+		readings: FixtureReading[];
 		marker?: Record<string, unknown>;
 		usage?: ReturnType<typeof usage>;
 		fromExtension?: boolean;

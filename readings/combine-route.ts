@@ -2,7 +2,7 @@ import { evaluateReading } from "./evaluate.ts";
 import { structuralKey } from "./guards.ts";
 import { forecastClaudeBlock } from "./observe.ts";
 import { combineEvidence } from "./profile-evidence.ts";
-import { match, normalizeFacts, type RawFacts } from "./select.ts";
+import type { RawFacts } from "./select.ts";
 import type {
 	AccountForecast,
 	ClaudeBlock,
@@ -10,7 +10,6 @@ import type {
 	Reading,
 	ReadingsCatalog,
 	Ref,
-	RequestFacts,
 	RouteAccount,
 	RouteEstimate,
 } from "./types.ts";
@@ -65,13 +64,9 @@ function intersect(lists: readonly (readonly string[] | null)[]): string[] | nul
 	return shared.length > 0 ? shared : null;
 }
 
-/** The service tiers a reading offers this request: none when unsupported, `null` when not known. */
-function tiersOf(reading: Reading, facts: RequestFacts): string[] | null {
-	const control = reading.controls.service_tier;
-	if (control.support === "unsupported") return [];
-	if (control.support !== "supported" || control.options === null) return null;
-	const offered = control.options.filter((option) => match(option.when, facts) === true).map((option) => option.value);
-	return [...new Set(offered)].sort();
+/** The service tiers a reading offers; `null` when not known. */
+function tiersOf(reading: Reading): string[] | null {
+	return reading.service_tiers === null ? null : [...new Set(reading.service_tiers)].sort();
 }
 
 /** The entries a forecast names: those that answered, else the one expected, else none. */
@@ -129,7 +124,7 @@ function candidatesOf(
 				ref,
 				evaluation: evaluateReading(reading, request.facts, generatedAt, client, request.unknownCache),
 				reading,
-				tiers: tiersOf(reading, normalizeFacts(request.facts)),
+				tiers: tiersOf(reading),
 				order: candidates.length,
 			});
 		}
@@ -181,8 +176,8 @@ export function combineRoute(
 	const maxOutput = smallest(evaluations.map((evaluation) => evaluation?.limits.max_output ?? null));
 	const relyOn = smallest(evaluations.map((evaluation) => evaluation?.rely_on_s ?? null));
 	const known = evaluations.filter((evaluation): evaluation is EvalResult => evaluation !== null);
-	const isListed = (note: "input_window" | "max_output") =>
-		candidates.some((candidate) => candidate.reading?.limit_notes[note].source === "listing");
+	const isListed = (limit: "input_window" | "max_output") =>
+		candidates.some((candidate) => candidate.reading?.limits[limit]?.source === "listing");
 	const from_listing: ("input_window" | "max_output")[] = [];
 	if (inputWindow !== null && isListed("input_window")) from_listing.push("input_window");
 	if (maxOutput !== null && isListed("max_output")) from_listing.push("max_output");

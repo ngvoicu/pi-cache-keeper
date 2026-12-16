@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { readingsCachePath } from "../readings/index.ts";
-import { summary as entry } from "./data-fixture.ts";
+import { summary as entry, wireOf } from "./data-fixture.ts";
 import { dir, inWindow, lineOf, until, writeDefaults } from "./session-runtime.ts";
 
 process.env.ANTHROPIC_API_KEY = "sk-fixture";
@@ -18,11 +18,11 @@ const asked: string[] = [];
 const providersDev = (async (input: string) => {
 	const url = String(input);
 	asked.push(url);
-	assert.ok(url.startsWith("https://providers.dev/api/v2/"), `asked ${url}`);
+	assert.ok(url.startsWith("https://providers.dev/api/v3/"), `asked ${url}`);
 	const json = (body: unknown) =>
 		new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
-	const snap = { contract_version: 2, dataset_version: dataset.version, generated_at: dataset.generatedAt };
-	if (url === "https://providers.dev/api/v2/meta") {
+	const snap = { contract_version: 3, dataset_version: dataset.version, generated_at: dataset.generatedAt };
+	if (url === "https://providers.dev/api/v3/meta") {
 		return json({
 			...snap,
 			directory: {
@@ -31,13 +31,12 @@ const providersDev = (async (input: string) => {
 			},
 		});
 	}
-	const prov = decodeURIComponent(url.slice("https://providers.dev/api/v2/readings/".length));
+	const prov = decodeURIComponent(url.slice("https://providers.dev/api/v3/readings/".length));
 	return json({
 		meta: snap,
 		data: {
 			provider: prov,
-			listing: null,
-			readings: prov === "anthropic" ? [entry(`anthropic/${MODEL}`, { window: dataset.window })] : [],
+			readings: prov === "anthropic" ? [wireOf(entry(`anthropic/${MODEL}`, { window: dataset.window }))] : [],
 		},
 	});
 }) as typeof fetch;
@@ -61,7 +60,7 @@ test("a first catalog supplies the compaction threshold, and a removed window ta
 			);
 			assert.equal(w.runtime.session.model.contextWindow, 1_000_000);
 			assert.ok(
-				asked.some((url) => url.endsWith("/api/v2/readings/anthropic")),
+				asked.some((url) => url.endsWith("/api/v3/readings/anthropic")),
 				`fetched: ${asked.join(", ")}`,
 			);
 			assert.deepEqual(
@@ -87,11 +86,11 @@ test("a first catalog supplies the compaction threshold, and a removed window ta
 				"no window is pinned in models.json",
 			);
 			const saved = JSON.parse(readFileSync(readingsCachePath(dir), "utf8"));
-			assert.equal(saved.format, 1);
-			assert.equal(saved.snapshot.contract_version, 2);
+			assert.equal(saved.format, 2);
+			assert.equal(saved.snapshot.contract_version, 3);
 			assert.equal(
-				saved.providers.anthropic.body.data.readings[0].limits.input_window,
-				null,
+				saved.providers.anthropic.body.data.readings[0].limits?.input_window,
+				undefined,
 				"the answer, held as received",
 			);
 			assert.match(lineOf(await w.status(), "compact when full") ?? "", /320k of 400k/);

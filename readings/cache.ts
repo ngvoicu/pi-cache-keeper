@@ -2,26 +2,17 @@ import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { isInstant, isObj, isProviderId, splitRef } from "./guards.ts";
+import { isInstant, isObj, isProviderId } from "./guards.ts";
 import { READINGS_CACHE_FILE, READINGS_TEMP_PREFIX } from "./identity.ts";
-import type {
-	Meta,
-	Offer,
-	ProviderReadings,
-	Reading,
-	ReadingsCatalog,
-	ReadingsDiskCache,
-	Ref,
-	Snapshot,
-} from "./types.ts";
-import { parseMeta, parseProviderReadingEnvelope, parseSnapshot } from "./validate.ts";
+import type { Meta, ProviderReadings, Reading, ReadingsCatalog, ReadingsDiskCache, Ref, Snapshot } from "./types.ts";
+import { decodeReading, parseMeta, parseProviderReadingEnvelope, parseSnapshot } from "./validate.ts";
 
-export const PROVIDERS_DEV_V2_API = "https://providers.dev/api/v2";
+export const PROVIDERS_DEV_V3_API = "https://providers.dev/api/v3";
 export const READINGS_TTL_MS = 24 * 60 * 60 * 1000;
 export const READINGS_FUTURE_TOLERANCE_MS = 24 * 60 * 60 * 1000;
 export const READINGS_TIMEOUT_MS = 30_000;
 export const READINGS_MAX_BYTES = 16 * 1024 * 1024;
-export const READINGS_CACHE_FORMAT = 1 as const;
+export const READINGS_CACHE_FORMAT = 2 as const;
 
 /** Whether two snapshots are the same generation of the dataset. */
 export function sameSnapshot(left: Snapshot, right: Snapshot): boolean {
@@ -65,66 +56,62 @@ export function canonicalDir(raw: string): string {
 export const readingsCachePath = (agentDir?: string, file = READINGS_CACHE_FILE): string =>
 	agentDir?.trim() ? join(canonicalDir(agentDir), "tmp", file) : join(tmpdir(), `${READINGS_TEMP_PREFIX}${file}`);
 
-/** A listed provider's offers in listing order; `undefined` for a provider without a listing. */
-function listedOffers(shard: ProviderReadings): readonly Offer[] | undefined {
-	if (shard.listing === null) return undefined;
-	const offers = shard.readings.flatMap((reading) => reading.offers).sort((a, b) => a.position - b.position);
-	return Object.freeze(offers);
+/**
+ * The readings each Pi model id reaches on each of Pi's routes, keyed `pi provider \0 sign-in \0 id`. A reading
+ * answers to its model and its variants; for one id, the entries among the route's providers win over listing-only
+ * rows, which count only when no entry has that id. Readings keep the route's provider order, then the shard's.
+ */
+function piReadings(meta: Meta, readingsByProvider: ReadonlyMap<string, readonly Reading[]>): Map<string, Reading[]> {
+	const byKey = new Map<string, Reading[]>();
+	for (const route of meta.directory.pi_routes) {
+		for (const signIn of ["api_key", "login"] as const) {
+			const hitsById = new Map<string, Reading[]>();
+			for (const provider of route[signIn] ?? []) {
+				for (const reading of readingsByProvider.get(provider) ?? []) {
+					for (const id of new Set([reading.model, ...reading.variants])) {
+						const hits = hitsById.get(id) ?? [];
+						hits.push(reading);
+						hitsById.set(id, hits);
+					}
+				}
+			}
+			for (const [id, hits] of hitsById) {
+				const entries = hits.filter((reading) => !reading.listing_only);
+				byKey.set(`${route.pi_provider}\0${signIn}\0${id}`, entries.length > 0 ? entries : hits);
+			}
+		}
+	}
+	return byKey;
 }
 
-/** A read-only view of one generation's meta and the shards loaded for it. */
+/** A read-only view of one generation's meta and the shards loaded for it, each reading decoded once. */
 export function createReadingsCatalog(
 	meta: Meta | null,
 	shards: Iterable<ProviderReadings>,
 	latest = true,
 ): ReadingsCatalog {
 	const snapshot: Snapshot | null = meta
-		? Object.freeze({ contract_version: 2, dataset_version: meta.dataset_version, generated_at: meta.generated_at })
+		? Object.freeze({ contract_version: 3, dataset_version: meta.dataset_version, generated_at: meta.generated_at })
 		: null;
 	const listedProviders = new Set(meta?.directory.providers ?? []);
-	const loadedProviders = new Set<string>();
-	const readingsByProvider = new Map<string, Map<string, Reading>>();
-	const offersByProvider = new Map<string, readonly Offer[] | undefined>();
-	const piRouteOrder = new Map<string, readonly string[]>();
-	const readingsByPiModel = new Map<string, Reading[]>();
+	const readingsByProvider = new Map<string, readonly Reading[]>();
+	const readingsByRef = new Map<string, Reading>();
 	if (meta) {
-		for (const route of meta.directory.pi_routes) {
-			if (route.api_key) piRouteOrder.set(`${route.pi_provider}\0api_key`, route.api_key);
-			if (route.login) piRouteOrder.set(`${route.pi_provider}\0login`, route.login);
-		}
 		for (const shard of shards) {
-			loadedProviders.add(shard.provider);
-			readingsByProvider.set(shard.provider, new Map(shard.readings.map((reading) => [reading.model, reading])));
-			offersByProvider.set(shard.provider, listedOffers(shard));
-			for (const reading of shard.readings) {
-				for (const pair of reading.pi) {
-					const key = `${pair.provider}\0${pair.sign_in}\0${pair.model}`;
-					let readings = readingsByPiModel.get(key);
-					if (!readings) {
-						readings = [];
-						readingsByPiModel.set(key, readings);
-					}
-					readings.push(reading);
-				}
-			}
-		}
-		for (const [key, readings] of readingsByPiModel) {
-			const order = piRouteOrder.get(key.slice(0, key.lastIndexOf("\0")));
-			if (order) readings.sort((a, b) => order.indexOf(a.provider) - order.indexOf(b.provider));
-			Object.freeze(readings);
+			const readings = shard.readings.map((reading) => decodeReading(shard.provider, reading));
+			readingsByProvider.set(shard.provider, readings);
+			for (const reading of readings) readingsByRef.set(`${shard.provider}/${reading.model}`, reading);
 		}
 	}
+	const readingsByPiModel = meta ? piReadings(meta, readingsByProvider) : new Map<string, Reading[]>();
+	for (const readings of readingsByPiModel.values()) Object.freeze(readings);
 	return Object.freeze({
 		snapshot,
 		meta,
 		latest,
-		hasProvider: (provider: string) => loadedProviders.has(provider),
+		hasProvider: (provider: string) => readingsByProvider.has(provider),
 		isListedProvider: (provider: string) => listedProviders.has(provider),
-		lookup: (ref: Ref) => {
-			const parts = splitRef(ref);
-			return parts ? readingsByProvider.get(parts.provider)?.get(parts.model) : undefined;
-		},
-		offers: (provider: string) => offersByProvider.get(provider),
+		lookup: (ref: Ref) => readingsByRef.get(ref),
 		piLookup: (piProvider: string, signIn: "api_key" | "login", piModel: string) =>
 			readingsByPiModel.get(`${piProvider}\0${signIn}\0${piModel}`) ?? [],
 	});

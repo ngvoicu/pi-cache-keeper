@@ -181,7 +181,7 @@ export class ReadingsSource {
 		const meta = parseMeta(answer.body);
 		if (Date.parse(meta.generated_at) > nowMs + view.futureToleranceMs) throw new Error("future generated_at");
 		const snapshot: Snapshot = {
-			contract_version: 2,
+			contract_version: 3,
 			dataset_version: meta.dataset_version,
 			generated_at: meta.generated_at,
 		};

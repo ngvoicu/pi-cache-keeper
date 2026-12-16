@@ -1,9 +1,9 @@
 /**
- * Consumer side of `provimux:bridge:v3` over `pi.events` (matching `pi-provimux` `extensions/bridge.ts`).
+ * Consumer side of `provimux:bridge:v4` over `pi.events` (matching `pi-provimux` `extensions/bridge.ts`).
  *
  * Strictly filters by `(canonicalAgentDir, instanceScope)`, supports order-independent handshake
- * (`provimux-first` via `discover` and `keeper-first` via `ready`), coalesces v2 readings shards
- * through `pi-provimux` while paired (zero `cache-keeper-readings-v2.json` written), gates routes /
+ * (`provimux-first` via `discover` and `keeper-first` via `ready`), coalesces readings shards
+ * through `pi-provimux` while paired (zero `cache-keeper-readings.json` written), gates routes /
  * capabilities / auth headers / outcomes while `rebindPending` is true, and exposes
  * `registerKeeperFetch` passthrough for guarded Claude Messages (`keeper-pin.ts`).
  */
@@ -18,7 +18,7 @@ import {
 	type KeeperTurnOutcome,
 	type ModelRouteView,
 	type ProvimuxBridgeMessage,
-	type ProvimuxBridgeV3,
+	type ProvimuxBridgeV4,
 } from "./bridge-contract.ts";
 import {
 	cleanEntryId,
@@ -44,7 +44,7 @@ export type {
 	KeeperTurnOutcome,
 	ModelRouteView,
 	ProvimuxBridgeMessage,
-	ProvimuxBridgeV3,
+	ProvimuxBridgeV4,
 	TurnOperationKind,
 	UnattributedReason,
 	WarmGuardView,
@@ -57,7 +57,7 @@ const safeCall = (callback: () => void): void => {
 	} catch {}
 };
 
-function isBridgeLike(value: unknown): value is ProvimuxBridgeV3 {
+function isBridgeLike(value: unknown): value is ProvimuxBridgeV4 {
 	return (
 		R.isObj(value) &&
 		value.version === PROVIMUX_BRIDGE_VERSION &&
@@ -164,17 +164,17 @@ export interface BridgeClientOptions {
 	readonly standaloneFetch?: typeof fetch;
 }
 
-/** Instance-scoped `provimux:bridge:v3` consumer with lazy standalone `ReadingsClient` fallback. */
+/** Instance-scoped `provimux:bridge:v4` consumer with lazy standalone `ReadingsClient` fallback. */
 export class ProvimuxBridgeClient {
 	private readonly agentDir: string;
 	private readonly instanceScope?: string;
-	private bridge?: ProvimuxBridgeV3;
+	private bridge?: ProvimuxBridgeV4;
 	private unsubscribeEvents?: () => void;
 	private unsubscribeStartup?: () => void;
 	private unsubscribeOutcome?: () => void;
 	private readonly updateListeners = new Set<() => void>();
 	private readonly outcomeListeners = new Set<(event: ConfirmedTurnOutcomeEvent) => void>();
-	private readonly connectListeners = new Set<(bridge: ProvimuxBridgeV3) => void>();
+	private readonly connectListeners = new Set<(bridge: ProvimuxBridgeV4) => void>();
 	private disposed = false;
 	private keeperActiveSent = false;
 
@@ -191,7 +191,7 @@ export class ProvimuxBridgeClient {
 			version: PROVIMUX_BRIDGE_VERSION,
 			agentDir: this.agentDir,
 			...(this.instanceScope !== undefined ? { instanceScope: this.instanceScope } : {}),
-			reply: (bridge: ProvimuxBridgeV3) => {
+			reply: (bridge: ProvimuxBridgeV4) => {
 				if (!this.disposed && isBridgeLike(bridge)) this.attach(bridge);
 			},
 		};
@@ -222,7 +222,7 @@ export class ProvimuxBridgeClient {
 		return this.disposed ? undefined : this.bridge?.providerId;
 	}
 
-	getBridge(): ProvimuxBridgeV3 | undefined {
+	getBridge(): ProvimuxBridgeV4 | undefined {
 		return this.disposed ? undefined : this.bridge;
 	}
 
@@ -329,7 +329,7 @@ export class ProvimuxBridgeClient {
 		safeCall(() => this.bridge?.warmGuard.setKeeperActive(next));
 	}
 
-	onConnect(listener: (bridge: ProvimuxBridgeV3) => void): () => void {
+	onConnect(listener: (bridge: ProvimuxBridgeV4) => void): () => void {
 		this.connectListeners.add(listener);
 		return () => this.connectListeners.delete(listener);
 	}
@@ -369,7 +369,7 @@ export class ProvimuxBridgeClient {
 		}
 	}
 
-	private attach(incoming: ProvimuxBridgeV3): void {
+	private attach(incoming: ProvimuxBridgeV4): void {
 		if (this.disposed || this.bridge === incoming || !this.matchesScope(incoming.agentDir, incoming.instanceScope))
 			return;
 		this.detachBridge();

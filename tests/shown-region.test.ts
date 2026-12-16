@@ -12,7 +12,7 @@ import type * as R from "../readings/index.ts";
 import { RouteReader } from "../route-reader.ts";
 import { getProfileRuntime } from "../runtime.ts";
 import { accountsRoute, piRoute, reached, regionFromPayload, resolveRegion, shownValues } from "../shown.ts";
-import { catalogOf, createFakeProvimuxBridge, summary } from "./data-fixture.ts";
+import { catalogOf, createFakeProvimuxBridge, type FixtureReading, summary } from "./data-fixture.ts";
 
 const AT = "2026-12-01T12:00:00.000Z";
 
@@ -40,17 +40,17 @@ function makeBus() {
 test("endpoint-region-gated providers fail closed while anthropic/openai, Vertex URLs, and inference_geo resolve accurately", (t) => {
 	const NULL_PRICE = { input: null, output: null, cache_read: null, cache_write: null };
 	const claudeRegimes: R.Table<string | null> = [
-		{ when: { cache_hint: "1h" }, value: "long" },
-		{ when: {}, value: "short" },
+		{ when: { cache_hint: "1h" }, value: "1h" },
+		{ when: {}, value: "5m" },
 	];
 	const anthRates: R.Table<R.Card | null> = [
 		{
 			when: { region: "global" },
-			value: { input: 2, output: 10, cache_read: 0.1, cache_write: { short: 2.5, long: 4 } },
+			value: { input: 2, output: 10, cache_read: 0.1, cache_write: { "5m": 2.5, "1h": 4 } },
 		},
 		{
 			when: { region: "us" },
-			value: { input: 2.2, output: 11, cache_read: 0.11, cache_write: { short: 2.75, long: 4.4 } },
+			value: { input: 2.2, output: 11, cache_read: 0.11, cache_write: { "5m": 2.75, "1h": 4.4 } },
 		},
 	];
 	const anthropic = summary("anthropic/claude-sonnet-5-5", {
@@ -69,22 +69,15 @@ test("endpoint-region-gated providers fail closed while anthropic/openai, Vertex
 		textRates: [
 			{
 				when: { service_tier: "standard", batch: false },
-				value: { input: 2, output: 10, cache_read: 0.1, cache_write: { short: 2.5, long: 4 } },
+				value: { input: 2, output: 10, cache_read: 0.1, cache_write: { "5m": 2.5, "1h": 4 } },
 			},
 		],
 		billingRules: [{ when: { billing_mode: "included" }, value: "included" }],
 		regimes: claudeRegimes,
 	});
-	const claudeSub: R.Reading = {
+	const claudeSub: FixtureReading = {
 		...baseSub,
-		pricing: {
-			...baseSub.pricing,
-			reference: {
-				status: "known",
-				ref: "anthropic/claude-sonnet-5-5",
-				rates: { text: anthRates, other: [], withheld: [] },
-			},
-		},
+		price: { ...baseSub.price, reference: { status: "known", ref: "anthropic/claude-sonnet-5-5", text: anthRates } },
 	};
 	const vertex = summary("google-vertex/claude-fable-5-2@default", {
 		short: 300,
@@ -94,11 +87,11 @@ test("endpoint-region-gated providers fail closed while anthropic/openai, Vertex
 		textRates: [
 			{
 				when: { region: "global" },
-				value: { input: 8, output: 40, cache_read: 0.2, cache_write: { short: 10, long: 16 } },
+				value: { input: 8, output: 40, cache_read: 0.2, cache_write: { "5m": 10, "1h": 16 } },
 			},
 			{
 				when: { region: "regional" },
-				value: { input: 8.8, output: 44, cache_read: 0.22, cache_write: { short: 11, long: 17.6 } },
+				value: { input: 8.8, output: 44, cache_read: 0.22, cache_write: { "5m": 11, "1h": 17.6 } },
 			},
 		],
 		regimes: claudeRegimes,

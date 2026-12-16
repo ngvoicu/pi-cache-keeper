@@ -1,7 +1,7 @@
 // What a cache profile publishes beside its lifetime. None of these keys is part of the validated profile shape, so a
 // shard without them, or with a malformed value, still loads; these readers turn anything unreadable into `null`.
 import { isNonNegInt, isObj } from "./guards.ts";
-import type { CacheProfile, CheckTotals, EvalResult, ProfileSource } from "./types.ts";
+import type { CheckTotals, EvalResult, Profile, ProfileSource } from "./types.ts";
 
 type Evidence = Pick<EvalResult, "hit_rate_inside" | "rely_on_checks" | "rely_on_source">;
 /** One part to combine. A part that gives no `rely_on_source` counts as one whose source is unknown. */
@@ -49,38 +49,30 @@ function lowerSource(left: ProfileSource, right: ProfileSource): ProfileSource {
 }
 
 /** The profile's published share of checks that hit inside its lifetime: a finite number from 0 to 1, else `null`. */
-export function hitRateInside(profile: CacheProfile | undefined): number | null {
-	const rate = (profile as { hit_rate_inside?: unknown } | undefined)?.hit_rate_inside;
+export function hitRateInside(profile: Profile | undefined): number | null {
+	const rate: unknown = profile?.hit_rate_inside;
 	return typeof rate === "number" && Number.isFinite(rate) && rate >= 0 && rate <= 1 ? rate : null;
 }
 
-/**
- * The source the profile's `stamp` names for its lifetime. `null` when there is no profile or no stamp, the stamp is
- * not an object, or its `source` is not one of the five a profile may rest on.
- */
-export function profileStampSource(profile: CacheProfile | undefined): ProfileSource | null {
-	const stamp = (profile as { stamp?: unknown } | undefined)?.stamp;
-	return isObj(stamp) ? asProfileSource(stamp.source) : null;
-}
+/** The source the profile names for its lifetime; `null` when there is no profile or it names none of the five. */
+export const profileSource = (profile: Profile | undefined): ProfileSource | null => asProfileSource(profile?.source);
 
 /**
- * Hits and checks summed over the profile's `checks` rows that count (`counts: true`), only `client`'s rows when a
- * client is named. `null` when there is no such row, the rows hold no check, or any row taken is unreadable (counts
- * that are not whole numbers, or more hits than checks).
+ * The profile's hits and checks over the qualifying checks (`client`'s own, under `through`, when a client is named).
+ * `null` when none is published, there is no check, or the counts are unreadable (not whole numbers, or more hits
+ * than checks).
  */
-export function checkTotals(profile: CacheProfile | undefined, client: string | null): CheckTotals | null {
-	const rows = (profile as { checks?: unknown } | undefined)?.checks;
-	if (!Array.isArray(rows)) return null;
-	let hits = 0;
-	let checks = 0;
-	for (const row of rows) {
-		if (!isObj(row) || row.counts !== true || (client !== null && row.client !== client)) continue;
-		if (!isNonNegInt(row.hits) || !isNonNegInt(row.checks) || row.hits > row.checks) return null;
-		hits += row.hits;
-		checks += row.checks;
-	}
-	if (!Number.isSafeInteger(checks)) return null;
-	return checks === 0 ? null : { hits, checks };
+export function checkTotals(profile: Profile | undefined, client: string | null): CheckTotals | null {
+	const counted: unknown =
+		client === null
+			? profile
+			: profile?.through && Object.hasOwn(profile.through, client)
+				? profile.through[client]
+				: null;
+	if (!isObj(counted)) return null;
+	const { hits, checks } = counted;
+	if (!isNonNegInt(hits) || !isNonNegInt(checks) || hits > checks || checks === 0) return null;
+	return { hits, checks };
 }
 
 /**

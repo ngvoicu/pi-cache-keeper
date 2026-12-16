@@ -1,4 +1,4 @@
-// Gateway answer attribution over provimux:bridge:v3 (`onConfirmedTurnOutcome`):
+// Gateway answer attribution over provimux:bridge:v4 (`onConfirmedTurnOutcome`):
 // - Full entry ref is the lookup key (even when four Fireworks refs share their first 64 chars)
 // - Before any answer, route values combine listed accounts; after a fallback, footer shows answering entry
 // - models.json is never written for gateway models
@@ -26,6 +26,7 @@ const { CLIENT_PATH, gatewayRoute, shownValues } = await import("../shown.ts");
 const { catalogOf, createFakeProvimuxBridge, OPENAI_RETENTION, resetProcessModelData, summary } = await import(
 	"./data-fixture.ts"
 );
+type FixtureReading = import("./data-fixture.ts").FixtureReading;
 
 const fixtures = join(dirname(fileURLToPath(import.meta.url)), "fixtures");
 const fireworks = JSON.parse(readFileSync(join(fixtures, "fireworks-entries.json"), "utf8")) as {
@@ -42,7 +43,7 @@ const OPENROUTER_ACCOUNT = "a.dddddddddddddddddddd";
 const FALLBACK_LOGIN = "a.ffffffffffffffffffff";
 const FABLE = "claude-fable-5-2";
 
-const baseReadings = (): R.Reading[] => [
+const baseReadings = (): FixtureReading[] => [
 	summary(OPENROUTER, {
 		window: 1_000_000,
 		maxOutput: 128_000,
@@ -164,7 +165,7 @@ const proxy = (id: string, api = "anthropic-messages") => ({
 
 function harness(
 	opts: {
-		readings?: R.Reading[];
+		readings?: FixtureReading[];
 		routes?: Record<string, ModelRouteView>;
 		branch?: unknown[];
 		models?: Array<ReturnType<typeof proxy>>;
@@ -419,7 +420,7 @@ test("alias model resolves its route entry; empty-account model shows no entry n
 test("after a resume on the same branch, footer and compaction threshold read the persisted last answer entry", async () => {
 	const readings = baseReadings().map((r) =>
 		r.provider === "claude-subscription" && r.model === FABLE
-			? { ...r, limits: { ...r.limits, input_window: 400_000 } }
+			? { ...r, limits: { ...r.limits, input_window: { value: 400_000, source: "providers.dev" as const } } }
 			: r,
 	);
 	const branch: unknown[] = [];
@@ -510,17 +511,18 @@ test("gpt-6.2-sol through Provimux: the checks its 0s rests on, and a best-effor
 		},
 	};
 	/** The base readings, with Sol's short profile also publishing `extra`. */
-	const withSol = (extra: Record<string, unknown>, through?: Record<string, number>) =>
+	const withSol = (extra: Record<string, unknown>, through: NonNullable<R.Profile["through"]>) =>
 		baseReadings().map((reading) => {
 			if (`${reading.provider}/${reading.model}` !== SOL_ENTRY) return reading;
-			const short = { ...reading.cache.profiles.short!, ...extra, ...(through ? { through } : {}) };
-			return { ...reading, cache: { ...reading.cache, profiles: { ...reading.cache.profiles, short } } };
+			const cache = reading.cache!;
+			const short = { ...cache.profiles!.short!, ...extra, through };
+			return { ...reading, cache: { ...cache, profiles: { ...cache.profiles, short } } };
 		});
-	const rows = [
-		{ client: CLIENT_PATH, hits: 3, checks: 10, counts: true },
-		{ client: "direct", hits: 25, checks: 42, counts: true },
-	];
-	const counted = harness({ routes, readings: withSol({ checks: rows }) });
+	const counts = { hits: 28, checks: 52 };
+	const counted = harness({
+		routes,
+		readings: withSol(counts, { [CLIENT_PATH]: { rely_on_s: 0, hits: 3, checks: 10 } }),
+	});
 	await counted.start();
 	counted.select("gpt-6.2-sol");
 	const zero = await runTurn(counted, "gpt-6.2-sol", LOGIN_ACCOUNT, SOL_ENTRY, message("gpt-6.2-sol", 1000, {}));
@@ -646,7 +648,7 @@ test("a login with no price of its own is counted at its API reference only whil
 	const OWNLESS = "trial-plan/neon" as const;
 	const NULL_ROW = "trial-null/neon" as const;
 	// A login billed by mode whose reference names the key with no rates of its own: the key's table is read.
-	const login = (ref: R.Ref, textRates: R.Table<R.Card | null>): R.Reading => {
+	const login = (ref: R.Ref, textRates: R.Table<R.Card | null>): FixtureReading => {
 		const base = summary(ref, {
 			window: 200_000,
 			maxOutput: 4_000,
@@ -659,7 +661,7 @@ test("a login with no price of its own is counted at its API reference only whil
 			],
 			piRef: null,
 		});
-		return { ...base, pricing: { ...base.pricing, reference: { status: "known", ref: KEY_REF } } };
+		return { ...base, price: { ...base.price, reference: { status: "known", ref: KEY_REF } } };
 	};
 	const readings = [
 		summary(KEY_REF, {
@@ -714,7 +716,7 @@ test("a Claude login with no price of its own values the cache write at the life
 	const UNBOUND = "claude-bare/claude-neon" as const;
 	// Like the Claude subscription rows: a login billed by mode with an empty table, valued at the key's $10 5m write and
 	// $16 1h write. UNBOUND publishes the hint regimes but no marker bindings, so no lifetime is carried from the body.
-	const login = (ref: R.Ref, retention?: R.Control): R.Reading => {
+	const login = (ref: R.Ref, unbound = false): FixtureReading => {
 		const base = summary(ref, {
 			window: 1_000_000,
 			maxOutput: 128_000,
@@ -728,18 +730,19 @@ test("a Claude login with no price of its own values the cache write at the life
 				{ when: { billing_mode: "usage_credits" }, value: "per_use" },
 			],
 			piRef: null,
-			...(retention
+			...(unbound
 				? {
-						retention,
+						retention: null,
+						ids: { short: "5m", long: "1h" },
 						regimes: [
-							{ when: { cache_hint: "5m" }, value: "short" },
-							{ when: { cache_hint: "1h" }, value: "long" },
-							{ when: { cache_hint: "none" }, value: "short" },
+							{ when: { cache_hint: "5m" }, value: "5m" },
+							{ when: { cache_hint: "1h" }, value: "1h" },
+							{ when: { cache_hint: "none" }, value: "5m" },
 						],
 					}
 				: {}),
 		});
-		return { ...base, pricing: { ...base.pricing, reference: { status: "known", ref: KEY_REF } } };
+		return { ...base, price: { ...base.price, reference: { status: "known", ref: KEY_REF } } };
 	};
 	const readings = [
 		summary(KEY_REF, {
@@ -752,7 +755,7 @@ test("a Claude login with no price of its own values the cache write at the life
 			piRef: null,
 		}),
 		login(BOUND),
-		login(UNBOUND, { support: "unknown", default: [], options: null }),
+		login(UNBOUND, true),
 	];
 	const counted = (write: string) => `counted at $8/$40 per million in/out, cache read $0.2, cache write ${write}, `;
 	const priced = "sub, counted at $8/$40 per M";
@@ -801,7 +804,7 @@ test("a login whose reference prices only the included mode is counted at the mo
 	const LABELLED = "trial-label/cond-neon" as const;
 	// The key's only row states billing_mode included. One login billed by mode and one included whatever the mode, both
 	// with no table of their own; their reference names the key without rates, so the key's table is read.
-	const login = (ref: R.Ref, billingRules: R.Table<R.Billing>): R.Reading => {
+	const login = (ref: R.Ref, billingRules: R.Table<R.Billing>): FixtureReading => {
 		const base = summary(ref, {
 			window: 200_000,
 			maxOutput: 4_000,
@@ -811,7 +814,7 @@ test("a login whose reference prices only the included mode is counted at the mo
 			billingRules,
 			piRef: null,
 		});
-		return { ...base, pricing: { ...base.pricing, reference: { status: "known", ref: KEY_REF } } };
+		return { ...base, price: { ...base.price, reference: { status: "known", ref: KEY_REF } } };
 	};
 	const readings = [
 		summary(KEY_REF, {

@@ -1,6 +1,6 @@
 import { type ClaudeTtl, type Instant, PROVIDER_RE, REQUEST_OPTIONS, type Ref, type RequestOption } from "./types.ts";
 
-/** Whether a JSON value fits one part of the v2 contract. */
+/** Whether a JSON value fits one part of the v3 contract. */
 export type Validator = (value: unknown) => boolean;
 
 const DAY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -89,19 +89,28 @@ export function oneOf(...allowed: readonly unknown[]): Validator {
 	return (value) => allowed.includes(value);
 }
 
-function objectShape(fields: Record<string, Validator>, closed: boolean): Validator {
-	const entries = Object.entries(fields);
+/**
+ * An object whose `required` fields are there and valid and whose `optional` fields, when there, are valid. `closed`
+ * refuses any other field.
+ */
+export function fieldsShape(
+	required: Record<string, Validator>,
+	optional: Record<string, Validator> = {},
+	closed = true,
+): Validator {
+	const all = { ...optional, ...required };
+	const requiredKeys = Object.keys(required);
 	return (value) =>
 		isObj(value) &&
-		(!closed || Object.keys(value).length === entries.length) &&
-		entries.every(([key, validator]) => Object.hasOwn(value, key) && validator(value[key]));
+		requiredKeys.every((key) => Object.hasOwn(value, key)) &&
+		Object.entries(value).every(([key, member]) => (Object.hasOwn(all, key) ? all[key]!(member) : !closed));
 }
 
 /** An object with exactly these fields. */
-export const shape = (fields: Record<string, Validator>): Validator => objectShape(fields, true);
+export const shape = (fields: Record<string, Validator>): Validator => fieldsShape(fields);
 
 /** An object with at least these fields; other fields are allowed. */
-export const openShape = (fields: Record<string, Validator>): Validator => objectShape(fields, false);
+export const openShape = (fields: Record<string, Validator>): Validator => fieldsShape(fields, {}, false);
 
 export const isJsonValue: Validator = (value) =>
 	value === null ||
@@ -125,8 +134,8 @@ export const refOrNull = nullable(isRef);
 export const texts = arrayOf(isStr);
 export const textsOrNull = nullable(texts);
 
-/** The value, typed, when it passes; otherwise throws `Invalid v2 <label>`. */
+/** The value, typed, when it passes; otherwise throws `Invalid v3 <label>`. */
 export function parseAs<Parsed>(value: unknown, validator: Validator, label: string): Parsed {
-	if (!validator(value)) throw new Error(`Invalid v2 ${label}`);
+	if (!validator(value)) throw new Error(`Invalid v3 ${label}`);
 	return value as Parsed;
 }

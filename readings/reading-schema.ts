@@ -1,21 +1,19 @@
 import {
 	amountOrNull,
 	arrayOf,
-	booleanOrNull,
-	countOrNull,
 	dayOrNull,
+	fieldsShape,
 	isBoolean,
+	isDay,
 	isJsonValue,
 	isNonNegInt,
 	isObj,
 	isPositiveInt,
-	isProviderId,
 	isRef,
 	isRequestOption,
 	isStr,
 	nullable,
 	oneOf,
-	openShape,
 	parseAs,
 	positiveAmountOrNull,
 	positiveOrNull,
@@ -24,10 +22,20 @@ import {
 	structuralKey,
 	textOrNull,
 	texts,
-	textsOrNull,
 	type Validator,
 } from "./guards.ts";
-import type { ControlOption, DateRange, Reading, Rule, UtcWindow, When } from "./types.ts";
+import type {
+	Cache,
+	CacheJSON,
+	DateRange,
+	Profile,
+	Reading,
+	ReadingJSON,
+	Rule,
+	Table,
+	UtcWindow,
+	When,
+} from "./types.ts";
 
 const sourceSchema = oneOf("measured", "providers.dev", "provider-docs", "models.dev", "pi.dev", "listing");
 
@@ -116,12 +124,10 @@ function tableOf(valueSchema: Validator): Validator {
 	};
 }
 
-const cardSchema = shape({
-	input: amountOrNull,
-	output: amountOrNull,
-	cache_read: amountOrNull,
-	cache_write: recordOf(amountOrNull),
-});
+const cardSchema = fieldsShape(
+	{ input: amountOrNull, output: amountOrNull, cache_read: amountOrNull },
+	{ cache_write: recordOf(amountOrNull) },
+);
 const meterSchema = shape({
 	meter: isStr,
 	currency: textOrNull,
@@ -129,158 +135,201 @@ const meterSchema = shape({
 	per: positiveAmountOrNull,
 	rates: tableOf(amountOrNull),
 });
-const withheldSchema = shape({
-	meter: isStr,
-	when: whenSchema,
-	reason: oneOf("unsupported_condition"),
-	fields: arrayOf(isStr, 1),
-});
-const ratesSchema = shape({
-	text: tableOf(nullable(cardSchema)),
-	other: arrayOf(meterSchema),
-	withheld: arrayOf(withheldSchema),
-});
-
-/** A known reference names its entry and may carry that entry's rates. */
-function isKnownReference(value: unknown): boolean {
-	if (!isObj(value) || value.status !== "known") return false;
-	if (!Object.hasOwn(value, "ref") || !isRef(value.ref)) return false;
-	const onlyKnownFields = Object.keys(value).every(
-		(field) => field === "status" || field === "ref" || field === "rates",
+const rateFields = { text: tableOf(nullable(cardSchema)), other: arrayOf(meterSchema) };
+const referenceSchema: Validator = (value) =>
+	fieldsShape({ status: oneOf("known"), ref: isRef }, rateFields)(value) ||
+	shape({ status: oneOf("unknown"), reason: oneOf("not_listed", "no_api_model", "not_established", "unpriced") })(
+		value,
 	);
-	return onlyKnownFields && (value.rates === undefined || ratesSchema(value.rates));
-}
-
-const unknownReferenceSchema = shape({
-	status: oneOf("unknown"),
-	ref: oneOf(null),
-	reason: oneOf("not_listed", "no_api_model", "not_established", "unpriced"),
-});
-const referenceSchema: Validator = (value) => isKnownReference(value) || unknownReferenceSchema(value);
-
-const cacheModeSchema = shape({
-	supported: booleanOrNull,
-	min_tokens: countOrNull,
-	max_breakpoints: countOrNull,
-	targets: textsOrNull,
-});
-const apiSpecSchema = shape({
-	effort_default: textOrNull,
-	effort_updates: booleanOrNull,
-	effort_levels: textsOrNull,
-	cache: shape({ implicit: cacheModeSchema, explicit: cacheModeSchema }),
-});
-const controlSettingSchema = shape({
+const priceSchema = fieldsShape(
+	{},
+	{
+		...rateFields,
+		source: sourceSchema,
+		date: isDay,
+		billing: tableOf(nullable(oneOf("per_use", "included"))),
+		reference: referenceSchema,
+		conditions: arrayOf(isStr, 1),
+		promotional: oneOf(true),
+	},
+);
+const limitSchema = fieldsShape(
+	{ value: positiveOrNull, source: sourceSchema },
+	{ date: isDay, at_least: oneOf(true) },
+);
+/**
+ * A cache profile's lifetimes; what it publishes beside them (source, date, hit rate, check totals) is read by
+ * `profile-evidence.ts`, which turns anything unreadable into `null`, so it does not refuse the reading here.
+ */
+const profileSchema = fieldsShape(
+	{},
+	{
+		rely_on_s: isNonNegInt,
+		retention_s: isNonNegInt,
+		through: recordOf(fieldsShape({ rely_on_s: isNonNegInt }, {}, false)),
+	},
+	false,
+);
+const settingSchema = shape({
 	location: oneOf("header", "body", "query"),
 	path: isStr,
 	scope: oneOf("request", "content_block"),
 	value: isJsonValue,
 });
-const controlOptionShape = shape({
-	value: isStr,
-	when: whenSchema,
-	settings: arrayOf(controlSettingSchema),
-	profile: textOrNull,
-});
-
-/** A control; given the reading's cache profiles, each option may name only one of them. */
-function controlSchema(profiles?: Record<string, unknown>): Validator {
-	const optionSchema: Validator = (value) => {
-		if (!controlOptionShape(value)) return false;
-		const profile = (value as ControlOption).profile;
-		return !profiles || profile === null || Object.hasOwn(profiles, profile);
-	};
-	return shape({
-		support: oneOf("supported", "unsupported", "unknown"),
-		default: tableOf(textOrNull),
-		options: nullable(arrayOf(optionSchema)),
-	});
-}
-
-const serviceTierControlSchema = controlSchema();
-const limitNoteSchema = shape({
-	source: nullable(sourceSchema),
-	date: dayOrNull,
-	at_least: isBoolean,
-	reason: textOrNull,
-});
-const limitsSchema = shape({
-	context: positiveOrNull,
-	input_cap: positiveOrNull,
-	input_window: positiveOrNull,
-	max_output: positiveOrNull,
-});
-const cacheProfileSchema = openShape({
-	retention_s: countOrNull,
-	rely_on_s: countOrNull,
-	through: recordOf(isNonNegInt),
-});
-const cacheSchema = shape({
-	support: oneOf("yes", "no", "unknown"),
-	short_profile: textOrNull,
-	long_profile: textOrNull,
-	profiles: recordOf(cacheProfileSchema),
-	regimes: tableOf(textOrNull),
-});
-const pricingSchema = shape({
-	rates: ratesSchema,
-	billing: tableOf(nullable(oneOf("per_use", "included"))),
-	reference: nullable(referenceSchema),
-	stamp: shape({ source: nullable(sourceSchema), date: dayOrNull }),
-	conditions: texts,
-});
-const offerSchema = openShape({
-	id: isStr,
-	entry: nullable(shape({ provider: isProviderId, model: isStr })),
-	position: isNonNegInt,
-	name: textOrNull,
-	aliases: texts,
-	variants: texts,
-	input_modalities: textsOrNull,
-	output_modalities: textsOrNull,
-	reasoning: nullable(openShape({ supported: booleanOrNull, levels: textsOrNull })),
-});
+const retentionSchema = fieldsShape(
+	{ options: arrayOf(fieldsShape({ profile: isStr, settings: arrayOf(settingSchema) }, { when: whenSchema }), 1) },
+	{ default: oneOf(null) },
+);
+const cacheSchema = fieldsShape(
+	{ support: oneOf("yes", "no", "unknown") },
+	{
+		short_profile: isStr,
+		long_profile: isStr,
+		profiles: recordOf(profileSchema),
+		regimes: tableOf(textOrNull),
+		retention: retentionSchema,
+	},
+);
 
 /** The fields of a reading; `isValidReading` adds what the fields say of each other. */
-const readingFieldsSchema = openShape({
-	provider: isProviderId,
-	model: isStr,
-	name: isStr,
-	access: nullable(oneOf("api", "subscription")),
-	canonical_id: textOrNull,
-	entry: isBoolean,
-	offers: arrayOf(offerSchema),
-	pi: arrayOf(shape({ provider: isStr, sign_in: oneOf("api_key", "login"), model: isStr })),
-	limits: limitsSchema,
-	limit_notes: shape({ input_window: limitNoteSchema, max_output: limitNoteSchema }),
-	modalities: shape({ input: textsOrNull, output: textsOrNull }),
-	recommended_api: textOrNull,
-	apis: recordOf(apiSpecSchema),
-	controls: shape({ "cache.retention": isObj, service_tier: isObj }),
-	cache: cacheSchema,
-	pricing: pricingSchema,
-});
+const readingFieldsSchema = fieldsShape(
+	{ model: isStr, name: isStr },
+	{
+		listing_only: oneOf(true),
+		access: oneOf("api", "subscription"),
+		release_date: isStr,
+		variants: arrayOf(isStr, 1),
+		limits: fieldsShape({}, { input_window: limitSchema, max_output: limitSchema }),
+		modalities: fieldsShape({}, { input: texts, output: texts }),
+		effort_levels: texts,
+		effort_default: isStr,
+		apis: arrayOf(isStr, 1),
+		effort_updates: recordOf(oneOf(true, null)),
+		service_tiers: arrayOf(isStr, 1),
+		price: priceSchema,
+		cache: cacheSchema,
+	},
+	false,
+);
+
+const NO_RETENTION: Cache["retention"] = { support: "unknown", default: null, options: [] };
+const NO_LIFETIME: Profile = { rely_on_s: 0, retention_s: 0 };
 
 /**
- * One reading of `provider`: its fields, then that its recommended API is one it describes and that every cache
- * profile it names is one it defines.
+ * A reading's cache with the shorthands spelled out:
+ * - left out: nothing known;
+ * - `{ support: "no" }`: no cache, its short and long profiles 0 s, and no retention control;
+ * - `{ support: "yes" }` without profiles: one implicit cache, `implicit`, that always applies;
+ * - profiles without regimes: the short profile always applies;
+ * - retention without `default`: the short profile is the default; `default: null` states none.
  */
-export function isValidReading(value: unknown, provider: string): boolean {
-	if (!readingFieldsSchema(value)) return false;
-	const reading = value as Reading;
-	const profiles = reading.cache.profiles;
-	if (reading.provider !== provider) return false;
-	if (reading.recommended_api !== null && !Object.hasOwn(reading.apis, reading.recommended_api)) return false;
-	const namedProfiles = [
-		reading.cache.short_profile,
-		reading.cache.long_profile,
-		...reading.cache.regimes.map((rule) => rule.value),
+export function expandCache(cache: CacheJSON | undefined): Cache {
+	if (!cache) {
+		return {
+			support: "unknown",
+			short_profile: null,
+			long_profile: null,
+			profiles: {},
+			regimes: [],
+			retention: NO_RETENTION,
+		};
+	}
+	if (cache.support === "no") {
+		return {
+			support: "no",
+			short_profile: "short",
+			long_profile: "long",
+			profiles: { short: NO_LIFETIME, long: NO_LIFETIME },
+			regimes: [],
+			retention: { support: "unsupported", default: null, options: [] },
+		};
+	}
+	const bareYes = cache.support === "yes" && cache.profiles === undefined;
+	const shortProfile = bareYes ? "implicit" : (cache.short_profile ?? null);
+	const always: Table<string | null> = shortProfile === null ? [] : [{ when: {}, value: shortProfile }];
+	const retention = cache.retention;
+	return {
+		support: cache.support,
+		short_profile: shortProfile,
+		long_profile: cache.long_profile ?? null,
+		profiles: bareYes ? { implicit: {} } : (cache.profiles ?? {}),
+		regimes: cache.regimes ?? always,
+		retention: retention
+			? {
+					support: "supported",
+					default: retention.default === null ? null : shortProfile,
+					options: retention.options.map(({ profile, when, settings }) => ({
+						profile,
+						when: when ?? {},
+						settings,
+					})),
+				}
+			: NO_RETENTION,
+	};
+}
+
+/** Whether a cache names only profiles it defines, and states nothing beside a shorthand. */
+function isCoherentCache(cache: CacheJSON | undefined): boolean {
+	if (!cache) return true;
+	const fields = Object.keys(cache);
+	if (cache.support === "no" && fields.length > 1) return false;
+	if (cache.profiles === undefined && fields.some((field) => field !== "support")) return false;
+	const { profiles, short_profile, long_profile, regimes, retention } = expandCache(cache);
+	const named = [
+		short_profile,
+		long_profile,
+		...regimes.map((rule) => rule.value),
+		...retention.options.map((option) => option.profile),
 	];
-	if (namedProfiles.some((id) => id !== null && !Object.hasOwn(profiles, id))) return false;
-	return (
-		controlSchema(profiles)(reading.controls["cache.retention"]) &&
-		serviceTierControlSchema(reading.controls.service_tier)
-	);
+	return named.every((id) => id === null || Object.hasOwn(profiles, id));
+}
+
+/**
+ * One reading: its fields, then that its APIs are named once, that only those APIs have an effort-update value, and
+ * that its cache is coherent.
+ */
+export function isValidReading(value: unknown): boolean {
+	if (!readingFieldsSchema(value)) return false;
+	const reading = value as ReadingJSON;
+	const apis = reading.apis ?? [];
+	if (new Set(apis).size !== apis.length) return false;
+	if (Object.keys(reading.effort_updates ?? {}).some((api) => !apis.includes(api))) return false;
+	return isCoherentCache(reading.cache);
+}
+
+/** A valid wire reading of `provider` as the catalog holds it: every field it leaves out spelled out. */
+export function decodeReading(provider: string, reading: ReadingJSON): Reading {
+	const price = reading.price;
+	return {
+		provider,
+		model: reading.model,
+		name: reading.name,
+		listing_only: reading.listing_only === true,
+		access: reading.access ?? null,
+		release_date: reading.release_date ?? null,
+		variants: reading.variants ?? [],
+		limits: {
+			input_window: reading.limits?.input_window ?? null,
+			max_output: reading.limits?.max_output ?? null,
+		},
+		modalities: { input: reading.modalities?.input ?? null, output: reading.modalities?.output ?? null },
+		effort_levels: reading.effort_levels ?? null,
+		effort_default: reading.effort_default ?? null,
+		apis: reading.apis ?? [],
+		effort_updates: reading.effort_updates ?? {},
+		service_tiers: reading.service_tiers ?? null,
+		price: {
+			text: price?.text ?? [],
+			other: price?.other ?? [],
+			source: price?.source ?? null,
+			date: price?.date ?? null,
+			billing: price?.billing ?? [],
+			reference: price?.reference ?? null,
+			conditions: price?.conditions ?? [],
+			promotional: price?.promotional === true,
+		},
+		cache: expandCache(reading.cache),
+	};
 }
 
 export const parseWhen = (value: unknown): When => parseAs(value, whenSchema, "When");

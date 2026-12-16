@@ -24,7 +24,7 @@ import {
 	shownValues,
 	tierLifetimes,
 } from "../shown.ts";
-import { catalogOf, OPENAI_RETENTION, summary } from "./data-fixture.ts";
+import { catalogOf, decoded, OPENAI_RETENTION, summary } from "./data-fixture.ts";
 
 type Adds = Record<string, string> | null;
 
@@ -42,18 +42,7 @@ const CODEX_ENTRY = summary(CODEX, {
 	billing: "reference",
 	priceFrom: "openai/gpt-6.2-sol",
 	retention: OPENAI_RETENTION,
-	apis: {
-		responses: {
-			effort_default: null,
-			effort_updates: null,
-			effort_levels: null,
-			cache: {
-				implicit: { supported: null, min_tokens: null, max_breakpoints: null, targets: null },
-				explicit: { supported: null, min_tokens: null, max_breakpoints: null, targets: null },
-			},
-		},
-	},
-	recommendedApi: "responses",
+	apis: ["responses"],
 });
 const LOGIN_ENTRY = summary(LOGIN, {
 	window: 1_000_000,
@@ -73,7 +62,7 @@ const ROUTES = [
 		name: "Codex",
 		ref: CODEX,
 		api: "openai-responses",
-		reading: CODEX_ENTRY,
+		reading: decoded(CODEX_ENTRY),
 		carried: "30m",
 		short: { value: "30m", seconds: 1800, write: 10 },
 		object: { "cache.retention": "12h" },
@@ -83,7 +72,7 @@ const ROUTES = [
 		name: "Claude",
 		ref: LOGIN,
 		api: "anthropic-messages",
-		reading: LOGIN_ENTRY,
+		reading: decoded(LOGIN_ENTRY),
 		carried: "5m",
 		short: { value: "5m", seconds: 300, write: 5 },
 		object: { "cache.retention": "1h" },
@@ -197,7 +186,7 @@ test("askedLifetimeFor: adds null makes lifetime unknown unless Claude block has
 			[r.short.value, r.short.seconds],
 			`${r.name}: {}`,
 		);
-		// v2 protocol 3: `adds["cache.retention"]` applies when client omits cache_hint (null / "none").
+		// protocol 3: `adds["cache.retention"]` applies when client omits cache_hint (null / "none").
 		assert.deepEqual(
 			[
 				askedLifetimeFor(r.reading, null, r.object, { api: r.api }).value,
@@ -215,13 +204,16 @@ test("askedLifetimeFor: adds null makes lifetime unknown unless Claude block has
 	}
 	// Claude preserved explicit 5m survives `adds: null` via forecastClaudeBlock.
 	const preserved5m: R.ClaudeBlock = { ttl: "5m", preserved: true, eligible: true, client_default: null };
-	const resolved = askedLifetimeFor(LOGIN_ENTRY, "5m", null, { api: "anthropic-messages", claude_block: preserved5m });
+	const resolved = askedLifetimeFor(decoded(LOGIN_ENTRY), "5m", null, {
+		api: "anthropic-messages",
+		claude_block: preserved5m,
+	});
 	assert.equal(resolved.unknown, undefined);
 	assert.deepEqual([resolved.value, resolved.profile, resolved.retention_s], ["5m", "short", 300]);
 	// Implicit Claude block (ttl: null) remains unknown under `adds: null`.
 	const implicit: R.ClaudeBlock = { ttl: null, preserved: true, eligible: true, client_default: null };
 	assert.equal(
-		askedLifetimeFor(LOGIN_ENTRY, null, null, { api: "anthropic-messages", claude_block: implicit }).unknown,
+		askedLifetimeFor(decoded(LOGIN_ENTRY), null, null, { api: "anthropic-messages", claude_block: implicit }).unknown,
 		true,
 	);
 });

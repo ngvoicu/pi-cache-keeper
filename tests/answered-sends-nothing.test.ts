@@ -1,4 +1,4 @@
-// Protocol-3 gateway flows: every lifetime, price, budget, and footer comes strictly from providers.dev v2
+// Protocol-3 gateway flows: every lifetime, price, budget, and footer comes strictly from providers.dev
 // readings for the entry named by `onConfirmedTurnOutcome`, never from Pi's registered fallback figures on the
 // proxy model. Runs through Pi's real adapters and an in-memory provider transport with global fetch throwing.
 import assert from "node:assert/strict";

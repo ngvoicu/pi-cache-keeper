@@ -86,9 +86,9 @@ Cached compaction (`/compact`, Pi auto-compaction, `compactAtPercent` / `compact
   }
   ```
 
-## Provimux bridge (`provimux:bridge:v3`) & `keeper-pin`
+## Provimux bridge (`provimux:bridge:v4`) & `keeper-pin`
 
-`pi-cache-keeper` integrates with paired `pi-provimux` exclusively over the typed **`provimux:bridge:v3`** contract on `pi.events` (scoped to canonical `(agentDir, instanceScope)`):
+`pi-cache-keeper` integrates with paired `pi-provimux` exclusively over the typed **`provimux:bridge:v4`** contract on `pi.events` (scoped to canonical `(agentDir, instanceScope)`):
 
 - **Capabilities & routes:** queries `getCapabilities()` (`keeperPinSupported`, `keeperMessagesUrl`), `getModelRoute(modelId)` (ordered `accounts` with `account` marker, `priority`, `subscription`, `answered`, `expected`, `adds`), `getAuthHeaders()`, and `isRebindPending()`. An account with `adds: null` means a gateway payload rule can modify cache markers → lifetime and write price are unknown (no countdown, refresh, or summary).
 - **Confirmed turn outcomes:** listens for `confirmed_turn_outcome` events to maintain `provenAnswerOf(model)` (`modelKey`, `account`, `entry`, `billingMode`, `receipt` with `block_ttls`, `completedAt`, `upstreams`). Automatically clears on `unattributed_ordinary`, session switch, or `/tree`, and stays isolated from `builtin_warm`.
@@ -97,11 +97,11 @@ Cached compaction (`/compact`, Pi auto-compaction, `compactAtPercent` / `compact
   - `"unpinned_responses"` — eligible Provimux HTTP Responses models; strips sideband receipts without publishing ordinary turn outcomes.
 - **Unpinned fallback bound:** on unpinned gateway routes (older gateways without `keeperPinSupported`, or HTTP Responses), paid actions run only on the sole top-priority account; if the gateway silently routes one call to a fallback key, at most that one write hits the fallback before warming stops until your next message. Plain gateways that never name `providers.dev` entries (e.g. unextended CLIProxyAPI) show unknown values.
 
-## `providers.dev` v2 readings & privacy
+## `providers.dev` readings & privacy
 
-- **Endpoints:** `https://providers.dev/api/v2/meta` (dataset snapshot + provider directory + Pi provider/sign-in route mapping) and `https://providers.dev/api/v2/readings/{provider}` (per-provider model readings, offers, conditional prices, and cache regimes), validated with ETags and a 24-hour TTL (`16 MiB` response cap, `30 s` timeout).
+- **Endpoints:** `https://providers.dev/api/v3/meta` (dataset snapshot + provider directory + Pi provider/sign-in route mapping) and `https://providers.dev/api/v3/readings/{provider}` (per-provider model readings, service tiers, conditional prices, and cache regimes), validated with ETags and a 24-hour TTL (`16 MiB` response cap, `30 s` timeout).
 - **Reading rules:** implemented in `readings/select.ts` (`readEntry`, conditional billing/size/date/service-tier/lifetime selection, Provimux-measured lifetimes, conservative multi-entry R8 merge). `shown.ts` feeds footer, compaction, and keep-warm from the same reader.
-- **Storage & coalescing:** paired with `pi-provimux`, readings coalesce onto `pi-provimux`'s `providers-dev-readings-v2.json` with zero duplicate cache file. Standalone, persists to `<agentDir>/tmp/cache-keeper-readings-v2.json` (`0600`). Managed `models.json` overrides are tracked in `<agentDir>/cache-keeper-overrides.json` (`0600`) under Pi's settings lock; zero lifetimes and non-positive limits are kept in memory only so Pi's `models.json` schema always accepts the file.
+- **Storage & coalescing:** paired with `pi-provimux`, readings coalesce onto `pi-provimux`'s `providers-dev-readings.json` with zero duplicate cache file. Standalone, persists to `<agentDir>/tmp/cache-keeper-readings.json` (`0600`). Managed `models.json` overrides are tracked in `<agentDir>/cache-keeper-overrides.json` (`0600`) under Pi's settings lock; zero lifetimes and non-positive limits are kept in memory only so Pi's `models.json` schema always accepts the file.
 - **Privacy:** requests contain only public `providers.dev` provider slugs in the URL path — zero credentials, prompts, model IDs, or session metadata.
 - **Startup snapshot:** the active Pi process keeps its initial snapshot across `/new`, `/resume`, `/fork`, and `/reload`; refreshes write to disk for the next Pi start.
 

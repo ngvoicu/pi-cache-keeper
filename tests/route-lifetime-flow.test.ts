@@ -1,5 +1,5 @@
 // The lifetime a route really gives a request that states none, read from its answer: only once an answer has
-// reported positive evidence (all of the write reported as 1-hour writes), using provimux:bridge:v3 for gateway routes.
+// reported positive evidence (all of the write reported as 1-hour writes), using provimux:bridge:v4 for gateway routes.
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

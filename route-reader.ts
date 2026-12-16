@@ -1,5 +1,5 @@
 /**
- * Active route resolution, v2 catalog reads, and the shown values and lifetimes of the route a model is served by.
+ * Active route resolution, catalog reads, and the shown values and lifetimes of the route a model is served by.
  * What answered each model is kept by `answer-ledger.ts` (`RouteReader.answers`).
  */
 import type { Api, Model } from "@earendil-works/pi-ai";
@@ -91,7 +91,7 @@ const knownSeconds = (state: TierState): number | undefined =>
 
 /** Whether a reading leaves its cache controls unstated (nothing known asks for a tier) yet publishes a long tier. */
 const unstatedLong = (reading: R.Reading): boolean =>
-	reading.controls["cache.retention"].support === "unknown" && reading.cache.long_profile !== null;
+	reading.cache.retention.support === "unknown" && reading.cache.long_profile !== null;
 
 /**
  * The evidence of the long tier the readings publish, for display alone: each reading's long profile as a request
@@ -101,12 +101,14 @@ const unstatedLong = (reading: R.Reading): boolean =>
 function publishedLongEvidence(readings: readonly R.Reading[], client: string | null): Evidence {
 	const parts = readings.map((reading) => {
 		const profile = reading.cache.profiles[reading.cache.long_profile as string];
-		const own = client !== null && profile !== undefined && Object.hasOwn(profile.through, client);
+		const through =
+			client !== null && profile?.through && Object.hasOwn(profile.through, client) ? profile.through[client] : null;
+		const own = through !== null && through !== undefined;
 		return {
-			rely_on_s: own ? (profile.through[client] as number) : (profile?.rely_on_s ?? null),
+			rely_on_s: own ? through.rely_on_s : (profile?.rely_on_s ?? null),
 			hit_rate_inside: own ? null : R.hitRateInside(profile),
 			rely_on_checks: R.checkTotals(profile, own ? client : null),
-			rely_on_source: own ? ("measured" as const) : R.profileStampSource(profile),
+			rely_on_source: own ? ("measured" as const) : R.profileSource(profile),
 		};
 	});
 	const lifetimes = parts.map((part) => part.rely_on_s);
@@ -170,7 +172,7 @@ export class RouteReader {
 		this.answers = new AnswerLedger(state, bridge, this.catalog);
 	}
 
-	/** Held v2 `ReadingsCatalog` for decisions (`EMPTY_CATALOG` when `modelData` is off). */
+	/** Held `ReadingsCatalog` for decisions (`EMPTY_CATALOG` when `modelData` is off). */
 	catalog = (): R.ReadingsCatalog => {
 		if (!this.state.config.modelData) return EMPTY_CATALOG;
 		if (this.bridge.isConnected()) return this.bridge.getReadingsCatalog();
@@ -186,7 +188,7 @@ export class RouteReader {
 		return live;
 	};
 
-	/** Whether any `providers.dev` v2 snapshot is currently loaded. */
+	/** Whether any `providers.dev` snapshot is currently loaded. */
 	hasSnapshot = (): boolean => this.catalog().snapshot !== null;
 
 	/** Snapshot of gateway routes keyed by provider -> modelId (empty while `rebindPending`). */
@@ -200,7 +202,7 @@ export class RouteReader {
 		return { [providerId]: models };
 	};
 
-	/** Whether `provider` is served by the connected `provimux:bridge:v3` host. */
+	/** Whether `provider` is served by the connected `provimux:bridge:v4` host. */
 	isGatewayProvider = (provider: string): boolean => this.bridge.providerId() === provider;
 
 	/** Snapshot for a single gateway model (returns `undefined` while `rebindPending` or not listed). */
@@ -402,7 +404,7 @@ export class RouteReader {
 		return upstreams ? canonical({ provider: model.provider, model: model.id, upstreams }) : "none reported";
 	};
 
-	/** Propagate active idle keep-warm ownership to `provimux:bridge:v3` `warmGuard` (backward compatibility). */
+	/** Propagate active idle keep-warm ownership to `provimux:bridge:v4` `warmGuard` (backward compatibility). */
 	setKeeperActive = (active: boolean): void => this.bridge.setKeeperActive(active);
 
 	/** Whether `long` retention gains strictly over `short` for `model` when catalog data is active. */

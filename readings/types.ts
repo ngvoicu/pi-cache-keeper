@@ -1,4 +1,5 @@
-// The providers.dev v2 contract as types: what the API sends, and what the readings make of it for one request.
+// The providers.dev v3 contract as types: what the API sends, the readings the catalog decodes from it, and what
+// they make of it for one request.
 
 /** An entry: `provider/model`. */
 export type Ref = `${string}/${string}`;
@@ -8,10 +9,10 @@ export type Billing = "per_use" | "included" | null;
 export type ClaudeTtl = "5m" | "1h";
 export type RequestOption = "caching:auto" | "caching:other" | "cache:explicit" | "cache:implicit";
 export type Source = "measured" | "providers.dev" | "provider-docs" | "models.dev" | "pi.dev" | "listing";
-/** A source a cache profile's stamp may name: any but a provider's listing, which gives no lifetime. */
+/** A source a cache profile may name: any but a provider's listing, which gives no lifetime. */
 export type ProfileSource = Exclude<Source, "listing">;
 
-export type Snapshot = { contract_version: 2; dataset_version: string; generated_at: Instant };
+export type Snapshot = { contract_version: 3; dataset_version: string; generated_at: Instant };
 export type PiWay = { pi_provider: string; api_key: readonly string[] | null; login: readonly string[] | null };
 export type Directory = { providers: readonly string[]; pi_routes: readonly PiWay[] };
 export type Meta = Snapshot & { directory: Directory };
@@ -41,7 +42,7 @@ export type Card = {
 	input: number | null;
 	output: number | null;
 	cache_read: number | null;
-	cache_write: Readonly<Record<string, number | null>>;
+	cache_write?: Readonly<Record<string, number | null>>;
 };
 export type Meter = {
 	meter: string;
@@ -50,96 +51,115 @@ export type Meter = {
 	per: number | null;
 	rates: Table<number | null>;
 };
-export type Withheld = { meter: string; when: When; reason: "unsupported_condition"; fields: readonly string[] };
-export type Rates = { text: Table<Card | null>; other: readonly Meter[]; withheld: readonly Withheld[] };
+/** Rates as published: a table of text cards and other meters, each left out when empty. */
+export type Rates = { text?: Table<Card | null>; other?: readonly Meter[] };
 export type Reference =
-	| { status: "known"; ref: Ref; rates?: Rates }
-	| { status: "unknown"; ref: null; reason: "not_listed" | "no_api_model" | "not_established" | "unpriced" };
-export type Stamp = { source: Source | null; date: string | null };
-export type Pricing = {
-	rates: Rates;
-	billing: Table<Billing>;
-	reference: Reference | null;
-	stamp: Stamp;
-	conditions: readonly string[];
-};
-export type CacheProfile = {
-	retention_s: number | null;
-	rely_on_s: number | null;
-	through: Readonly<Record<string, number>>;
-};
-export type Cache = {
-	support: "yes" | "no" | "unknown";
-	short_profile: string | null;
-	long_profile: string | null;
-	profiles: Readonly<Record<string, CacheProfile>>;
-	regimes: Table<string | null>;
-};
-export type CacheMode = {
-	supported: boolean | null;
-	min_tokens: number | null;
-	max_breakpoints: number | null;
-	targets: readonly string[] | null;
-};
-export type ApiSpec = {
-	effort_default: string | null;
-	effort_updates: boolean | null;
-	effort_levels: readonly string[] | null;
-	cache: { implicit: CacheMode; explicit: CacheMode };
-};
-export type ControlSetting = {
+	| ({ status: "known"; ref: Ref } & Rates)
+	| { status: "unknown"; reason: "not_listed" | "no_api_model" | "not_established" | "unpriced" };
+/** A single safe token limit: the value (`null` when withheld on purpose) and where it comes from. */
+export type Limit = { value: number | null; source: Source; date?: string; at_least?: true };
+export type Setting = {
 	location: "header" | "body" | "query";
 	path: string;
 	scope: "request" | "content_block";
 	value: unknown;
 };
-export type ControlOption = { value: string; when: When; settings: readonly ControlSetting[]; profile: string | null };
-export type Control = {
-	support: "supported" | "unsupported" | "unknown";
-	default: Table<string | null>;
-	options: readonly ControlOption[] | null;
+/** How long a cache profile lasts, and what backs it. */
+export type Profile = {
+	rely_on_s?: number;
+	retention_s?: number;
+	source?: ProfileSource;
+	date?: string;
+	hit_rate_inside?: number;
+	hits?: number;
+	checks?: number;
+	through?: Readonly<Record<string, { rely_on_s: number; hits?: number; checks?: number }>>;
 };
-export type Offer = {
-	id: string;
-	entry: { provider: string; model: string } | null;
-	position: number;
-	name: string | null;
-	aliases: readonly string[];
-	variants: readonly string[];
-	input_modalities: readonly string[] | null;
-	output_modalities: readonly string[] | null;
-	reasoning: { supported: boolean | null; levels: readonly string[] | null } | null;
+export type RetentionOptionJSON = { profile: string; when?: When; settings: readonly Setting[] };
+export type CacheJSON = {
+	support: "yes" | "no" | "unknown";
+	short_profile?: string;
+	long_profile?: string;
+	profiles?: Readonly<Record<string, Profile>>;
+	regimes?: Table<string | null>;
+	retention?: { default?: null; options: readonly RetentionOptionJSON[] };
 };
-export type PiPair = { provider: string; sign_in: "api_key" | "login"; model: string };
-export type Limits = {
-	context: number | null;
-	input_cap: number | null;
-	input_window: number | null;
-	max_output: number | null;
+export type PriceJSON = Rates & {
+	source?: Source;
+	date?: string;
+	billing?: Table<Billing>;
+	reference?: Reference;
+	conditions?: readonly string[];
+	promotional?: true;
 };
-export type LimitNote = Stamp & { at_least: boolean; reason: string | null };
+/** A reading as `/readings/{provider}` sends it: everything but its model and name left out when unknown or default. */
+export type ReadingJSON = {
+	model: string;
+	name: string;
+	listing_only?: true;
+	access?: "api" | "subscription";
+	release_date?: string;
+	variants?: readonly string[];
+	limits?: { input_window?: Limit; max_output?: Limit };
+	modalities?: { input?: readonly string[]; output?: readonly string[] };
+	effort_levels?: readonly string[];
+	effort_default?: string;
+	apis?: readonly string[];
+	effort_updates?: Readonly<Record<string, true | null>>;
+	service_tiers?: readonly string[];
+	price?: PriceJSON;
+	cache?: CacheJSON;
+};
+export type ProviderReadings = { provider: string; readings: readonly ReadingJSON[] };
+
+/** One option of the cache-retention request control: the profile it selects, when, and the settings that ask for it. */
+export type RetentionOption = { profile: string; when: When; settings: readonly Setting[] };
+/** A reading's cache with the shorthands spelled out. */
+export type Cache = {
+	support: "yes" | "no" | "unknown";
+	short_profile: string | null;
+	long_profile: string | null;
+	profiles: Readonly<Record<string, Profile>>;
+	regimes: Table<string | null>;
+	retention: {
+		support: "supported" | "unsupported" | "unknown";
+		/** The profile used when the request asks for none; `null` when none is stated. */
+		default: string | null;
+		options: readonly RetentionOption[];
+	};
+};
+export type Price = {
+	text: Table<Card | null>;
+	other: readonly Meter[];
+	source: Source | null;
+	date: string | null;
+	billing: Table<Billing>;
+	reference: Reference | null;
+	conditions: readonly string[];
+	promotional: boolean;
+};
+/** A reading as the catalog holds it: one provider's wire reading with every omitted field spelled out. */
 export type Reading = {
 	provider: string;
 	model: string;
 	name: string;
+	/** A model the provider lists that providers.dev has no entry for. */
+	listing_only: boolean;
 	access: Access;
-	canonical_id: string | null;
-	entry: boolean;
-	offers: readonly Offer[];
-	pi: readonly PiPair[];
-	limits: Limits;
-	limit_notes: { input_window: LimitNote; max_output: LimitNote };
+	release_date: string | null;
+	/** Fixed-effort wire ids that also name this model. */
+	variants: readonly string[];
+	limits: { input_window: Limit | null; max_output: Limit | null };
 	modalities: { input: readonly string[] | null; output: readonly string[] | null };
-	recommended_api: string | null;
-	apis: Readonly<Record<string, ApiSpec>>;
-	controls: { "cache.retention": Control; service_tier: Control };
+	effort_levels: readonly string[] | null;
+	effort_default: string | null;
+	/** The APIs it is served on, the recommended one first. */
+	apis: readonly string[];
+	/** Whether each API takes an effort change mid-session: `true`, `null` unknown, and any API left out `false`. */
+	effort_updates: Readonly<Record<string, true | null>>;
+	service_tiers: readonly string[] | null;
+	price: Price;
 	cache: Cache;
-	pricing: Pricing;
-};
-export type ProviderReadings = {
-	provider: string;
-	listing: { basis: string; listed_at: string | null } | null;
-	readings: readonly Reading[];
 };
 export type WriteTokens = { "5m": number | null; "1h": number | null };
 export type AccountForecast = {
@@ -180,7 +200,7 @@ export type Registration = {
 	effort_default: string | null;
 	effort_updates: boolean | null;
 };
-/** Hits and checks summed over published check rows. */
+/** Hits and checks of the qualifying cache checks. */
 export type CheckTotals = { hits: number; checks: number };
 type EvalBase = {
 	access: Access;
@@ -197,8 +217,8 @@ type EvalBase = {
 	/** Hits and checks of the runs rely_on_s rests on. Null: none published, or unreadable. */
 	rely_on_checks: CheckTotals | null;
 	/**
-	 * Where rely_on_s comes from: the profile's `stamp.source`, or `measured` when a client's own figure (`through`)
-	 * gave it, since only a measurement proves a client lower. Null: no rely_on_s, or no readable source.
+	 * Where rely_on_s comes from: the profile's `source`, or `measured` when a client's own figure (`through`) gave
+	 * it, since only a measurement proves a client lower. Null: no rely_on_s, or no readable source.
 	 */
 	rely_on_source: ProfileSource | null;
 };
@@ -206,10 +226,10 @@ export type EvalResult = EvalBase & {
 	reference_ref: Ref | null;
 	recommended_api: string | null;
 	registration: Registration;
-	limits: Limits;
+	limits: { input_window: number | null; max_output: number | null };
 	output_kinds: readonly string[] | null;
-	withheld: readonly Withheld[];
 	conditions: readonly string[];
+	promotional: boolean;
 };
 export type ClaudeSettled = {
 	settled_mode: string | null;
@@ -229,7 +249,7 @@ export type RouteEstimate = EvalBase &
 		ambiguous: boolean;
 	};
 export type ReadingsDiskCache = {
-	format: 1;
+	format: 2;
 	checked_at: Instant;
 	snapshot: Snapshot;
 	meta: { etag: string | null; body: Meta };
@@ -242,7 +262,10 @@ export interface ReadingsCatalog {
 	hasProvider(provider: string): boolean;
 	isListedProvider(provider: string): boolean;
 	lookup(ref: Ref): Reading | undefined;
-	offers(provider: string): readonly Offer[] | undefined;
+	/**
+	 * The readings a Pi model id reaches on one of Pi's routes, in the route's provider order: those whose model or
+	 * variant is that id, entries before listing-only rows of the same id.
+	 */
 	piLookup(piProvider: string, signIn: "api_key" | "login", piModel: string): readonly Reading[];
 }
 

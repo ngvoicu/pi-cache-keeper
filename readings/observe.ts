@@ -9,9 +9,9 @@ import {
 	type ClaudeObservation,
 	type ClaudeSettled,
 	type ClaudeTtl,
-	type ControlSetting,
 	type Reading,
 	type RequestFacts,
+	type Setting,
 	type WriteTokens,
 } from "./types.ts";
 import { parseAnsweredAttempt } from "./validate.ts";
@@ -53,17 +53,15 @@ export function observeCacheBody(
 		const ttl = atPointer(block, "/prompt_cache_breakpoint/ttl") ?? atPointer(body, "/prompt_cache_options/ttl");
 		return { cache_hint: isStr(ttl) ? ttl : "none" };
 	}
-	const options = [...(reading.controls["cache.retention"].options ?? [])].sort(
-		(a, b) => b.settings.length - a.settings.length,
-	);
-	const isCarried = (setting: ControlSetting) => {
+	const options = [...reading.cache.retention.options].sort((a, b) => b.settings.length - a.settings.length);
+	const isCarried = (setting: Setting) => {
 		const target = setting.scope === "request" ? body : block;
 		return setting.location === "body" && atPointer(target, setting.path) === setting.value;
 	};
 	const carried = options.find(
 		({ when, settings }) => settings.length > 0 && match(when, normalized) === true && settings.every(isCarried),
 	);
-	return { cache_hint: carried?.value ?? "none" };
+	return { cache_hint: carried?.profile ?? "none" };
 }
 
 function markerTtl(marker: unknown): ClaudeTtl | null {

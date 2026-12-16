@@ -1,5 +1,5 @@
 // Startup catalog staging, session replacement stability, multi-folder isolation with real Pi runtimes,
-// and in-flight startup fetch surviving /reload to save only in its originating agentDir (v2 readings + provimux:bridge:v3).
+// and in-flight startup fetch surviving /reload to save only in its originating agentDir (readings + provimux:bridge:v4).
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -7,7 +7,14 @@ import { createServer, get } from "node:http";
 import { join } from "node:path";
 import test, { mock, type TestContext } from "node:test";
 import * as R from "../readings/index.ts";
-import { catalogOf, createFakeProvimuxBridge, store, summary, writeStore } from "./data-fixture.ts";
+import {
+	catalogOf,
+	createFakeProvimuxBridge,
+	type FixtureReading,
+	store,
+	summary,
+	writeStore,
+} from "./data-fixture.ts";
 import { defaultModel, dir, inWindow, until, withSessionRuntime, writeDefaults, type Any } from "./session-runtime.ts";
 
 process.env.ANTHROPIC_API_KEY = "sk-fixture";
@@ -33,7 +40,7 @@ const serveCatalog = async ({ failLaterMeta = false } = {}) => {
 	const server = createServer(async (req, res) => {
 		const url = new URL(req.url ?? "/", "http://localhost");
 		requests.push(url.pathname);
-		if (url.pathname === "/api/v2/meta") {
+		if (url.pathname === "/api/v3/meta") {
 			if (requests.filter((path) => path === url.pathname).length === 1) await hold;
 			else if (failLaterMeta) {
 				res.statusCode = 503;
@@ -42,12 +49,12 @@ const serveCatalog = async ({ failLaterMeta = false } = {}) => {
 			}
 		}
 		const snap: R.Snapshot = {
-			contract_version: 2,
+			contract_version: 3,
 			dataset_version: catalog.version,
 			generated_at: catalog.generatedAt,
 		};
 		res.setHeader("content-type", "application/json");
-		if (url.pathname === "/api/v2/meta") {
+		if (url.pathname === "/api/v3/meta") {
 			res.end(
 				JSON.stringify({
 					...snap,
@@ -57,11 +64,11 @@ const serveCatalog = async ({ failLaterMeta = false } = {}) => {
 					},
 				}),
 			);
-		} else if (url.pathname === "/api/v2/readings/anthropic") {
+		} else if (url.pathname === "/api/v3/readings/anthropic") {
 			res.end(
 				JSON.stringify({
 					meta: snap,
-					data: { provider: "anthropic", listing: null, readings: [row(catalog.lifetime, catalog.price)] },
+					data: { provider: "anthropic", readings: [row(catalog.lifetime, catalog.price)] },
 				}),
 			);
 		} else {
@@ -88,7 +95,7 @@ const serveCatalog = async ({ failLaterMeta = false } = {}) => {
 	globalThis.fetch = async (input, init) => {
 		const url = new URL(String(input));
 		assert.equal(url.origin, "https://providers.dev");
-		assert.match(url.pathname, /^\/api\/v2\//);
+		assert.match(url.pathname, /^\/api\/v3\//);
 		return new Promise<Response>((resolve, reject) => {
 			const req = get(
 				`http://127.0.0.1:${port}${url.pathname}${url.search}`,
@@ -144,7 +151,7 @@ test("a startup refresh stages a shorter lifetime and higher price, while paid d
 	try {
 		const { thrown } = await inWindow(
 			async (w) => {
-				await until(() => api.requests.includes("/api/v2/meta"), "the startup refresh to reach the stub");
+				await until(() => api.requests.includes("/api/v3/meta"), "the startup refresh to reach the stub");
 				await w.answer();
 				assert.match(w.footer() ?? "", /short 5m \(in use\).*api \$3\/\$15 per M/);
 				api.releaseMeta();
@@ -217,7 +224,7 @@ test("with no saved catalog, the first refresh fills it once and a manual refres
 	try {
 		const { thrown } = await inWindow(
 			async (w) => {
-				await until(() => api.requests.includes("/api/v2/meta"), "the first catalog request");
+				await until(() => api.requests.includes("/api/v3/meta"), "the first catalog request");
 				assert.match(await w.status(), /not fetched yet/);
 				api.releaseMeta();
 				await until(
@@ -251,7 +258,7 @@ test("with no saved catalog, the first refresh fills it once and a manual refres
 
 const modelId = "claude-sonnet-4-6";
 const modelsFile = (agentDir: string) => join(agentDir, "models.json");
-const agentFolder = (name: string, version: string, entries: R.Reading[], checkedAt = 100_000_000) => {
+const agentFolder = (name: string, version: string, entries: FixtureReading[], checkedAt = 100_000_000) => {
 	const folder = mkdtempSync(join(dir, `${name}-`));
 	writeFileSync(
 		join(folder, "settings.json"),
@@ -453,7 +460,7 @@ for (const sharedModels of [false, true]) {
 		const beforeModelsB = sharedModels ? "{}" : undefined;
 		if (beforeModelsB !== undefined) writeFileSync(modelsFile(b), beforeModelsB);
 		const api = await serveCatalog({ failLaterMeta: true });
-		const countMeta = () => api.requests.filter((p) => p === "/api/v2/meta").length;
+		const countMeta = () => api.requests.filter((p) => p === "/api/v3/meta").length;
 		api.holdMeta();
 		try {
 			const first = await useAgentDir(a, () =>

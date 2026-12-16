@@ -250,10 +250,10 @@ export function resolveRegion(
 	if (explicit !== undefined) return normalizeRegion(explicit);
 	const guarded = new Set<string>();
 	for (const reading of readings) {
-		if (hasRegionGuard(reading.pricing.rates.text)) guarded.add(reading.provider);
-		const ref = reading.pricing.reference;
+		if (hasRegionGuard(reading.price.text)) guarded.add(reading.provider);
+		const ref = reading.price.reference;
 		if (ref?.status === "known") {
-			const refRates = ref.rates?.text ?? catalog.lookup(ref.ref)?.pricing.rates.text;
+			const refRates = R.referenceText(catalog, ref);
 			if (hasRegionGuard(refRates)) guarded.add(R.splitRef(ref.ref)?.provider ?? reading.provider);
 		}
 	}
@@ -379,16 +379,15 @@ export function resolvePiReadings(
 		}
 		const hits = byProvider.get(prov);
 		if (hits && hits.length > 0) {
-			for (const r of hits) (r.entry ? entries : listingOnly).push(r);
+			for (const r of hits) (r.listing_only ? listingOnly : entries).push(r);
 			continue;
 		}
 		const direct = R.isRef(`${prov}/${route.pi_model}`)
 			? catalog.lookup(`${prov}/${route.pi_model}` as R.Ref)
 			: undefined;
-		if (direct) {
-			if (!direct.entry) listingOnly.push(direct);
-			else if (direct.pi.length === 0) entries.push(direct);
-		}
+		// An entry of the route's provider is always among `hits`; a listing-only row is not when an entry elsewhere on
+		// the route has its id.
+		if (direct?.listing_only) listingOnly.push(direct);
 	}
 	return { entries, listingOnly, incomplete };
 }
@@ -405,7 +404,7 @@ export function members(catalog: R.ReadingsCatalog, route: Route): RouteMember[]
 		for (const ref of refs) {
 			if (!R.isRef(ref)) return [];
 			const reading = catalog.lookup(ref);
-			if (!reading || !reading.entry) return [];
+			if (!reading || reading.listing_only) return [];
 			out.push({ reading, adds: account.adds, billing_mode: account.billing_mode ?? null });
 		}
 	}
@@ -419,7 +418,7 @@ export function reached(catalog: R.ReadingsCatalog, route: Route): R.Reading[] {
 export function defaultApiFor(readings: readonly R.Reading[], explicitApi?: string): string | undefined {
 	const mapped = piApiToReadingsApi(explicitApi);
 	if (mapped) return mapped;
-	const recs = readings.map((r) => r.recommended_api ?? Object.keys(r.apis)[0] ?? null);
+	const recs = readings.map((r) => r.apis[0] ?? null);
 	const first = recs[0];
 	return first && recs.every((x) => x === first) ? first : undefined;
 }

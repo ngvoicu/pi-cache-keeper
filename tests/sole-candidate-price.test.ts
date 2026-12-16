@@ -30,7 +30,7 @@ const named = (account: string, ...answered: R.Ref[]): R.RouteAccount => ({ fore
 describe("the pinned examples whose input price is unknown", () => {
 	type Case = { id: string; route: { provider: string; model: string }; facts: Record<string, unknown> };
 	const raw = JSON.parse(readFileSync(new URL("./fixtures/examples.json", import.meta.url), "utf8")) as {
-		contract_version: 2;
+		contract_version: 3;
 		dataset_version: string;
 		generated_at: string;
 		directory: R.Meta["directory"];

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { mock, test } from "node:test";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { ProvimuxBridgeClient, type UnattributedReason } from "../bridge-client.ts";
+import { PROVIMUX_BRIDGE_VERSION, ProvimuxBridgeClient, type UnattributedReason } from "../bridge-client.ts";
 import { createCacheKeeperExtension } from "../index.ts";
 import { ANSWER_ROUTE_TYPE, KeeperState } from "../profile-state.ts";
 import * as R from "../readings/index.ts";
@@ -92,7 +92,7 @@ test("RouteReader consumes keeper_paid and active-warm builtin_warm without poll
 
 	// Ordinary turn proves acct-a.
 	routes.answers.applyConfirmedOutcome({
-		version: 3,
+		version: PROVIMUX_BRIDGE_VERSION,
 		kind: "attributed",
 		agentDir: R.canonicalDir(dir),
 		sessionId: "s-1",
@@ -123,7 +123,7 @@ test("RouteReader consumes keeper_paid and active-warm builtin_warm without poll
 
 	// keeper_paid attributed failover updates answeredBy + paidOutcomes without overwriting provenAnswers or runLog.
 	routes.answers.applyKeeperOutcome({
-		version: 3,
+		version: PROVIMUX_BRIDGE_VERSION,
 		kind: "attributed",
 		agentDir: R.canonicalDir(dir),
 		sessionId: "s-1",
@@ -156,7 +156,7 @@ test("RouteReader consumes keeper_paid and active-warm builtin_warm without poll
 
 	// keeper_paid unattributed outcome clears answeredBy + paidOutcomes without overwriting ordinary provenAnswers.
 	routes.answers.applyKeeperOutcome({
-		version: 3,
+		version: PROVIMUX_BRIDGE_VERSION,
 		kind: "unattributed",
 		agentDir: R.canonicalDir(dir),
 		sessionId: "s-1",
@@ -183,7 +183,7 @@ test("RouteReader consumes keeper_paid and active-warm builtin_warm without poll
 	state.warming = new AbortController();
 	state.period = { fixed: { model: "provimux/gpt-5", tier: "short", requested: "short" } } as never;
 	routes.answers.applyConfirmedOutcome({
-		version: 3,
+		version: PROVIMUX_BRIDGE_VERSION,
 		kind: "attributed",
 		agentDir: R.canonicalDir(dir),
 		sessionId: "s-1",

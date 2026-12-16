@@ -15,7 +15,7 @@ Based on Nico Bailon's [pi-cached-compaction](https://github.com/nicobailon/pi-c
 
 - **Pi** `>= 1.8.0` (`@earendil-works/pi-*` peer dependencies; tested on `1.9.0`)
 - **Node.js** `>= 22.19.0` (zero runtime dependencies)
-- **Optional — Provimux gateway:** paired [pi-provimux](https://github.com/ngvoicu/pi-provimux) `>= 105.1.2` speaking `provimux:bridge:v3` and **Provimux `>= 8.1.15-pmx.2`** for guarded Claude Messages warming and compaction (`keeper-pin`)
+- **Optional — Provimux gateway:** paired [pi-provimux](https://github.com/ngvoicu/pi-provimux) `>= 105.1.2` speaking `provimux:bridge:v4` and **Provimux `>= 8.1.15-pmx.2`** for guarded Claude Messages warming and compaction (`keeper-pin`)
 
 ## Install & quick start
 
@@ -47,8 +47,8 @@ Then run `/reload` in Pi (extensions load at startup or on `/reload`).
 | Idle keep-warm | No | Optional (`keepWarmMinutes`), budget-capped at `floor(miss / refresh)` and 10% writes |
 | Global stop / two-miss resume | No | `/cache-keeper-stop` (all windows) and `/cache-keeper-warm` |
 | Settings & UI | 3 JSON keys | 7 keys, TUI menu (`/cache-keeper-settings`), per-session branch overrides |
-| Model data | Pi catalog / heuristics | `providers.dev` v2 readings, conditional pricing/regimes, `/cache-keeper-refresh` |
-| Provimux integration | No | `provimux:bridge:v3` + guarded Claude Messages `keeper-pin` |
+| Model data | Pi catalog / heuristics | `providers.dev` readings, conditional pricing/regimes, `/cache-keeper-refresh` |
+| Provimux integration | No | `provimux:bridge:v4` + guarded Claude Messages `keeper-pin` |
 | Same-process SDK isolation | Process globals | `createCacheKeeperExtension({ agentDir, instanceScope })` |
 
 When switching from `pi-cached-compaction`, move settings from `cachedCompaction` to `cacheKeeper` in `settings.json` (the old key is ignored). Earlier cards stay in session files but are not rendered.
@@ -75,7 +75,7 @@ Details (including the `opencode-go` `models.json` `compat` snippet and GPT 12h 
 |---|---|
 | `/cache-keeper` | Shows cache time left, next-compaction readiness, active settings, `providers.dev` entry details, and the latest 12 log entries for this session. |
 | `/cache-keeper-settings` | Opens the TUI menu to edit settings for **this session** or **defaults for all sessions** (lists both layers in RPC mode). |
-| `/cache-keeper-refresh` | Fetches fresh `providers.dev` v2 readings now, reports changes, and stages `models.json` updates for the next Pi start. |
+| `/cache-keeper-refresh` | Fetches fresh `providers.dev` readings now, reports changes, and stages `models.json` updates for the next Pi start. |
 | `/cache-keeper-stop` | Stops new idle refreshes in every Pi window sharing the same agent directory until each window receives your next user message. Does not stop in-flight refreshes or pre-expiry compaction. |
 | `/cache-keeper-warm` | Resumes extension warming for models paused after two consecutive refreshes without a cache hit (`< 90%` read or missing usage). Does not lift `/cache-keeper-stop`. |
 
@@ -111,7 +111,7 @@ Edit with `/cache-keeper-settings` or under `cacheKeeper` in `<agentDir>/setting
 | `minContextTokens` | `140000` | yes | Minimum context tokens for pre-expiry compaction (does not apply to keep-warm). |
 | `keepWarmMinutes` | `0` | yes | Max idle minutes to keep the cache warm (`0` = off, up to `1440`). |
 | `cacheRetention` | `"long"` | no (per folder) | `"long"` requests the extended cache in interactive/RPC sessions; `"short"` keeps Pi's default. |
-| `modelData` | `true` | no (per folder) | Fetch `providers.dev` v2 readings and sync `modelOverrides` into `models.json`. |
+| `modelData` | `true` | no (per folder) | Fetch `providers.dev` readings and sync `modelOverrides` into `models.json`. |
 
 Example `<agentDir>/settings.json` snippet:
 
@@ -141,7 +141,7 @@ Common adjustments:
 
 ## Guarded Claude Messages warming (`keeper-pin`)
 
-When paired with `pi-provimux` (`provimux:bridge:v3`) and **Provimux `>= 8.1.15-pmx.2`**, Claude Messages refreshes and cached compaction summaries use the guarded endpoint **`POST /v1/provimux/keeper/messages`**:
+When paired with `pi-provimux` (`provimux:bridge:v4`) and **Provimux `>= 8.1.15-pmx.2`**, Claude Messages refreshes and cached compaction summaries use the guarded endpoint **`POST /v1/provimux/keeper/messages`**:
 
 - **Strict eligibility:** activates only on single-model Provimux Claude Messages routes when `keeperPinSupported` is true, `keeperMessagesUrl` is present, no rebind is pending, and the latest ordinary turn produced a confirmed `provenAnswerOf(model)` (`account` marker + `entry`). Pooled or multi-model aliases are always refused.
 - **Exact pin header:** sends one structured-field header:
@@ -156,14 +156,14 @@ When paired with `pi-provimux` (`provimux:bridge:v3`) and **Provimux `>= 8.1.15-
 - **Cross-hook summary veto deduplication:** records each guarded summary attempt by `(session, branch, sourceMessages, instructions)` digest so downstream extension compaction vetoes do not fire duplicate guarded summaries.
 - **HTTP Responses warming preserved:** eligible Provimux HTTP Responses models continue warming via `bridge.registerKeeperFetch(fn, "unpinned_responses")`, so `pi-provimux` strips sideband receipts without publishing ordinary turn outcomes.
 
-## Model data (`/api/v2/readings/{provider}`) & coalescing
+## Model data (`/api/v3/readings/{provider}`) & coalescing
 
-`pi-cache-keeper` reads **providers.dev API v2** (`/api/v2/meta` directory + per-provider `/api/v2/readings/{provider}` shards with ETag revalidation). Only provider names are sent — no keys, prompts, model IDs, or session text.
+`pi-cache-keeper` reads **providers.dev API v3** (`/api/v3/meta` directory + per-provider `/api/v3/readings/{provider}` shards with ETag revalidation). Only provider names are sent — no keys, prompts, model IDs, or session text.
 
 - **Conditional pricing & cache regimes:** resolves size-tiered rates (e.g. OpenAI `<= 272K` vs `> 272K`), scheduled price changes, service tiers, billing regimes (e.g. Claude quota `1h` vs usage credits `5m`), and inherited subscription reference prices (`sub, counted at $…/M`).
 - **Conservative multi-entry merge (R8):** when more than one entry can serve a model before an answer resolves it, takes the smallest window, output limit, and lifetime and the dearest whole price.
-- **Shared coalescing with `pi-provimux`:** when paired over `provimux:bridge:v3`, `pi-cache-keeper` shares `pi-provimux`'s readings fetch and cache (`providers-dev-readings-v2.json`) and writes **zero** standalone cache file.
-- **Standalone cache:** when unpaired, lazily persists readings to `<agentDir>/tmp/cache-keeper-readings-v2.json` (mode `0600`).
+- **Shared coalescing with `pi-provimux`:** when paired over `provimux:bridge:v4`, `pi-cache-keeper` shares `pi-provimux`'s readings fetch and cache (`providers-dev-readings.json`) and writes **zero** standalone cache file.
+- **Standalone cache:** when unpaired, lazily persists readings to `<agentDir>/tmp/cache-keeper-readings.json` (mode `0600`).
 - **Process-fixed snapshot:** a running Pi process keeps its startup catalog snapshot across `/new`, `/resume`, `/fork`, and `/reload`. An empty catalog is filled once on the first successful fetch; later updates stage to disk for the next Pi start. Automatic refreshes require a UI and stop when `PI_OFFLINE` is set.
 
 ## Multi-folder SDK usage
@@ -183,7 +183,7 @@ const extB = createCacheKeeperExtension({
 });
 ```
 
-Each factory resolves a canonical `(agentDir, instanceScope)` profile under a single scoped global registry (`Symbol.for("pi-cache-keeper.runtime.v2")`), keeping settings, readings snapshots, `cacheRetention` stream options, `provimux:bridge:v3` subscriptions, route provenance, warm-miss counters, and summary veto reservations isolated across folders even on a shared `EventBus`. Because this package ships `.ts` source files directly, Node SDK hosts need a TypeScript-capable loader such as `jiti`, `tsx`, or Bun.
+Each factory resolves a canonical `(agentDir, instanceScope)` profile under a single scoped global registry (`Symbol.for("pi-cache-keeper.runtime.v3")`), keeping settings, readings snapshots, `cacheRetention` stream options, `provimux:bridge:v4` subscriptions, route provenance, warm-miss counters, and summary veto reservations isolated across folders even on a shared `EventBus`. Because this package ships `.ts` source files directly, Node SDK hosts need a TypeScript-capable loader such as `jiti`, `tsx`, or Bun.
 
 ## Troubleshooting
 
@@ -204,7 +204,7 @@ Each factory resolves a canonical `(agentDir, instanceScope)` profile under a si
 
 - [docs/keep-warm.md](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/keep-warm.md) — idle period ownership, refresh budget, guarded `keeper-pin`, `/cache-keeper-stop`, notices, and who warms what
 - [docs/keep-warm-coverage.md](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/keep-warm-coverage.md) — generated coverage sweep for every model in Pi's catalog
-- [docs/reference.md](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/reference.md) — commands, settings, footer, compaction, providers, Provimux bridge v3, v2 readings, measured costs, and limitations
+- [docs/reference.md](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/reference.md) — commands, settings, footer, compaction, providers, Provimux bridge v4, v3 readings, measured costs, and limitations
 - [docs/maintainers.md](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/maintainers.md) — module map, architecture invariants, checks, and npm trusted publishing
 - [docs/working-day-2026-12-01](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/working-day-2026-12-01/README.md) — raw records from the 9-hour GPT-6.2 Astra benchmark
 - [CHANGELOG.md](https://github.com/ngvoicu/pi-cache-keeper/blob/main/CHANGELOG.md) — version history

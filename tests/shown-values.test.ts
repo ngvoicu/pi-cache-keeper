@@ -48,7 +48,7 @@ test("publishedOverride omits cost and tiers when cache_read or cache_write is n
 test("long-must-gain blocks null and shorter long lifetimes", () => {
 	// Real examples.json muse-ember-1.0 has null rely_on_s on both profiles -> longOption must be null!
 	const rawEx = JSON.parse(readFileSync(new URL("./fixtures/examples.json", import.meta.url), "utf8")) as {
-		contract_version: 2;
+		contract_version: 3;
 		dataset_version: string;
 		generated_at: string;
 		directory: R.Meta["directory"];
@@ -181,23 +181,20 @@ test("receipt.write_tokens 5m-only yields 'five'", () => {
 });
 
 test("shownValues carries the hit rate inside the lifetime and the counted checks it rests on, null when unpublished", () => {
-	const rows = [
-		{ client: CLIENT_PATH, hits: 3, checks: 10, counts: true },
-		{ client: "direct", hits: 25, checks: 42, counts: true },
-		{ client: "direct", hits: 0, checks: 9, counts: false },
-	];
+	// The counted checks of every client, and of the gateway's own client through it.
+	const counts = { hits: 28, checks: 52 };
 	const measured = summary("acme/measured", {
 		short: 1800,
 		retention: null,
 		rate: { short: 0.83 },
-		checks: { short: rows },
+		checks: { short: counts },
 	});
 	const own = summary("acme/own", {
 		short: 1800,
 		retention: null,
 		rate: { short: 0.83 },
-		checks: { short: rows },
-		lifetimes: [{ retention_profile: "short", client: CLIENT_PATH, lifetime_s: 0 }],
+		checks: { short: counts },
+		lifetimes: [{ retention_profile: "short", client: CLIENT_PATH, lifetime_s: 0, hits: 3, checks: 10 }],
 	});
 	const bare = summary("acme/bare", { short: 1800, retention: null });
 	const cat = catalogOf([measured, own, bare]);
@@ -211,7 +208,7 @@ test("shownValues carries the hit rate inside the lifetime and the counted check
 	assert.equal(direct.lifetime_s, 1800);
 	assert.equal(direct.hit_rate_inside, 0.83);
 	assert.deepEqual(direct.lifetime_checks, { hits: 28, checks: 52 });
-	// The gateway's own measured figure: no rate, and only its rows.
+	// The gateway's own measured figure: no rate, and only its own checks.
 	const gateway = shownValues(cat, through("acme/own"), at);
 	assert.equal(gateway.lifetime_s, 0);
 	assert.equal(gateway.hit_rate_inside, null);

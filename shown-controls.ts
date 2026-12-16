@@ -1,6 +1,6 @@
 /**
  * Pure cache-retention control inspection (`askedLifetimeFor`, `carriedLifetime`, `longOption`,
- * `profileOf`, `defaultLifetimeMs`) over `providers.dev` v2 `ReadingsCatalog`.
+ * `profileOf`, `defaultLifetimeMs`) over a `providers.dev` `ReadingsCatalog`.
  */
 import { cacheSites } from "./cache-sites.ts";
 import * as R from "./readings/index.ts";
@@ -53,15 +53,14 @@ export function askedLifetimeFor(
 		const added = adds["cache.retention"];
 		hint = carried !== null && carried !== "none" ? carried : (added ?? null);
 	}
-	const def = R.select(reading.controls["cache.retention"].default, baseFacts);
-	const value = hint ?? def ?? null;
+	const value = hint ?? reading.cache.retention.default;
 	const pid = R.select(reading.cache.regimes, { ...baseFacts, cache_hint: hint ?? "none" });
 	const prof = pid === null ? undefined : reading.cache.profiles[pid];
 	return { value, profile: profileBucket(reading, pid), retention_s: prof?.retention_s ?? null };
 }
 
-function matchingOptions(reading: R.Reading, api: string | undefined): R.ControlOption[] {
-	const opts = reading.controls["cache.retention"].options ?? [];
+function matchingOptions(reading: R.Reading, api: string | undefined): R.RetentionOption[] {
+	const opts = reading.cache.retention.options;
 	if (!api) return [...opts];
 	const norm = R.normalizeFacts({ api });
 	const exact = opts.filter((o) => R.match(o.when, norm) === true);
@@ -90,8 +89,7 @@ export function optionValue(
 	const values = readings.map((reading) => {
 		const target = profile === "long" ? reading.cache.long_profile : reading.cache.short_profile;
 		if (!target) return null;
-		const hit = matchingOptions(reading, resolvedApi).find((o) => o.profile === target);
-		return hit ? hit.value : null;
+		return matchingOptions(reading, resolvedApi).some((o) => o.profile === target) ? target : null;
 	});
 	const [first] = values;
 	return first !== undefined && first !== null && values.every((v) => v === first) ? first : null;
@@ -103,7 +101,7 @@ export function retentionValues(catalog: R.ReadingsCatalog, route: Route, api?: 
 	const resolvedApi = defaultApiFor(readings, api);
 	const values = new Set<string>();
 	for (const reading of readings) {
-		for (const option of matchingOptions(reading, resolvedApi)) values.add(option.value);
+		for (const option of matchingOptions(reading, resolvedApi)) values.add(option.profile);
 	}
 	return [...values];
 }
@@ -208,7 +206,9 @@ const profileRelyOnSeconds = (reading: R.Reading, profileId: string | null, thro
 	if (!profileId) return null;
 	const prof = reading.cache.profiles[profileId];
 	if (!prof) return null;
-	return throughProxy && Object.hasOwn(prof.through, CLIENT_PATH) ? prof.through[CLIENT_PATH]! : prof.rely_on_s;
+	const through =
+		throughProxy && prof.through && Object.hasOwn(prof.through, CLIENT_PATH) ? prof.through[CLIENT_PATH] : null;
+	return through ? through.rely_on_s : (prof.rely_on_s ?? null);
 };
 
 /** The long `cache.retention` option supported across every reading the route reaches for `apiOrEndpoint`, when `long > short`. */
@@ -223,16 +223,16 @@ export function longOption(
 	const norm = api ? R.normalizeFacts({ api }) : R.normalizeFacts({});
 	const throughProxy = route.kind === "provimux";
 	const options = readings.map((reading) => {
-		const ctrl = reading.controls["cache.retention"];
+		const retention = reading.cache.retention;
 		const longProfile = reading.cache.long_profile;
-		if (ctrl.support !== "supported" || !longProfile || !ctrl.options) return null;
+		if (retention.support !== "supported" || !longProfile) return null;
 		const shortS = profileRelyOnSeconds(reading, reading.cache.short_profile, throughProxy);
 		const longS = profileRelyOnSeconds(reading, longProfile, throughProxy);
 		if (shortS === null || longS === null || !(longS > shortS)) return null;
-		const hit = ctrl.options.find((o) => o.profile === longProfile && R.match(o.when, norm) === true);
+		const hit = retention.options.find((o) => o.profile === longProfile && R.match(o.when, norm) === true);
 		if (!hit) return null;
 		return {
-			value: hit.value,
+			value: hit.profile,
 			settings: hit.settings
 				.filter((s) => s.location === "body")
 				.map((s) => ({ path: s.path, scope: s.scope, value: s.value })),

@@ -17,16 +17,16 @@ function lifetimeWords(seconds: number): string {
 
 const dollars = (amount: number) => `$${Number(amount.toPrecision(4))}`;
 
-/** Whether `window` or `max_output` is published as a lower bound (`limit_notes.<field>.at_least`). */
+/** Whether `window` or `max_output` is published as a lower bound (`limits.<field>.at_least`). */
 export function lowerBounds(catalog: R.ReadingsCatalog, route: Route, values: ShownValues): LowerBounds {
 	const readings = reached(catalog, route);
 	const isLowerBound = (field: LimitField, limit: "input_window" | "max_output"): boolean => {
 		const value = values[field];
 		if (value === null || values.from_listing.includes(field)) return false;
-		const readingsGivingValue = readings.filter((reading) => reading.limits[limit] === value);
+		const readingsGivingValue = readings.filter((reading) => reading.limits[limit]?.value === value);
 		return (
 			readingsGivingValue.length > 0 &&
-			readingsGivingValue.every((reading) => reading.limit_notes[limit].at_least === true)
+			readingsGivingValue.every((reading) => reading.limits[limit]?.at_least === true)
 		);
 	};
 	return {

@@ -19,7 +19,7 @@ import {
 	type Route,
 	type TierState,
 } from "../shown.ts";
-import { catalogOf, summary, type EntryValues, type PiProviderMatch } from "./data-fixture.ts";
+import { catalogOf, summary, type EntryValues, type FixtureReading, type PiProviderMatch } from "./data-fixture.ts";
 
 const AT = "2026-12-11T12:00:00.000Z";
 const ABSENT: TierState = { kind: "absent" };
@@ -39,7 +39,7 @@ const COST = { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 };
 // controls unstated, billed per use, its lifetime stamped with the source given.
 const NEON = "openrouter/~google/gemini-neon-latest";
 const NEON_ROUTE = piRoute({ provider: "openrouter", id: "~google/gemini-neon-latest" }, false);
-const neon = (source: unknown, extra: EntryValues = {}): R.Reading =>
+const neon = (source: unknown, extra: EntryValues = {}): FixtureReading =>
 	summary(NEON, {
 		window: 1_048_576,
 		maxOutput: 65_536,
@@ -398,7 +398,7 @@ test("a published long tier shown where controls are unstated carries its own so
 	const reading = summary("acme/model", {
 		short: 300,
 		long: 3600,
-		retention: { support: "unknown", default: [], options: null },
+		retention: null,
 		regimes: [{ when: {}, value: "short" }],
 		source: { short: "measured", long: "pi.dev" },
 	});

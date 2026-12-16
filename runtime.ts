@@ -1,5 +1,5 @@
 /**
- * Single process-scoped runtime registry (`Symbol.for("pi-cache-keeper.runtime.v2")`) isolating
+ * Single process-scoped runtime registry (`Symbol.for("pi-cache-keeper.runtime.v3")`) isolating
  * every cross-reload structure by `(canonicalAgentDir, instanceScope)` and session id.
  */
 import { randomBytes } from "node:crypto";
@@ -8,7 +8,7 @@ import { dirname } from "node:path";
 import { canonicalDir, ReadingsClient } from "./readings/index.ts";
 
 /** The single process-wide global registry key owned by `pi-cache-keeper`. */
-export const RUNTIME_KEY = Symbol.for("pi-cache-keeper.runtime.v2");
+export const RUNTIME_KEY = Symbol.for("pi-cache-keeper.runtime.v3");
 
 /** A refresh that did not show a hit and counts: a miss, or one that settled successfully without reported usage. */
 export type WithoutHit = "miss" | "unreported";
@@ -149,7 +149,7 @@ export function getProfileRuntime(agentDir: string, instanceScope?: string): Pro
 	return profile;
 }
 
-/** Lazily obtain the standalone v2 `ReadingsClient` saving `tmp/cache-keeper-readings-v2.json` (`0600`). */
+/** Lazily obtain the standalone `ReadingsClient` saving `tmp/cache-keeper-readings.json` (`0600`). */
 export function getStandaloneClient(profile: ProfileRuntime, fetchImpl?: typeof fetch): ReadingsClient {
 	if (!profile.start.standaloneClient) {
 		profile.start.standaloneClient = new ReadingsClient({

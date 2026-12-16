@@ -1,4 +1,4 @@
-// Review regressions verified against v2 readings (`ReadingsClient`, `shown.ts`, `models-overrides.ts`)
+// Review regressions verified against readings (`ReadingsClient`, `shown.ts`, `models-overrides.ts`)
 // and Pi's real `ModelConfig.load` schema validator.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -45,7 +45,7 @@ const SITUATION = { input_tokens: 0, lifetime: null, service_tier: null, at: AT 
 test("a provider shard returning 503 or malformed 200 is not saved as empty; next refresh recovers it", async () => {
 	const cacheDir = mkdtempSync(join(tmpdir(), "pck-shard-retry-"));
 	try {
-		const snap: R.Snapshot = { contract_version: 2, dataset_version: "A", generated_at: "2026-01-01T00:00:00.000Z" };
+		const snap: R.Snapshot = { contract_version: 3, dataset_version: "A", generated_at: "2026-01-01T00:00:00.000Z" };
 		const meta: R.Meta = {
 			...snap,
 			directory: { providers: ["p"], pi_routes: [{ pi_provider: "p", api_key: ["p"], login: null }] },
@@ -60,7 +60,7 @@ test("a provider shard returning 503 or malformed 200 is not saved as empty; nex
 			return new Response(
 				JSON.stringify({
 					meta: snap,
-					data: { provider: "p", listing: null, readings: [summary("p/m", { window: 12_345, maxOutput: 4000 })] },
+					data: { provider: "p", readings: [summary("p/m", { window: 12_345, maxOutput: 4000 })] },
 				}),
 				{ status: 200 },
 			);
@@ -180,7 +180,7 @@ test("a value the user set in a models[] definition is never hidden by an overri
 	assert.equal(again.written.anthropic?.["claude-opus-5-5"]?.contextWindow, undefined);
 });
 
-test("dated introductory price via v2 date_range: $0.75/$3.75 in Dec 2026, $1.5/$7.5 from Jan 2027", () => {
+test("dated introductory price via date_range: $0.75/$3.75 in Dec 2026, $1.5/$7.5 from Jan 2027", () => {
 	const gemini = summary("google/gemini-3.8-flash", {
 		window: 1_000_000,
 		maxOutput: 65_536,

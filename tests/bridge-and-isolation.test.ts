@@ -1,8 +1,8 @@
 // Milestone B coverage (PCKC-02 / PCKC-03 / PCKC-04):
 // - readings/cache.ts activeRound / roundUsers cold-coalescing (1 meta, 1 shard/provider, 1 disk write)
-// - provimux:bridge:v3 order-independent handshake (provimux-first & keeper-first) with real loopback server
-// - shared-first shard coalescing (providers-dev-readings-v2.json only; zero cache-keeper-readings-v2.json)
-// - standalone mode writes cache-keeper-readings-v2.json with mode 0600
+// - provimux:bridge:v4 order-independent handshake (provimux-first & keeper-first) with real loopback server
+// - shared-first shard coalescing (providers-dev-readings.json only; zero cache-keeper-readings.json)
+// - standalone mode writes cache-keeper-readings.json with mode 0600
 // - strict (canonicalAgentDir, instanceScope) filtering including symlink realpath resolution
 // - rebindPending / rebind_pending gating + settlement
 // - onConfirmedTurnOutcome: attributed (ordinary), unattributed_ordinary (clears without advancing clock), builtin_warm (isolated)
@@ -159,7 +159,7 @@ function makeCtx(opts: {
 
 function loadPinnedExamples() {
 	const raw = JSON.parse(readFileSync(resolve(here, "fixtures/examples.json"), "utf8")) as {
-		contract_version: 2;
+		contract_version: 3;
 		dataset_version: string;
 		generated_at: string;
 		directory: R.Meta["directory"];
@@ -184,12 +184,12 @@ async function startReadingsServer(
 	const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
 		const url = req.url ?? "/";
 		hits.push(url);
-		if (url === "/api/v2/meta") {
+		if (url === "/api/v3/meta") {
 			res.writeHead(200, { "content-type": "application/json", etag: '"meta-v1"' });
 			res.end(JSON.stringify(disk.meta.body));
 			return;
 		}
-		const m = /^\/api\/v2\/readings\/([^/?#]+)$/.exec(url);
+		const m = /^\/api\/v3\/readings\/([^/?#]+)$/.exec(url);
 		if (m) {
 			const provider = decodeURIComponent(m[1]!);
 			if (hooks.onShard) await hooks.onShard(provider);
@@ -209,7 +209,7 @@ async function startReadingsServer(
 	await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
 	const { port } = server.address() as AddressInfo;
 	return {
-		baseUrl: `http://127.0.0.1:${port}/api/v2`,
+		baseUrl: `http://127.0.0.1:${port}/api/v3`,
 		hits,
 		close: () => {
 			server.closeAllConnections();
@@ -250,13 +250,13 @@ test("ReadingsClient activeRound / roundUsers coalesces staggered callers after 
 	});
 	t.after(() => srv.close());
 
-	const cachePath = join(dir, "tmp", "providers-dev-readings-v2.json");
+	const cachePath = join(dir, "tmp", "providers-dev-readings.json");
 	const client = new R.ReadingsClient({ cachePath, baseUrl: srv.baseUrl });
 
-	// Caller 1 finishes /api/v2/meta and blocks inside /api/v2/readings/anthropic.
+	// Caller 1 finishes /api/v3/meta and blocks inside /api/v3/readings/anthropic.
 	const p1 = client.ensureProviders(["anthropic"]);
 	await shardStartedP;
-	// Caller 2 arrives AFTER /api/v2/meta settled, while caller 1's shard request is still in flight.
+	// Caller 2 arrives AFTER /api/v3/meta settled, while caller 1's shard request is still in flight.
 	const p2 = client.ensureProviders(["anthropic", "openai"]);
 	// Caller 2's openai shard finishes immediately; wait a tick so caller 2 is definitively joined to the same round.
 	await new Promise((r) => setTimeout(r, 20));
@@ -268,19 +268,19 @@ test("ReadingsClient activeRound / roundUsers coalesces staggered callers after 
 	assert.equal(c2.hasProvider("openai"), true);
 
 	assert.equal(
-		srv.hits.filter((h) => h === "/api/v2/meta").length,
+		srv.hits.filter((h) => h === "/api/v3/meta").length,
 		1,
-		`expected 1 /api/v2/meta fetch, saw ${JSON.stringify(srv.hits)}`,
+		`expected 1 /api/v3/meta fetch, saw ${JSON.stringify(srv.hits)}`,
 	);
-	assert.equal(srv.hits.filter((h) => h === "/api/v2/readings/anthropic").length, 1);
-	assert.equal(srv.hits.filter((h) => h === "/api/v2/readings/openai").length, 1);
+	assert.equal(srv.hits.filter((h) => h === "/api/v3/readings/anthropic").length, 1);
+	assert.equal(srv.hits.filter((h) => h === "/api/v3/readings/openai").length, 1);
 	assert.equal(existsSync(cachePath), true);
 	const saved = JSON.parse(readFileSync(cachePath, "utf8")) as R.ReadingsDiskCache;
 	assert.deepEqual(Object.keys(saved.providers).sort(), ["anthropic", "openai"]);
 });
 
 for (const order of ["provimux-first", "keeper-first"] as const) {
-	test(`paired provimux:bridge:v3 handshake (${order}) shares 1 meta, 1 shard/provider, 1 disk write & zero keeper cache`, async (t) => {
+	test(`paired provimux:bridge:v4 handshake (${order}) shares 1 meta, 1 shard/provider, 1 disk write & zero keeper cache`, async (t) => {
 		const dir = mkdtempSync(join(tmpdir(), `pck-pair-${order}-`));
 		t.after(() => {
 			resetProfileRuntime(dir);
@@ -308,7 +308,7 @@ for (const order of ["provimux-first", "keeper-first"] as const) {
 		const srv = await startReadingsServer(disk);
 		t.after(() => srv.close());
 
-		const sharedPath = join(R.canonicalDir(dir), "tmp", "providers-dev-readings-v2.json");
+		const sharedPath = join(R.canonicalDir(dir), "tmp", "providers-dev-readings.json");
 		const keeperPath = R.readingsCachePath(dir);
 		const sharedClient = new R.ReadingsClient({ cachePath: sharedPath, baseUrl: srv.baseUrl });
 
@@ -383,14 +383,14 @@ for (const order of ["provimux-first", "keeper-first"] as const) {
 		assert.equal(directVals.lifetime_s, 3600);
 
 		// Exactly 1 /meta, 1 fetch per shard, shared file exists, keeper standalone cache NEVER created.
-		assert.equal(srv.hits.filter((h) => h === "/api/v2/meta").length, 1);
-		assert.equal(srv.hits.filter((h) => h === "/api/v2/readings/claude-subscription").length, 1);
-		assert.equal(srv.hits.filter((h) => h === "/api/v2/readings/anthropic").length, 1);
+		assert.equal(srv.hits.filter((h) => h === "/api/v3/meta").length, 1);
+		assert.equal(srv.hits.filter((h) => h === "/api/v3/readings/claude-subscription").length, 1);
+		assert.equal(srv.hits.filter((h) => h === "/api/v3/readings/anthropic").length, 1);
 		assert.equal(existsSync(sharedPath), true);
 		assert.equal(
 			existsSync(keeperPath),
 			false,
-			"standalone cache-keeper-readings-v2.json must not be written when paired",
+			"standalone cache-keeper-readings.json must not be written when paired",
 		);
 		assert.equal(
 			profile.start.standaloneClient,
@@ -422,7 +422,7 @@ test("paired forced refresh forwards force and shouldCommit to bridge host withi
 	const srv = await startReadingsServer(disk);
 	t.after(() => srv.close());
 
-	const sharedPath = join(R.canonicalDir(dir), "tmp", "providers-dev-readings-v2.json");
+	const sharedPath = join(R.canonicalDir(dir), "tmp", "providers-dev-readings.json");
 	const keeperPath = R.readingsCachePath(dir);
 	const sharedClient = new R.ReadingsClient({ cachePath: sharedPath, baseUrl: srv.baseUrl });
 
@@ -448,14 +448,14 @@ test("paired forced refresh forwards force and shouldCommit to bridge host withi
 	// Warm initial cache (checked < 24h ago).
 	await client.ensureReadingsProviders(["anthropic"]);
 	assert.equal(seenOpts[0], undefined);
-	assert.equal(srv.hits.filter((h) => h === "/api/v2/meta").length, 1);
-	assert.equal(srv.hits.filter((h) => h === "/api/v2/readings/anthropic").length, 1);
+	assert.equal(srv.hits.filter((h) => h === "/api/v3/meta").length, 1);
+	assert.equal(srv.hits.filter((h) => h === "/api/v3/readings/anthropic").length, 1);
 	assert.equal((JSON.parse(readFileSync(sharedPath, "utf8")) as R.ReadingsDiskCache).snapshot.dataset_version, "v1");
 
 	// Unforced call inside the 24h window serves from cache without hitting the server.
 	await client.ensureReadingsProviders(["anthropic"]);
-	assert.equal(srv.hits.filter((h) => h === "/api/v2/meta").length, 1);
-	assert.equal(srv.hits.filter((h) => h === "/api/v2/readings/anthropic").length, 1);
+	assert.equal(srv.hits.filter((h) => h === "/api/v3/meta").length, 1);
+	assert.equal(srv.hits.filter((h) => h === "/api/v3/readings/anthropic").length, 1);
 
 	// Publish v2 on the server, then force-refresh with shouldCommit returning false.
 	disk.meta = diskV2.meta;
@@ -476,8 +476,8 @@ test("paired forced refresh forwards force and shouldCommit to bridge host withi
 	assert.equal(seenOpts[2]?.signal, ac.signal);
 	assert.equal(seenOpts[2]?.shouldCommit, denyCommit);
 	assert.equal(denyCalls, 1);
-	assert.equal(srv.hits.filter((h) => h === "/api/v2/meta").length, 2);
-	assert.equal(srv.hits.filter((h) => h === "/api/v2/readings/anthropic").length, 2);
+	assert.equal(srv.hits.filter((h) => h === "/api/v3/meta").length, 2);
+	assert.equal(srv.hits.filter((h) => h === "/api/v3/readings/anthropic").length, 2);
 	assert.equal(
 		(JSON.parse(readFileSync(sharedPath, "utf8")) as R.ReadingsDiskCache).snapshot.dataset_version,
 		"v1",
@@ -498,13 +498,13 @@ test("paired forced refresh forwards force and shouldCommit to bridge host withi
 	assert.equal(Object.hasOwn(seenOpts[3] ?? {}, "signal"), false);
 	assert.equal(seenOpts[3]?.shouldCommit, allowCommit);
 	assert.equal(allowCalls, 1);
-	assert.equal(srv.hits.filter((h) => h === "/api/v2/meta").length, 3);
-	assert.equal(srv.hits.filter((h) => h === "/api/v2/readings/anthropic").length, 3);
+	assert.equal(srv.hits.filter((h) => h === "/api/v3/meta").length, 3);
+	assert.equal(srv.hits.filter((h) => h === "/api/v3/readings/anthropic").length, 3);
 	assert.equal((JSON.parse(readFileSync(sharedPath, "utf8")) as R.ReadingsDiskCache).snapshot.dataset_version, "v2");
 	assert.equal(existsSync(keeperPath), false);
 });
 
-test("standalone mode writes cache-keeper-readings-v2.json with mode 0600", async (t) => {
+test("standalone mode writes cache-keeper-readings.json with mode 0600", async (t) => {
 	const dir = mkdtempSync(join(tmpdir(), "pck-standalone-"));
 	t.after(() => {
 		resetProfileRuntime(dir);
@@ -522,7 +522,7 @@ test("standalone mode writes cache-keeper-readings-v2.json with mode 0600", asyn
 	// Redirect providers.dev base URL to our ephemeral loopback server via custom fetch.
 	const routedFetch: typeof fetch = (input, init) => {
 		const raw = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-		return globalThis.fetch(raw.replace(R.PROVIDERS_DEV_V2_API, srv.baseUrl), init);
+		return globalThis.fetch(raw.replace(R.PROVIDERS_DEV_V3_API, srv.baseUrl), init);
 	};
 	const client = new ProvimuxBridgeClient({ pi, profile, standaloneFetch: routedFetch });
 	client.register();
@@ -801,7 +801,7 @@ test("conditional regimes against real pinned examples.json readings", () => {
 	const { catalog, meta, shards } = loadPinnedExamples();
 	const at = "2026-12-06T12:00:00.000Z";
 
-	// 1. Claude subscription included (1h -> 3300s through agent+cliproxyapi, reference billing)
+	// 1. Claude subscription included (1h -> the published 3600s, reference billing)
 	//    vs usage_credits (5m -> 300s, per_use billing).
 	const includedRoute = accountsRoute({ id: "claude-fable-5-2" }, [
 		{
@@ -833,7 +833,7 @@ test("conditional regimes against real pinned examples.json readings", () => {
 		api: "anthropic-messages",
 		billing_mode: "included",
 	});
-	assert.equal(incVals.lifetime_s, 3300);
+	assert.equal(incVals.lifetime_s, 3600);
 	assert.equal(incVals.raw_billing, "included");
 	assert.equal(incVals.billing, "reference");
 	assert.equal(incVals.price_from, "anthropic/claude-fable-5-2");
@@ -1017,16 +1017,14 @@ test("conditional regimes against real pinned examples.json readings", () => {
 	assert.equal(devinVals.price.input, 8);
 	assert.equal(devinVals.price.cache_write, 10);
 
-	// 5. Inherited subscription reference pricing fallback when own pricing.rates.text is empty.
+	// 5. Inherited subscription reference pricing fallback when its own price.text is left out.
 	const strippedShards: R.ProviderReadings[] = shards.map((s) =>
 		s.provider !== "claude-subscription"
 			? s
 			: {
 					...s,
 					readings: s.readings.map((r) =>
-						r.model !== "claude-fable-5-2"
-							? r
-							: { ...r, pricing: { ...r.pricing, rates: { ...r.pricing.rates, text: [] } } },
+						r.model !== "claude-fable-5-2" ? r : { ...r, price: { ...r.price, text: undefined } },
 					),
 				},
 	);

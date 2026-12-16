@@ -1,7 +1,6 @@
 import {
 	arrayOf,
 	countOrNull,
-	dayOrNull,
 	isClaudeTtl,
 	isInstant,
 	isObj,
@@ -34,11 +33,11 @@ export {
 	splitRef,
 	structuralKey,
 } from "./guards.ts";
-export { parseWhen } from "./reading-schema.ts";
+export { decodeReading, expandCache, parseWhen } from "./reading-schema.ts";
 
-const snapshotSchema = shape({ contract_version: oneOf(2), dataset_version: isStr, generated_at: isInstant });
+const snapshotSchema = shape({ contract_version: oneOf(3), dataset_version: isStr, generated_at: isInstant });
 const metaSchema = openShape({
-	contract_version: oneOf(2),
+	contract_version: oneOf(3),
 	dataset_version: isStr,
 	generated_at: isInstant,
 	directory: shape({
@@ -81,11 +80,7 @@ const answeredAttemptSchema = shape({
 	block_ttls: nullable(arrayOf(nullable(isClaudeTtl))),
 	write_tokens: nullable(writeTokensSchema),
 });
-const providerReadingsSchema = shape({
-	provider: isProviderId,
-	listing: nullable(shape({ basis: isStr, listed_at: dayOrNull })),
-	readings: Array.isArray,
-});
+const providerReadingsSchema = shape({ provider: isProviderId, readings: Array.isArray });
 const envelopeSchema = shape({ meta: snapshotSchema, data: isObj });
 
 export const parseSnapshot = (value: unknown): Snapshot => parseAs(value, snapshotSchema, "Snapshot");
@@ -96,30 +91,15 @@ export const parseAccountForecast = (value: unknown): AccountForecast =>
 export const parseAnsweredAttempt = (value: unknown): AnsweredAttempt =>
 	parseAs(value, answeredAttemptSchema, "AnsweredAttempt");
 
-/**
- * One provider's shard: every reading valid and of that provider, each model once, and its offers (only with a
- * listing) at positions 0, 1, 2 … with no gap or repeat.
- */
+/** One provider's shard: every reading valid, and each model once. */
 export function parseProviderReadings(value: unknown, expectedProvider?: string): ProviderReadings {
 	const shard = parseAs<ProviderReadings>(value, providerReadingsSchema, "ProviderReadings");
 	const wrongProvider = expectedProvider !== undefined && shard.provider !== expectedProvider;
-	if (wrongProvider || !shard.readings.every((reading) => isValidReading(reading, shard.provider)))
-		throw new Error("Invalid v2 ProviderReadings");
+	if (wrongProvider || !shard.readings.every(isValidReading)) throw new Error("Invalid v3 ProviderReadings");
 	const models = new Set<string>();
-	const positions = new Set<number>();
-	let offerCount = 0;
 	for (const reading of shard.readings) {
 		if (models.has(reading.model)) throw new Error("Duplicate model");
 		models.add(reading.model);
-		for (const offer of reading.offers) {
-			if (positions.has(offer.position)) throw new Error("Duplicate offer position");
-			positions.add(offer.position);
-			offerCount++;
-		}
-	}
-	if (shard.listing === null && offerCount > 0) throw new Error("Offers without listing");
-	for (let position = 0; position < offerCount; position++) {
-		if (!positions.has(position)) throw new Error("Non-contiguous offer positions");
 	}
 	return shard;
 }

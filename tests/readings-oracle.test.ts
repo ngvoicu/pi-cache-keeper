@@ -33,6 +33,7 @@ import {
 	piInput,
 	priceSizeThresholds,
 	type Reading,
+	type ReadingJSON,
 	type Ref,
 	settleClaudeWrite,
 	splitRef,
@@ -40,8 +41,8 @@ import {
 
 process.env.PI_CODING_AGENT_DIR ??= "/nonexistent-pi-cache-keeper-tests";
 
-const EXPECTED_SHA256 = "1dd9f9abdd5982848c42a9da0c39e0ea74bf5631688770bef1063aafdfc4c4a1";
-const EXPECTED_BYTES = 7_964_738;
+const EXPECTED_SHA256 = "ec44ac1e9249369a85469e61e207cf39bf7c8035a2b34157ece66ec9b022b1a7";
+const EXPECTED_BYTES = 1_843_039;
 const FIXTURE_PATH = join(import.meta.dirname, "fixtures", "examples.json");
 
 type ExampleCase = {
@@ -63,7 +64,7 @@ type ExampleCase = {
 };
 
 type ExamplesFixture = {
-	contract_version: 2;
+	contract_version: 3;
 	dataset_version: string;
 	generated_at: string;
 	directory: {
@@ -111,6 +112,12 @@ const rootMeta = parseMeta({
 const parsedProviders = fixture.providers.map((p) => parseProviderReadings(p, p.provider));
 const catalog = createReadingsCatalog(rootMeta, parsedProviders, true);
 const byId = new Map(fixture.cases.map((c) => [c.id, c]));
+/** A reading as the fixture holds it, before decoding. */
+function rawReading(provider: string, model: string): ReadingJSON {
+	const reading = fixture.providers.find((p) => p.provider === provider)?.readings.find((r) => r.model === model);
+	if (!reading) throw new Error(`Missing fixture reading ${provider}/${model}`);
+	return reading;
+}
 
 const ALL_EXPECT_KEYS = new Set([
 	"access",
@@ -130,8 +137,8 @@ const ALL_EXPECT_KEYS = new Set([
 	"registration",
 	"rely_on_s",
 	"retention_s",
+	"promotional",
 	"settled_mode",
-	"withheld",
 	"write_tokens",
 	"write_usd",
 ]);
@@ -153,8 +160,8 @@ const EVAL_KEYS = new Set([
 	"registration",
 	"limits",
 	"output_kinds",
-	"withheld",
 	"conditions",
+	"promotional",
 ]);
 
 function resolveCaseReading(vector: ExampleCase): { generatedAt: string; reading: Reading } {
@@ -164,10 +171,7 @@ function resolveCaseReading(vector: ExampleCase): { generatedAt: string; reading
 	if (vector.snapshot_case && !altRaw) throw new Error(`Missing snapshot_case ${vector.snapshot_case}`);
 	if (altRaw) {
 		const env = parseProviderReadingEnvelope(altRaw, provider);
-		const altMeta = parseMeta({
-			...env.meta,
-			directory: { providers: [env.data.provider], pi_routes: [] },
-		});
+		const altMeta = parseMeta({ ...env.meta, directory: { providers: [env.data.provider], pi_routes: [] } });
 		const altCatalog = createReadingsCatalog(altMeta, [env.data], true);
 		const reading = altCatalog.lookup(ref);
 		if (!reading) throw new Error(`Missing alternate reading ${ref}`);
@@ -178,26 +182,27 @@ function resolveCaseReading(vector: ExampleCase): { generatedAt: string; reading
 	return { generatedAt: fixture.generated_at, reading };
 }
 
-describe("v2 offline oracle conformance (examples.json)", () => {
-	it("verifies raw fixture SHA-256, metadata, provider shards, cohorts, and exact 346-case / 585-field inventory", () => {
+describe("v3 offline oracle conformance (examples.json)", () => {
+	it("verifies raw fixture SHA-256, metadata, provider shards, cohorts, and exact 213-case / 543-field inventory", () => {
 		assert.equal(rawSha256, EXPECTED_SHA256);
 		assert.equal(rawBytes.byteLength, EXPECTED_BYTES);
-		assert.equal(rootMeta.contract_version, 2);
+		assert.equal(rootMeta.contract_version, 3);
 		assert.deepEqual(
 			parsedProviders.map((p) => p.provider),
 			fixture.directory.providers,
 		);
-		assert.equal(parsedProviders.length, 45);
-		assert.equal(byId.size, 346);
-		assert.equal(fixture.cases.length, 346);
-		assert.equal(fixture.cases.filter((c) => c.snapshot !== undefined).length, 4);
+		assert.equal(parsedProviders.length, 40);
+		assert.equal(byId.size, 213);
+		assert.equal(fixture.cases.length, 213);
+		assert.equal(fixture.cases.filter((c) => c.snapshot !== undefined).length, 5);
 		assert.equal(fixture.cases.filter((c) => c.snapshot_case !== undefined).length, 10);
 		const forecastCases = fixture.cases.filter((c) => c.forecast !== undefined);
 		assert.equal(forecastCases.length, 8);
 		assert.ok(forecastCases.every((c) => c.forecast!.account === "claude-account"));
 		assert.equal(fixture.cases.filter((c) => c.observation !== undefined).length, 6);
-		assert.equal(fixture.cases.filter((c) => c.id.startsWith("withheld-")).length, 167);
-		assert.equal(fixture.cases.filter((c) => c.id.startsWith("included-")).length, 45);
+		assert.equal(fixture.cases.filter((c) => c.id.startsWith("included-")).length, 53);
+		assert.equal(fixture.cases.filter((c) => c.id.startsWith("google-ai-ultra-")).length, 4);
+		assert.equal(fixture.cases.filter((c) => c.id.startsWith("gemini-2027-partial-")).length, 11);
 
 		const vercelHistogram = new Map<string, number>();
 		let vercelCount = 0;
@@ -218,10 +223,10 @@ describe("v2 offline oracle conformance (examples.json)", () => {
 		assert.equal(vercelCount, 36);
 		assert.deepEqual(Object.fromEntries(vercelHistogram), { "3600": 1, "300": 28, null: 7 });
 		assert.deepEqual(seenExpectKeys, ALL_EXPECT_KEYS);
-		assert.equal(totalExpectedFields, 585);
+		assert.equal(totalExpectedFields, 543);
 	});
 
-	it("evaluates ALL 346 cases and asserts ALL 585 expected fields with zero skips", () => {
+	it("evaluates ALL 213 cases and asserts ALL 543 expected fields with zero skips", () => {
 		let evaluatedCases = 0;
 		let assertedFields = 0;
 		for (const vector of fixture.cases) {
@@ -284,14 +289,14 @@ describe("v2 offline oracle conformance (examples.json)", () => {
 			}
 			evaluatedCases++;
 		}
-		assert.equal(evaluatedCases, 346);
-		assert.equal(assertedFields, 585);
+		assert.equal(evaluatedCases, 213);
+		assert.equal(assertedFields, 543);
 	});
 
 	it("preserves Astra UltraFast snapshot rebuild invariants and Claude wire-order marker capture", () => {
 		for (const id of ["astra-boundary-rebuild", "astra-noon-rebuild"]) {
 			const { reading } = resolveCaseReading(byId.get(id)!);
-			const rows = reading.pricing.rates.text.filter(({ when }) => when.service_tier === "ultrafast");
+			const rows = reading.price.text.filter(({ when }) => when.service_tier === "ultrafast");
 			assert.ok(rows.length > 0);
 			assert.equal(
 				rows.every(({ when }) => !when.date_range && when.batch === false),
@@ -480,7 +485,7 @@ describe("readings selector, Claude forecast, combineRoute, and strict validator
 
 		// Unknown cache_write ranks FIRST on tied ref (before $16)
 		const withUnkWrite = combineRoute(catalog, [{ forecast: acc1h }, { forecast: accUnkWrite }], { facts });
-		assert.equal(withUnkWrite.price[0], fable.pricing.rates.text[0]!.value!.input);
+		assert.equal(withUnkWrite.price[0], fable.price.text[0]!.value!.input);
 		assert.equal(withUnkWrite.price[3], null);
 		assert.equal(withUnkWrite.retention_s, null);
 
@@ -489,59 +494,38 @@ describe("readings selector, Claude forecast, combineRoute, and strict validator
 		assert.ok(compareCodePoints("\uE000", "\u{10000}") < 0);
 		assert.ok(compareCodePoints("\u{10000}", "\uE000") > 0);
 
-		const makeSynthReading = (model: string, writeRate: number, inputKinds: string[], effort: string[]): Reading => ({
-			...fable,
-			provider: "synth",
+		const makeSynthReading = (
+			model: string,
+			writeRate: number,
+			inputKinds: string[],
+			effort: string[],
+		): ReadingJSON => ({
 			model,
+			name: model,
 			access: "api",
-			offers: [],
-			pi: [],
 			modalities: { input: inputKinds, output: ["text"] },
-			apis: {
-				messages: {
-					effort_default: "high",
-					effort_updates: true,
-					effort_levels: effort,
-					cache: {
-						implicit: { supported: false, min_tokens: null, max_breakpoints: null, targets: null },
-						explicit: { supported: true, min_tokens: null, max_breakpoints: null, targets: null },
-					},
-				},
-			},
-			cache: {
-				support: "yes",
-				short_profile: "p",
-				long_profile: null,
-				profiles: { p: { retention_s: 300, rely_on_s: 300, through: {} } },
-				regimes: [{ when: {}, value: "p" }],
-			},
-			controls: {
-				"cache.retention": { support: "unknown", default: [], options: null },
-				service_tier: { support: "unknown", default: [], options: null },
-			},
-			pricing: {
-				rates: {
-					text: [{ when: {}, value: { input: 5, output: 20, cache_read: 0.5, cache_write: { p: writeRate } } }],
-					other: [],
-					withheld: [],
-				},
+			effort_levels: effort,
+			effort_default: "high",
+			apis: ["messages"],
+			effort_updates: { messages: true },
+			price: {
+				text: [{ when: {}, value: { input: 5, output: 20, cache_read: 0.5, cache_write: { p: writeRate } } }],
+				source: "provider-docs",
+				date: "2026-12-05",
 				billing: [{ when: {}, value: "per_use" }],
-				reference: null,
-				stamp: { source: "provider-docs", date: "2026-12-05" },
-				conditions: [],
 			},
+			cache: { support: "yes", short_profile: "p", profiles: { p: { retention_s: 300, rely_on_s: 300 } } },
 		});
 		const modelBmp = "m-\uE000"; // U+E000 = 57344
 		const modelAstral = "m-\u{10000}"; // U+10000 = 65536
 		const synthMeta = parseMeta({
-			contract_version: 2,
+			contract_version: 3,
 			dataset_version: "synth-1",
 			generated_at: "2026-12-05T00:00:00Z",
 			directory: { providers: ["synth"], pi_routes: [] },
 		});
 		const synthShard = parseProviderReadings({
 			provider: "synth",
-			listing: null,
 			readings: [
 				makeSynthReading(modelAstral, 99, ["image", "text", "pdf"], ["high", "medium"]),
 				makeSynthReading(modelBmp, 7, ["text", "image"], ["medium", "low"]),
@@ -585,7 +569,7 @@ describe("readings selector, Claude forecast, combineRoute, and strict validator
 		assert.deepEqual(piInput(["audio"]), ["text"]);
 	});
 
-	it("splits Ref strictly on first slash, distinguishes absent vs empty offers(), and collects priceSizeThresholds", () => {
+	it("splits Ref strictly on first slash and collects priceSizeThresholds", () => {
 		assert.deepEqual(splitRef("openrouter/anthropic/claude-fable-5-2"), {
 			provider: "openrouter",
 			model: "anthropic/claude-fable-5-2",
@@ -593,29 +577,11 @@ describe("readings selector, Claude forecast, combineRoute, and strict validator
 		assert.equal(splitRef("no-slash"), null);
 		assert.equal(splitRef("/leading"), null);
 		assert.equal(splitRef("trailing/"), null);
-
-		const meta = parseMeta({
-			contract_version: 2,
-			dataset_version: "off-1",
-			generated_at: "2026-12-05T00:00:00Z",
-			directory: { providers: ["absent-listing", "empty-listing"], pi_routes: [] },
-		});
-		const shardAbsent = parseProviderReadings({ provider: "absent-listing", listing: null, readings: [] });
-		const shardEmpty = parseProviderReadings({
-			provider: "empty-listing",
-			listing: { basis: "listed", listed_at: "2026-12-05" },
-			readings: [],
-		});
-		const cat = createReadingsCatalog(meta, [shardAbsent, shardEmpty], true);
-		assert.equal(cat.offers("not-loaded"), undefined);
-		assert.equal(cat.offers("absent-listing"), undefined);
-		assert.deepEqual(cat.offers("empty-listing"), []);
-
 		const astra = catalog.lookup("openai/gpt-6.2-astra")!;
 		assert.ok(priceSizeThresholds([astra]).includes(272_000));
 	});
 
-	it("enforces strict runtime validation (exhaustive batch, precision instants, invalid dates/windows, dangling profiles)", () => {
+	it("enforces strict runtime validation (exhaustive batch, precision instants, invalid dates/windows, incoherent caches)", () => {
 		// Fractional instant precision comparison (no ms truncation)
 		assert.equal(instantKey("2026-12-05T00:00:00.000000001Z") > instantKey("2026-12-05T00:00:00Z"), true);
 		assert.equal(instantKey("2026-12-05T00:00:00.000Z") === instantKey("2026-12-05T00:00:00Z"), true);
@@ -633,41 +599,222 @@ describe("readings selector, Claude forecast, combineRoute, and strict validator
 		assert.throws(() => parseWhen({ date_range: { from: "2026-12-05", until: "2026-12-05" } }));
 		assert.throws(() => parseWhen({ context_tokens_gt: Number.MAX_SAFE_INTEGER + 1 }));
 
-		// Exhaustive batch partition, dangling profile
-		const baseShard = parsedProviders.find((p) => p.provider === "openai")!;
-		const sample = baseShard.readings[0]!;
-		assert.throws(() =>
-			parseProviderReadings({
-				provider: "openai",
-				listing: null,
-				readings: [
-					{
-						...sample,
-						offers: [],
-						pricing: {
-							...sample.pricing,
-							billing: [
-								{ when: { batch: true }, value: "per_use" },
-								{ when: { batch: false }, value: "per_use" },
-							],
-						},
+		const sample = rawReading("anthropic", "claude-opus-5-5");
+		const shardOf = (reading: unknown) => ({ provider: "anthropic", readings: [reading] });
+		assert.doesNotThrow(() => parseProviderReadings(shardOf(sample)));
+		const refused: Array<[string, unknown]> = [
+			[
+				"an exhaustive batch partition",
+				{
+					...sample,
+					price: {
+						...sample.price,
+						billing: [
+							{ when: { batch: true }, value: "per_use" },
+							{ when: { batch: false }, value: "per_use" },
+						],
 					},
-				],
-			}),
-		);
-		assert.throws(() =>
-			parseProviderReadings({
-				provider: "openai",
-				listing: null,
-				readings: [
-					{
-						...sample,
-						offers: [],
-						cache: { ...sample.cache, regimes: [{ when: {}, value: "missing-profile" }] },
+				},
+			],
+			[
+				"a regime naming no profile",
+				{ ...sample, cache: { ...sample.cache, regimes: [{ when: {}, value: "gone" }] } },
+			],
+			[
+				"a retention option naming no profile",
+				{
+					...sample,
+					cache: {
+						...sample.cache,
+						retention: { options: [{ profile: "gone", settings: [] }] },
 					},
-				],
-			}),
+				},
+			],
+			["a support: no cache stating more", { ...sample, cache: { support: "no", short_profile: "5m" } }],
+			["a bare support: yes stating a profile", { ...sample, cache: { support: "yes", short_profile: "5m" } }],
+			["an effort update for an API it is not on", { ...sample, effort_updates: { responses: true } }],
+			["an API named twice", { ...sample, apis: ["messages", "messages"] }],
+			["a v2 limit", { ...sample, limits: { input_window: 1_000_000 } }],
+			["a v2 price", { ...sample, price: { ...sample.price, withheld: [] } }],
+			["a card without cache_read", { ...sample, price: { text: [{ when: {}, value: { input: 1, output: 2 } }] } }],
+		];
+		for (const [label, reading] of refused) {
+			assert.throws(() => parseProviderReadings(shardOf(reading)), /Invalid v3 ProviderReadings/, label);
+		}
+		assert.throws(() => parseProviderReadings({ ...shardOf(sample), listing: null }), /Invalid v3 ProviderReadings/);
+		assert.throws(
+			() => parseProviderReadings({ provider: "anthropic", readings: [sample, sample] }),
+			/Duplicate model/,
 		);
 		assert.equal(match({ api: "responses" }, { api: "responses" }), true);
+	});
+});
+
+describe("v3 decoding of the pinned readings", () => {
+	const rawRows = fixture.providers.flatMap((shard) =>
+		shard.readings.map((reading) => ({ ref: `${shard.provider}/${reading.model}` as Ref, reading })),
+	);
+	const decoded = (ref: Ref) => {
+		const reading = catalog.lookup(ref);
+		assert.ok(reading, ref);
+		return reading;
+	};
+	const at = "2026-12-05T12:00:00Z";
+
+	it("keeps an explicit retention.default: null as no stated default (never the short profile)", () => {
+		const nullDefault = rawRows.filter(({ reading }) => reading.cache?.retention?.default === null);
+		assert.deepEqual(
+			nullDefault.map(({ ref }) => ref),
+			[
+				"aimlapi/anthropic/claude-haiku-5.5",
+				"aimlapi/anthropic/claude-opus-5.5",
+				"aimlapi/anthropic/claude-sonnet-5.5",
+				"alibaba/qwen4-35b-a3b",
+				"alibaba/qwen4-max",
+				"alibaba-cn/qwen4-max",
+			],
+		);
+		for (const { ref, reading } of nullDefault) {
+			const { cache } = decoded(ref);
+			assert.notEqual(cache.short_profile, null, ref);
+			assert.equal(cache.retention.support, "supported", ref);
+			assert.equal(cache.retention.default, null, ref);
+			assert.equal(cache.retention.options.length, reading.cache!.retention!.options.length, ref);
+		}
+
+		// Contrast: a retention control that leaves its default out defaults to the short profile.
+		const omittedDefault = rawRows.filter(
+			({ reading }) => reading.cache?.retention !== undefined && !Object.hasOwn(reading.cache.retention, "default"),
+		);
+		assert.equal(omittedDefault.length, 75);
+		for (const { ref } of omittedDefault) {
+			const { cache } = decoded(ref);
+			assert.equal(cache.retention.default, cache.short_profile, ref);
+			assert.notEqual(cache.retention.default, null, ref);
+		}
+	});
+
+	it('decodes cache: { support: "no" } as no cache: 0 s short and long profiles, no regime, retention unsupported', () => {
+		const noCache = rawRows.filter(({ reading }) => reading.cache?.support === "no");
+		assert.equal(noCache.length, 52);
+		for (const { ref, reading } of noCache) {
+			assert.deepEqual(reading.cache, { support: "no" }, ref);
+			const { cache } = decoded(ref);
+			assert.equal(cache.support, "no", ref);
+			assert.deepEqual(cache.profiles[cache.short_profile!], { rely_on_s: 0, retention_s: 0 }, ref);
+			assert.deepEqual(cache.profiles[cache.long_profile!], { rely_on_s: 0, retention_s: 0 }, ref);
+			assert.deepEqual(cache.regimes, [], ref);
+			assert.deepEqual(cache.retention, { support: "unsupported", default: null, options: [] }, ref);
+			const evaluation = evaluateReading(decoded(ref), { at, cache_hint: "none" }, fixture.generated_at);
+			assert.equal(evaluation.retention_s, null, ref);
+			assert.equal(evaluation.rely_on_s, null, ref);
+		}
+	});
+
+	it('decodes a bare cache: { support: "yes" } as one implicit cache that always applies', () => {
+		const bareYes = rawRows.filter(
+			({ reading }) => reading.cache?.support === "yes" && reading.cache.profiles === undefined,
+		);
+		assert.equal(bareYes.length, 440);
+		for (const { ref, reading } of bareYes) {
+			assert.deepEqual(reading.cache, { support: "yes" }, ref);
+			const { cache } = decoded(ref);
+			assert.equal(cache.support, "yes", ref);
+			assert.equal(cache.short_profile, "implicit", ref);
+			assert.equal(cache.long_profile, null, ref);
+			assert.deepEqual(cache.profiles, { implicit: {} }, ref);
+			assert.deepEqual(cache.regimes, [{ when: {}, value: "implicit" }], ref);
+			assert.equal(cache.retention.support, "unknown", ref);
+		}
+		const yesWithProfiles = rawRows.filter(
+			({ reading }) => reading.cache?.support === "yes" && reading.cache.profiles !== undefined,
+		);
+		assert.ok(yesWithProfiles.length > 0);
+		for (const { ref, reading } of yesWithProfiles) {
+			assert.equal(decoded(ref).cache.support, "yes", ref);
+			assert.deepEqual(decoded(ref).cache.profiles, reading.cache!.profiles, ref);
+		}
+	});
+
+	it("derives Pi lookups from meta.directory.pi_routes: model and variants, entries before listing-only rows, route order", () => {
+		const opus = catalog.piLookup("anthropic", "api_key", "claude-opus-5-5");
+		assert.deepEqual(
+			opus.map((reading) => `${reading.provider}/${reading.model}`),
+			["anthropic/claude-opus-5-5"],
+		);
+		const meta = parseMeta({
+			contract_version: 3,
+			dataset_version: "pi-1",
+			generated_at: "2026-12-05T00:00:00Z",
+			directory: {
+				providers: ["first", "second"],
+				pi_routes: [{ pi_provider: "pi", api_key: ["second", "first"], login: ["first"] }],
+			},
+		});
+		const reading = (model: string, extra: Partial<ReadingJSON> = {}): ReadingJSON => ({
+			model,
+			name: model,
+			...extra,
+		});
+		const first = parseProviderReadings({
+			provider: "first",
+			readings: [reading("m", { listing_only: true }), reading("fixed", { variants: ["fixed-low", "fixed-high"] })],
+		});
+		const second = parseProviderReadings({
+			provider: "second",
+			readings: [reading("m"), reading("only-listed", { listing_only: true }), reading("fixed-low")],
+		});
+		const cat = createReadingsCatalog(meta, [first, second]);
+		const refs = (signIn: "api_key" | "login", id: string) =>
+			cat.piLookup("pi", signIn, id).map((row) => `${row.provider}/${row.model}`);
+		// An entry with the id hides a listing-only row with it on the same route.
+		assert.deepEqual(refs("api_key", "m"), ["second/m"]);
+		// Without an entry on the route, the listing-only row is reached.
+		assert.deepEqual(refs("login", "m"), ["first/m"]);
+		assert.deepEqual(refs("api_key", "only-listed"), ["second/only-listed"]);
+		// A variant id reaches its reading, in the route's provider order.
+		assert.deepEqual(refs("api_key", "fixed-low"), ["second/fixed-low", "first/fixed"]);
+		assert.deepEqual(refs("api_key", "fixed-high"), ["first/fixed"]);
+		assert.deepEqual(refs("login", "fixed-low"), ["first/fixed"]);
+		assert.deepEqual(refs("api_key", "unknown"), []);
+		assert.deepEqual(cat.piLookup("other", "api_key", "m"), []);
+		// Only loaded shards are reached.
+		assert.deepEqual(
+			createReadingsCatalog(meta, [first])
+				.piLookup("pi", "api_key", "m")
+				.map((row) => row.provider),
+			["first"],
+		);
+	});
+
+	it("reads safe limits, their listing source, APIs, effort updates and service tiers as published", () => {
+		const astra = decoded("openai/gpt-6.2-astra");
+		const raw = rawReading("openai", "gpt-6.2-astra");
+		assert.equal(astra.apis[0], raw.apis![0]);
+		assert.deepEqual(astra.limits.input_window, raw.limits?.input_window ?? null);
+		assert.deepEqual(astra.service_tiers, raw.service_tiers ?? null);
+		const listed = decoded("google/gemini-2.5-flash");
+		assert.equal(listed.listing_only, true);
+		assert.equal(listed.limits.input_window?.source, "listing");
+		assert.deepEqual(listed.price.text, []);
+		assert.equal(listed.price.reference, null);
+		const ultra = decoded("google-ai-ultra/gemini-4-neon");
+		assert.equal(
+			evaluateReading(ultra, { at, api: "interactions" }, fixture.generated_at).registration.effort_updates,
+			null,
+		);
+		const opus = decoded("anthropic/claude-opus-5-5");
+		assert.equal(
+			evaluateReading(opus, { at, api: "messages" }, fixture.generated_at).registration.effort_updates,
+			true,
+		);
+		assert.equal(
+			evaluateReading(opus, { at, api: "chat-completions" }, fixture.generated_at).registration.effort_updates,
+			false,
+		);
+		assert.equal(
+			evaluateReading(opus, { at, api: "responses" }, fixture.generated_at).registration.effort_updates,
+			null,
+		);
 	});
 });

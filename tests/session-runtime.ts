@@ -389,7 +389,7 @@ export async function inWindow(
 	rmSync(join(dir, "cache-keeper-stop.json"), { force: true });
 	rmSync(join(dir, "cache-keeper.jsonl"), { force: true });
 	rmSync(join(dir, "cache-keeper-overrides.json"), { force: true });
-	if (o.noData) rmSync(join(dir, "tmp", "cache-keeper-readings-v2.json"), { force: true });
+	if (o.noData) rmSync(join(dir, "tmp", "cache-keeper-readings.json"), { force: true });
 	else if (!o.keepSavedData) writeStore(dir, storeForModels([defaultModel], { checkedAt: 100_000_000 }));
 	mock.timers.reset();
 	mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"], now: 100_000_000 });
