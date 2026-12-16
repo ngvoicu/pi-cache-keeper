@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
 import {
+	CONFIRMING_HOUR,
 	HOUR,
 	LOGIN_UPSTREAM,
 	NO_BREAKDOWN,
@@ -251,16 +252,8 @@ const EVIDENCE: {
 
 const minutesLabel = (ms: number) => `${Math.round(ms / 60_000)}m`;
 
-// The states in which Pi's own warming keeps the period's cache once the evidence hands it over (or the model is Pi's).
-const PI_WARMS = new Set([
-	"waiting",
-	"out",
-	"ended on its time limit",
-	"ended as unable",
-	"handed over on evidence",
-	"let go",
-	"two misses on the model",
-]);
+// The states in which Pi's own warming keeps the period's cache (user let go, or two misses fallback; evidence against stops Pi).
+const PI_WARMS = new Set(["let go", "two misses on the model"]);
 
 test("one clock: in every state of the warmer, after every kind of later evidence, the footer, its lifetime in use, /cache-keeper, compacting before expiry and the summary's last check read the same expiry, and nothing leaves at or after it or while it is unknown", async (t) => {
 	t.after(() => mock.timers.reset());
@@ -470,7 +463,10 @@ test("/tree back to a branch whose answer reported no tier: its own tier counts,
 			{ type: "text", text: "s", cache_control: { type: "ephemeral", ttl: "1h" } },
 		];
 		h.branch.length = 0;
-		h.run(true);
+		h.run(true, () => {
+			const last = h.branch[h.branch.length - 1] as { message: { usage: Record<string, number> } };
+			Object.assign(last.message.usage, CONFIRMING_HOUR);
+		});
 		mock.timers.tick(1000);
 		assert.match(lastFooter(h) ?? "", /^cache warm · 59m left/, `${keepWarmMinutes}: B`);
 		process.env.PI_CACHE_RETENTION = "short";

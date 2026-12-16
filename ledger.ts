@@ -53,7 +53,6 @@ export function estimate(input: DispatchInput, usage: ReportedUsage): Estimate |
 		});
 	const { route, lifetime, unknown } = requestLifetime(input.data, serving.route, input.evidence, input.carried, {
 		api: input.api,
-		claudeBlock: input.claudeBlock,
 	});
 	if (unknown) return null;
 	const blockActive = route === serving.route && lifetime === input.carried;

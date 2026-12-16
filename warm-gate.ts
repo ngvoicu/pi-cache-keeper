@@ -61,7 +61,7 @@ export function lastGate(
 				: `there is no model now, the cached request was written with ${period.fixed.model}`,
 			label: "the model changed",
 		};
-		runner.clock.handTo(ctx, period, drift, (handed) => (ended = handed));
+		runner.clock.handTo(ctx, period, drift, (handed) => (ended = handed), undefined, "let go");
 		return { refuse: drift.reason, ...(ended ? { ended } : {}) };
 	}
 	const view = runner.clock.look(ctx, {}, (handed) => (ended = handed));
@@ -83,6 +83,7 @@ export function lastGate(
 
 export function sendCheck(
 	runner: GateReads,
+	ctx: ExtensionContext,
 	period: WarmPeriod,
 	sendBy: number,
 ): { refuse: string; stop?: WarmStop } | undefined {
@@ -90,7 +91,15 @@ export function sendCheck(
 	if (!setting) return { refuse: "the settings could not be read" };
 	if (setting.minutes <= 0) return { refuse: "keep-warm was turned off" };
 	if (!runner.state.config.modelData) return { refuse: MODEL_DATA_OFF_WARM };
-	if (!wantsWarm(sendBy, period.idleSince, setting.minutes))
+	if (runner.state.period !== period) return { refuse: "a new idle period started" };
+	if (period.ended) return { refuse: `keep-warm ended: ${period.ended.reason}` };
+	const view = runner.clock.look(ctx);
+	if (view.against) return { refuse: view.against.reason, stop: "unable" };
+	if (view.sendBy === undefined) return { refuse: "the cache's expiry is unknown", stop: "unable" };
+	if (
+		!wantsWarm(view.sendBy, period.idleSince, setting.minutes) ||
+		!wantsWarm(sendBy, period.idleSince, setting.minutes)
+	)
 		return { refuse: runner.clock.limitReason(), stop: "limit" };
 	return undefined;
 }

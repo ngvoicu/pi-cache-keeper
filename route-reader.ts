@@ -10,6 +10,7 @@ import { payloadTier } from "./keep-warm.ts";
 import type { AccountRow, GatewayRouteSnapshot, Upstream } from "./models-overrides.ts";
 import { canonical, sharedPrefixKey, subscriptionReader, type Asked, type KeeperState } from "./profile-state.ts";
 import * as R from "./readings/index.ts";
+import { diskStampOf, readStandaloneLiveCatalog } from "./runtime.ts";
 import {
 	accountsRoute,
 	addsUnknown,
@@ -30,6 +31,7 @@ import {
 	reached,
 	regionFromPayload,
 	relyOnEvidence,
+	routeAdds,
 	shownValues,
 	tierLifetimes,
 	tierSituation,
@@ -118,16 +120,9 @@ function publishedLongEvidence(readings: readonly R.Reading[], client: string | 
 }
 
 /**
- * What the short and long tiers of a route offer: shown.ts `tierLifetimes`'s lifetimes, read with their evidence.
- * 1. Both unknown where the gateway may rewrite a request's cache settings.
- * 2. Both no cache where every reading the route reaches says it has none.
- * 3. Each tier by its lifetime: none known, unknown; 0, no safe lifetime (with the checks it rests on, where exact);
- *    above 0, the lifetime, best effort where its published share of checks that hit inside it is below APPROX_BELOW,
- *    imported where the source it rests on is models.dev or pi.dev (R.isImportedSource).
- * 4. Long without a value to ask for it: absent where no reading reached publishes a long tier; where every reading
- *    reached leaves its cache controls unstated and publishes one, its published lifetime, read as in 3 (shown only:
- *    `tierLifetimes` declares no long tier there, so nothing times, warms or writes it); else unknown.
- * 5. Long lasting less than short: absent, as nothing asks for it.
+ * What the short and long tiers of a route offer (`tierLifetimes` with evidence): unknown when `adds` is null, `none`
+ * when every reading says no cache, `timed`/`unsafe`/`unknown` by lifetime, `absent` when no long tier exists or
+ * `long < short`, and display-only `publishedLongEvidence` when controls are unstated.
  */
 export function tierStates(
 	catalog: R.ReadingsCatalog,
@@ -136,7 +131,7 @@ export function tierStates(
 	carried?: { tier: "short" | "long"; value: string | null },
 	options: TierOptions = {},
 ): TierStates {
-	if (addsUnknown(route, options.claude_block)) return { short: { kind: "unknown" }, long: { kind: "unknown" } };
+	if (addsUnknown(route)) return { short: { kind: "unknown" }, long: { kind: "unknown" } };
 	const bare = withoutAdds(route);
 	const readings = reached(catalog, bare);
 	const every = (holds: (reading: R.Reading) => boolean) => readings.length > 0 && readings.every(holds);
@@ -181,11 +176,19 @@ export class RouteReader {
 		const live = this.bridge.getReadingsCatalog();
 		if (live.snapshot !== null) {
 			this.state.profile.start.heldCatalog = live;
+			const stamp = diskStampOf(R.readingsCachePath(this.state.agentDir));
+			if (stamp !== undefined) this.state.profile.start.liveDisk = { stamp, catalog: live, source: live };
 			if (this.state.profile.start.checkedAt === undefined) {
 				this.state.profile.start.checkedAt = this.bridge.getCheckedAtMs();
 			}
 		}
 		return live;
+	};
+
+	/** Live `ReadingsCatalog` for period-validity, expiry, and dispatch lifetime safety (re-reads disk only on stat change). */
+	liveCatalog = (): R.ReadingsCatalog => {
+		if (!this.state.config.modelData) return EMPTY_CATALOG;
+		return readStandaloneLiveCatalog(this.state.profile, this.catalog(), this.bridge.getReadingsCatalog());
 	};
 
 	/** Whether any `providers.dev` snapshot is currently loaded. */
@@ -255,8 +258,9 @@ export class RouteReader {
 		served?: Upstream[],
 		asked: Asked = {},
 		subscribed?: (model: Model<Api>) => boolean,
+		catalogOverride?: R.ReadingsCatalog,
 	): { route: Route; values: ShownValues; model: Model<Api>; readonly tiers: TierStates } => {
-		const heldCatalog = this.catalog();
+		const heldCatalog = catalogOverride ?? this.catalog();
 		const route = this.routeOf(model, served, subscribed);
 		const at = this.state.profile.start.at;
 		const request = asked.request;
@@ -298,7 +302,7 @@ export class RouteReader {
 		served?: Upstream[],
 	): "short" | "long" | undefined => {
 		if (!request?.payload) return undefined;
-		const heldCatalog = this.catalog();
+		const heldCatalog = this.liveCatalog();
 		const activeServed = served ?? this.servedNow(request.model);
 		const route = this.routeOf(request.model, activeServed);
 		const carried = carriedLifetime(heldCatalog, route, request.payload, request.model.api);
@@ -317,7 +321,7 @@ export class RouteReader {
 
 	longAskedUnread = (request: { model: Model<Api>; payload?: Payload }, served?: Upstream[]): boolean => {
 		if (!request.payload) return false;
-		const heldCatalog = this.catalog();
+		const heldCatalog = this.liveCatalog();
 		const route = this.routeOf(request.model, served ?? this.servedNow(request.model));
 		return (
 			carriedLifetime(heldCatalog, route, request.payload, request.model.api) === null &&
@@ -382,6 +386,23 @@ export class RouteReader {
 
 	configuredModel = (model: Model<Api>, asked: Asked = { request: this.requestOf(model) }): Model<Api> =>
 		this.readFor(model, undefined, asked).model;
+
+	livePeriodData = (
+		model: Model<Api>,
+		served: Upstream[] | undefined,
+		asked: Asked = { request: this.requestOf(model) },
+	) => {
+		const catalog = this.liveCatalog();
+		const read = this.readFor(model, served, asked, undefined, catalog);
+		return {
+			route: read.route,
+			model: read.model,
+			adds: routeAdds(read.route),
+			dataMs: read.values.lifetime_s === null ? undefined : read.values.lifetime_s * 1000,
+			baseMs: defaultLifetimeMs(catalog, withoutAdds(read.route), { api: model.api }),
+			longMs: read.model.promptCache?.long === undefined ? undefined : read.model.promptCache.long * 1000,
+		};
+	};
 
 	longFor = (model: Model<Api>) => longOption(this.catalog(), this.routeOf(model), endpointOf(model) ?? model.api);
 

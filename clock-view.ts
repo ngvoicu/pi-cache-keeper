@@ -5,7 +5,7 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { cacheView, type CacheView } from "./cache-clock.ts";
-import { expiryEvidence, lifetimeFor } from "./cache-state.ts";
+import { expiryEvidence } from "./cache-state.ts";
 import { messageArrayKey, trailingMessages, type CachedPrefix } from "./cached-request.ts";
 import { formatFooter } from "./footer.ts";
 import type { FooterView, KeepWarmView } from "./footer-view.ts";
@@ -25,7 +25,7 @@ import {
 	type WarmPeriod,
 } from "./profile-state.ts";
 import type { RouteReader } from "./route-reader.ts";
-import { addsUnknown, claudeBlockFromPayload } from "./shown.ts";
+import { addsUnknown } from "./shown.ts";
 import { covers, firstSaid, type StopRead } from "./stop-record.ts";
 import type { TimerContext, WarmStop, WarmTrace } from "./trace.ts";
 import { stopLabel, SWITCHED_OFF } from "./warm-notice.ts";
@@ -54,6 +54,7 @@ export class ClockView {
 					on: this.state.warmMinutes() > 0,
 					fellBack: period.fixed !== undefined && this.state.misses.fallback.has(period.fixed.model),
 					handedOver: period.handedOver !== undefined,
+					safetyDeclined: period.safetyDeclined === true,
 					warm: period.warm,
 				});
 
@@ -66,7 +67,7 @@ export class ClockView {
 
 	owns = (period: WarmPeriod | undefined): period is modelView.OwnedPeriod => {
 		const who = this.warmerOf(period);
-		return who === "the extension" || who === "nobody" || (who === "nobody, stopped" && period?.taken === true);
+		return period?.taken === true && (who === "the extension" || who === "nobody" || who === "nobody, stopped");
 	};
 
 	budgetRecord = (period: WarmPeriod & { budget: WarmBudget }): WarmTrace["budget"] => ({
@@ -120,9 +121,11 @@ export class ClockView {
 		against: { reason: string; label: string },
 		why: "evidence" | "let go",
 	): Handed | Record<string, never> => {
-		const what = onAgainst(this.warmerOf(period), period.warm);
+		const what = onAgainst(this.warmerOf(period), period.warm, why);
 		if (what === "stays") return {};
-		const ended = what === "end and hand over" ? this.endWarm(period, "unable", against.reason) : {};
+		const ended =
+			what === "end" || what === "end and hand over" ? this.endWarm(period, "unable", against.reason) : {};
+		if (what === "end") return { ...ended, reason: against.reason };
 		period.notOwned = against.reason;
 		period.notOwnedLabel = against.label;
 		period.handedOver = why;
@@ -138,7 +141,7 @@ export class ClockView {
 		why: "evidence" | "let go" = "evidence",
 	): void => {
 		const changed = this.changeHands(period, against, why);
-		if (!("handedOver" in changed)) return;
+		if (!("handedOver" in changed) && !("stop" in changed)) return;
 		const handed = changed as Handed;
 		if (taken) return taken(handed);
 		this.state.trace(ctx, {
@@ -163,12 +166,11 @@ export class ClockView {
 		const period = this.state.period;
 		const mine = period?.taken === true && period.fixed?.model === key;
 		const own = mine && period ? this.routes.answers.reportSince(model, period.since) : undefined;
-		const served = this.routes.servedModel(model);
 		const request = (mine ? period?.request : undefined) ?? this.routes.requestOf(model);
 		const asking = { request };
-		const routed = own
-			? this.routes.servedModel(model, own.upstreams, asking)
-			: this.routes.configuredModel(model, asking);
+		const lastServed = this.routes.answers.lastServed(ctx, model);
+		const servedLive = this.routes.livePeriodData(model, lastServed, asking);
+		const periodLive = mine ? this.routes.livePeriodData(model, own?.upstreams, asking) : servedLive;
 		if (period?.fixed && key !== period.fixed.model && model === ctx.model) {
 			this.handTo(
 				ctx,
@@ -178,11 +180,13 @@ export class ClockView {
 					label: "the model changed",
 				},
 				taken,
+				undefined,
+				"let go",
 			);
 		}
 		const clock = period?.taken && period.fixed?.model === key ? period.clock : undefined;
 		const captured = this.state.captured;
-		const currentRoute = this.routes.routeOf(model, this.routes.answers.lastServed(ctx, model));
+		const currentRoute = servedLive.route;
 		const capturedHere = captured && `${captured.model.provider}/${captured.model.id}` === key;
 		const capturedTier = capturedHere ? this.routes.shownTier(captured) : undefined;
 		const asked = capturedTier ?? this.routes.gatewayTier(currentRoute, model.api);
@@ -193,14 +197,16 @@ export class ClockView {
 				? {
 						clock,
 						on: this.state.warmMinutes() > 0,
-						served: routed,
+						served: periodLive.model,
 						routeKey: own?.identity ?? this.routes.standIn(model),
-						dataMs: lifetimeFor(routed, period.fixed.tier)?.ms,
+						dataMs: periodLive.dataMs,
+						longMs: periodLive.longMs,
+						adds: periodLive.adds,
 						requested: period.fixed.requested,
 					}
 				: undefined;
 		const view = cacheView(
-			served,
+			servedLive.model,
 			entries,
 			keptPeriod,
 			asked,
@@ -208,8 +214,14 @@ export class ClockView {
 			this.routes.answers.receiptAt(ctx, model, entries),
 		);
 		if (period && view.regime === "period" && view.against) this.handTo(ctx, period, view.against, taken, view);
-		const claudeBlock = claudeBlockFromPayload(model.api, request?.payload);
-		if (view.regime === "plain" && addsUnknown(currentRoute, claudeBlock)) {
+		const safetyUnproven =
+			view.regime === "plain" &&
+			period?.safetyDeclined === true &&
+			this.state.warmMinutes() > 0 &&
+			period.model === key &&
+			period.answeredAt !== undefined &&
+			view.answeredAt === period.answeredAt;
+		if (view.regime === "plain" && (addsUnknown(currentRoute) || safetyUnproven)) {
 			return {
 				regime: "plain",
 				cached: view.cached,
@@ -237,7 +249,7 @@ export class ClockView {
 				? { hourMs: view.hourMs, ms: view.lifetime?.ms }
 				: undefined;
 		return expiryEvidence(
-			this.routes.servedModel(model),
+			this.routes.livePeriodData(model, this.routes.servedNow(model)).model,
 			entries,
 			asked,
 			deadline,
@@ -286,13 +298,14 @@ export class ClockView {
 			return;
 		}
 		if (period.stopped || !period.onAtStart || !period.notOwnedLabel || period.notOwned === undefined) return;
-		const key = `${period.model} ${period.notOwnedLabel}`;
+		const action = period.safetyDeclined ? ("declined" as const) : ("left" as const);
+		const key = `${period.model} ${action} ${period.notOwnedLabel}`;
 		if (key === this.state.lastLeft) return;
 		this.state.lastLeft = key;
 		const sendBy = this.look(ctx).sendBy;
 		this.state.trace(ctx, {
 			event: "warm",
-			action: "left",
+			action,
 			reason: period.notOwned,
 			secondsLeft: sendBy === undefined ? 0 : Math.ceil((sendBy - Date.now()) / 1000),
 			...(period.model ? { model: period.model } : {}),
@@ -375,6 +388,7 @@ export class ClockView {
 		this.state.captured = this.state.answerRequest = undefined;
 		const period = this.state.period;
 		if (period) {
+			period.safetyDeclined = false;
 			const letGo = { reason: REQUEST_LET_GO, label: REQUEST_LET_GO_LABEL };
 			this.handTo(ctx, period, letGo, undefined, undefined, "let go");
 			period.request = undefined;

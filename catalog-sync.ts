@@ -32,6 +32,7 @@ import {
 } from "./profile-state.ts";
 import * as R from "./readings/index.ts";
 import type { RouteReader } from "./route-reader.ts";
+import { diskStampOf } from "./runtime.ts";
 import { describeValues, lowerBounds, piRoute, piRouteProviders, publishedOverride, shownValues } from "./shown.ts";
 
 export type CatalogModel = { model: Model<Api>; subscribed: boolean };
@@ -218,6 +219,8 @@ export class CatalogSync {
 			if (!this.bridge.isConnected() && !hadStandaloneHeld && nextCatalog.snapshot !== null) {
 				this.state.profile.start.heldCatalog = nextCatalog;
 				this.state.profile.start.at = at;
+				const stamp = diskStampOf(R.readingsCachePath(this.state.agentDir));
+				if (stamp !== undefined) this.state.profile.start.liveDisk = { stamp, catalog: nextCatalog };
 			}
 			this.state.profile.start.checkedAt = Date.now();
 

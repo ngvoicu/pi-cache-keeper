@@ -52,12 +52,8 @@ test("evidence since the start: Pi's refresh reporting a write of another lifeti
 			h.ctx.sessionManager.appendUsage("cache_warm", h.model.provider, h.model.id, receipt);
 		if (evidence !== "the receipt only") keyRoute(h);
 		await h.idle(270_000);
-		// Without Pi's receipt nothing seen says the cache outlived the five minutes read since: Pi is stopped.
-		assert.deepEqual(
-			h.decide(),
-			evidence === "the route only" ? { action: "stop" } : undefined,
-			`${evidence}: Pi's refresh at 543 s goes out, or is stopped`,
-		);
+		// Mid-idle evidence against ends warming and keeps Pi stopped (never hands over to Pi).
+		assert.deepEqual(h.decide(), { action: "stop" }, `${evidence}: Pi stays stopped at 543 s`);
 		await h.idle(2 * HOUR);
 		await flush();
 		assert.deepEqual(refreshesOf(h), [], `${evidence}: the extension sends nothing`);
@@ -75,11 +71,11 @@ test("evidence since the start: Pi's refresh reporting a write of another lifeti
 			evidence,
 		);
 		const shown = await h.command("cache-keeper");
-		assert.match(shown, /this session is left to Pi's own warming: /, evidence);
-		// Counted as a period left to Pi, never longer than the five minutes read since.
+		assert.match(shown, /keep-warm ended \(the request can't be re-sent\)/, evidence);
+		// Counted as never longer than the five minutes read since.
 		assert.match(shown, /\(lifetime 5 min, /, evidence);
 	}
-	// The receipt already on the branch when Pi goes idle (Pi's refresh during the run settled first): Pi's from the start.
+	// The receipt already on the branch when Pi goes idle (Pi's refresh during the run settled first): safety-declined (Pi stopped).
 	clock();
 	fresh({ compactBeforeExpiry: false });
 	gateway(t, 300);
@@ -92,18 +88,18 @@ test("evidence since the start: Pi's refresh reporting a write of another lifeti
 	mock.timers.tick(272_000);
 	early.ctx.sessionManager.appendUsage("cache_warm", early.model.provider, early.model.id, receipt);
 	early.emit("agent_settled");
-	assert.equal(early.decide(), undefined);
+	assert.deepEqual(early.decide(), { action: "stop" });
 	assert.match(
 		await early.command("cache-keeper"),
-		/left to Pi's own warming: a refresh of Pi's after the answer reports a cache write partly in the 5-minute and partly in the 1-hour cache/,
+		/warming is stopped for this idle period \(Pi's own warming is told to stop\): a refresh of Pi's after the answer reports a cache write partly in the 5-minute and partly in the 1-hour cache/,
 	);
 	// A receipt that reports a 1-hour write, or that only read, is no evidence against the hour: still the extension's.
-	// (Also a receipt whose split was not told, Pi's 0: never five minutes.)
-	for (const usage of [
-		{ ...receipt, cacheWrite1h: 30_000 },
-		{ ...receipt, cacheRead: 600_000, cacheWrite: 0 },
-		{ ...receipt, cacheWrite1h: 0 },
-	]) {
+	// A receipt with no breakdown (cacheWrite1h: 0) invalidates warming and keeps Pi stopped.
+	for (const [usage, expectEnded] of [
+		[{ ...receipt, cacheWrite1h: 30_000 }, false],
+		[{ ...receipt, cacheRead: 600_000, cacheWrite: 0 }, false],
+		[{ ...receipt, cacheWrite1h: 0 }, true],
+	] as const) {
 		clock();
 		fresh({ compactBeforeExpiry: false });
 		gateway(t, 300);
@@ -118,6 +114,8 @@ test("evidence since the start: Pi's refresh reporting a write of another lifeti
 		h.ctx.sessionManager.appendUsage("cache_warm", h.model.provider, h.model.id, usage);
 		await h.idle(270_000);
 		assert.deepEqual(h.decide(), { action: "stop" }, JSON.stringify(usage));
+		await h.idle(HOUR);
+		assert.equal(refreshesOf(h).length, expectEnded ? 0 : 1, JSON.stringify(usage));
 	}
 });
 
@@ -134,13 +132,22 @@ test("mixed writes: a write partly in each cache confirms no lifetime: the perio
 	fresh({ minContextTokens: 0 });
 	const h = harness({ lifetime: 300, cost: WITH_WRITE, answer: mixed });
 	h.emit("agent_settled");
-	assert.equal(h.decide(), undefined);
+	assert.deepEqual(h.decide(), { action: "stop" });
+	const shown = await h.command("cache-keeper");
 	assert.match(
-		await h.command("cache-keeper"),
-		/left to Pi's own warming: the answer reports cache writes in both tiers \(5 min and 1 h\)/,
+		shown,
+		/warming is stopped for this idle period \(Pi's own warming is told to stop\): the answer reports cache writes in both tiers \(5 min and 1 h\)/,
 	);
+	assert.match(shown, /\ncache: lifetime unknown /);
 	await h.idle(HOUR);
 	assert.equal(h.state.compacts, 0);
+	// With keep-warm off, plain mode hits expiryEvidence and skips compacting before expiry on the split write.
+	clock();
+	fresh({ keepWarmMinutes: 0, minContextTokens: 0 });
+	const keepWarmOff = harness({ lifetime: 300, cost: WITH_WRITE, answer: mixed });
+	keepWarmOff.emit("agent_settled");
+	await keepWarmOff.idle(HOUR);
+	assert.equal(keepWarmOff.state.compacts, 0);
 	assert.deepEqual(
 		traces()
 			.filter((r) => r.event === "expiry")
@@ -176,10 +183,10 @@ test("mixed writes: a write partly in each cache confirms no lifetime: the perio
 		before: before(mixed),
 	});
 	readOnly.emit("agent_settled");
-	assert.equal(readOnly.decide(), undefined);
+	assert.deepEqual(readOnly.decide(), { action: "stop" });
 	assert.match(
 		await readOnly.command("cache-keeper"),
-		/left to Pi's own warming: an answer of this model reports a cache write partly in the 5-minute and partly in the 1-hour cache/,
+		/warming is stopped for this idle period \(Pi's own warming is told to stop\): an answer of this model reports a cache write partly in the 5-minute and partly in the 1-hour cache/,
 	);
 	await readOnly.idle(2 * HOUR);
 	await flush();
@@ -201,7 +208,7 @@ test("mixed writes: a write partly in each cache confirms no lifetime: the perio
 	fresh({ compactBeforeExpiry: false });
 	const plain = harness({ lifetime: 3600, cost: WITH_WRITE, sent: plainMarker, answer: mixed });
 	plain.emit("agent_settled");
-	assert.equal(plain.decide(), undefined);
+	assert.deepEqual(plain.decide(), { action: "stop" });
 	await plain.idle(2 * HOUR);
 	await flush();
 	assert.deepEqual(refreshesOf(plain), []);
@@ -281,14 +288,14 @@ test("the extension's own refresh is a report: a hit that wrote the rest into th
 		"the extension's refresh reports a cache write partly in the 5-minute and partly in the 1-hour cache; the request's cache lasts 60 min by the route's data",
 	);
 	assert.ok(refresh.budget.spent > 0, "a hit, counted in the budget");
-	assert.equal(h.decide(), undefined, "Pi's warming decides");
+	assert.deepEqual(h.decide(), { action: "stop" }, "Pi stays stopped on evidence against");
 	assert.match(await h.command("cache-keeper"), /\(lifetime 5 min, /);
 	await h.idle(4 * HOUR);
 	await flush();
 	assert.equal(refreshesOf(h).length, 1, "nothing at 6,841 s");
 	assert.match(
 		lastFooter(h) ?? "",
-		/^cache cold · next message full price · keep-warm: Pi's \(the refresh wrote otherwise\)/,
+		/^cache cold · next message full price · ⚠ keep-warm ended \(the request can't be re-sent\)/,
 	);
 });
 
@@ -326,10 +333,10 @@ test("a request without any cache marker on Anthropic Messages: five minutes by 
 	fresh({ compactBeforeExpiry: false });
 	const h = harness({ lifetime: 3600, cost: WITH_WRITE, sent: unmarked, before: earlierHour });
 	h.emit("agent_settled");
-	assert.equal(h.decide(), undefined);
+	assert.deepEqual(h.decide(), { action: "stop" });
 	assert.match(
 		await h.command("cache-keeper"),
-		/left to Pi's own warming: the request states no cache lifetime \(it carries no cache marker\), and the route's lifetime for its tier \(60 min\) is not the 5 min a request without one defaults to; the answer did not report a cache write, all of it in that cache, that confirms it/,
+		/warming is stopped for this idle period \(Pi's own warming is told to stop\): the request states no cache lifetime \(it carries no cache marker\), and the route's lifetime for its tier \(60 min\) is not the 5 min a request without one defaults to; the answer did not report a cache write, all of it in that cache, that confirms it/,
 	);
 	await h.idle(2 * HOUR);
 	await flush();
@@ -380,12 +387,8 @@ test("a period whose warming ended on its time limit is still asked: evidence ag
 			h.ctx.sessionManager.appendUsage("cache_warm", h.model.provider, h.model.id, receipt);
 		if (evidence !== "the receipt only") keyRoute(h);
 		await h.idle(270_000);
-		assert.deepEqual(
-			h.decide(),
-			evidence === "the route only" ? { action: "stop" } : undefined,
-			`${evidence}: Pi's proposal at 543 s goes out, or is stopped`,
-		);
-		assert.match(await h.command("cache-keeper"), /this session is left to Pi's own warming: /, evidence);
+		assert.deepEqual(h.decide(), { action: "stop" }, `${evidence}: Pi stays stopped`);
+		assert.match(await h.command("cache-keeper"), /keep-warm ended \(30 min limit\)/, evidence);
 		assert.deepEqual(refreshesOf(h), []);
 	}
 	// Ended on the time limit, then the request let go (a model switch away and back, a move on the tree).
@@ -423,7 +426,7 @@ test("after a hand-over on evidence against, the countdown counts the shortest l
 	const cases: [string, Options, string | undefined, (h: ReturnType<typeof harness>) => void][] = [
 		[
 			"an explicit hour, Pi's receipt writing into both caches at 350 s",
-			{ model: { promptCache: { short: 300, long: 3600 } }, sent: STATED_HOUR },
+			{ model: { promptCache: { short: 300, long: 3600 } }, sent: STATED_HOUR, answer: CONFIRMING_HOUR },
 			"long",
 			(h) => {
 				h.ctx.sessionManager.appendUsage("cache_warm", h.model.provider, h.model.id, {
@@ -459,13 +462,12 @@ test("after a hand-over on evidence against, the countdown counts the shortest l
 		await h.idle(349_000);
 		evidence(h);
 		await h.idle(15_000);
-		assert.equal(h.decide(), undefined, `${label}: Pi's`);
-		// Counted from the answer at 1 s, five minutes: nothing is sent on it. Pi's refresh recorded at 350 s keeps the cache
-		// until 650 s: the footer and /cache-keeper count down to that.
-		assert.match(lastFooter(h) ?? "", /^cache warm · 4m left · /, `${label}: the countdown, to Pi's 650 s`);
+		assert.deepEqual(h.decide(), { action: "stop" }, `${label}: Pi stays stopped`);
+		// Counted from the answer at 1 s, five minutes (301 s) has passed at 365 s: cold, no summary, no refresh.
+		assert.match(lastFooter(h) ?? "", /^cache cold · next message full price · /, `${label}: cold after 5m floor`);
 		assert.match(
 			await h.command("cache-keeper"),
-			/\ncache: 4m left by Pi's own warming \(lifetime 5 min, [^)]*\); this extension sends no refresh or summary on it\n/,
+			/\ncache: expired \(lifetime 5 min, [^)]*\); your next message pays full price to write it again\n/,
 			`${label}: /cache-keeper too`,
 		);
 		await h.idle(2 * HOUR);

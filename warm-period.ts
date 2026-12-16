@@ -82,10 +82,11 @@ export function end(state: WarmPhase, stop: WarmStop, reason: string): WarmPhase
  * Who warms a period:
  * - nobody, stopped: the period obeys a /cache-keeper-stop (`stopped`), whatever else holds: taken or not, keep-warm on
  *   or off, left to Pi after two misses, handed over. Pi's own warming is told to stop;
- * - Pi: the extension did not take it at its start (`taken`: nothing kept it from it, keep-warm read on then), or
- *   keep-warm reads off now, or two refreshes in a row without a hit left the model to Pi (`fellBack`);
- * - Pi, handed over: taken, and handed over since, on evidence against its lifetime or because its request was let go;
- * - nobody: taken, warming ended and not handed over: Pi's own warming stays stopped;
+ * - Pi: not taken and not safety-declined, or keep-warm reads off now, or two refreshes in a row without a hit left the
+ *   model to Pi (`fellBack`);
+ * - Pi, handed over: taken, and handed over since on `"let go"` (user switched model/branch or compacted);
+ * - nobody: safety-declined at period start (`!taken && safetyDeclined`), or taken with warming ended (including
+ *   mid-idle lifetime/evidence/`adds`/route invalidation) and not handed over: Pi's own warming stays stopped;
  * - the extension: otherwise (waiting, or a refresh out).
  */
 export type Warmer = "the extension" | "nobody" | "nobody, stopped" | "Pi" | "Pi, handed over";
@@ -95,21 +96,29 @@ export function warmer(p: {
 	on: boolean;
 	fellBack: boolean;
 	handedOver: boolean;
+	safetyDeclined?: boolean;
 	warm: WarmPhase;
 }): Warmer {
 	if (p.stopped) return "nobody, stopped";
-	if (!p.taken || !p.on || p.fellBack) return "Pi";
+	if (!p.on || p.fellBack) return "Pi";
+	if (!p.taken) return p.safetyDeclined ? "nobody" : "Pi";
 	if (p.handedOver) return "Pi, handed over";
 	return p.warm.phase === "ended" ? "nobody" : "the extension";
 }
 
 /**
- * What evidence against a period's lifetime, or its request let go, does to it. The extension's period (waiting, out)
- * ends its warming ("unable") and is handed over; a period whose warming ended on its time limit or as "unable" is handed
- * over; one ended on its budget, a miss, an unreported or a failed refresh stays as it is (Pi's warming stays stopped),
- * and so do a period already Pi's and a stopped one.
+ * What evidence against a period's lifetime (`"evidence"`), or its request let go (`"let go"`), does to it.
+ * - `"evidence"` (lifetime/evidence/`adds`/route invalidation): ends warming to `"nobody"` (keeping Pi's warmer stopped)
+ *   and never hands over to Pi.
+ * - `"let go"` (user switched model/branch or compacted): hands over to `"Pi, handed over"` unless ended for good
+ *   (budget, miss, failed, unknown, or stopped).
  */
-export function onAgainst(w: Warmer, state: WarmPhase): "end and hand over" | "hand over" | "stays" {
+export function onAgainst(
+	w: Warmer,
+	state: WarmPhase,
+	why: "evidence" | "let go" = "evidence",
+): "end" | "end and hand over" | "hand over" | "stays" {
+	if (why === "evidence") return w === "the extension" ? "end" : "stays";
 	if (w === "the extension") return "end and hand over";
 	if (w === "nobody" && state.phase === "ended" && (state.stop === "limit" || state.stop === "unable"))
 		return "hand over";
@@ -118,9 +127,9 @@ export function onAgainst(w: Warmer, state: WarmPhase): "end and hand over" | "h
 
 /**
  * What Pi's own warming is told when it asks while Pi is idle (`idle`): "stop" while the extension warms the period or
- * nobody does (a stopped period included, whoever warmed it); for a period handed over to Pi, "stop" only at or after `goneBy`, when nothing seen (Pi's own refreshes
- * included) says the cache can be alive; nothing where no lifetime can be read (`goneBy` undefined), and nothing for a
- * period that is Pi's. The only place "stop" is written.
+ * nobody does (stopped periods and safety-declined/invalidated periods included); for a period handed over to Pi,
+ * "stop" whenever no lifetime can be read (`goneBy` undefined) or at or after `goneBy`; nothing for a period that is
+ * Pi's. The only place "stop" is written.
  */
 export function answerToPi(o: {
 	warmer: Warmer;
@@ -129,6 +138,6 @@ export function answerToPi(o: {
 	now: number;
 }): "stop" | undefined {
 	if (!o.idle || o.warmer === "Pi") return undefined;
-	if (o.warmer === "Pi, handed over") return o.goneBy !== undefined && o.now >= o.goneBy ? "stop" : undefined;
+	if (o.warmer === "Pi, handed over") return o.goneBy === undefined || o.now >= o.goneBy ? "stop" : undefined;
 	return "stop";
 }

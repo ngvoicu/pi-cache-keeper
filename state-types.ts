@@ -63,6 +63,8 @@ export interface WarmPeriod {
 	notOwnedLabel?: string;
 	model?: string;
 	taken: boolean;
+	/** Declined at start due to unknown/unconfirmed/contradicted lifetime or `adds: null`: keep Pi's warmer stopped. */
+	safetyDeclined?: boolean;
 	clock?: PeriodClock;
 	since: number;
 	logged?: TimerContext;
@@ -78,7 +80,7 @@ export interface WarmPeriod {
 	busyFor?: number;
 	seen: string | null;
 	stopped?: { id: string; at: number };
-	fixed?: { model: string; tier: "short" | "long"; requested: "short" | "long" };
+	fixed?: { model: string; tier: "short" | "long"; requested: "short" | "long"; adds: Record<string, string> };
 }
 
 export interface CachedPath {
@@ -88,7 +90,7 @@ export interface CachedPath {
 	cache: CacheView;
 }
 
-export type Handed = { stop?: WarmStop; reason: string; handedOver: "evidence" | "let go" };
+export type Handed = { stop?: WarmStop; reason: string; handedOver?: "evidence" | "let go" };
 
 export interface Asked {
 	tokens?: number;

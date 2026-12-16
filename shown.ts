@@ -229,7 +229,7 @@ export function shownValues(catalog: R.ReadingsCatalog, route: Route, situation:
 		readings = reached(catalog, route);
 		resolvedApi = defaultApiFor(readings, situation.api);
 		resolvedRegion = resolveRegion(catalog, route, readings, situation.region, situation.payload_region);
-		const claudeBlock = resolvedApi === "messages" ? situation.claude_block : undefined;
+		const claudeBlock = resolvedApi === "messages" && !addsUnknown(route) ? situation.claude_block : undefined;
 		estimate = R.combineRoute(catalog, toRouteAccounts(route, situation.billing_mode), {
 			facts: buildFacts(situation, resolvedApi, resolvedRegion),
 			client: CLIENT_PATH,
@@ -268,12 +268,13 @@ export function shownValues(catalog: R.ReadingsCatalog, route: Route, situation:
 			const one = route.kind === "provimux" && route.accounts.length === 1;
 			const forecast = one ? toRouteAccounts(route, situation.billing_mode)[0]!.forecast : null;
 			if (forecast) referenceFacts.billing_mode = forecast.billing_mode ?? undefined;
-			const block = forecast && resolvedApi === "messages" ? situation.claude_block : undefined;
+			const block =
+				forecast && resolvedApi === "messages" && !addsUnknown(route) ? situation.claude_block : undefined;
 			const effective = forecast && block ? R.forecastClaudeBlock(forecast, block) : null;
 			const added = forecast?.adds?.["cache.retention"];
 			if (effective?.cache_hint !== undefined) referenceFacts.cache_hint = effective.cache_hint;
 			else if (!effective && added && referenceFacts.cache_hint === "none") referenceFacts.cache_hint = added;
-			const unknownRewrite = effective ? effective.unknown_rewrite : addsUnknown(route, situation.claude_block);
+			const unknownRewrite = effective ? effective.unknown_rewrite : addsUnknown(route);
 			referencePrice = resolveReferenceCard(catalog, valued, referenceFacts, generatedAt, unknownRewrite);
 		}
 	}
@@ -364,7 +365,7 @@ export function tierLifetimes(
 	carried?: { tier: "short" | "long"; value: string | null },
 	options: TierOptions = {},
 ): TierLifetimes {
-	if (addsUnknown(route, options.claude_block)) return { short: null, long: null };
+	if (addsUnknown(route)) return { short: null, long: null };
 	const routeWithoutAdds = withoutAdds(route);
 	const lifetime = (tier: "short" | "long"): number | null => {
 		const carriedValue = carried?.tier === tier ? carried.value : null;

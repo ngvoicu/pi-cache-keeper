@@ -384,6 +384,10 @@ test("what each record says in the transcript: its words and level, with prices 
 		level: "info",
 		text: "Keep-warm: this session is left to Pi's own warming: the cache lifetime is unknown",
 	});
+	assert.deepEqual(say({ action: "declined", reason: "the request's cache lifetime does not match the model data" }), {
+		level: "warning",
+		text: "Keep-warm stopped for this idle period (Pi's own warming is told to stop): the request's cache lifetime does not match the model data",
+	});
 	assert.deepEqual(
 		say({
 			action: "pi-stopped",
@@ -417,6 +421,17 @@ test("the log reads the two new records: a session left to Pi, and a period hand
 			session: "s",
 		}),
 		`${time} keep-warm: left to Pi's own warming, the cache lifetime is unknown`,
+	);
+	assert.equal(
+		describeTrace({
+			event: "warm",
+			action: "declined",
+			reason: "the request's cache lifetime does not match the model data",
+			secondsLeft: 0,
+			at,
+			session: "s",
+		}),
+		`${time} keep-warm: stopped, the request's cache lifetime does not match the model data`,
 	);
 	assert.equal(
 		describeTrace({

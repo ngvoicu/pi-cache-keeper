@@ -224,21 +224,24 @@ test("billing not established counts as paid: a refresh on an imported lifetime 
 	assert.ok(mayDispatch(neonInput("measured", { data: neonData("measured", { billing: "unknown" }) })).ok);
 });
 
-test("the answer wrote the hour: a long tier publishing no lifetime rests on no import; an imported one is refused", () => {
+test("the request asks for the hour: no long lifetime published is refused; an imported long lifetime is refused", () => {
 	const route = piRoute({ provider: "acme", id: "model" }, false);
 	const hourData = (long: number | null, source: Record<string, string>) =>
 		catalogOf([summary("acme/model", { window: 200_000, maxOutput: 64_000, short: 300, long, cost: COST, source })]);
-	const hour = mayDispatch(
-		neonInput("models.dev", { data: hourData(null, { short: "models.dev" }), route, evidence: "hour" }),
+	const noLong = mayDispatch(
+		neonInput("models.dev", {
+			data: hourData(null, { short: "models.dev" }),
+			route,
+			carried: "1h",
+			evidence: "hour",
+		}),
 	);
-	assert.ok(hour.ok);
-	assert.deepEqual(hour.quote.lifetime, { value: "1h", seconds: 3600 });
+	assert.deepEqual(noLong, { ok: false, reason: REFUSED.lifetime, halt: true });
 	const importedHour = hourData(3600, { short: "measured", long: "pi.dev" });
 	assert.deepEqual(
-		mayDispatch(neonInput("models.dev", { data: importedHour, route, evidence: "hour" })),
+		mayDispatch(neonInput("models.dev", { data: importedHour, route, carried: "1h", evidence: "hour" })),
 		REFUSED_IMPORTED,
 	);
-	// The request asked for the hour itself: the same.
 	assert.deepEqual(
 		mayDispatch(neonInput("models.dev", { data: importedHour, route, carried: "1h" })),
 		REFUSED_IMPORTED,

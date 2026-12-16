@@ -449,6 +449,9 @@ test("R7c/1: with the default settings (long retention) and Pi's tools, Claude o
 				promptCache: real.promptCache ?? (provider === "openai" ? GPT_DATA : { short: 300, long: 3600 }),
 			},
 			sent,
+			...(provider === "anthropic"
+				? { answer: { cacheRead: 480_000, cacheWrite: 120_000, cacheWrite1h: 120_000 } }
+				: {}),
 			stream: viaRealAdapter(real),
 		});
 		h.emit("agent_settled");
@@ -548,7 +551,8 @@ test("R7c/1: a payload that states its own lifetime: owned only where it matches
 		});
 		h.emit("agent_settled");
 		if (reason) {
-			assert.equal(h.decide(), undefined, label);
+			const mismatch = label === "the conversation's lifetime differs from the model data";
+			assert.deepEqual(h.decide(), mismatch ? { action: "stop" } : undefined, label);
 			assert.match(await h.command("cache-keeper"), reason, label);
 		} else assert.deepEqual(h.decide(), { action: "stop" }, label);
 	}

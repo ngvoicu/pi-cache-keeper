@@ -35,6 +35,7 @@ export function askedLifetimeFor(
 		...(opts.billing_mode ? { billing_mode: opts.billing_mode } : {}),
 	};
 	let hint: string | null;
+	if (adds === null) return { value: null, profile: null, retention_s: null, unknown: true };
 	if (api === "messages" && opts.claude_block) {
 		const fc: R.AccountForecast = {
 			gateway_protocol: 3,
@@ -42,14 +43,13 @@ export function askedLifetimeFor(
 			model: reading.model,
 			answered: [],
 			expected: null,
-			adds: adds === null ? null : (adds as R.AccountForecast["adds"]),
+			adds: adds as R.AccountForecast["adds"],
 			billing_mode: opts.billing_mode ?? null,
 		};
 		const res = R.forecastClaudeBlock(fc, opts.claude_block);
 		if (res.unknown_rewrite) return { value: null, profile: null, retention_s: null, unknown: true };
 		hint = res.cache_hint && res.cache_hint !== "none" ? res.cache_hint : null;
 	} else {
-		if (adds === null) return { value: null, profile: null, retention_s: null, unknown: true };
 		const added = adds["cache.retention"];
 		hint = carried !== null && carried !== "none" ? carried : (added ?? null);
 	}
@@ -240,4 +240,17 @@ export function longOption(
 	});
 	const [first] = options;
 	return first && options.every((one) => R.structuralKey(one) === R.structuralKey(first)) ? first : null;
+}
+
+/**
+ * Live gateway `adds` of `route`: `{}` on direct Pi routes, `null` if any account has `adds: null` or accounts disagree,
+ * else a copy of the agreed account `adds`.
+ */
+export function routeAdds(route: Route): Record<string, string> | null {
+	if (route.kind !== "provimux") return {};
+	if (route.accounts.length === 0) return {};
+	if (route.accounts.some((account) => account.adds === null)) return null;
+	const first = route.accounts[0]!.adds!;
+	const firstKey = R.structuralKey(first);
+	return route.accounts.every((account) => R.structuralKey(account.adds) === firstKey) ? { ...first } : null;
 }

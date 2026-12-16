@@ -179,13 +179,20 @@ export class StatusNotes {
 				? p.budget.readPriceUnknown === true
 				: price !== undefined && price.input !== null && !fullyPriced(price),
 			configured !== undefined && addsUnknown(configured.route),
+			!this.state.running && p?.safetyDeclined === true,
 		);
 		if (!p || this.state.running) return rule;
 		const fellBack = this.state.fallbackFor(model);
 		const line = fellBack && this.state.fallbackLine(fellBack.key, fellBack.at);
 		if (p.stopped && (!p.ended || p.ended.stop === "stopped")) return line ? `${rule}; ${line}` : rule;
 		if (p.notOwned !== undefined) {
-			return `${rule}; ${line && p.notOwned === line ? line : `this session is left to Pi's own warming: ${p.notOwned}`}`;
+			return `${rule}; ${
+				line && p.notOwned === line
+					? line
+					: p.safetyDeclined
+						? `warming is stopped for this idle period (Pi's own warming is told to stop): ${p.notOwned}`
+						: `this session is left to Pi's own warming: ${p.notOwned}`
+			}`;
 		}
 		if (!this.clock.owns(p)) return line ? `${rule}; ${line}` : rule;
 		const window = line ? `; ${line}` : "";

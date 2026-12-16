@@ -74,6 +74,14 @@ test("the footer's colours: the last 30 seconds and errors in the warning colour
 		"<warning>⚠ keep-warm: Pi's after 2 refreshes without a hit (/cache-keeper-warm)</>",
 	);
 	assert.equal(
+		formatFooter({ keepWarm: { stopped: "route's lifetime unconfirmed" } }, Infinity, paint),
+		"<muted>keep-warm: stopped (route's lifetime unconfirmed)</>",
+	);
+	assert.equal(
+		formatFooter({ keepWarm: { stopped: "route's lifetime unconfirmed" } }, 20, paint),
+		"<muted>keep-warm: stopped</>",
+	);
+	assert.equal(
 		formatFooter({ keepWarm: { leftToPi: "thinking on" } }, Infinity, paint),
 		"<muted>keep-warm: Pi's (thinking on)</>",
 	);

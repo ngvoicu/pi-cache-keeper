@@ -147,6 +147,8 @@ function keepWarmPart(view: KeepWarmView): Part {
 			? plainPart(PRIORITY.warmAlert, [`⚠ ${wide}`, `⚠ ${mid}`, `⚠ ${tiny}`, ALERT], "warning")
 			: plainPart(PRIORITY.warmNote, [wide, mid], "muted");
 	}
+	if ("stopped" in view)
+		return plainPart(PRIORITY.warmNote, [`keep-warm: stopped (${view.stopped})`, "keep-warm: stopped"], "muted");
 	if ("leftToPi" in view)
 		return plainPart(PRIORITY.warmNote, [`keep-warm: Pi's (${view.leftToPi})`, "keep-warm: Pi's"], "muted");
 	if ("goal" in view) return goalPart(view.goal, true);

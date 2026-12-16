@@ -80,7 +80,7 @@ export function createTimerStarter(
 				? { state: "refreshing" }
 				: showing !== undefined && showing > now
 					? { state: "warm", ms: showing - now }
-					: showing === undefined && view.lifetime === undefined
+					: showing === undefined && view.lifetime === undefined && view.unknown !== "the route changed"
 						? undefined
 						: { state: "cold" };
 			clock.renderFooter(ctx);

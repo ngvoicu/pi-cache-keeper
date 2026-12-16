@@ -1075,8 +1075,8 @@ test("a refresh is booked at providers.dev's prices, not Pi's: $0.040036, whatev
 // Item 5. The budget follows the lifetime the request reached the provider with (R5): a short request whose answer
 // wrote its whole prompt to the 1-hour cache was on the hour, so a miss is the hour's write ($8): 200,000 at $8 less the
 // read at $0.20 = $1.56.
-test("the miss budget follows the lifetime R5 gives: a short request whose answer reports a whole 1-hour write has a $1.56 budget", async () => {
-	const w = await replay({ hour: true }, true);
+test("the miss budget follows the lifetime R5 gives: a 1-hour request whose answer confirms a 1-hour write has a $1.56 budget, and an unadvertised 1-hour write on a short request is declined", async () => {
+	const w = await replay({ hour: true, ret: "long" }, true);
 	try {
 		await w.until(3600);
 		const [first] = refreshes(w);
@@ -1086,6 +1086,14 @@ test("the miss budget follows the lifetime R5 gives: a short request whose answe
 		assert.match(w.statuses.at(-1), /of 38 refreshes/);
 	} finally {
 		w.done();
+	}
+	// No reportedMs upgrade when a short request receives an unadvertised 1h write.
+	const unadvertised = await replay({ hour: true }, true);
+	try {
+		await unadvertised.until(3600);
+		assert.deepEqual(refreshes(unadvertised), []);
+	} finally {
+		unadvertised.done();
 	}
 });
 
@@ -1321,7 +1329,7 @@ test("no published price for the lifetime the answer showed (the hour): no summa
 		full.done();
 	}
 	const manual = await replay(
-		{ hour: true, summaries: summariesWithout, settings: { compactBeforeExpiry: false } },
+		{ hour: true, ret: "long", summaries: summariesWithout, settings: { compactBeforeExpiry: false } },
 		false,
 	);
 	try {
@@ -1641,8 +1649,19 @@ test("the owner's route with the hour's write rate removed and the split left ou
 			w.done();
 		}
 	}
-	// With the hour's rate published, the same answer is kept warm on the hour: refreshed at 3,420 s.
-	const priced = await replay({ ...owner, hour: false }, true);
+	// Even with the hour's rate published, omitting the split (`hour: false`) is unconfirmed -> 0 refreshes.
+	const unconfirmed = await replay({ ...owner, hour: false }, true);
+	try {
+		await unconfirmed.until(3600);
+		assert.deepEqual(
+			unconfirmed.wires.filter((one: Wire) => one.kind === "refresh"),
+			[],
+		);
+	} finally {
+		unconfirmed.done();
+	}
+	// With the hour's rate published and a confirmed 1h write, the answer is kept warm on the hour: refreshed at 3,420 s.
+	const priced = await replay({ ...owner, hour: true }, true);
 	try {
 		await priced.until(3600);
 		assert.deepEqual(
@@ -2093,7 +2112,7 @@ test("adds null on a gateway route: no countdown, no refresh, no summary; the fo
 				);
 				assert.match(status, /cache lifetime unknown: the gateway may change it/, `${label}: ${status}`);
 				if (warm)
-					assert.match(status, /keep-warm: Pi's \(the gateway may change the cache\)/, `${label}: ${status}`);
+					assert.match(status, /keep-warm: stopped \(the gateway may change the cache\)/, `${label}: ${status}`);
 				const shown = await w.command();
 				assert.ok(
 					shown.includes(`cache: lifetime unknown (${REFUSED.addsUnknown}), so no countdown`),
@@ -2102,7 +2121,7 @@ test("adds null on a gateway route: no countdown, no refresh, no summary; the fo
 				if (warm)
 					assert.ok(
 						shown.includes(
-							"sends none for this model and leaves keeping it warm to Pi (the gateway says a payload rule set up for its account can change a request's cache settings",
+							"sends none for this model and stops idle warming (the gateway says a payload rule set up for its account can change a request's cache settings",
 						),
 						`${label}: ${shown}`,
 					);
@@ -2314,19 +2333,18 @@ test("for 0.13: Fable 5.2 with the request asking the hour (ttl 1h) is as in 0.1
 		[
 			"direct, no long lifetime published",
 			{ login: true, summaries: [...dataset.summaries, fableNoLong] },
-			{ minutes: 60, warm: [["refresh", 3420]], summary: [] },
+			{ minutes: 60, warm: [], summary: [] },
 		],
 		[
 			"Provimux, no long lifetime published",
 			{ ...VIA_PROVIMUX, summaries: [...dataset.summaries, fableNoLong] },
-			{ minutes: 60, warm: [["refresh", 3420]], summary: [] },
+			{ minutes: 60, warm: [], summary: [] },
 		],
-		// In protocol 3 (`forecastClaudeBlock`), an explicit preserved `ttl: "1h"` on Anthropic Messages survives `adds: null`
-		// and resolves to the route's published 3,300 s (55 m) measured lifetime through `agent+cliproxyapi`.
+		// `adds: null` fails closed unconditionally even with explicit `ttl: "1h"`.
 		[
 			"Provimux, adds unknown",
 			{ ...VIA_PROVIMUX, adds: [null], summaries: withFable },
-			{ minutes: 55, warm: [], summary: [["summary", 3280]] },
+			{ minutes: 0, warm: [], summary: [] },
 		],
 	];
 	for (const [via, route, k] of cases) {
@@ -2335,15 +2353,19 @@ test("for 0.13: Fable 5.2 with the request asking the hour (ttl 1h) is as in 0.1
 			const w = await replay({ ...route, hour: true, ret: "long", claudeId: FABLE_ID }, warm);
 			try {
 				const status = w.statuses.at(-1);
+				const safetyDeclinedWarm = warm && k.warm.length === 0;
 				if (k.minutes === 0)
 					assert.match(status, /cache lifetime unknown: the gateway may change it/, `${label}: ${status}`);
-				else assert.match(status, new RegExp(`^cache warm · ${k.minutes}m left · `), `${label}: ${status}`);
+				else if (safetyDeclinedWarm) {
+					assert.doesNotMatch(status, /^cache warm|left/, `${label}: ${status}`);
+					assert.match(status, /keep-warm: stopped \(/, `${label}: ${status}`);
+				} else assert.match(status, new RegExp(`^cache warm · ${k.minutes}m left · `), `${label}: ${status}`);
 				if (via === "Provimux") {
 					assert.match(status, / · ⚠ sent 1h · /, `${label}: ${status}`);
 					if (warm)
 						assert.match(
 							await w.command(),
-							/this session is left to Pi's own warming: the request's cache lifetime does not match the model data/,
+							/warming is stopped for this idle period \(Pi's own warming is told to stop\): the request's cache lifetime does not match the model data/,
 							label,
 						);
 				}
@@ -2374,12 +2396,14 @@ test("Fable 5.2 through Provimux with the hour the gateway adds, an answer whose
 			warm,
 		);
 		try {
-			if (warm)
+			if (warm) {
 				assert.match(
 					w.statuses.at(-1),
-					/keep-warm: Pi's \(route's lifetime unconfirmed\)/,
+					/keep-warm: stopped \(route's lifetime unconfirmed\)/,
 					`${label}: ${w.statuses.at(-1)}`,
 				);
+				assert.doesNotMatch(w.statuses.at(-1), /^cache warm|left/, `${label}: ${w.statuses.at(-1)}`);
+			}
 			await w.until(3601);
 			assert.deepEqual(paid(w), [], `${label}: ${JSON.stringify(paid(w))}`);
 		} finally {
@@ -2388,24 +2412,20 @@ test("Fable 5.2 through Provimux with the hour the gateway adds, an answer whose
 	}
 });
 
-// When the gateway changes what it adds on the account while Pi is idle, the period goes on with the
-// lifetime it started on: the refreshes go out (Fable at 3,135 s and 6,270 s, on the published 3,300 s; Opus 5.5 at
-// 3,420 s and 6,840 s), each writing its 100 tokens with none in the 1-hour cache (Pi records 0 there).
-test("the account's addition changes while idle (adds 1h becomes nothing, or 5m under a stated hour): refreshes use the starting route", async () => {
+// When the gateway changes what it adds on the account while Pi is idle, warming stops immediately.
+test("the account's addition changes while idle (adds 1h becomes nothing, or 5m under a stated hour): warming stops (0 refreshes)", async () => {
 	const cases: Array<{
 		label: string;
 		id: string;
 		ret: "short" | "long";
 		adds: Record<string, string>;
-		times: number[];
 	}> = [
-		{ label: "Fable 5.2, adds 1h, then nothing", id: FABLE_ID, ret: "short", adds: {}, times: [3135, 6270] },
+		{ label: "Fable 5.2, adds 1h, then nothing", id: FABLE_ID, ret: "short", adds: {} },
 		{
 			label: "Opus 5.5, ttl 1h and adds 1h, then adds 5m",
 			id: "claude-opus-5-5",
 			ret: "long",
 			adds: { "cache.retention": "5m" },
-			times: [3420, 6840],
 		},
 	];
 	for (const k of cases) {
@@ -2441,22 +2461,16 @@ test("the account's addition changes while idle (adds 1h becomes nothing, or 5m 
 				},
 			});
 			await w.until(7000);
-			assert.deepEqual(
-				paid(w),
-				k.times.map((at) => ["refresh", at]),
-				k.label,
-			);
+			assert.deepEqual(paid(w), [], k.label);
 		} finally {
 			w.done();
 		}
 	}
 });
 
-// Another Pi window saves providers.dev's 3,300 s for a period that started on 3,600 s. The answer's whole
-// 1-hour write was on an account that adds nothing. Keep-warm goes
-// on with the hour (refreshes at 3,420 s and 6,840 s); compacting before expiry sends nothing (the short tier asked is
-// 5 minutes, and the answer wrote the 1-hour cache).
-test("a shorter lifetime saved while idle (3,600 s, then 3,300 s): keep-warm goes on with the hour", async () => {
+// Another Pi window saves providers.dev's shorter 3,300 s for a period that started on 3,600 s.
+// Live disk check detects the shorter lifetime and stops keep-warm (0 refreshes) while status keeps `dataset fixture`.
+test("a shorter lifetime saved while idle (3,600 s, then 3,300 s): keep-warm stops while heldCatalog stays pinned", async () => {
 	const hour = structuredClone(fableLogin);
 	for (const item of hour.cache_lifetime.lifetimes)
 		if (item.retention_profile === "long" && item.client === "agent+cliproxyapi") item.lifetime_s = 3600;
@@ -2465,7 +2479,7 @@ test("a shorter lifetime saved while idle (3,600 s, then 3,300 s): keep-warm goe
 		const w = await replay(
 			{
 				...VIA_PROVIMUX,
-				adds: [{}],
+				adds: [{ "cache.retention": "1h" }],
 				hour: true,
 				claudeId: FABLE_ID,
 				summaries: [...dataset.summaries, ...FABLE_ROWS.filter((one: Any) => one.ref !== fableLogin.ref), hour],
@@ -2480,30 +2494,22 @@ test("a shorter lifetime saved while idle (3,600 s, then 3,300 s): keep-warm goe
 				"claude-subscription"
 			].body.data.readings.map((one: Any) => (one.model === FABLE_ID ? wireOf(toFixtureReading(fableLogin)) : one));
 			disk.snapshot.dataset_version = "with-3300";
+			disk.meta.body.dataset_version = "with-3300";
+			for (const shard of Object.values(disk.providers) as Any[]) shard.body.meta.dataset_version = "with-3300";
 			writeFileSync(R.readingsCachePath(dir), JSON.stringify(disk));
 			await w.until(62);
 			assert.match(await w.command(), /dataset fixture/, label);
 			await w.until(7000);
-			assert.deepEqual(
-				paid(w),
-				warm
-					? [
-							["refresh", 3420],
-							["refresh", 6840],
-						]
-					: [],
-				label,
-			);
+			assert.deepEqual(paid(w), warm ? [] : [["summary", 3280]], label);
 		} finally {
 			w.done();
 		}
 	}
 });
 
-// Both at once, or one after the other, while Pi is idle: the account starts adding the hour, and providers.dev's 3,300 s
-// is saved for a period that started on 3,600 s. On that starting route the answer wrote the hour, but the request
-// asked for the short tier. That leaves compaction to Pi. The 30-minute warming limit passes before a refresh is due.
-test("an account addition and a shorter lifetime saved while idle leave the starting compaction decision in place", async () => {
+// Both at once, or one after the other, while Pi is idle: `adds` drifts AND a shorter 3,300 s is saved on disk.
+// `adds` drift invalidates the period so neither refresh nor compaction leaves.
+test("an account addition drift and a shorter lifetime saved while idle stop warming and compaction", async () => {
 	const hour = structuredClone(fableLogin);
 	for (const item of hour.cache_lifetime.lifetimes)
 		if (item.retention_profile === "long" && item.client === "agent+cliproxyapi") item.lifetime_s = 3600;
@@ -2511,7 +2517,7 @@ test("an account addition and a shorter lifetime saved while idle leave the star
 		const w = await replay(
 			{
 				...VIA_PROVIMUX,
-				adds: [{}],
+				adds: [{ "cache.retention": "1h" }],
 				hour: true,
 				claudeId: FABLE_ID,
 				settings: { compactBeforeExpiry: true, keepWarmMinutes: 30 },
@@ -2534,7 +2540,7 @@ test("an account addition and a shorter lifetime saved while idle leave the star
 								subscription: true,
 								answered: [`claude-subscription/${FABLE_ID}`],
 								expected: `claude-subscription/${FABLE_ID}`,
-								adds: { "cache.retention": "1h" },
+								adds: {},
 							},
 						],
 					},
@@ -2546,6 +2552,8 @@ test("an account addition and a shorter lifetime saved while idle leave the star
 				"claude-subscription"
 			].body.data.readings.map((one: Any) => (one.model === FABLE_ID ? wireOf(toFixtureReading(fableLogin)) : one));
 			disk.snapshot.dataset_version = "with-3300";
+			disk.meta.body.dataset_version = "with-3300";
+			for (const shard of Object.values(disk.providers) as Any[]) shard.body.meta.dataset_version = "with-3300";
 			writeFileSync(R.readingsCachePath(dir), JSON.stringify(disk));
 			await w.until(100);
 			assert.match(await w.command(), /dataset fixture/, mode);

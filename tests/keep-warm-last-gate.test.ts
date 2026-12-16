@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
 import {
+	CONFIRMING_HOUR,
 	HOUR,
 	NO_BREAKDOWN,
 	REPORTED,
@@ -43,14 +44,14 @@ test("R7/1: at the last moment, a refresh whose payload would not carry the prov
 	}
 });
 
-test("R7/2: another window saving a longer, shorter or unknown lifetime leaves the period on its starting lifetime", async (t) => {
+test("another window saving a changed, unknown, or shorter lifetime on disk stops warming and keeps Pi stopped", async (t) => {
 	t.after(() => mock.timers.reset());
 	const retention = process.env.PI_CACHE_RETENTION;
 	t.after(() =>
 		retention === undefined ? delete process.env.PI_CACHE_RETENTION : (process.env.PI_CACHE_RETENTION = retention),
 	);
 	delete process.env.PI_CACHE_RETENTION;
-	for (const seconds of [3600, undefined, 30]) {
+	for (const seconds of [3600, undefined, 30, 0]) {
 		clock();
 		fresh({ compactBeforeExpiry: false });
 		const h = harness({ lifetime: 300, cost: WITH_WRITE, model: NO_BREAKDOWN });
@@ -58,12 +59,8 @@ test("R7/2: another window saving a longer, shorter or unknown lifetime leaves t
 		await h.idle(60_000);
 		h.data({ promptCache: seconds === undefined ? undefined : { short: seconds, long: seconds } });
 		await h.idle(217_000);
-		assert.deepEqual(
-			h.warms.map((w) => w.at),
-			[276_000],
-			String(seconds),
-		);
-		assert.equal(traces().find((r) => r.event === "warm" && r.action === "warm").lifetimeSeconds, 300);
+		assert.deepEqual(h.warms, [], `seconds=${String(seconds)}: no refresh leaves after disk lifetime change`);
+		assert.deepEqual(h.decide(), { action: "stop" }, `seconds=${String(seconds)}: Pi stays stopped`);
 	}
 });
 
@@ -399,7 +396,13 @@ test("R7b/2: an Anthropic payload shows its tier: a 1-hour cache_control is refr
 		system: [{ type: "text", text: "s", cache_control: { type: "ephemeral", ttl: "1h" } }],
 		messages: [{ role: "user", content: "hi" }],
 	};
-	const h = harness({ lifetime: 300, cost: WITH_WRITE, model: { promptCache: { short: 300, long: 3600 } }, sent });
+	const h = harness({
+		lifetime: 300,
+		cost: WITH_WRITE,
+		model: { promptCache: { short: 300, long: 3600 } },
+		sent,
+		answer: CONFIRMING_HOUR,
+	});
 	h.emit("agent_settled");
 	await h.idle(2 * HOUR);
 	assert.equal(h.warms[0]?.at, 3_421_000, "3 min before the 1-hour expiry");
@@ -535,24 +538,20 @@ test("R7b/3: the last gate is the only path: with each single condition broken, 
 		// While a run is active /cache-keeper shows no amounts; otherwise it shows what the period has spent, or, where the
 		// period's facts no longer hold (model, lifetime, a write of another lifetime), that the period is Pi's from then on.
 		if (label !== "the refresh was cancelled") {
-			const drift = [
-				"the model changed",
+			const modelChanged = label === "the model changed";
+			const evidenceDrift = [
 				"the lifetime changed",
 				"a write of another lifetime",
 				"Pi's refresh wrote otherwise",
 			].includes(label);
 			assert.match(
 				(await h.command("cache-keeper")).match(/keep warm while you are away: .*/)?.[0] ?? "",
-				drift ? /left to Pi's own warming: / : /^keep warm while you are away: (off.*|.*\$0 spent.*)$/,
+				modelChanged ? /left to Pi's own warming: / : /^keep warm while you are away: (off.*|.*\$0 spent.*)$/,
 				`${label}: nothing counted`,
 			);
-			// Pi's decision stands while anything seen says the cache can be alive; the 60-second lifetime read last has passed.
-			if (drift)
-				assert.deepEqual(
-					h.decide(),
-					label === "the lifetime changed" ? { action: "stop" } : undefined,
-					`${label}: Pi's decision stands`,
-				);
+			// Model switch leaves Pi free to decide; mid-idle lifetime/write evidence invalidation keeps Pi stopped.
+			if (modelChanged || evidenceDrift)
+				assert.deepEqual(h.decide(), evidenceDrift ? { action: "stop" } : undefined, `${label}: Pi's decision`);
 		}
 	}
 });

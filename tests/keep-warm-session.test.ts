@@ -233,7 +233,13 @@ async function inRuntime(
 						maxTokens: 8192,
 						cacheRetention: tier,
 						onPayload: (payload: unknown) => runner.emitBeforeProviderRequest(payload),
-						fetch: async () => closed([messageStart(o.prompt ?? 120_000, 0, tier), ...end]),
+						fetch: async () => {
+							const total = o.prompt ?? 120_000;
+							return closed([
+								messageStart(tier === "long" ? total - 1_000 : total, tier === "long" ? 1_000 : 0, tier),
+								...end,
+							]);
+						},
 					},
 				)
 				.result();

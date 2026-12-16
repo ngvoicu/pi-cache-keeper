@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
 import {
+	CONFIRMING_HOUR,
 	E,
 	NO_BREAKDOWN,
 	WITH_WRITE,
@@ -204,7 +205,7 @@ test("/cache-keeper-warm takes effect at the latest from the next message: a per
 		messages: [{ role: "user", content: "hi" }],
 		thinking: { type: "adaptive" },
 	};
-	const running = harness({ cost: WITH_WRITE, model: tiers, sent: hourSent });
+	const running = harness({ cost: WITH_WRITE, model: tiers, sent: hourSent, answer: CONFIRMING_HOUR });
 	running.emit("agent_settled");
 	assert.deepEqual(running.decide(), { action: "stop" });
 	// This session's two misses in a row on its 5-minute requests leave the model to Pi: the running period too.
@@ -407,6 +408,7 @@ test("R9: with Pi's real Anthropic adapter, a refresh whose stream fails after r
 	const h = harness({
 		model: { ...real, cost: WITH_WRITE },
 		sent,
+		answer: { cacheRead: 0, cacheWrite: 120_000, cacheWrite1h: 120_000 },
 		stream: inMemory(real, "long", () => sse(events)),
 		cached: 120_000,
 	});

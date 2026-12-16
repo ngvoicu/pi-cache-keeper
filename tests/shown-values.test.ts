@@ -129,7 +129,12 @@ test("receipt.write_tokens 5m-only yields 'five'", () => {
 	assert.equal(written({ cacheWrite: 1000, cacheWrite1h: 0 }), "no breakdown");
 	assert.equal(written({ cacheWrite: 1000, cacheWrite1h: 0 }, { write_tokens: { "5m": 1000, "1h": 0 } }), "five");
 	assert.equal(written({ cacheWrite: 1000, cacheWrite1h: 0 }, { write_tokens: { "5m": 400, "1h": 600 } }), "both");
-	assert.equal(written({ cacheWrite: 1000, cacheWrite1h: 0 }, { write_tokens: { "5m": 0, "1h": 1000 } }), "hour");
+	// Synthesized write_tokens["1h"] is NEVER trusted when raw wire usage.cacheWrite1h is 0; wire cacheWrite1h proves "hour".
+	assert.equal(
+		written({ cacheWrite: 1000, cacheWrite1h: 0 }, { write_tokens: { "5m": 0, "1h": 1000 } }),
+		"no breakdown",
+	);
+	assert.equal(written({ cacheWrite: 1000, cacheWrite1h: 1000 }, { write_tokens: { "5m": 0, "1h": 1000 } }), "hour");
 	assert.equal(writtenMs("five"), FIVE_MINUTES_MS);
 
 	const v = agrees(

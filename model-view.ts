@@ -28,7 +28,7 @@ import {
 	type WarmPeriod,
 } from "./profile-state.ts";
 import type { RouteReader } from "./route-reader.ts";
-import { addsUnknown, claudeBlockFromPayload, priceSizes, savingsPrice } from "./shown.ts";
+import { addsUnknown, priceSizes, savingsPrice } from "./shown.ts";
 
 /** A period the extension keeps warm: its budget, the model and tier fixed at its start, and its clock. */
 export type OwnedPeriod = WarmPeriod & {
@@ -70,6 +70,7 @@ export function keepWarmView(clock: ClockReads, model: Model<Api>): KeepWarmView
 		return { goal: { minutes, until: period.idleSince + minutes * 60_000, budget } };
 	}
 	if (!period.onAtStart) return { pending: true };
+	if (period.safetyDeclined && period.notOwnedLabel) return { stopped: period.notOwnedLabel };
 	return period.notOwnedLabel ? { leftToPi: period.notOwnedLabel } : { goal: { minutes } };
 }
 
@@ -144,10 +145,9 @@ export function modelViewOf(
 	const countedHere =
 		tier === countdownTier && counted && counted.source !== DATA_LIFETIME ? counted.ms / 1000 : undefined;
 	const inUse = fixed ? counted && counted.ms / 1000 : (reportedHere ?? declared ?? countedHere);
-	const claudeBlock = claudeBlockFromPayload(model.api, request?.payload);
 	const lifetimes = {
 		...lifetimesView(served.promptCache, { tier, seconds: inUse }, read.tiers),
-		...(addsUnknown(read.route, claudeBlock) ? { unknownWhy: "gateway" as const } : {}),
+		...(addsUnknown(read.route) ? { unknownWhy: "gateway" as const } : {}),
 	};
 	const wholeHour =
 		cache !== undefined &&

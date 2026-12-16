@@ -204,10 +204,12 @@ interface Outcome {
 	data: Data;
 	thinking: Thinking;
 	owned: boolean;
+	/** True when declined for lifetime safety with Pi's idle warmer stopped too (neither warms). */
+	stopped: boolean;
 	/** The lifetime of an owned period, in seconds, and where it comes from. */
 	lifetime?: number;
 	source?: string;
-	/** Why a period is left to Pi, as /cache-keeper says it. */
+	/** Why a period is stopped or left to Pi, as /cache-keeper says it. */
 	reason?: string;
 	refreshed: boolean;
 	/** How an owned period that sent no refresh ended. */
@@ -219,6 +221,25 @@ interface Outcome {
 	body?: unknown;
 }
 type Rule = "never uncapped" | "never late" | "owned or left alone" | "nothing throws";
+
+/**
+ * Decline reasons that reflect an unconfirmed, contradicted, unpublished/zero, or unknown-rewrite cache lifetime,
+ * where Pi's built-in idle warmer MUST be stopped (`{ action: "stop" }`) and the unproven countdown cleared.
+ * Every other decline reason (thinking enabled, missing price, unsupported API, no entry, low discount, two
+ * lifetimes, etc.) MUST leave Pi's warmer free (`undefined`).
+ */
+const SAFETY_DECLINE_REASONS: readonly RegExp[] = [
+	/^the request's cache lifetime does not match the model data$/,
+	/^the request states no cache lifetime .* that confirms it$/,
+	/^the request states a \d+ (?:s|min|h) cache lifetime, and no answer on this branch reported a confirmed 1-hour cache write$/,
+	/^an answer of this model reports a .* cache write; the request's cache lasts /,
+	/^the answer reports cache writes in both tiers/,
+	/^providers\.dev publishes no cache lifetime for this request$/,
+	/^providers\.dev publishes a cache lifetime of 0 seconds for this request/,
+	/^the gateway says a payload rule set up for the account/,
+	/^the latest answer wrote all of it to the 1-hour cache, and providers\.dev publishes no 1-hour option/,
+];
+const isSafetyDeclineReason = (reason: string): boolean => SAFETY_DECLINE_REASONS.some((re) => re.test(reason));
 
 const comboKey = (c: {
 	model: { provider: string; id: string; api: string };
@@ -259,6 +280,7 @@ async function runCombo(combo: Combo, variant: Variant = {}): Promise<Outcome> {
 		data: combo.data,
 		thinking: combo.thinking,
 		owned: false,
+		stopped: false,
 		refreshed: false,
 		violations,
 	};
@@ -447,8 +469,18 @@ async function runCombo(combo: Combo, variant: Variant = {}): Promise<Outcome> {
 		const onWarm = decide("warm");
 		const onStop = decide("stop");
 		const line = await keepWarmLine();
-		const stopped = traces().find((r) => r.action === "pi-stopped");
-		const owned = JSON.stringify(onWarm) === JSON.stringify({ action: "stop" });
+		const cacheLine =
+			notes
+				.join("\n")
+				.split("\n")
+				.find((l) => l.startsWith("cache:")) ?? "";
+		const allTraces = traces();
+		const stopped = allTraces.find((r) => r.action === "pi-stopped");
+		const stoppedReason = /warming is stopped for this idle period \(Pi's own warming is told to stop\): (.+)$/
+			.exec(line)?.[1]
+			?.trim();
+		const leftReason = /this session is left to Pi's own warming: (.+)$/.exec(line)?.[1]?.trim();
+		const owned = stoppedReason === undefined && leftReason === undefined;
 		outcome.owned = owned;
 		const stated = statedLifetimes(
 			withoutSchemas(captured),
@@ -457,9 +489,11 @@ async function runCombo(combo: Combo, variant: Variant = {}): Promise<Outcome> {
 		const earliest = stated.length ? Math.min(...stated) : Infinity;
 
 		if (owned) {
+			if (JSON.stringify(onWarm) !== JSON.stringify({ action: "stop" }))
+				fail("owned or left alone", `owned, but Pi's "warm" decision was answered ${JSON.stringify(onWarm)}`);
 			if (JSON.stringify(onStop) !== JSON.stringify({ action: "stop" }))
 				fail("owned or left alone", `owned, but Pi's "stop" decision was answered ${JSON.stringify(onStop)}`);
-			if (/left to Pi's own warming/.test(line))
+			if (/left to Pi's own warming|warming is stopped for this idle period/.test(line))
 				fail("owned or left alone", `owned, but /cache-keeper says: ${line}`);
 			const lifetime = Number(stopped?.lifetimeSeconds);
 			outcome.lifetime = lifetime;
@@ -542,15 +576,36 @@ async function runCombo(combo: Combo, variant: Variant = {}): Promise<Outcome> {
 				);
 			}
 		} else {
-			if (onWarm !== undefined)
-				fail("owned or left alone", `left to Pi, but Pi's "warm" decision was answered ${JSON.stringify(onWarm)}`);
-			if (onStop !== undefined)
-				fail("owned or left alone", `left to Pi, but Pi's "stop" decision was answered ${JSON.stringify(onStop)}`);
-			const reason = /this session is left to Pi's own warming: (.+)$/.exec(line)?.[1]?.trim();
+			const reason = stoppedReason ?? leftReason;
 			outcome.reason = reason;
 			if (!reason)
-				fail("owned or left alone", `left to Pi, but /cache-keeper names no reason: ${JSON.stringify(line)}`);
-			// Pi's idle hours: the countdown (where there is one) runs to its expiry; the extension sends nothing.
+				fail("owned or left alone", `not owned, but /cache-keeper names no reason: ${JSON.stringify(line)}`);
+			const expectSafetyStop = reason !== undefined && isSafetyDeclineReason(reason);
+			outcome.stopped = expectSafetyStop;
+			if (expectSafetyStop && stoppedReason === undefined)
+				fail("owned or left alone", `safety-declined reason "${reason}" was reported as left to Pi: ${line}`);
+			if (expectSafetyStop && /leaves keeping it warm to Pi|left to Pi/i.test(line))
+				fail("owned or left alone", `safety-declined period status line claims Pi warms it: ${line}`);
+			if (!expectSafetyStop && leftReason === undefined)
+				fail("owned or left alone", `non-safety reason "${reason}" was reported as safety-stopped: ${line}`);
+			const expectedDecision = expectSafetyStop ? { action: "stop" } : undefined;
+			if (JSON.stringify(onWarm) !== JSON.stringify(expectedDecision))
+				fail(
+					"owned or left alone",
+					`not owned (${expectSafetyStop ? "safety-declined" : "left to Pi"}: ${reason}), expected Pi "warm" decision ${JSON.stringify(expectedDecision)}, got ${JSON.stringify(onWarm)}`,
+				);
+			if (JSON.stringify(onStop) !== JSON.stringify(expectedDecision))
+				fail(
+					"owned or left alone",
+					`not owned (${expectSafetyStop ? "safety-declined" : "left to Pi"}: ${reason}), expected Pi "stop" decision ${JSON.stringify(expectedDecision)}, got ${JSON.stringify(onStop)}`,
+				);
+			if (expectSafetyStop && !cacheLine.startsWith("cache: lifetime unknown"))
+				fail("owned or left alone", `safety-declined period still showed a countdown: ${cacheLine}`);
+			if (expectSafetyStop && allTraces.some((r) => r.action === "left"))
+				fail("owned or left alone", `safety-declined period logged action "left" instead of "declined"`);
+			if (!expectSafetyStop && allTraces.some((r) => r.action === "declined"))
+				fail("owned or left alone", `non-safety decline logged action "declined" instead of "left"`);
+			// Idle hours: the countdown (where there is one) runs to its expiry; the extension sends nothing.
 			const lifetime = (() => {
 				const m = /lifetime (\d+(?:\.\d+)?) (s|min|h)\b/.exec(notes.join("\n"));
 				return m ? Number(m[1]) * { s: 1_000, min: 60_000, h: 3_600_000 }[m[2] as "s" | "min" | "h"] : undefined;
@@ -561,7 +616,7 @@ async function runCombo(combo: Combo, variant: Variant = {}): Promise<Outcome> {
 			while (Date.now() < until + 2_000) mock.timers.tick(1000);
 			await flush();
 			if (state.attempts > 0)
-				fail("owned or left alone", `left to Pi, but the extension sent ${state.attempts} request(s)`);
+				fail("owned or left alone", `not owned, but the extension sent ${state.attempts} request(s)`);
 		}
 	} catch (error) {
 		fail("nothing throws", error instanceof Error ? `${error.message}` : String(error));
@@ -681,6 +736,7 @@ const decided = (o: Outcome) => {
 	for (const key of LIMIT_KEYS) delete body[key];
 	return {
 		owned: o.owned,
+		stopped: o.stopped,
 		lifetime: o.lifetime,
 		source: o.source,
 		reason: o.reason,
@@ -943,6 +999,12 @@ const SHORT: [RegExp, string][] = [
 		/^the request states no cache lifetime .* the answer did not report a cache write, all of it in that cache, that confirms it$/,
 		"route's lifetime unconfirmed",
 	],
+	[
+		/^the request states a \d+ (?:s|min|h) cache lifetime, and no answer on this branch reported a confirmed 1-hour cache write$/,
+		"route's lifetime unconfirmed",
+	],
+	[/^providers\.dev publishes no cache lifetime for this request$/, "no published lifetime"],
+	[/^providers\.dev publishes a cache lifetime of 0 seconds for this request/, "0s lifetime"],
 	[/^an answer of this model reports a .* cache write; the request's cache lasts /, "write ≠ request's lifetime"],
 	[/^the answer reports cache writes in both tiers/, "both buckets written"],
 	[/^the request carries more than one cache lifetime$/, "two lifetimes"],
@@ -964,11 +1026,29 @@ const n = (x: number) => x.toLocaleString("en-US");
 const sum = (list: Outcome[]) => {
 	const warm = list.filter((o) => o.owned);
 	const lifetimes = [...new Set(warm.map((o) => o.lifetime!))].sort((a, b) => a - b).map(duration);
-	const pi = new Map<string, number>();
-	for (const o of list.filter((x) => !x.owned))
-		pi.set(shortOf(reasonOf(o.reason ?? "")), (pi.get(shortOf(reasonOf(o.reason ?? ""))) ?? 0) + 1);
-	return { warm: warm.length, lifetimes, pi: [...pi].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])) };
+	const bucket = (subset: Outcome[]) => {
+		const counts = new Map<string, number>();
+		for (const o of subset) {
+			const label = shortOf(reasonOf(o.reason ?? ""));
+			counts.set(label, (counts.get(label) ?? 0) + 1);
+		}
+		return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+	};
+	const stoppedList = list.filter((x) => !x.owned && x.stopped);
+	const piList = list.filter((x) => !x.owned && !x.stopped);
+	return {
+		warm: warm.length,
+		lifetimes,
+		stoppedCount: stoppedList.length,
+		stopped: bucket(stoppedList),
+		piCount: piList.length,
+		pi: bucket(piList),
+	};
 };
+const formatBucket = (prefix: string, items: [string, number][]) =>
+	items.length
+		? `${prefix} ${items.reduce((a, [, c]) => a + c, 0)} (${items.map(([label, c]) => (items.length > 1 ? `${label} ${c}` : label)).join(", ")})`
+		: "";
 
 function coverageDocument(): string {
 	const outcomes = main;
@@ -986,42 +1066,55 @@ function coverageDocument(): string {
 		`- model data: none from providers.dev (every lifetime unknown, whatever Pi's catalog says), or providers.dev's entry for the model with a cache lifetime for both tiers (the extension counts with providers.dev's values only; the sweep uses ${DATA.short} s and ${n(DATA.long)} s, so this shows the extension's behaviour with data, not the data);`,
 		"- thinking off, and `high` where the model has it.",
 		"",
-		"Each request is built by pi's own adapter for the model's API, with a system prompt, one tool and one user message, and passes through the extension as Pi sends it. Its answer reads the cached prompt and writes a little, reporting the 1-hour share of the write where pi's adapter reports one (Anthropic Messages, Bedrock). Keep-warm is on for 2 hours. \"Kept warm\" means the extension owns the idle period (Pi's own idle warming is told to stop) and sends one capped refresh before the cache expires; \"Pi\" means it is left to Pi's own warming and the extension sends nothing.",
+		"Each request is built by pi's own adapter for the model's API, with a system prompt, one tool and one user message, and passes through the extension as Pi sends it. Its answer reads the cached prompt and writes a little, reporting the 1-hour share of the write where pi's adapter reports one (Anthropic Messages, Bedrock). Keep-warm is on for 2 hours. \"Kept warm\" means the extension owns the idle period (Pi's own idle warming is told to stop) and sends one capped refresh before the cache expires; \"Stopped\" means the extension declined the period for lifetime safety and told Pi's own idle warming to stop too (neither warms, and no unproven countdown is shown); \"Pi\" means it is left to Pi's own warming and the extension sends nothing.",
 		"",
 		"## Totals",
 		"",
-		"| Retention, model data | Combinations | Kept warm (lifetimes) | Left to Pi |",
-		"| --- | --- | --- | --- |",
+		"| Retention, model data | Combinations | Kept warm (lifetimes) | Stopped (Pi stopped) | Left to Pi |",
+		"| --- | --- | --- | --- | --- |",
 	);
 	for (const setup of SETUPS) {
 		const list = outcomes.filter((o) => o.retention === setup[0] && o.data === setup[1]);
 		const t = sum(list);
 		push(
-			`| ${setupLabel(setup)} | ${n(list.length)} | ${n(t.warm)} (${t.lifetimes.join(", ") || "none"}) | ${n(list.length - t.warm)} |`,
+			`| ${setupLabel(setup)} | ${n(list.length)} | ${n(t.warm)} (${t.lifetimes.join(", ") || "none"}) | ${n(t.stoppedCount)} | ${n(t.piCount)} |`,
 		);
 	}
 	const total = sum(outcomes);
-	push(`| all | ${n(outcomes.length)} | ${n(total.warm)} | ${n(outcomes.length - total.warm)} |`, "");
 	push(
-		"A period the extension keeps warm always sends its refresh: where the model's prices make one refresh cost at least as much as the cache miss it would avoid (a cached read priced like an uncached one, or no discount at all), the period is left to Pi (*refresh costs a miss*).",
+		`| all | ${n(outcomes.length)} | ${n(total.warm)} | ${n(total.stoppedCount)} | ${n(total.piCount)} |`,
 		"",
-		"## Left to Pi, by reason",
+		"A period the extension keeps warm always sends its refresh: where the model's prices make one refresh cost at least as much as the cache miss it would avoid (a cached read priced like an uncached one, or no discount at all), the period is left to Pi (*refresh costs a miss*) unless a lifetime safety check stops warming first.",
 		"",
-		`| Reason (as \`/cache-keeper\` says it) | ${SETUPS.map(setupLabel).join(" | ")} | All |`,
-		`| --- | ${SETUPS.map(() => "---").join(" | ")} | --- |`,
 	);
-	const reasons = new Map<string, Outcome[]>();
-	for (const o of outcomes.filter((x) => !x.owned))
-		reasons.set(reasonOf(o.reason ?? ""), [...(reasons.get(reasonOf(o.reason ?? "")) ?? []), o]);
-	for (const [reason, list] of [...reasons].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))) {
-		const per = SETUPS.map(([r, d]) => n(list.filter((o) => o.retention === r && o.data === d).length));
-		push(`| ${reason} (*${shortOf(reason)}*) | ${per.join(" | ")} | ${n(list.length)} |`);
-	}
+	const pushReasonTable = (title: string, subset: Outcome[]) => {
+		push(
+			`## ${title}`,
+			"",
+			`| Reason (as \`/cache-keeper\` says it) | ${SETUPS.map(setupLabel).join(" | ")} | All |`,
+			`| --- | ${SETUPS.map(() => "---").join(" | ")} | --- |`,
+		);
+		const reasons = new Map<string, Outcome[]>();
+		for (const o of subset)
+			reasons.set(reasonOf(o.reason ?? ""), [...(reasons.get(reasonOf(o.reason ?? "")) ?? []), o]);
+		for (const [reason, list] of [...reasons].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))) {
+			const per = SETUPS.map(([r, d]) => n(list.filter((o) => o.retention === r && o.data === d).length));
+			push(`| ${reason} (*${shortOf(reason)}*) | ${per.join(" | ")} | ${n(list.length)} |`);
+		}
+		push("");
+	};
+	pushReasonTable(
+		"Stopped (Pi stopped), by reason",
+		outcomes.filter((x) => !x.owned && x.stopped),
+	);
+	pushReasonTable(
+		"Left to Pi, by reason",
+		outcomes.filter((x) => !x.owned && !x.stopped),
+	);
 	push(
-		"",
 		"## Per provider and API",
 		"",
-		"Counted in model setups: each model once with thinking off, and once more with thinking on where it has thinking. *Warm* is kept warm by the extension, at the lifetimes given; *Pi* is left to Pi, with the reasons in the short form of the table above.",
+		"Counted in model setups: each model once with thinking off, and once more with thinking on where it has thinking. *Warm* is kept warm by the extension, at the lifetimes given; *stopped* is declined for lifetime safety with Pi's idle warmer stopped too; *Pi* is left to Pi, with the reasons in the short form of the tables above.",
 		"",
 		`| Provider | API | Models | ${SETUPS.map(setupLabel).join(" | ")} |`,
 		`| --- | --- | --- | ${SETUPS.map(() => "---").join(" | ")} |`,
@@ -1034,10 +1127,9 @@ function coverageDocument(): string {
 		const cells = SETUPS.map(([r, d]) => {
 			const t = sum(list.filter((o) => o.retention === r && o.data === d));
 			const warm = t.warm ? `warm ${t.warm} (${t.lifetimes.join(", ")})` : "";
-			const pi = t.pi.length
-				? `Pi ${t.pi.reduce((a, [, c]) => a + c, 0)} (${t.pi.map(([label, c]) => (t.pi.length > 1 ? `${label} ${c}` : label)).join(", ")})`
-				: "";
-			return [warm, pi].filter(Boolean).join(" · ");
+			const stopped = formatBucket("stopped", t.stopped);
+			const pi = formatBucket("Pi", t.pi);
+			return [warm, stopped, pi].filter(Boolean).join(" · ");
 		});
 		push(`| ${provider} | ${api} | ${new Set(list.map((o) => o.id)).size} | ${cells.join(" | ")} |`);
 	}
@@ -1056,16 +1148,16 @@ function routesSection(push: (...l: string[]) => number) {
 	push(
 		"## Routes whose tiers last otherwise",
 		"",
-		`The ${n(extra.length / 2)} combinations of the three APIs the extension re-sends (\`anthropic-messages\`, \`openai-completions\`, \`openai-responses\`; on every other API a period is Pi's whatever the data) on two more routes, with the lifetimes providers.dev would publish for them (the only ones counted with): *short tier 1 h* (${ROUTES["short tier 1 h"].short} s and ${n(ROUTES["short tier 1 h"].long)} s, as a subscription login serves Claude; its answers report the 1-hour write for any marker) and *long tier 30 min* (${ROUTES["long tier 30 min"].short} s and ${n(ROUTES["long tier 30 min"].long)} s; its answers report the bucket the markers name). A request's lifetime is the one a marker states, else the route's for the tier asked; a write bucket an answer reports is evidence of a lifetime, and a period is kept warm only where it agrees.`,
+		`The ${n(extra.length / 2)} combinations of the three APIs the extension re-sends (\`anthropic-messages\`, \`openai-completions\`, \`openai-responses\`; on every other API a period is Pi's whatever the data) on two more routes, with the lifetimes providers.dev would publish for them (the only ones counted with): *short tier 1 h* (${ROUTES["short tier 1 h"].short} s and ${n(ROUTES["short tier 1 h"].long)} s, as a subscription login serves Claude; its answers report the 1-hour write for any marker) and *long tier 30 min* (${ROUTES["long tier 30 min"].short} s and ${n(ROUTES["long tier 30 min"].long)} s; its answers report the bucket the markers name). A request's lifetime is the one a marker states, else the route's for the tier asked; a write bucket an answer reports is evidence of a lifetime, and a period is kept warm only where it agrees (otherwise warming is stopped and Pi's idle warmer is told to stop too, even when thinking is enabled or prices are missing).`,
 		"",
-		"| Retention, route | Combinations | Kept warm (lifetimes) | Left to Pi |",
-		"| --- | --- | --- | --- |",
+		"| Retention, route | Combinations | Kept warm (lifetimes) | Stopped (Pi stopped) | Left to Pi |",
+		"| --- | --- | --- | --- | --- |",
 	);
 	for (const setup of setups) {
 		const list = extra.filter((o) => o.retention === setup[0] && o.data === setup[1]);
 		const t = sum(list);
 		push(
-			`| ${label(setup)} | ${n(list.length)} | ${n(t.warm)} (${t.lifetimes.join(", ") || "none"}) | ${n(list.length - t.warm)} |`,
+			`| ${label(setup)} | ${n(list.length)} | ${n(t.warm)} (${t.lifetimes.join(", ") || "none"}) | ${n(t.stoppedCount)} | ${n(t.piCount)} |`,
 		);
 	}
 	push("", `| API | ${setups.map(label).join(" | ")} |`, `| --- | ${setups.map(() => "---").join(" | ")} |`);
@@ -1073,10 +1165,9 @@ function routesSection(push: (...l: string[]) => number) {
 		const cells = setups.map(([r, d]) => {
 			const t = sum(extra.filter((o) => o.api === api && o.retention === r && o.data === d));
 			const warm = t.warm ? `warm ${t.warm} (${t.lifetimes.join(", ")})` : "";
-			const pi = t.pi.length
-				? `Pi ${t.pi.reduce((a, [, c]) => a + c, 0)} (${t.pi.map(([l, c]) => (t.pi.length > 1 ? `${l} ${c}` : l)).join(", ")})`
-				: "";
-			return [warm, pi].filter(Boolean).join(" · ");
+			const stopped = formatBucket("stopped", t.stopped);
+			const pi = formatBucket("Pi", t.pi);
+			return [warm, stopped, pi].filter(Boolean).join(" · ");
 		});
 		push(`| ${api} | ${cells.join(" | ")} |`);
 	}

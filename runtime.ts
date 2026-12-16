@@ -3,9 +3,16 @@
  * every cross-reload structure by `(canonicalAgentDir, instanceScope)` and session id.
  */
 import { randomBytes } from "node:crypto";
-import { chmodSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { canonicalDir, ReadingsClient } from "./readings/index.ts";
+import {
+	canonicalDir,
+	createReadingsCatalog,
+	parseDiskCache,
+	ReadingsClient,
+	readingsCachePath,
+	type ReadingsCatalog,
+} from "./readings/index.ts";
 
 /** The single process-wide global registry key owned by `pi-cache-keeper`. */
 export const RUNTIME_KEY = Symbol.for("pi-cache-keeper.runtime.v3");
@@ -49,7 +56,9 @@ export interface StartState {
 	/** Lazily created standalone v2 client — never instantiated while paired with `pi-provimux`. */
 	standaloneClient?: ReadingsClient;
 	/** Held standalone catalog fixed for this process once first populated (updated only on initial cold fill). */
-	heldCatalog?: import("./readings/index.ts").ReadingsCatalog;
+	heldCatalog?: ReadingsCatalog;
+	/** Disk cache stat stamp + parsed catalog, re-read strictly when `statSync` detects a change. */
+	liveDisk?: { stamp: string; catalog: ReadingsCatalog; source?: ReadingsCatalog };
 	/** Snapshot timestamp when standalone cache was last checked (ms since epoch), if known. */
 	checkedAt?: number;
 	/** Most recent warning emitted by standalone `ReadingsClient.ensureProviders`. */
@@ -162,6 +171,47 @@ export function getStandaloneClient(profile: ProfileRuntime, fetchImpl?: typeof 
 		});
 	}
 	return profile.start.standaloneClient;
+}
+
+/** Cheap `statSync` stamp for standalone disk cache change detection (zero file reads when unchanged). */
+export function diskStampOf(path: string): string | undefined {
+	try {
+		const st = statSync(path, { bigint: true });
+		return `${st.mtimeNs}:${st.ctimeNs}:${st.size}:${st.ino}`;
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * Live standalone `ReadingsCatalog` for period-validity, expiry, and dispatch checks: checks `statSync(cachePath)`
+ * and re-reads/parses the disk file ONLY when its `mtimeNs`/`ctimeNs`/`size`/`ino` changed (zero timers, zero watch).
+ */
+export function readStandaloneLiveCatalog(
+	profile: ProfileRuntime,
+	held: ReadingsCatalog,
+	inMemory: ReadingsCatalog,
+): ReadingsCatalog {
+	const path = readingsCachePath(profile.agentDir);
+	const stamp = diskStampOf(path);
+	const cached = profile.start.liveDisk;
+	if (inMemory.snapshot !== null && inMemory !== cached?.source) {
+		profile.start.liveDisk = { stamp: stamp ?? "", catalog: inMemory, source: inMemory };
+		return inMemory;
+	}
+	if (stamp !== undefined && stamp !== cached?.stamp) {
+		try {
+			const parsed = parseDiskCache(JSON.parse(readFileSync(path, "utf8")));
+			if (parsed) {
+				const shards = Object.values(parsed.providers).map((shard) => shard.body.data);
+				const reloaded = createReadingsCatalog(parsed.meta.body, shards, true);
+				profile.start.liveDisk = { stamp, catalog: reloaded, source: inMemory };
+				return reloaded;
+			}
+		} catch {}
+	}
+	if (cached) return cached.catalog;
+	return inMemory.snapshot !== null ? inMemory : held;
 }
 
 /** Clear isolated runtime state (for tests simulating a fresh Pi process). */

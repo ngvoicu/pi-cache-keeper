@@ -135,7 +135,11 @@ test("the rule as the settings say it", () => {
 	// The gateway says what it adds on the account is unknown (`adds` null): that is why, not providers.dev's prices.
 	assert.match(
 		keepWarmRule(120, false, false, true),
-		/sends none for this model and leaves keeping it warm to Pi \(the gateway says a payload rule set up for its account can change a request's cache settings, so how long the cache lasts and what a refresh or a miss costs are not known\)$/,
+		/sends none for this model and stops idle warming \(the gateway says a payload rule set up for its account can change a request's cache settings, so how long the cache lasts and what a refresh or a miss costs are not known\)$/,
+	);
+	assert.equal(
+		keepWarmRule(120, false, false, false, true),
+		"re-sends your last request with a one-token answer shortly before the cache expires, for up to 2 h after Pi goes idle; sends none for this model (providers.dev publishes no price for this model, so the cost of a miss is unknown)",
 	);
 	assert.deepEqual([0, 0.0031, 0.14, 2.0700069].map(formatUsd), ["$0", "$0.0031", "$0.14", "$2.07"]);
 });

@@ -8,19 +8,25 @@ Who keeps an idle cache warm, for every model in the catalog of pi-ai 1.9.0 (1,7
 - model data: none from providers.dev (every lifetime unknown, whatever Pi's catalog says), or providers.dev's entry for the model with a cache lifetime for both tiers (the extension counts with providers.dev's values only; the sweep uses 300 s and 3,600 s, so this shows the extension's behaviour with data, not the data);
 - thinking off, and `high` where the model has it.
 
-Each request is built by pi's own adapter for the model's API, with a system prompt, one tool and one user message, and passes through the extension as Pi sends it. Its answer reads the cached prompt and writes a little, reporting the 1-hour share of the write where pi's adapter reports one (Anthropic Messages, Bedrock). Keep-warm is on for 2 hours. "Kept warm" means the extension owns the idle period (Pi's own idle warming is told to stop) and sends one capped refresh before the cache expires; "Pi" means it is left to Pi's own warming and the extension sends nothing.
+Each request is built by pi's own adapter for the model's API, with a system prompt, one tool and one user message, and passes through the extension as Pi sends it. Its answer reads the cached prompt and writes a little, reporting the 1-hour share of the write where pi's adapter reports one (Anthropic Messages, Bedrock). Keep-warm is on for 2 hours. "Kept warm" means the extension owns the idle period (Pi's own idle warming is told to stop) and sends one capped refresh before the cache expires; "Stopped" means the extension declined the period for lifetime safety and told Pi's own idle warming to stop too (neither warms, and no unproven countdown is shown); "Pi" means it is left to Pi's own warming and the extension sends nothing.
 
 ## Totals
 
-| Retention, model data | Combinations | Kept warm (lifetimes) | Left to Pi |
-| --- | --- | --- | --- |
-| short, no data | 3,202 | 0 (none) | 3,202 |
-| short, with lifetimes | 3,202 | 1,770 (5 min) | 1,432 |
-| long, no data | 3,202 | 0 (none) | 3,202 |
-| long, with lifetimes | 3,202 | 748 (5 min, 1 h) | 2,454 |
-| all | 12,808 | 2,518 | 10,290 |
+| Retention, model data | Combinations | Kept warm (lifetimes) | Stopped (Pi stopped) | Left to Pi |
+| --- | --- | --- | --- | --- |
+| short, no data | 3,202 | 0 (none) | 0 | 3,202 |
+| short, with lifetimes | 3,202 | 1,770 (5 min) | 0 | 1,432 |
+| long, no data | 3,202 | 0 (none) | 0 | 3,202 |
+| long, with lifetimes | 3,202 | 748 (5 min, 1 h) | 1,409 | 1,045 |
+| all | 12,808 | 2,518 | 1,409 | 8,881 |
 
-A period the extension keeps warm always sends its refresh: where the model's prices make one refresh cost at least as much as the cache miss it would avoid (a cached read priced like an uncached one, or no discount at all), the period is left to Pi (*refresh costs a miss*).
+A period the extension keeps warm always sends its refresh: where the model's prices make one refresh cost at least as much as the cache miss it would avoid (a cached read priced like an uncached one, or no discount at all), the period is left to Pi (*refresh costs a miss*) unless a lifetime safety check stops warming first.
+
+## Stopped (Pi stopped), by reason
+
+| Reason (as `/cache-keeper` says it) | short, no data | short, with lifetimes | long, no data | long, with lifetimes | All |
+| --- | --- | --- | --- | --- | --- |
+| the request's cache lifetime does not match the model data (*stated lifetime ≠ data*) | 0 | 0 | 0 | 1,409 | 1,409 |
 
 ## Left to Pi, by reason
 
@@ -28,17 +34,16 @@ A period the extension keeps warm always sends its refresh: where the model's pr
 | --- | --- | --- | --- | --- | --- |
 | the cache lifetime is unknown (*no lifetime*) | 3,202 | 0 | 2,261 | 0 | 5,463 |
 | this API's requests are not re-sent by the extension (*API not re-sent*) | 0 | 694 | 164 | 694 | 1,552 |
-| the request's cache lifetime does not match the model data (*stated lifetime ≠ data*) | 0 | 0 | 0 | 1,169 | 1,169 |
-| the request turns thinking on (thinking: { type: "enabled" }), which a refresh capped at one output token cannot re-send as it was (*thinking enabled*) | 0 | 313 | 271 | 313 | 897 |
+| the request turns thinking on (thinking: { type: "enabled" }), which a refresh capped at one output token cannot re-send as it was (*thinking enabled*) | 0 | 313 | 271 | 285 | 869 |
 | no providers.dev entry serves the request (*no entry*) | 0 | 0 | 506 | 0 | 506 |
-| providers.dev publishes no complete price for this request (input, output, cache read and cache write), so what a refresh costs and the miss it avoids are unknown; keeping the cache warm is left to Pi (*no price*) | 0 | 246 | 0 | 246 | 492 |
+| providers.dev publishes no complete price for this request (input, output, cache read and cache write), so what a refresh costs and the miss it avoids are unknown; keeping the cache warm is left to Pi (*no price*) | 0 | 246 | 0 | 34 | 280 |
 | at this model's prices a refresh costs as much as a miss (*refresh costs a miss*) | 0 | 140 | 0 | 17 | 157 |
 | providers.dev publishes a cache-write price for this request that makes a miss cost nothing more than a read, so there is nothing to keep warm (*a miss costs nothing*) | 0 | 39 | 0 | 3 | 42 |
 | the request carries more than one cache lifetime (*two lifetimes*) | 0 | 0 | 0 | 12 | 12 |
 
 ## Per provider and API
 
-Counted in model setups: each model once with thinking off, and once more with thinking on where it has thinking. *Warm* is kept warm by the extension, at the lifetimes given; *Pi* is left to Pi, with the reasons in the short form of the table above.
+Counted in model setups: each model once with thinking off, and once more with thinking on where it has thinking. *Warm* is kept warm by the extension, at the lifetimes given; *stopped* is declined for lifetime safety with Pi's idle warmer stopped too; *Pi* is left to Pi, with the reasons in the short form of the tables above.
 
 | Provider | API | Models | short, no data | short, with lifetimes | long, no data | long, with lifetimes |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -48,24 +53,24 @@ Counted in model setups: each model once with thinking off, and once more with t
 | azure | azure-openai-responses | 41 | Pi 76 (no lifetime) | Pi 76 (API not re-sent) | Pi 76 (no lifetime) | Pi 76 (API not re-sent) |
 | azure | openai-completions | 1 | Pi 2 (no lifetime) | warm 2 (5 min) | Pi 2 (no lifetime) | warm 2 (5 min) |
 | baseten | openai-completions | 14 | Pi 28 (no lifetime) | warm 26 (5 min) · Pi 2 (a miss costs nothing) | Pi 28 (no lifetime) | warm 26 (5 min) · Pi 2 (a miss costs nothing) |
-| cerebras | openai-completions | 2 | Pi 4 (no lifetime) | Pi 4 (a miss costs nothing) | Pi 4 (no lifetime) | Pi 4 (stated lifetime ≠ data) |
+| cerebras | openai-completions | 2 | Pi 4 (no lifetime) | Pi 4 (a miss costs nothing) | Pi 4 (no lifetime) | stopped 4 (stated lifetime ≠ data) |
 | cloudflare-ai-gateway | anthropic-messages | 15 | Pi 30 (no lifetime) | warm 27 (5 min) · Pi 3 (thinking enabled) | Pi 30 (no entry 27, thinking enabled 3) | warm 27 (1 h) · Pi 3 (thinking enabled) |
 | cloudflare-ai-gateway | openai-completions | 13 | Pi 21 (no lifetime) | warm 18 (5 min) · Pi 3 (refresh costs a miss 2, thinking enabled 1) | Pi 21 (no lifetime) | warm 18 (5 min) · Pi 3 (refresh costs a miss 2, thinking enabled 1) |
-| cloudflare-ai-gateway | openai-responses | 28 | Pi 51 (no lifetime) | warm 47 (5 min) · Pi 4 (refresh costs a miss) | Pi 51 (no lifetime) | Pi 51 (stated lifetime ≠ data) |
+| cloudflare-ai-gateway | openai-responses | 28 | Pi 51 (no lifetime) | warm 47 (5 min) · Pi 4 (refresh costs a miss) | Pi 51 (no lifetime) | stopped 51 (stated lifetime ≠ data) |
 | cloudflare-workers-ai | openai-completions | 13 | Pi 21 (no lifetime) | warm 18 (5 min) · Pi 3 (refresh costs a miss 2, thinking enabled 1) | Pi 21 (no lifetime) | warm 18 (5 min) · Pi 3 (refresh costs a miss 2, thinking enabled 1) |
-| deepseek | openai-completions | 2 | Pi 4 (no lifetime) | warm 2 (5 min) · Pi 2 (thinking enabled) | Pi 4 (no lifetime) | Pi 4 (stated lifetime ≠ data 2, thinking enabled 2) |
+| deepseek | openai-completions | 2 | Pi 4 (no lifetime) | warm 2 (5 min) · Pi 2 (thinking enabled) | Pi 4 (no lifetime) | stopped 4 (stated lifetime ≠ data) |
 | fireworks | anthropic-messages | 26 | Pi 52 (no lifetime) | warm 51 (5 min) · Pi 1 (thinking enabled) | Pi 52 (no lifetime) | warm 51 (5 min) · Pi 1 (thinking enabled) |
 | fireworks | openai-completions | 19 | Pi 38 (no lifetime) | warm 38 (5 min) | Pi 38 (no lifetime) | warm 38 (5 min) |
 | github-copilot | anthropic-messages | 10 | Pi 20 (no lifetime) | warm 19 (5 min) · Pi 1 (thinking enabled) | Pi 20 (no entry 19, thinking enabled 1) | warm 19 (1 h) · Pi 1 (thinking enabled) |
-| github-copilot | openai-completions | 6 | Pi 12 (no lifetime) | warm 12 (5 min) | Pi 12 (no lifetime) | Pi 12 (stated lifetime ≠ data) |
-| github-copilot | openai-responses | 17 | Pi 34 (no lifetime) | warm 34 (5 min) | Pi 34 (no lifetime) | Pi 34 (stated lifetime ≠ data) |
+| github-copilot | openai-completions | 6 | Pi 12 (no lifetime) | warm 12 (5 min) | Pi 12 (no lifetime) | stopped 12 (stated lifetime ≠ data) |
+| github-copilot | openai-responses | 17 | Pi 34 (no lifetime) | warm 34 (5 min) | Pi 34 (no lifetime) | stopped 34 (stated lifetime ≠ data) |
 | google-ai-ultra | google-interactions | 4 | Pi 8 (no lifetime) | Pi 8 (API not re-sent) | Pi 8 (no lifetime) | Pi 8 (API not re-sent) |
 | google-vertex | google-vertex | 14 | Pi 28 (no lifetime) | Pi 28 (API not re-sent) | Pi 28 (no lifetime) | Pi 28 (API not re-sent) |
 | google | google-generative-ai | 24 | Pi 48 (no lifetime) | Pi 48 (API not re-sent) | Pi 48 (no lifetime) | Pi 48 (API not re-sent) |
-| groq | openai-completions | 4 | Pi 8 (no lifetime) | warm 2 (5 min) · Pi 6 (refresh costs a miss) | Pi 8 (no lifetime) | Pi 8 (stated lifetime ≠ data) |
-| huggingface | openai-completions | 95 | Pi 166 (no lifetime) | warm 135 (5 min) · Pi 31 (refresh costs a miss 26, a miss costs nothing 5) | Pi 166 (no lifetime) | Pi 166 (stated lifetime ≠ data) |
-| kimi-coding | openai-completions | 6 | Pi 12 (no lifetime) | warm 11 (5 min) · Pi 1 (thinking enabled) | Pi 12 (no lifetime) | Pi 12 (stated lifetime ≠ data 11, thinking enabled 1) |
-| meta | openai-responses | 8 | Pi 16 (no lifetime) | warm 16 (5 min) | Pi 16 (no lifetime) | Pi 16 (stated lifetime ≠ data) |
+| groq | openai-completions | 4 | Pi 8 (no lifetime) | warm 2 (5 min) · Pi 6 (refresh costs a miss) | Pi 8 (no lifetime) | stopped 8 (stated lifetime ≠ data) |
+| huggingface | openai-completions | 95 | Pi 166 (no lifetime) | warm 135 (5 min) · Pi 31 (refresh costs a miss 26, a miss costs nothing 5) | Pi 166 (no lifetime) | stopped 166 (stated lifetime ≠ data) |
+| kimi-coding | openai-completions | 6 | Pi 12 (no lifetime) | warm 11 (5 min) · Pi 1 (thinking enabled) | Pi 12 (no lifetime) | stopped 12 (stated lifetime ≠ data) |
+| meta | openai-responses | 8 | Pi 16 (no lifetime) | warm 16 (5 min) | Pi 16 (no lifetime) | stopped 16 (stated lifetime ≠ data) |
 | minimax-cn | anthropic-messages | 5 | Pi 10 (no lifetime) | warm 7 (5 min) · Pi 3 (thinking enabled) | Pi 10 (no entry 7, thinking enabled 3) | warm 7 (1 h) · Pi 3 (thinking enabled) |
 | minimax | anthropic-messages | 5 | Pi 10 (no lifetime) | warm 7 (5 min) · Pi 3 (thinking enabled) | Pi 10 (no entry 7, thinking enabled 3) | warm 7 (1 h) · Pi 3 (thinking enabled) |
 | mistral | mistral-conversations | 22 | Pi 33 (no lifetime) | Pi 33 (API not re-sent) | Pi 33 (no lifetime) | Pi 33 (API not re-sent) |
@@ -73,45 +78,45 @@ Counted in model setups: each model once with thinking off, and once more with t
 | moonshotai | openai-completions | 6 | Pi 12 (no lifetime) | warm 9 (5 min) · Pi 3 (thinking enabled) | Pi 12 (no lifetime) | warm 9 (1 h) · Pi 3 (thinking enabled) |
 | nvidia | openai-completions | 12 | Pi 24 (no lifetime) | Pi 24 (no price) | Pi 24 (no lifetime) | Pi 24 (no price) |
 | openai-codex | openai-codex-responses | 10 | Pi 20 (no lifetime) | Pi 20 (API not re-sent) | Pi 20 (no lifetime) | Pi 20 (API not re-sent) |
-| openai | openai-responses | 41 | Pi 76 (no lifetime) | warm 72 (5 min) · Pi 4 (refresh costs a miss) | Pi 76 (no lifetime) | Pi 76 (stated lifetime ≠ data 64, two lifetimes 12) |
+| openai | openai-responses | 41 | Pi 76 (no lifetime) | warm 72 (5 min) · Pi 4 (refresh costs a miss) | Pi 76 (no lifetime) | stopped 64 (stated lifetime ≠ data) · Pi 12 (two lifetimes) |
 | opencode-go | anthropic-messages | 7 | Pi 14 (no lifetime) | warm 8 (5 min) · Pi 6 (thinking enabled) | Pi 14 (no entry 8, thinking enabled 6) | warm 8 (1 h) · Pi 6 (thinking enabled) |
 | opencode-go | google-generative-ai | 1 | Pi 2 (no lifetime) | Pi 2 (API not re-sent) | Pi 2 (no lifetime) | Pi 2 (API not re-sent) |
-| opencode-go | openai-completions | 16 | Pi 32 (no lifetime) | warm 26 (5 min) · Pi 6 (no price 4, thinking enabled 2) | Pi 32 (no lifetime) | Pi 32 (stated lifetime ≠ data 26, no price 4, thinking enabled 2) |
-| opencode-go | openai-responses | 7 | Pi 14 (no lifetime) | warm 10 (5 min) · Pi 4 (no price) | Pi 14 (no lifetime) | Pi 14 (stated lifetime ≠ data 10, no price 4) |
+| opencode-go | openai-completions | 16 | Pi 32 (no lifetime) | warm 26 (5 min) · Pi 6 (no price 4, thinking enabled 2) | Pi 32 (no lifetime) | stopped 32 (stated lifetime ≠ data) |
+| opencode-go | openai-responses | 7 | Pi 14 (no lifetime) | warm 10 (5 min) · Pi 4 (no price) | Pi 14 (no lifetime) | stopped 14 (stated lifetime ≠ data) |
 | opencode | anthropic-messages | 17 | Pi 34 (no lifetime) | warm 29 (5 min) · Pi 5 (thinking enabled) | Pi 34 (no entry 29, thinking enabled 5) | warm 29 (1 h) · Pi 5 (thinking enabled) |
 | opencode | google-generative-ai | 9 | Pi 18 (no lifetime) | Pi 18 (API not re-sent) | Pi 18 (no lifetime) | Pi 18 (API not re-sent) |
-| opencode | openai-completions | 24 | Pi 48 (no lifetime) | warm 28 (5 min) · Pi 20 (no price) | Pi 48 (no lifetime) | warm 6 (5 min) · Pi 42 (stated lifetime ≠ data 22, no price 20) |
-| opencode | openai-responses | 36 | Pi 72 (no lifetime) | warm 62 (5 min) · Pi 10 (no price 6, a miss costs nothing 4) | Pi 72 (no lifetime) | Pi 72 (stated lifetime ≠ data 66, no price 6) |
+| opencode | openai-completions | 24 | Pi 48 (no lifetime) | warm 28 (5 min) · Pi 20 (no price) | Pi 48 (no lifetime) | warm 6 (5 min) · stopped 42 (stated lifetime ≠ data) |
+| opencode | openai-responses | 36 | Pi 72 (no lifetime) | warm 62 (5 min) · Pi 10 (no price 6, a miss costs nothing 4) | Pi 72 (no lifetime) | stopped 72 (stated lifetime ≠ data) |
 | openrouter | anthropic-messages | 23 | Pi 46 (no lifetime) | warm 42 (5 min) · Pi 4 (thinking enabled) | Pi 46 (no entry 42, thinking enabled 4) | warm 42 (1 h) · Pi 4 (thinking enabled) |
-| openrouter | openai-completions | 397 | Pi 734 (no lifetime) | warm 589 (5 min) · Pi 145 (refresh costs a miss 83, no price 39, a miss costs nothing 23) | Pi 734 (no lifetime) | warm 30 (1 h) · Pi 704 (stated lifetime ≠ data 665, no price 39) |
-| qwen-token-plan-cn | openai-completions | 19 | Pi 38 (no lifetime) | Pi 38 (no price) | Pi 38 (no lifetime) | Pi 38 (no price) |
-| qwen-token-plan-individual-cn | openai-completions | 13 | Pi 26 (no lifetime) | Pi 26 (no price) | Pi 26 (no lifetime) | Pi 26 (no price) |
-| qwen-token-plan-individual | openai-completions | 13 | Pi 26 (no lifetime) | Pi 26 (no price) | Pi 26 (no lifetime) | Pi 26 (no price) |
-| qwen-token-plan | openai-completions | 19 | Pi 38 (no lifetime) | Pi 38 (no price) | Pi 38 (no lifetime) | Pi 38 (no price) |
+| openrouter | openai-completions | 397 | Pi 734 (no lifetime) | warm 589 (5 min) · Pi 145 (refresh costs a miss 83, no price 39, a miss costs nothing 23) | Pi 734 (no lifetime) | warm 30 (1 h) · stopped 704 (stated lifetime ≠ data) |
+| qwen-token-plan-cn | openai-completions | 19 | Pi 38 (no lifetime) | Pi 38 (no price) | Pi 38 (no lifetime) | stopped 38 (stated lifetime ≠ data) |
+| qwen-token-plan-individual-cn | openai-completions | 13 | Pi 26 (no lifetime) | Pi 26 (no price) | Pi 26 (no lifetime) | stopped 26 (stated lifetime ≠ data) |
+| qwen-token-plan-individual | openai-completions | 13 | Pi 26 (no lifetime) | Pi 26 (no price) | Pi 26 (no lifetime) | stopped 26 (stated lifetime ≠ data) |
+| qwen-token-plan | openai-completions | 19 | Pi 38 (no lifetime) | Pi 38 (no price) | Pi 38 (no lifetime) | stopped 38 (stated lifetime ≠ data) |
 | radius | pi-messages | 40 | Pi 80 (no lifetime) | Pi 80 (API not re-sent) | Pi 80 (no lifetime) | Pi 80 (API not re-sent) |
 | together | openai-completions | 23 | Pi 46 (no lifetime) | warm 46 (5 min) | Pi 46 (no lifetime) | warm 46 (5 min) |
 | vercel-ai-gateway | anthropic-messages | 311 | Pi 581 (no lifetime) | warm 317 (5 min) · Pi 264 (thinking enabled 242, refresh costs a miss 13, no price 8, a miss costs nothing 1) | Pi 581 (no entry 339, thinking enabled 242) | warm 317 (1 h) · Pi 264 (thinking enabled 242, refresh costs a miss 13, no price 8, a miss costs nothing 1) |
 | xai | openai-responses | 4 | Pi 8 (no lifetime) | warm 8 (5 min) | Pi 8 (no lifetime) | warm 8 (5 min) |
-| xiaomi-token-plan-ams | openai-completions | 3 | Pi 6 (no lifetime) | Pi 6 (no price 3, thinking enabled 3) | Pi 6 (no lifetime) | Pi 6 (no price 3, thinking enabled 3) |
-| xiaomi-token-plan-cn | openai-completions | 3 | Pi 6 (no lifetime) | Pi 6 (no price 3, thinking enabled 3) | Pi 6 (no lifetime) | Pi 6 (no price 3, thinking enabled 3) |
-| xiaomi-token-plan-sgp | openai-completions | 3 | Pi 6 (no lifetime) | Pi 6 (no price 3, thinking enabled 3) | Pi 6 (no lifetime) | Pi 6 (no price 3, thinking enabled 3) |
-| xiaomi | openai-completions | 3 | Pi 6 (no lifetime) | warm 3 (5 min) · Pi 3 (thinking enabled) | Pi 6 (no lifetime) | Pi 6 (stated lifetime ≠ data 3, thinking enabled 3) |
-| zai-coding-cn | openai-completions | 3 | Pi 6 (no lifetime) | warm 3 (5 min) · Pi 3 (thinking enabled) | Pi 6 (no lifetime) | Pi 6 (stated lifetime ≠ data 3, thinking enabled 3) |
-| zai | openai-completions | 8 | Pi 16 (no lifetime) | warm 6 (5 min) · Pi 10 (thinking enabled 8, no price 2) | Pi 16 (no lifetime) | Pi 16 (thinking enabled 8, stated lifetime ≠ data 6, no price 2) |
+| xiaomi-token-plan-ams | openai-completions | 3 | Pi 6 (no lifetime) | Pi 6 (no price 3, thinking enabled 3) | Pi 6 (no lifetime) | stopped 6 (stated lifetime ≠ data) |
+| xiaomi-token-plan-cn | openai-completions | 3 | Pi 6 (no lifetime) | Pi 6 (no price 3, thinking enabled 3) | Pi 6 (no lifetime) | stopped 6 (stated lifetime ≠ data) |
+| xiaomi-token-plan-sgp | openai-completions | 3 | Pi 6 (no lifetime) | Pi 6 (no price 3, thinking enabled 3) | Pi 6 (no lifetime) | stopped 6 (stated lifetime ≠ data) |
+| xiaomi | openai-completions | 3 | Pi 6 (no lifetime) | warm 3 (5 min) · Pi 3 (thinking enabled) | Pi 6 (no lifetime) | stopped 6 (stated lifetime ≠ data) |
+| zai-coding-cn | openai-completions | 3 | Pi 6 (no lifetime) | warm 3 (5 min) · Pi 3 (thinking enabled) | Pi 6 (no lifetime) | stopped 6 (stated lifetime ≠ data) |
+| zai | openai-completions | 8 | Pi 16 (no lifetime) | warm 6 (5 min) · Pi 10 (thinking enabled 8, no price 2) | Pi 16 (no lifetime) | stopped 16 (stated lifetime ≠ data) |
 
 ## Routes whose tiers last otherwise
 
-The 5,016 combinations of the three APIs the extension re-sends (`anthropic-messages`, `openai-completions`, `openai-responses`; on every other API a period is Pi's whatever the data) on two more routes, with the lifetimes providers.dev would publish for them (the only ones counted with): *short tier 1 h* (3600 s and 3,600 s, as a subscription login serves Claude; its answers report the 1-hour write for any marker) and *long tier 30 min* (300 s and 1,800 s; its answers report the bucket the markers name). A request's lifetime is the one a marker states, else the route's for the tier asked; a write bucket an answer reports is evidence of a lifetime, and a period is kept warm only where it agrees.
+The 5,016 combinations of the three APIs the extension re-sends (`anthropic-messages`, `openai-completions`, `openai-responses`; on every other API a period is Pi's whatever the data) on two more routes, with the lifetimes providers.dev would publish for them (the only ones counted with): *short tier 1 h* (3600 s and 3,600 s, as a subscription login serves Claude; its answers report the 1-hour write for any marker) and *long tier 30 min* (300 s and 1,800 s; its answers report the bucket the markers name). A request's lifetime is the one a marker states, else the route's for the tier asked; a write bucket an answer reports is evidence of a lifetime, and a period is kept warm only where it agrees (otherwise warming is stopped and Pi's idle warmer is told to stop too, even when thinking is enabled or prices are missing).
 
-| Retention, route | Combinations | Kept warm (lifetimes) | Left to Pi |
-| --- | --- | --- | --- |
-| short, short tier 1 h | 2,508 | 1,740 (1 h) | 768 |
-| long, short tier 1 h | 2,508 | 730 (1 h) | 1,778 |
-| short, long tier 30 min | 2,508 | 1,770 (5 min) | 738 |
-| long, long tier 30 min | 2,508 | 216 (5 min) | 2,292 |
+| Retention, route | Combinations | Kept warm (lifetimes) | Stopped (Pi stopped) | Left to Pi |
+| --- | --- | --- | --- | --- |
+| short, short tier 1 h | 2,508 | 1,740 (1 h) | 30 | 738 |
+| long, short tier 1 h | 2,508 | 730 (1 h) | 1,445 | 333 |
+| short, long tier 30 min | 2,508 | 1,770 (5 min) | 0 | 738 |
+| long, long tier 30 min | 2,508 | 216 (5 min) | 2,240 | 52 |
 
 | API | short, short tier 1 h | long, short tier 1 h | short, long tier 30 min | long, long tier 30 min |
 | --- | --- | --- | --- | --- |
-| anthropic-messages | warm 535 (1 h) · Pi 294 (thinking enabled 272, refresh costs a miss 13, no price 8, a miss costs nothing 1) | warm 535 (1 h) · Pi 294 (thinking enabled 272, refresh costs a miss 13, no price 8, a miss costs nothing 1) | warm 535 (5 min) · Pi 294 (thinking enabled 272, refresh costs a miss 13, no price 8, a miss costs nothing 1) | warm 51 (5 min) · Pi 778 (stated lifetime ≠ data 498, thinking enabled 272, no price 8) |
-| openai-completions | warm 956 (1 h) · Pi 452 (no price 228, refresh costs a miss 119, thinking enabled 41, a miss costs nothing 34, route's lifetime unconfirmed 30) | warm 187 (1 h) · Pi 1221 (stated lifetime ≠ data 946, no price 228, thinking enabled 41, refresh costs a miss 4, a miss costs nothing 2) | warm 986 (5 min) · Pi 422 (no price 228, refresh costs a miss 119, thinking enabled 41, a miss costs nothing 34) | warm 157 (5 min) · Pi 1251 (stated lifetime ≠ data 976, no price 228, thinking enabled 41, refresh costs a miss 4, a miss costs nothing 2) |
-| openai-responses | warm 249 (1 h) · Pi 22 (no price 10, refresh costs a miss 8, a miss costs nothing 4) | warm 8 (1 h) · Pi 263 (stated lifetime ≠ data 253, no price 10) | warm 249 (5 min) · Pi 22 (no price 10, refresh costs a miss 8, a miss costs nothing 4) | warm 8 (5 min) · Pi 263 (stated lifetime ≠ data 241, two lifetimes 12, no price 10) |
+| anthropic-messages | warm 535 (1 h) · Pi 294 (thinking enabled 272, refresh costs a miss 13, no price 8, a miss costs nothing 1) | warm 535 (1 h) · Pi 294 (thinking enabled 272, refresh costs a miss 13, no price 8, a miss costs nothing 1) | warm 535 (5 min) · Pi 294 (thinking enabled 272, refresh costs a miss 13, no price 8, a miss costs nothing 1) | warm 51 (5 min) · stopped 777 (stated lifetime ≠ data) · Pi 1 (thinking enabled) |
+| openai-completions | warm 956 (1 h) · stopped 30 (route's lifetime unconfirmed) · Pi 422 (no price 228, refresh costs a miss 119, thinking enabled 41, a miss costs nothing 34) | warm 187 (1 h) · stopped 1182 (stated lifetime ≠ data) · Pi 39 (no price 26, thinking enabled 7, refresh costs a miss 4, a miss costs nothing 2) | warm 986 (5 min) · Pi 422 (no price 228, refresh costs a miss 119, thinking enabled 41, a miss costs nothing 34) | warm 157 (5 min) · stopped 1212 (stated lifetime ≠ data) · Pi 39 (no price 26, thinking enabled 7, refresh costs a miss 4, a miss costs nothing 2) |
+| openai-responses | warm 249 (1 h) · Pi 22 (no price 10, refresh costs a miss 8, a miss costs nothing 4) | warm 8 (1 h) · stopped 263 (stated lifetime ≠ data) | warm 249 (5 min) · Pi 22 (no price 10, refresh costs a miss 8, a miss costs nothing 4) | warm 8 (5 min) · stopped 251 (stated lifetime ≠ data) · Pi 12 (two lifetimes) |

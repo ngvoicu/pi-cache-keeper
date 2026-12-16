@@ -1,29 +1,12 @@
 /**
  * The only owner of "when does this cache expire, as far as anything seen says".
  *
- * A keep-warm period the extension took at its start has a clock (`PeriodClock`). It holds everything seen about the
- * period's cache: the time of the period's answer, the lifetime its request came by and how, the route that served it, the extension's own refreshes that reported a hit (when each left) and what they wrote; and, on
- * every read, what the answer wrote (and the model's latest write before it), Pi's refreshes since the answer and the
- * route's lifetime for the request's tier read now. It does not know
- * who warms the period, and it is told nothing about that.
- *
- * Three values only move one way:
- * - the floor: the shortest lifetime anything read has allowed. It starts at the period's lifetime and each read lowers it
- *   to the shortest lifetime of the evidence then (lifetime-evidence.ts). It never rises again. Zero: no lifetime can be
- *   read for a request that states none.
- * - the last sure fact: the later of the answer's time and the moment the latest of the extension's refreshes that reported
- *   a hit left. Pi's refreshes never move it: they are recorded when their answer came back, not when they left.
- * - the route changed: set once a request of the period's model was served by another route than the answer's; never
- *   unset, also when the first route is seen again (a cache on one route says nothing about another's).
- *
- * One reading (`cacheView`), with two edges:
- * - `sendBy`, what anything that sends (a refresh, a summary) relies on: the last sure fact plus the floor. Unknown where
- *   the route changed or the floor is zero: then nothing is sent.
- * - `goneBy`, only for what Pi's own warming is told about a period handed over to it: the later of the last sure fact
- *   and Pi's latest refresh, plus the floor. At or after it, nothing seen says the cache can be alive.
- *
- * Outside a taken period (keep-warm off, a period never taken, another branch, another model) the reading is
- * `cacheState` with keep-warm off, exactly; keep-warm switched off inside a taken period adds the clock's latest hit.
+ * `PeriodClock` commits the period's answer time, lifetime contract, serving route, and starting gateway `adds`, plus
+ * the extension's own hit refreshes and writes. On every read (`cacheView`), it evaluates live route lifetime, live
+ * gateway `adds`, and all observed writes via `lifetime-evidence.ts`. Once contradicted or drifted, `#against` sticks
+ * permanently until the next real user answer (ending warming in `ClockView`); `#floor` is monotonic and never rises
+ * (dropping to `0` when the live lifetime is unknown/zero or a split-capable long write lacks a breakdown), and
+ * `sendBy` is omitted whenever the serving route or gateway `adds` changed or `#floor` reaches `0`.
  */
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
@@ -32,11 +15,11 @@ import { formatDuration } from "./format.ts";
 import type { CacheMarker } from "./keep-warm.ts";
 import {
 	agrees,
+	hourCacheMs,
 	periodLifetime,
 	requestLifetime,
-	routeLifetime,
+	sameAdds,
 	shortestMs,
-	hourCacheMs,
 	type Evidence,
 	type PeriodLifetime,
 	type Report,
@@ -99,14 +82,6 @@ interface How {
 	asked: RequestLifetime;
 	dataMs?: number;
 	markerAt?: string;
-	/**
-	 * The lifetime the route gives a request that states none, as the period's answer reported it, where the route's
-	 * data then (`startDataMs`) said otherwise (see `start`).
-	 */
-	reportedMs?: number;
-	startDataMs?: number;
-	/** The lifetime to rely on in the 1-hour cache on the route, from its data at the start (hourCacheMs). */
-	hourMs?: number;
 }
 
 /** A "no" of lifetime-evidence.ts in words, with what the footer says of it. */
@@ -120,19 +95,32 @@ function disagreement(
 	const period = formatDuration(lifetime.ms);
 	const by = lifetime.stated
 		? "as it states"
-		: how.reportedMs !== undefined
-			? "as the route's answer reported"
-			: how.dataMs !== undefined
-				? "by the route's data"
-				: how.markerAt
-					? "by its marker's default"
-					: "by its format's default";
+		: how.dataMs !== undefined
+			? "by the route's data"
+			: how.markerAt
+				? "by its marker's default"
+				: "by its format's default";
 	const lasts = `the request's cache lasts ${period} ${by}`;
 	const what = (w: Written) =>
 		w === "both"
 			? "a cache write partly in the 5-minute and partly in the 1-hour cache"
 			: `a ${w === "hour" ? "60 min" : "5 min"} cache write`;
 	if (verdict.why === "unconfirmed") {
+		if (verdict.report?.from === "refresh")
+			return no(
+				"the refresh wrote otherwise",
+				`the extension's refresh did not report which cache it wrote; ${lasts}`,
+			);
+		if (verdict.report?.from === "Pi's refresh")
+			return no(
+				"Pi's refresh wrote otherwise",
+				`a refresh of Pi's after the answer did not report which cache it wrote; ${lasts}`,
+			);
+		if (lifetime.stated)
+			return no(
+				"route's lifetime unconfirmed",
+				`the request states a ${period} cache lifetime, and no answer on this branch reported a confirmed 1-hour cache write`,
+			);
 		const marker = how.markerAt
 			? `(${how.markerAt}), and the route's lifetime for its tier (${period}) is not the 5 min that marker defaults to`
 			: `(it carries no cache marker), and the route's lifetime for its tier (${period}) is not the 5 min a request without one defaults to`;
@@ -142,6 +130,7 @@ function disagreement(
 		);
 	}
 	if (verdict.why === "route") {
+		if (atStart && verdict.routeMs === undefined) return no("no cache lifetime", "the cache lifetime is unknown");
 		if (atStart && lifetime.stated)
 			return no("lifetime differs from the data", "the request's cache lifetime does not match the model data");
 		const now =
@@ -180,6 +169,19 @@ function routeChanged(atAnswer: string, since: string): { reason: string; label:
 	};
 }
 
+/** Gateway `adds` changed or became unknown (`null`) since the period's answer. */
+const addsDrifted = (liveAdds: Record<string, string> | null): { reason: string; label: string } =>
+	liveAdds === null
+		? {
+				label: "the gateway may change the cache",
+				reason:
+					"the gateway says a payload rule set up for the account that serves this model can change a request's cache settings, so how long the cache lasts and what writing it costs are not known",
+			}
+		: {
+				label: "the gateway's cache settings changed",
+				reason: "what the gateway adds to requests on this account changed since the answer that wrote this cache",
+			};
+
 /** The reports a period starts with: its answer, and the model's latest write up to it where the answer itself wrote none. */
 function answerReports(facts: StartFacts): Report[] {
 	const answer = facts.answerWritten ?? "nothing";
@@ -192,8 +194,15 @@ function answerReports(facts: StartFacts): Report[] {
 const piReports = (facts: StartFacts): Report[] =>
 	(facts.piRefreshes ?? []).map((w) => ({ from: "Pi's refresh" as const, written: w.written }));
 
+interface LivePeriodRead {
+	routeKey: string;
+	dataMs: number | undefined;
+	longMs?: number;
+	adds?: Record<string, string> | null;
+}
+
 // The one reading of a clock, for `cacheView` only (set in the class's static block, so nothing else can call it).
-let readClock: (clock: PeriodClock, kept: CacheState, routeKey: string, dataMs: number | undefined) => CacheView;
+let readClock: (clock: PeriodClock, kept: CacheState, live: LivePeriodRead) => CacheView;
 let answerOf: (clock: PeriodClock) => number;
 let hitOf: (clock: PeriodClock) => number | undefined;
 
@@ -203,10 +212,13 @@ export class PeriodClock {
 	readonly #source: string;
 	readonly #how: Omit<How, "dataMs">;
 	readonly #routeKey: string;
+	readonly #startAdds: Record<string, string>;
+	readonly #startHourMs: number;
 	#floor: number;
 	#hitAt: number | undefined;
 	readonly #own: Written[] = [];
 	#otherRoute: string | undefined;
+	#addsChanged = false;
 	#against: { reason: string; label: string } | undefined;
 
 	private constructor(o: {
@@ -215,75 +227,53 @@ export class PeriodClock {
 		source: string;
 		how: Omit<How, "dataMs">;
 		routeKey: string;
+		startAdds: Record<string, string>;
+		startHourMs: number;
 	}) {
 		this.#answeredAt = o.answeredAt;
 		this.#lifetime = o.lifetime;
 		this.#source = o.source;
 		this.#how = o.how;
 		this.#routeKey = o.routeKey;
+		this.#startAdds = o.startAdds;
+		this.#startHourMs = o.startHourMs;
 		this.#floor = o.lifetime.ms;
 	}
 
 	/**
-	 * The period's start: a clock where everything seen agrees with the lifetime the request came by, else why not. The
-	 * request's lifetime is the one its markers state; else, in a format whose answers report which cache they wrote
-	 * (one with a default of its own: the route's control's default, `defaultMs`, providers.dev's row 16), the hour where the period's own answer reported all of its write as 1-hour writes
-	 * and the route's data for the tier (or the format's default) gives less, the 1-hour cache's lifetime (the route's
-	 * data for its long tier where it is one of that cache, else the hour: a gateway may serve a marker without ttl for an
-	 * hour); else the route's data for the tier asked (`dataMs`) with its format's default. It must be the one the
-	 * start facts count with. Only the period's own answer confirms a lifetime that is not the format's default
-	 * (lifetime-evidence.ts), so an earlier answer's write is not taken for it here.
+	 * The period's start: a clock where everything seen agrees with the live published lifetime and starting gateway
+	 * `adds`, else why not. Never freezes `reportedMs` and never falls back to a default when `dataMs` is unknown.
 	 */
 	static start(o: {
 		facts: StartFacts;
 		api: string;
 		cache: RequestCache;
 		dataMs: number | undefined;
-		defaultMs?: number;
+		baseMs?: number;
 		longMs?: number;
 		routeKey: string;
+		adds?: Record<string, string> | null;
 	}): { clock: PeriodClock } | { declined: { reason: string; label: string } } {
+		if (o.adds === null) return { declined: addsDrifted(null) };
 		const implied = o.cache.markers.find((m) => m.implied);
 		const asked = requestLifetime(
 			o.api,
 			o.cache.markers.find((m) => m.ms !== undefined && !m.implied)?.ms,
-			o.defaultMs,
+			o.baseMs,
 			implied !== undefined,
 		);
-		// Only positive evidence, and only for a longer lifetime: the answer reported all of its write as 1-hour writes
-		// (`cacheWrite1h` covering the whole write), where the route's data (or the format's default) gives less. No split
-		// (Pi reads a missing one as no 1-hour writes), a mixed write or a 5-minute write is no evidence: as 0.11.3.
-		const floorMs = o.dataMs ?? asked.defaultMs;
-		// How long to rely on the 1-hour cache is the route's data for it (`longMs`), else the hour: the write says which cache.
 		const hourMs = hourCacheMs(o.longMs);
-		const reportedMs =
-			asked.statedMs === undefined &&
-			asked.defaultMs !== undefined &&
-			o.facts.answerWritten === "hour" &&
-			floorMs !== undefined &&
-			hourMs > floorMs
-				? hourMs
-				: undefined;
-		// The route's lifetime for the request: what its answer reported the route gives, over the data.
-		const routeData = reportedMs ?? o.dataMs;
-		const lifetime = periodLifetime(asked, routeData);
-		if (!lifetime) return { declined: { label: "no cache lifetime", reason: "the cache lifetime is unknown" } };
-		const how = {
-			asked,
-			hourMs,
-			...(implied ? { markerAt: implied.at } : {}),
-			...(reportedMs !== undefined
-				? { reportedMs, ...(o.dataMs !== undefined ? { startDataMs: o.dataMs } : {}) }
-				: {}),
-		};
+		const lifetime = periodLifetime(asked, o.dataMs);
+		if (!lifetime || lifetime.ms <= 0)
+			return { declined: { label: "no cache lifetime", reason: "the cache lifetime is unknown" } };
+		const how = { asked, ...(implied ? { markerAt: implied.at } : {}) };
 		const answered = answerReports(o.facts);
 		const verdict = agrees(
 			lifetime,
-			{ reports: [...answered, ...piReports(o.facts)], routeMs: routeLifetime(asked, routeData), hourMs },
+			{ reports: [...answered, ...piReports(o.facts)], routeMs: o.dataMs, hourMs },
 			true,
 		);
 		if (!verdict.agrees) return { declined: disagreement(verdict, lifetime, { ...how, dataMs: o.dataMs }, true) };
-		// The lifetime the start facts count with (the model's latest write, else the data) is the period's.
 		if (o.facts.answeredAt === undefined || !o.facts.lifetime || lifetime.ms !== o.facts.lifetime.ms) {
 			return {
 				declined: {
@@ -299,6 +289,8 @@ export class PeriodClock {
 				source: o.facts.lifetime.source,
 				how,
 				routeKey: o.routeKey,
+				startAdds: { ...(o.adds ?? {}) },
+				startHourMs: hourMs,
 			}),
 		};
 	}
@@ -321,37 +313,37 @@ export class PeriodClock {
 	static {
 		answerOf = (clock) => clock.#answeredAt;
 		hitOf = (clock) => clock.#hitAt;
-		readClock = (clock, kept, routeKey, dataMs) => clock.#read(kept, routeKey, dataMs);
+		readClock = (clock, kept, live) => clock.#read(kept, live);
 	}
 
-	#read(kept: CacheState, routeKey: string, dataMs: number | undefined): CacheView {
-		this.served(routeKey);
-		// The answer's write and the model's latest before it are read from the branch again: the same answer, but a
-		// write of the model's placed before it since (an edited branch) is evidence too.
+	#read(kept: CacheState, live: LivePeriodRead): CacheView {
+		this.served(live.routeKey);
+		if (live.adds !== undefined && (live.adds === null || !sameAdds(live.adds, this.#startAdds))) {
+			this.#addsChanged = true;
+			if (live.adds === null) this.#floor = 0;
+			this.#against ??= addsDrifted(live.adds);
+		}
+		const liveHourMs = hourCacheMs(live.longMs);
 		const evidence: Evidence = {
 			reports: [
 				...answerReports(kept),
 				...piReports(kept),
 				...this.#own.map((w) => ({ from: "refresh" as const, written: w })),
 			],
-			// A lifetime the period's answer reported the route gives stands for the route's while the route's data reads as
-			// it did at the start; data read otherwise since (another route, new data) is read as it is.
-			routeMs: routeLifetime(
-				this.#how.asked,
-				this.#how.reportedMs !== undefined && dataMs === this.#how.startDataMs ? this.#how.reportedMs : dataMs,
-			),
-			...(this.#how.hourMs !== undefined ? { hourMs: this.#how.hourMs } : {}),
+			routeMs: live.dataMs,
+			hourMs: liveHourMs,
 		};
 		const verdict = agrees(this.#lifetime, evidence, false);
 		this.#floor = Math.min(this.#floor, shortestMs(this.#lifetime, evidence));
-		if (!verdict.agrees) this.#against ??= disagreement(verdict, this.#lifetime, { ...this.#how, dataMs }, false);
+		if (!verdict.agrees)
+			this.#against ??= disagreement(verdict, this.#lifetime, { ...this.#how, dataMs: live.dataMs }, false);
 		else if (this.#otherRoute !== undefined) this.#against ??= routeChanged(this.#routeKey, this.#otherRoute);
 		const floor = this.#floor;
 		const sure = Math.max(this.#answeredAt, this.#hitAt ?? this.#answeredAt);
 		const piLatest = Math.max(sure, ...(kept.piRefreshes ?? []).map((w) => w.at));
 		const unknown = !kept.cached
 			? undefined
-			: this.#otherRoute !== undefined
+			: this.#otherRoute !== undefined || (this.#addsChanged && floor > 0)
 				? ("the route changed" as const)
 				: floor === 0
 					? ("no lifetime can be read" as const)
@@ -373,7 +365,7 @@ export class PeriodClock {
 			...(unknown ? { unknown } : {}),
 			...(kept.cached && floor > 0 ? { goneBy: piLatest + floor } : {}),
 			...(this.#against ? { against: this.#against } : {}),
-			...(this.#how.hourMs !== undefined ? { hourMs: this.#how.hourMs } : {}),
+			hourMs: this.#startHourMs,
 		};
 	}
 }
@@ -408,6 +400,8 @@ export function cacheView(
 		served?: Model<Api>;
 		routeKey: string;
 		dataMs: number | undefined;
+		longMs?: number;
+		adds?: Record<string, string> | null;
 		requested: "short" | "long";
 	},
 	asked?: "short" | "long",
@@ -434,5 +428,10 @@ export function cacheView(
 		latestReceipt,
 	);
 	if (kept.answeredAt !== plain.answeredAt) return plainView(plain);
-	return readClock(period.clock, kept, period.routeKey, period.dataMs);
+	return readClock(period.clock, kept, {
+		routeKey: period.routeKey,
+		dataMs: period.dataMs,
+		...(period.longMs !== undefined ? { longMs: period.longMs } : {}),
+		...(period.adds !== undefined ? { adds: period.adds } : {}),
+	});
 }

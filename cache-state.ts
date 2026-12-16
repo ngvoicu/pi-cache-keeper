@@ -227,9 +227,9 @@ export function cacheState(
 					? latestReceipt.receipt
 					: undefined;
 			const wrote = written(entry.message.usage, rec);
-			// The latest write decides: one whose split was not told (Pi's 0, or a format without one) is no evidence, and an
-			// earlier answer's says nothing of the cache this one wrote.
-			if (own && wrote !== "nothing") latest = wrote === "no breakdown" ? undefined : wrote;
+			// The latest write decides: keep "no breakdown" (do not erase it to undefined) so a downgraded write followed by a
+			// pure cache read cannot masquerade as confirmed.
+			if (own && wrote !== "nothing") latest = wrote;
 			const failed = entry.message.stopReason === "error" || entry.message.stopReason === "aborted";
 			if (cacheRead + cacheWrite > 0 || !failed)
 				answer = { at: entry.message.timestamp, prompt: input + cacheRead + cacheWrite, written: wrote };

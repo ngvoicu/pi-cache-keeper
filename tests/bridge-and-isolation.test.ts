@@ -910,11 +910,9 @@ test("conditional regimes against real pinned examples.json readings", () => {
 			system: [{ type: "text", text: "hi", cache_control: { type: "ephemeral", ttl: "5m" } }],
 		}),
 	});
-	assert.equal(explicitVerdict.ok, true, explicitVerdict.ok ? "" : explicitVerdict.reason);
-	if (explicitVerdict.ok) {
-		assert.equal(explicitVerdict.quote.lifetime.seconds, 300);
-		assert.equal(explicitVerdict.quote.price.cache_write, 10);
-	}
+	// Explicit Claude 5m also refuses under adds: null (no preserved bypass).
+	assert.equal(explicitVerdict.ok, false);
+	if (!explicitVerdict.ok) assert.equal(explicitVerdict.reason, REFUSED.addsUnknown);
 
 	// 3. OpenAI <=272K vs >272K input context tiers & service tiers (standard / priority / flex).
 	// OpenAI defaults to "global" unless overridden, while a custom non-OpenAI baseUrl fails closed.

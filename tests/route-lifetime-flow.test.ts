@@ -443,28 +443,19 @@ test("footer, sent: a request without ttl keeps wording unless last answer's who
 	mock.timers.reset();
 });
 
-test("keep-warm through Provimux: a request without ttl whose answer wrote all of it as 1-hour writes is kept warm for the hour", async (t) => {
+test("keep-warm through Provimux: a request without ttl on adds:{} whose answer wrote 1h is declined (no reportedMs upgrade)", async (t) => {
 	clock();
 	t.after(() => mock.timers.reset());
 	fresh(120);
 	const w = window(provimux, { login: true });
 	t.after(() => w.close());
-	const { answer } = await w.request(await piPayload(provimux, "turn 1"), PROVIMUX_HOUR, true);
-	assert.deepEqual(w.decide(), { action: "stop" });
-	mock.timers.tick(1_000);
-	assert.match(await w.command("cache-keeper"), /\ncache: 59m left \(lifetime 60 min, reported by the provider\)\n/);
-	assert.match(
-		w.footer() ?? "",
-		/^cache warm · 59m left · keep-warm 2h until \S+, 0 of \d+ refreshes · long 1h \(in use\) · short 5m · sent short · sub, counted at \$4\/\$20 per M$/,
-	);
+	await w.request(await piPayload(provimux, "turn 1"), PROVIMUX_HOUR, true);
+	assert.deepEqual(w.decide(), { action: "stop" }, "safety-declined: Pi also stopped");
 	await w.idle(3_430_000);
-	assert.deepEqual(
-		w.warms.map((r) => r.at - answer.timestamp),
-		[3_420_000],
-	);
+	assert.deepEqual(w.warms, [], "no unadvertised 1h refresh");
 });
 
-test("keep-warm: a write without a 5m/1h split is no evidence on a route declaring short 3600 with 30m limit", async (t) => {
+test("keep-warm: a write without a 5m/1h split is no evidence on a route declaring short 3600 with 30m limit (and stops Pi)", async (t) => {
 	clock();
 	t.after(() => mock.timers.reset());
 	fresh(30, { short: 3600, long: 3600 });
@@ -473,7 +464,7 @@ test("keep-warm: a write without a 5m/1h split is no evidence on a route declari
 	t.after(() => w.close());
 	const { answer } = await w.request(await piPayload(hourRoute, "turn 1"), NO_SPLIT, true);
 	assert.deepEqual([answer.usage.cacheWrite, answer.usage.cacheWrite1h], [recorded.firstAnswer.usage.cacheWrite, 0]);
-	assert.equal(w.decide(), undefined);
+	assert.deepEqual(w.decide(), { action: "stop" }, "unconfirmed start: Pi stopped too");
 	await w.idle(31 * 60_000);
 	assert.equal(w.warms.length, 0);
 });

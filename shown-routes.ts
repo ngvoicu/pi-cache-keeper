@@ -316,14 +316,9 @@ export function accountsRoute(model: { id: string }, rows: readonly AccountRow[]
 	};
 }
 
-/**
- * Whether any account on a gateway route has `adds: null` (unknown payload rewrite) that is NOT
- * bypassed by an explicitly preserved Claude Messages TTL (`forecastClaudeBlock`).
- */
-export function addsUnknown(route: Route, claudeBlock?: R.ClaudeBlock): boolean {
-	if (route.kind !== "provimux") return false;
-	if (claudeBlock?.ttl && claudeBlock.preserved) return false;
-	return route.accounts.some((one) => one.adds === null);
+/** Whether any account on a gateway route has `adds: null` (unknown payload rewrite). Always fails closed. */
+export function addsUnknown(route: Route): boolean {
+	return route.kind === "provimux" && route.accounts.some((one) => one.adds === null);
 }
 
 /** The same route with nothing added by the gateway. */

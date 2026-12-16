@@ -121,10 +121,11 @@ export interface WarmTrace extends TimerContext {
 	 * "warm": the cache was refreshed; "missed": the refresh wrote the cache again instead of reading it; "cancelled": a
 	 * new request (or a change of session) cancelled a refresh that had gone out, still counted; "skip": no refresh went
 	 * out (with `stop`: warming ended); "pi-stopped": Pi's own idle warming was told to stop, since the extension keeps
-	 * this idle period's cache warm (or a /cache-keeper-stop holds); "left": a period left to Pi's own warming from its
-	 * start, written when the reason changes (`reason`: why).
+	 * this idle period's cache warm (or a /cache-keeper-stop holds, or lifetime safety stopped warming); "declined": a
+	 * period declined for lifetime safety with Pi's own warming stopped too (`reason`: why); "left": a period left to
+	 * Pi's own warming from its start, written when the reason changes (`reason`: why).
 	 */
-	action: "warm" | "missed" | "failed" | "cancelled" | "skip" | "pi-stopped" | "left";
+	action: "warm" | "missed" | "failed" | "cancelled" | "skip" | "pi-stopped" | "left" | "declined";
 	reason?: string;
 	secondsLeft: number;
 	contextTokens?: number;

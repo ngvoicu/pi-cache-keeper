@@ -210,12 +210,12 @@ const cases: Array<[string, Partial<DispatchInput>, string | { ok: true; check?:
 		{ ok: true },
 	],
 	[
-		"no lifetime published, the answer's whole 1-hour write: an hour",
+		"no lifetime published, even with 1-hour write evidence: refused (no hardcoded 3600s fallback)",
 		{
 			data: dataOf([entry(withoutLifetimes)]),
 			evidence: "hour",
 		},
-		{ ok: true, check: (q) => assert.equal(q.lifetime.seconds, 3600) },
+		REFUSED.lifetime,
 	],
 	["no input price", { data: withoutField("input") }, REFUSED.price],
 	["no output price", { data: withoutField("output") }, REFUSED.price],
@@ -223,11 +223,11 @@ const cases: Array<[string, Partial<DispatchInput>, string | { ok: true; check?:
 	["no cache-write price", { data: withoutField("cache_write") }, REFUSED.price],
 	["no cache-write price, a summary", { kind: "summary", data: withoutField("cache_write") }, REFUSED.price],
 	[
-		"the answer's whole 1-hour write: the hour's write price",
+		"the answer's whole 1-hour write without carried 1h or adds 1h does not strip adds or override carried lifetime",
 		{ evidence: "hour" },
 		{
 			ok: true,
-			check: (q) => assert.deepEqual([q.lifetime, q.price.cache_write], [{ value: "1h", seconds: 3600 }, 8]),
+			check: (q) => assert.deepEqual([q.lifetime, q.price.cache_write], [{ value: "5m", seconds: 300 }, 5]),
 		},
 	],
 	[
@@ -248,7 +248,7 @@ const cases: Array<[string, Partial<DispatchInput>, string | { ok: true; check?:
 	[
 		"the hour's write price not published, the answer on the hour",
 		{ evidence: "hour", data: withoutLongWrite() },
-		REFUSED.price,
+		REFUSED.retentionPrices,
 	],
 	[
 		"a summary of 200,000 tokens: the base price",

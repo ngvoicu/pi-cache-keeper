@@ -1,8 +1,5 @@
-/**
- * The one gate every paid action of this extension passes immediately before it is sent: a keep-warm refresh
- * and a cached summary request. Pure function of `providers.dev` v2 `ReadingsCatalog` + protocol-3 route facts.
- * Returns a priced `Approved` quote or a refusal reason.
- */
+/** Paid-action gate (`mayDispatch`): pure function of `ReadingsCatalog` + protocol-3 route facts. */
+import { sameAdds } from "./lifetime-evidence.ts";
 import * as R from "./readings/index.ts";
 import {
 	accountsRoute,
@@ -13,6 +10,7 @@ import {
 	piApiToReadingsApi,
 	priceSizes,
 	retentionValues,
+	routeAdds,
 	shownValues,
 	withoutAdds,
 	type PriceCard,
@@ -33,7 +31,7 @@ export interface ListedAccount {
 	subscription?: boolean;
 	answered: string[];
 	expected: string | null;
-	/** What the gateway adds there; `null` = unknown rewrite (refused unless explicit preserved Claude TTL). */
+	/** What the gateway adds there; `null` = unknown rewrite (refused unconditionally). */
 	adds: Record<string, string> | null;
 	/** Forecast billing mode (`"included"`, `"usage_credits"`, or null). */
 	billingMode?: string | null;
@@ -55,7 +53,7 @@ export interface DispatchInput {
 	route: Route;
 	marker: string | null;
 	gateway?: GatewayServing;
-	expected?: { entry: string; marker: string | null };
+	expected?: { entry: string; marker: string | null; adds?: Record<string, string> | null };
 	size: number;
 	registeredHandler?: boolean;
 	carried: string | null;
@@ -175,21 +173,16 @@ function accountRoute(serving: GatewayServing, row: ListedAccount): Route {
 
 export const PER_MILLION = 1_000_000;
 
-/** Resolve the effective lifetime route/hint given write evidence, carried hint, and optional preserved Claude block. */
+/** Resolve the effective lifetime route/hint without stripping `adds` or bypassing `adds: null`. */
 export function requestLifetime(
 	data: R.ReadingsCatalog,
 	route: Route,
 	evidence: WriteEvidence,
 	carried: string | null,
-	options: { api?: string; claudeBlock?: R.ClaudeBlock } = {},
+	options: { api?: string } = {},
 ): { route: Route; lifetime: string | null; unknown?: true } {
-	if (addsUnknown(route, options.claudeBlock)) return { route, lifetime: carried, unknown: true };
-	if (options.claudeBlock?.ttl && options.claudeBlock.preserved && addsUnknown(route)) {
-		return { route: withoutAdds(route), lifetime: options.claudeBlock.ttl };
-	}
-	if (evidence === "hour") {
-		const shown = optionValue(data, route, "long", options.api);
-		return shown ? { route: withoutAdds(route), lifetime: shown } : { route, lifetime: carried, unknown: true };
+	if (addsUnknown(route) || (evidence === "hour" && !optionValue(data, route, "long", options.api))) {
+		return { route, lifetime: carried, unknown: true };
 	}
 	return { route, lifetime: carried };
 }
@@ -199,7 +192,7 @@ export function bodyLifetime(input: DispatchInput, entry: string): string | null
 	const serving = servingOf(input, false);
 	if ("reason" in serving) return undefined;
 	const route = serving.route;
-	if (addsUnknown(route, input.claudeBlock)) return undefined;
+	if (addsUnknown(route)) return undefined;
 	if (!R.isRef(entry)) return undefined;
 	const reading = input.data.lookup(entry);
 	if (!reading) return undefined;
@@ -290,10 +283,9 @@ function gate(input: DispatchInput): Verdict {
 	const serving = servingOf(input, false);
 	if ("reason" in serving) return refuse(serving.reason);
 	const { marker, billingMode } = serving;
-	if (addsUnknown(serving.route, input.claudeBlock)) return refuse(REFUSED.addsUnknown);
+	if (addsUnknown(serving.route)) return refuse(REFUSED.addsUnknown);
 	const { route, lifetime, unknown } = requestLifetime(input.data, serving.route, input.evidence, input.carried, {
 		api: input.api,
-		claudeBlock: input.claudeBlock,
 	});
 	const blockActive = route === serving.route && lifetime === input.carried;
 	const situation = (size: number, hint: string | null = lifetime, useBlock = blockActive && hint === lifetime) =>
@@ -303,12 +295,17 @@ function gate(input: DispatchInput): Verdict {
 	if (values.entries.length > 1) return refuse(REFUSED.severalEntries);
 	if (unknown) return refuse(REFUSED.hourOption);
 	const entry = values.entries[0] as string;
-	if (input.expected && (input.expected.entry !== entry || input.expected.marker !== marker)) {
-		const was = `${input.expected.entry}${input.expected.marker ? ` (account ${input.expected.marker})` : ""}`;
+	const liveAdds = routeAdds(serving.route);
+	const want = input.expected;
+	if (
+		want &&
+		(want.entry !== entry || want.marker !== marker || (want.adds !== undefined && !sameAdds(liveAdds, want.adds)))
+	) {
+		const was = `${want.entry}${want.marker ? ` (account ${want.marker})` : ""}`;
 		const now = `${entry}${marker ? ` (account ${marker})` : ""}`;
 		return refuse(`${REFUSED.routeChanged}: ${was}, now ${now}`);
 	}
-	const seconds = values.lifetime_s ?? (input.evidence === "hour" ? 3600 : null);
+	const seconds = values.lifetime_s;
 	if (input.kind === "refresh" && seconds === null) return refuse(REFUSED.lifetime);
 	if (input.kind === "refresh" && !((seconds as number) > 0)) return refuse(REFUSED.lifetimeZero);
 	// Paid unless a subscription includes it; not halting, as a summary relies on no lifetime and stays allowed.
@@ -395,7 +392,6 @@ export function samePriceAt(input: DispatchInput, quote: Pick<Quote, "price" | "
 	if ("reason" in serving) return false;
 	const { route, lifetime, unknown } = requestLifetime(input.data, serving.route, input.evidence, input.carried, {
 		api: input.api,
-		claudeBlock: input.claudeBlock,
 	});
 	if (unknown) return false;
 	const blockActive = route === serving.route && lifetime === input.carried;

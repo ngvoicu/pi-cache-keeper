@@ -1,20 +1,23 @@
 /**
- * Idle keep-warm period ownership decision (`whyNotOwned`) and period initialization (`goIdle`),
+ * Idle keep-warm period ownership decision (`evaluatePeriodOwnership`) and period initialization (`startIdlePeriod`),
  * holding the single `startFacts` call site in the extension.
  *
  * Ownership alongside Pi's default idle warmer (`cache_warming_decision` -> `warm-period.ts:answerToPi`):
  * - Taken period (`taken === true`, including guarded `keeper-pin` Claude Messages periods on equal-priority
  *   accounts `A`/`B`/`K`): Pi's idle warmer is told to stop while this extension warms, and stays stopped
- *   (`warmer === "nobody"`) if a guarded refresh ends (`412` refusal, failure, or budget) so Pi never sends
- *   an unpinned fallback POST `/v1/messages`.
- * - Declined period (`taken === false`, e.g. pooled/multi-model alias, `unattributed_ordinary`, `rebindPending`,
- *   unpriced route, or `keepWarmMinutes: 0`): `answerToPi` returns `undefined`, leaving idle warming to Pi
- *   (unless `/cache-keeper-stop` holds, in which case Pi is told to stop).
+ *   (`warmer === "nobody"`) if warming ends (`412` refusal, failure, budget, limit, or mid-idle lifetime/evidence/
+ *   `adds`/route invalidation) so Pi never sends an unsafe or unpinned fallback request.
+ * - Safety-declined period (`taken === false`, `safetyDeclined === true`, `warmer === "nobody"`): evaluated
+ *   independently of non-safety declines whenever `modelDataOn`, `keepWarmMinutes > 0`, and the API is supported (plus
+ *   `adds: null` on any gateway route). `answerToPi` returns `"stop"` and any unproven countdown is cleared.
+ * - Left-to-Pi period (`taken === false`, `safetyDeclined` false, e.g. `keepWarmMinutes: 0`, `modelData` off,
+ *   unsupported API, `thinking` enabled, unpriced route, pooled/multi-model alias, or `unattributed_ordinary` when
+ *   lifetime safety holds): `answerToPi` returns `undefined`, leaving idle warming to Pi (unless `/cache-keeper-stop`
+ *   holds, in which case Pi is told to stop).
  */
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { PeriodClock, startFacts, type StartFacts } from "./cache-clock.ts";
-import { lifetimeFor } from "./cache-state.ts";
 import { messageArrayKey } from "./cached-request.ts";
 import {
 	FETCH_APIS,
@@ -40,9 +43,16 @@ import {
 	type KeeperState,
 } from "./profile-state.ts";
 import type { RouteReader } from "./route-reader.ts";
-import { addsUnknown, claudeBlockFromPayload } from "./shown.ts";
+import { addsUnknown, reached } from "./shown.ts";
 import { seenFor } from "./stop-record.ts";
 import { WAITING } from "./warm-period.ts";
+
+const SAFETY_REFUSALS: ReadonlySet<string> = new Set([
+	REFUSED.addsUnknown,
+	REFUSED.lifetime,
+	REFUSED.lifetimeZero,
+	REFUSED.hourOption,
+]);
 
 export function evaluatePeriodOwnership(
 	state: KeeperState,
@@ -52,8 +62,14 @@ export function evaluatePeriodOwnership(
 	model: Model<Api> | undefined,
 	route: { identity: string; changed?: "while out" | "after the answer" | "unnamed"; upstreams?: Upstream[] },
 	ctx: ExtensionContext,
-): { reason: string; label?: string } | { clock: PeriodClock; quote: Quote } {
-	const no = (label: string | undefined, reason: string) => ({ reason, ...(label ? { label } : {}) });
+):
+	| { reason: string; label?: string; safetyDeclined?: boolean }
+	| { clock: PeriodClock; quote: Quote; adds: Record<string, string> } {
+	const no = (label: string | undefined, reason: string, safetyDeclined = false) => ({
+		reason,
+		...(label ? { label } : {}),
+		...(safetyDeclined ? { safetyDeclined: true } : {}),
+	});
 	const fellBack = state.fallbackFor(model);
 	if (fellBack) return no("until your next message", state.fallbackLine(fellBack.key, fellBack.at));
 	if (facts?.answeredAt === undefined) return no(undefined, "no answer has read or written the prompt cache yet");
@@ -64,11 +80,26 @@ export function evaluatePeriodOwnership(
 			"the proxy did not name the route that served the last answer, so which route's cache it wrote is not known",
 		);
 	}
-	const claudeBlock = model ? claudeBlockFromPayload(model.api, state.answerRequest?.payload) : undefined;
-	if (model && addsUnknown(routes.routeOf(model, route.upstreams), claudeBlock)) {
-		return no(GATEWAY_RULE_LABEL, REFUSED.addsUnknown);
+	const currentRoute = model ? routes.routeOf(model, route.upstreams) : undefined;
+	if (currentRoute && addsUnknown(currentRoute)) {
+		return no(GATEWAY_RULE_LABEL, REFUSED.addsUnknown, true);
 	}
-	if (!facts.lifetime) return no("no cache lifetime", "the cache lifetime is unknown");
+	const answerRequest = state.answerRequest;
+	const request = answerRequest && answerRequest.answeredAt === facts.answeredAt ? answerRequest : undefined;
+	const activeApi = request?.model.api ?? model?.api;
+	const supportedApi = activeApi !== undefined && REPLAYABLE_APIS.has(activeApi) && FETCH_APIS.has(activeApi);
+	const liveCatalog = routes.liveCatalog();
+	const knownEntry =
+		liveCatalog.snapshot !== null && currentRoute !== undefined && reached(liveCatalog, currentRoute).length > 0;
+	if (!facts.lifetime) {
+		const askedLong =
+			answerRequest !== undefined && (answerRequest.tier === "long" || answerRequest.cache?.tier === "long");
+		const safety = supportedApi && knownEntry && askedLong;
+		return no("no cache lifetime", safety ? REFUSED.lifetime : "the cache lifetime is unknown", safety);
+	}
+	if (facts.lifetime.ms <= 0 && supportedApi) {
+		return no("no safe cache lifetime", REFUSED.lifetimeZero, true);
+	}
 	if (facts.lifetime.ms < MIN_OWNED_LIFETIME_MS) {
 		return no(
 			"lifetime under a minute",
@@ -76,14 +107,60 @@ export function evaluatePeriodOwnership(
 		);
 	}
 	if (!facts.cached) return no("last answer used no cache", "the last answer did not use the prompt cache");
+
+	// Evaluate lifetime/evidence/adds safety independently of non-safety declines (e.g. thinking enabled,
+	// missing price, missing output limit, route change, or low-discount pricing) whenever the API is
+	// supported and providers.dev publishes an entry for this route.
+	const cache = request?.payload && !request.resent ? (request.cache ?? requestCache(request.payload)) : undefined;
+	let live: ReturnType<RouteReader["livePeriodData"]> | undefined;
+	let started: ReturnType<typeof PeriodClock.start> | undefined;
+	const checkLifetimeSafety = () => {
+		if (!request || !cache) return undefined;
+		if (cache.tier === "long" && routes.longAskedUnread(request, route.upstreams)) {
+			return no(
+				"lifetime differs from the data",
+				"the request's cache lifetime does not match the model data",
+				true,
+			);
+		}
+		const asking = {
+			request,
+			...(facts.answerPrompt !== undefined ? { tokens: facts.answerPrompt } : {}),
+		};
+		live = routes.livePeriodData(request.model, route.upstreams, asking);
+		started = PeriodClock.start({
+			facts,
+			api: request.model.api,
+			cache,
+			dataMs: live.dataMs,
+			baseMs: live.baseMs,
+			longMs: live.longMs,
+			routeKey: route.identity,
+			adds: live.adds,
+		});
+		if ("declined" in started) {
+			const reason =
+				started.declined.reason === "the cache lifetime is unknown"
+					? live.dataMs !== undefined && live.dataMs <= 0
+						? REFUSED.lifetimeZero
+						: REFUSED.lifetime
+					: started.declined.reason;
+			return no(started.declined.label, reason, true);
+		}
+		return undefined;
+	};
+	if (supportedApi && knownEntry && request && cache && !cache.unreadable && !request.sharedPrefix && !cache.mixed) {
+		const unsafe = checkLifetimeSafety();
+		if (unsafe) return unsafe;
+	}
+
 	if (Date.now() > lastSafeMoment(facts.answeredAt, facts.lifetime.ms)) {
 		return no(
 			"no time to refresh",
 			"the cache counted from the last answer, which started streaming more than one cache lifetime before its end, reached its last safe refresh moment before Pi went idle",
 		);
 	}
-	const request = state.answerRequest;
-	if (!request || request.answeredAt !== facts.answeredAt) {
+	if (!request) {
 		return no("request not seen", "the request of the last answer was not captured");
 	}
 	if (request.resent) {
@@ -92,7 +169,9 @@ export function evaluatePeriodOwnership(
 			"Pi re-sent the last answer's request in another form after the provider rejected it (strict tools over the provider's limits), so the request the extension saw is not the one whose cache the answer wrote",
 		);
 	}
-	if (!request.payload) return no("no request to re-send", `${request.model.api} requests cannot be re-sent`);
+	if (!request.payload) {
+		return no("no request to re-send", `${request.model.api} requests cannot be re-sent`);
+	}
 	if (!REPLAYABLE_APIS.has(request.model.api) || !FETCH_APIS.has(request.model.api)) {
 		return no(
 			`${request.model.api} not re-sent`,
@@ -105,18 +184,18 @@ export function evaluatePeriodOwnership(
 			`the ${request.model.api} request has no message list the extension can check`,
 		);
 	}
-	if (!outputLimitKey(request.payload))
+	if (!outputLimitKey(request.payload)) {
 		return no("no output limit", "the request carries no output limit the extension can cap");
+	}
 	const thinking = whyNotReplayable(request.payload);
 	if (thinking) return no("thinking on", thinking);
-	const cache = request.cache ?? requestCache(request.payload);
-	if (cache.unreadable) {
+	if (cache!.unreadable) {
 		return no(
 			"unreadable cache marker",
-			`the request carries a cache marker the extension does not read (${cache.unreadable})`,
+			`the request carries a cache marker the extension does not read (${cache!.unreadable})`,
 		);
 	}
-	if (request.sharedPrefix || cache.mixed) {
+	if (request.sharedPrefix || cache!.mixed) {
 		return no("several cache lifetimes", "the request carries more than one cache lifetime");
 	}
 	if (route.changed === "while out") {
@@ -131,32 +210,23 @@ export function evaluatePeriodOwnership(
 			"the proxy reported a route for this model after the last answer ended that is not the answer's own (or none for the answer itself), so which route's cache it wrote is not known",
 		);
 	}
-	const asking = { request, ...(facts.answerPrompt !== undefined ? { tokens: facts.answerPrompt } : {}) };
-	const routed = route.upstreams
-		? routes.servedModel(request.model, route.upstreams, asking)
-		: routes.configuredModel(request.model, asking);
 	const gated = gate.quoteFor("refresh", ctx, {
 		model: request.model,
 		request,
 		size: facts.answerPrompt ?? 0,
 		...(route.upstreams ? { served: route.upstreams } : {}),
 	});
-	if (!gated.ok)
-		return no(refusalLabel(gated.reason), gated.reason === REFUSED.price ? PRICE_UNKNOWN_WARM : gated.reason);
-	if (cache.tier === "long" && routes.longAskedUnread(request, route.upstreams)) {
-		return no("lifetime differs from the data", "the request's cache lifetime does not match the model data");
+	if (!gated.ok) {
+		return no(
+			refusalLabel(gated.reason),
+			gated.reason === REFUSED.price ? PRICE_UNKNOWN_WARM : gated.reason,
+			SAFETY_REFUSALS.has(gated.reason),
+		);
 	}
-	const tier = routes.shownTier(request, route.upstreams) ?? cache.tier;
-	const started = PeriodClock.start({
-		facts,
-		api: request.model.api,
-		cache,
-		dataMs: lifetimeFor(routed, tier)?.ms,
-		longMs: lifetimeFor(routed, "long")?.ms,
-		defaultMs: routes.defaultMsOf(request.model, route.upstreams),
-		routeKey: route.identity,
-	});
-	if ("declined" in started) return started.declined;
+	if (!live || !started) {
+		const unsafe = checkLifetimeSafety();
+		if (unsafe) return unsafe;
+	}
 	if (!(missCostOf(gated.quote) > 0)) {
 		return no(
 			"a miss costs nothing",
@@ -166,7 +236,7 @@ export function evaluatePeriodOwnership(
 	if (refreshLimitOf(gated.quote) < 1) {
 		return no("a refresh costs a miss", "at this model's prices a refresh costs as much as a miss");
 	}
-	return { clock: started.clock, quote: gated.quote };
+	return { clock: (started as { clock: PeriodClock }).clock, quote: gated.quote, adds: { ...(live!.adds ?? {}) } };
 }
 
 /** Enter idle and initialize a new `WarmPeriod` when a fresh answer arrived (the sole `startFacts` call site). */
@@ -213,7 +283,7 @@ export function startIdlePeriod(
 	const branch = model ? ctx.sessionManager.getBranch() : [];
 	const facts = model
 		? startFacts(
-				chosen ? routes.servedModel(model, chosen.upstreams, asking) : routes.configuredModel(model, asking),
+				routes.livePeriodData(model, chosen?.upstreams, asking).model,
 				branch,
 				requested,
 				routes.answers.receiptAt(ctx, model, branch),
@@ -228,6 +298,7 @@ export function startIdlePeriod(
 	const request = clock ? answerRequest : undefined;
 	const onAtStart = state.warmMinutes(true) > 0;
 	const startQuote = "quote" in took ? took.quote : undefined;
+	const startAdds = "adds" in took ? took.adds : undefined;
 	const budget: WarmBudget | undefined =
 		request && startQuote
 			? {
@@ -242,7 +313,9 @@ export function startIdlePeriod(
 				}
 			: undefined;
 	const fixed =
-		request && model && clock ? { model: `${model.provider}/${model.id}`, tier: requested, requested } : undefined;
+		request && model && clock
+			? { model: `${model.provider}/${model.id}`, tier: requested, requested, adds: startAdds ?? {} }
+			: undefined;
 	state.period = {
 		warm: WAITING,
 		get ended() {
@@ -257,6 +330,7 @@ export function startIdlePeriod(
 		seen: seenFor(ctx.sessionManager.getSessionId(), state.agentDir, state.instanceScope),
 		since: sentSeq,
 		taken: onAtStart && clock !== undefined && budget !== undefined && fixed !== undefined,
+		...(why?.safetyDeclined && onAtStart ? { safetyDeclined: true } : {}),
 		...(clock ? { clock } : {}),
 		...(fixed && facts?.lifetime
 			? {

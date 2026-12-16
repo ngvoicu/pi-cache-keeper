@@ -157,17 +157,10 @@ test("a startup refresh stages a shorter lifetime and higher price, while paid d
 				api.releaseMeta();
 				await until(() => saved().snapshot.dataset_version === "second", "the new catalog on disk");
 				assert.match(await w.status(), /cache 5 min.*\$3\/\$15.*dataset first/);
-				await w.ticks(274);
+				// Disk catalog shrank to 150 s while idle -> live disk lifetime check stops warming (0 refreshes),
+				// while heldCatalog (`dataset first`) stays pinned across /reload, /new, /resume, /fork.
+				await w.ticks(280);
 				assert.equal(w.refreshCount(), 0);
-				await w.ticks(1);
-				await until(() => w.refreshCount() === 1, "the refresh at 275 seconds");
-				const refresh = traceOfRefresh(w.warmLog());
-				assert.equal(refresh.lifetimeSeconds, 300);
-				const usage = refresh.usage;
-				assert.equal(usage.cacheRead, 120_000);
-				const startCost =
-					(usage.cacheRead * 0.3 + usage.cacheWrite * 3.75 + usage.input * 3 + usage.output * 15) / 1_000_000;
-				assert.ok(Math.abs(usage.cost - startCost) < 1e-10, `booked ${usage.cost}, expected ${startCost}`);
 
 				const file = w.manager().getSessionFile();
 				const first = w
@@ -202,15 +195,56 @@ test("a startup refresh stages a shorter lifetime and higher price, while paid d
 			writeStore(dir, JSON.parse(readFileSync(0, "utf8")));
 			const { thrown } = await inWindow(async (w) => {
 				await w.answer();
-				assert.match(w.footer(), /route's lifetime unconfirmed.*short 150s \(in use\).*api \$9\/\$45 per M/);
+				assert.match(
+					w.footer(),
+					/keep-warm: stopped \(route's lifetime unconfirmed\).*short 150s \(in use\).*api \$9\/\$45 per M/,
+				);
+				assert.doesNotMatch(w.footer(), /cache warm|left/);
 				await w.ticks(300);
-				assert.equal(w.refreshCount(), 0, "Pi handles the unconfirmed 150-second cache");
+				assert.equal(w.refreshCount(), 0, "unconfirmed 150-second cache stops warming");
 			}, { keepSavedData: true });
 			assert.deepEqual(thrown, []);
 		`,
 			],
 			{ input: readFileSync(savedFile), timeout: 15_000, cwd: new URL("..", import.meta.url) },
 		);
+	} finally {
+		await api.close();
+	}
+});
+
+test("a startup refresh that changes only price keeps quoting and booking refreshes at the starting catalog's price", async () => {
+	writeDefaults({ keepWarmMinutes: 120, compactBeforeExpiry: false });
+	writeStore(dir, store([row(300, 3)], { piProviders: match, checkedAt: 1, datasetVersion: "first" }));
+	const api = await serveCatalog();
+	api.catalog.lifetime = 300;
+	api.catalog.price = 9;
+	api.holdMeta();
+	try {
+		const { thrown } = await inWindow(
+			async (w) => {
+				await until(() => api.requests.includes("/api/v3/meta"), "the startup refresh to reach the stub");
+				await w.answer();
+				assert.match(w.footer() ?? "", /short 5m \(in use\).*api \$3\/\$15 per M/);
+				api.releaseMeta();
+				await until(() => saved().snapshot.dataset_version === "second", "the new catalog on disk");
+				assert.match(await w.status(), /cache 5 min.*\$3\/\$15.*dataset first/);
+				await w.ticks(274);
+				assert.equal(w.refreshCount(), 0);
+				await w.ticks(1);
+				await until(() => w.refreshCount() === 1, "the refresh at 275 seconds");
+				const refresh = traceOfRefresh(w.warmLog());
+				assert.equal(refresh.lifetimeSeconds, 300);
+				const usage = refresh.usage;
+				assert.equal(usage.cacheRead, 120_000);
+				const startCost =
+					(usage.cacheRead * 0.3 + usage.cacheWrite * 3.75 + usage.input * 3 + usage.output * 15) / 1_000_000;
+				assert.ok(Math.abs(usage.cost - startCost) < 1e-10, `booked ${usage.cost}, expected ${startCost}`);
+				assert.match(await w.status(), /cache 5 min.*\$3\/\$15.*dataset first/);
+			},
+			{ keepSavedData: true, persisted: true },
+		);
+		assert.deepEqual(thrown, []);
 	} finally {
 		await api.close();
 	}
@@ -243,10 +277,11 @@ test("with no saved catalog, the first refresh fills it once and a manual refres
 				assert.match(notice, /Before: .*\$9\/\$45[\s\S]*Next start: .*\$19\/\$95[\s\S]*Restart Pi to use them$/);
 				assert.equal(saved().snapshot.dataset_version, "third");
 				assert.match(await w.status(), /cache 5 min.*\$9\/\$45.*dataset second/);
+				// Manual refresh saved 45 s on disk -> live disk lifetime check declines warming (0 refreshes),
+				// while status keeps showing the pinned `dataset second`.
 				await w.answer();
-				await w.ticks(275);
-				await until(() => w.refreshCount() === 1, "the first catalog's 275-second refresh");
-				assert.equal(traceOfRefresh(w.warmLog()).lifetimeSeconds, 300);
+				await w.ticks(280);
+				assert.equal(w.refreshCount(), 0);
 			},
 			{ noData: true },
 		);

@@ -191,7 +191,7 @@ test("the owned period never counts a longer lifetime than the one read now: a r
 	assert.deepEqual(h.warms, [], "nothing sent on the fallback's cache");
 });
 
-test("the owned period keeps its lifetime if another window drops the lifetime from its catalog", async (t) => {
+test("the owned period stops warming if another window drops the lifetime from its catalog", async (t) => {
 	t.after(() => mock.timers.reset());
 	clock();
 	fresh();
@@ -201,11 +201,8 @@ test("the owned period keeps its lifetime if another window drops the lifetime f
 	h.data({ promptCache: undefined });
 	await h.idle(HOUR);
 	assert.equal(h.state.compacts, 0);
-	assert.deepEqual(
-		h.warms.map((w) => w.at),
-		[3_421_000],
-	);
-	assert.match(lastFooter(h) ?? "", /^cache warm/);
+	assert.deepEqual(h.warms, []);
+	assert.deepEqual(h.decide(), { action: "stop" }, "Pi stays stopped on unknown lifetime");
 });
 
 // ------------------------------------------------------------------- a marker that states no lifetime: the route's
@@ -252,31 +249,29 @@ test("route lifetimes: the same request whose answer reports the 5-minute write 
 	fresh({ compactBeforeExpiry: false });
 	const unsaid = harness({ lifetime: 3600, cost: WITH_WRITE, sent: plainMarker, answer: FIVE_MINUTE_WRITE });
 	unsaid.emit("agent_settled");
-	assert.equal(unsaid.decide(), undefined, "not owned");
+	assert.deepEqual(unsaid.decide(), { action: "stop" }, "safety-declined: Pi stopped");
 	assert.match(
 		await unsaid.command("cache-keeper"),
-		/left to Pi's own warming: the request states no cache lifetime \(system\[0\]\.cache_control\), and the route's lifetime for its tier \(60 min\) is not the 5 min that marker defaults to; the answer did not report a cache write, all of it in that cache, that confirms it/,
+		/warming is stopped for this idle period \(Pi's own warming is told to stop\): the request states no cache lifetime \(system\[0\]\.cache_control\), and the route's lifetime for its tier \(60 min\) is not the 5 min that marker defaults to; the answer did not report a cache write, all of it in that cache, that confirms it/,
 	);
 	await unsaid.idle(2 * HOUR);
 	assert.equal(unsaid.state.attempts, 0, "the extension sends nothing");
 });
 
-test("route lifetimes: only the period's own answer confirms a route's lifetime: an answer that only read is Pi's, also after an earlier 1-hour write of the same model", async (t) => {
+test("route lifetimes: only the period's own answer confirms an unstated 1h route: pure read is declined and stops Pi", async (t) => {
 	t.after(() => mock.timers.reset());
 	withRetention(t, undefined);
 	clock();
 	fresh({ compactBeforeExpiry: false });
 	const h = harness({ lifetime: 3600, cost: WITH_WRITE, sent: plainMarker });
 	h.emit("agent_settled");
-	assert.equal(h.decide(), undefined, "an answer that only read the cache, nothing reported before it");
+	assert.deepEqual(h.decide(), { action: "stop" }, "unconfirmed start: Pi stopped");
 	assert.match(
 		await h.command("cache-keeper"),
-		/left to Pi's own warming: the request states no cache lifetime \(system\[0\]\.cache_control\), and the route's lifetime for its tier \(60 min\) is not the 5 min that marker defaults to; the answer did not report a cache write, all of it in that cache, that confirms it/,
+		/warming is stopped for this idle period \(Pi's own warming is told to stop\): the request states no cache lifetime \(system\[0\]\.cache_control\), and the route's lifetime for its tier \(60 min\) is not the 5 min that marker defaults to; the answer did not report a cache write, all of it in that cache, that confirms it/,
 	);
 	await h.idle(2 * HOUR);
 	assert.equal(h.state.attempts, 0);
-	// An earlier answer of the same model wrote the 1-hour bucket; the latest only read the cache. The route may have
-	// changed silently since (a gateway's failover to a route whose short tier lasts five minutes): no proof.
 	clock();
 	fresh({ compactBeforeExpiry: false });
 	const earlier = {
@@ -295,16 +290,14 @@ test("route lifetimes: only the period's own answer confirms a route's lifetime:
 		before: [{ type: "message", id: "e", parentId: null, timestamp: new Date(500).toISOString(), message: earlier }],
 	});
 	readOnly.emit("agent_settled");
-	assert.equal(readOnly.decide(), undefined);
+	assert.deepEqual(readOnly.decide(), { action: "stop" });
 	assert.match(await readOnly.command("cache-keeper"), UNCONFIRMED);
 	await readOnly.idle(2 * HOUR);
 	assert.equal(readOnly.state.attempts, 0, "nothing sent: no cold refresh at 3,420 s");
-	// The period's own answer wrote the 1-hour bucket, all of it: proof.
 	clock();
 	fresh({ compactBeforeExpiry: false });
 	const proven = harness({ lifetime: 3600, cost: WITH_WRITE, sent: plainMarker, answer: HOUR_WRITE });
 	assert.equal(await ownedRefresh(proven, HOUR), 3_421_000);
-	// Another model's 1-hour write is no proof for this one.
 	clock();
 	fresh({ compactBeforeExpiry: false });
 	const other = { ...earlier, provider: "claude-bridge", model: "opus" };
@@ -315,7 +308,7 @@ test("route lifetimes: only the period's own answer confirms a route's lifetime:
 		before: [{ type: "message", id: "e", parentId: null, timestamp: new Date(500).toISOString(), message: other }],
 	});
 	unproven.emit("agent_settled");
-	assert.equal(unproven.decide(), undefined);
+	assert.deepEqual(unproven.decide(), { action: "stop" });
 });
 
 // Every row of the probe (route data in seconds for the short and the long tier, the request's marker, the bucket the
@@ -363,27 +356,31 @@ const STATED = /the request's cache lifetime does not match the model data/;
 
 const UNKNOWN = /the cache lifetime is unknown/;
 
-// The "5m" bucket is a write whose 1-hour count is 0: Pi's split is never five-minute evidence, so it reads as "none"
-// (not told): R5's next source decides.
+const STATED_UNCONFIRMED =
+	/the request states a \d+ min cache lifetime, and no answer on this branch reported a confirmed 1-hour cache write/;
+const NO_LIFETIME_PUBLISHED = /(the cache lifetime is unknown|providers\.dev publishes no cache lifetime)/;
+
+// Probe table: no reportedMs upgrade on unadvertised 1h writes, no unproven 1h from "no breakdown",
+// no pure-read Turn 1 on 1h, and no stated 1h when long lifetime is unpublished.
 const KEEP_WARM_ROWS: [string, keyof typeof PROBE_MARKERS, keyof typeof PROBE_BUCKETS, number | RegExp][] = [
 	["300/3600", "plain", "5m", 300],
-	["300/3600", "plain", "1h", 3600],
+	["300/3600", "plain", "1h", DISAGREE],
 	["300/3600", "plain", "none", 300],
-	["300/3600", "1h", "5m", 3600],
+	["300/3600", "1h", "5m", STATED_UNCONFIRMED],
 	["300/3600", "1h", "1h", 3600],
-	["300/3600", "1h", "none", 3600],
+	["300/3600", "1h", "none", STATED_UNCONFIRMED],
 	["3600/3600", "plain", "5m", UNCONFIRMED],
 	["3600/3600", "plain", "1h", 3600],
 	["3600/3600", "plain", "none", UNCONFIRMED],
-	["3600/3600", "1h", "5m", 3600],
+	["3600/3600", "1h", "5m", STATED_UNCONFIRMED],
 	["3600/3600", "1h", "1h", 3600],
-	["3600/3600", "1h", "none", 3600],
+	["3600/3600", "1h", "none", STATED_UNCONFIRMED],
 	["3600/-", "plain", "5m", UNCONFIRMED],
 	["3600/-", "plain", "1h", 3600],
 	["3600/-", "plain", "none", UNCONFIRMED],
-	["3600/-", "1h", "5m", UNKNOWN],
-	["3600/-", "1h", "1h", 3600],
-	["3600/-", "1h", "none", UNKNOWN],
+	["3600/-", "1h", "5m", NO_LIFETIME_PUBLISHED],
+	["3600/-", "1h", "1h", NO_LIFETIME_PUBLISHED],
+	["3600/-", "1h", "none", NO_LIFETIME_PUBLISHED],
 	["3600/7200", "plain", "5m", UNCONFIRMED],
 	["3600/7200", "plain", "1h", 3600],
 	["3600/7200", "plain", "none", UNCONFIRMED],
@@ -391,29 +388,28 @@ const KEEP_WARM_ROWS: [string, keyof typeof PROBE_MARKERS, keyof typeof PROBE_BU
 	["3600/7200", "1h", "1h", STATED],
 	["3600/7200", "1h", "none", STATED],
 	["300/1800", "plain", "5m", 300],
-	// The 1-hour cache's lifetime on this route is the data's for its long tier, 30 min: the write says which cache.
-	["300/1800", "plain", "1h", 1800],
+	["300/1800", "plain", "1h", DISAGREE],
 	["300/1800", "plain", "none", 300],
 	["300/1800", "1h", "5m", STATED],
 	["300/1800", "1h", "1h", STATED],
 	["300/1800", "1h", "none", STATED],
 	["1800/3600", "plain", "5m", UNCONFIRMED],
-	["1800/3600", "plain", "1h", 3600],
+	["1800/3600", "plain", "1h", DISAGREE],
 	["1800/3600", "plain", "none", UNCONFIRMED],
-	["1800/3600", "1h", "5m", 3600],
+	["1800/3600", "1h", "5m", STATED_UNCONFIRMED],
 	["1800/3600", "1h", "1h", 3600],
-	["1800/3600", "1h", "none", 3600],
+	["1800/3600", "1h", "none", STATED_UNCONFIRMED],
 	["300/300", "plain", "5m", 300],
-	["300/300", "plain", "1h", 3600],
-	["-/-", "plain", "5m", UNKNOWN],
-	["-/-", "plain", "1h", 3600],
-	["-/-", "plain", "none", UNKNOWN],
-	["-/-", "1h", "5m", UNKNOWN],
-	["-/-", "1h", "1h", 3600],
-	["-/-", "1h", "none", UNKNOWN],
+	["300/300", "plain", "1h", DISAGREE],
+	["-/-", "plain", "5m", NO_LIFETIME_PUBLISHED],
+	["-/-", "plain", "1h", NO_LIFETIME_PUBLISHED],
+	["-/-", "plain", "none", NO_LIFETIME_PUBLISHED],
+	["-/-", "1h", "5m", NO_LIFETIME_PUBLISHED],
+	["-/-", "1h", "1h", NO_LIFETIME_PUBLISHED],
+	["-/-", "1h", "none", NO_LIFETIME_PUBLISHED],
 ];
 
-test("route lifetimes, keep-warm on: every row of the probe is owned at the request's lifetime where the evidence agrees, else Pi's", async (t) => {
+test("route lifetimes, keep-warm on: every row of the probe is owned at the proven lifetime, else safety-declined (Pi stopped)", async (t) => {
 	t.after(() => mock.timers.reset());
 	for (const [route, marker, bucket, expected] of KEEP_WARM_ROWS) {
 		const label = `${route}, ${marker} marker, ${bucket} bucket`;
@@ -428,12 +424,18 @@ test("route lifetimes, keep-warm on: every row of the probe is owned at the requ
 			assert.equal(refresh?.lifetimeSeconds, expected, `${label}: the period's lifetime`);
 		} else {
 			h.emit("agent_settled");
-			assert.equal(h.decide(), undefined, `${label}: Pi's`);
-			assert.match(
-				await h.command("cache-keeper"),
-				new RegExp(`left to Pi's own warming: ${expected.source}`),
-				label,
+			const unmeasuredPlain = route === "-/-" && marker === "plain" && bucket !== "1h";
+			assert.deepEqual(
+				h.decide(),
+				unmeasuredPlain ? undefined : { action: "stop" },
+				`${label}: ${unmeasuredPlain ? "unmeasured plain left to Pi" : "safety-declined stops Pi"}`,
 			);
+			const status = await h.command("cache-keeper");
+			const prefix = unmeasuredPlain
+				? "left to Pi's own warming: "
+				: "warming is stopped for this idle period \\(Pi's own warming is told to stop\\): ";
+			assert.match(status, new RegExp(`${prefix}${expected.source}`), label);
+			if (!unmeasuredPlain) assert.match(status, /\ncache: lifetime unknown/, `${label}: no unproven countdown`);
 			await h.idle(HOUR + 10_000);
 			assert.equal(h.state.attempts, 0, `${label}: the extension sends nothing`);
 		}
@@ -450,14 +452,13 @@ test("route lifetimes: a period owned by the data for the tier asked names that 
 	assert.equal(traces().find((r) => r.event === "warm" && r.action === "warm").lifetimeSource, "providers.dev");
 });
 
-test("route lifetimes: Claude on the Anthropic API with Pi's real adapter, short and long, is kept warm as before; a plain marker whose answer reports the 1-hour write is kept warm for the hour", async (t) => {
+test("route lifetimes: Claude on Anthropic API with real adapter — 5m works, confirmed 1h works, pure-read Turn 1 on 1h & unadvertised 1h on plain are declined", async (t) => {
 	t.after(() => mock.timers.reset());
 	noNetwork(t);
 	for (const [retention, answer, at] of [
 		["short", FIVE_MINUTE_WRITE, 276_000],
 		["short", {}, 276_000],
 		["long", HOUR_WRITE, 3_421_000],
-		["long", {}, 3_421_000],
 	] as const) {
 		withRetention(t, retention === "long" ? "long" : undefined);
 		clock();
@@ -466,6 +467,23 @@ test("route lifetimes: Claude on the Anthropic API with Pi's real adapter, short
 		const h = harness({ model: { ...claude(), cost: WITH_WRITE }, sent, answer, stream: viaRealAdapter(claude()) });
 		assert.equal(await ownedRefresh(h, HOUR), at, `${retention} ${JSON.stringify(answer)}`);
 	}
+	// Pure-read Turn 1 on explicit 1h with zero prior branch writes is declined (and stops Pi).
+	withRetention(t, "long");
+	clock();
+	fresh({ compactBeforeExpiry: false });
+	const longSent = await adapterPayload(claude(), { maxTokens: 8192, cacheRetention: "long" }, systemAndUser);
+	const pureReadLong = harness({
+		model: { ...claude(), cost: WITH_WRITE },
+		sent: longSent,
+		answer: {},
+		stream: viaRealAdapter(claude()),
+	});
+	pureReadLong.emit("agent_settled");
+	assert.deepEqual(pureReadLong.decide(), { action: "stop" }, "pure-read Turn 1 on 1h stops Pi");
+	await pureReadLong.idle(HOUR + 10_000);
+	assert.equal(pureReadLong.state.attempts, 0, "pure-read Turn 1 sends no refresh");
+
+	// Plain marker on 5m route whose answer writes 1h is declined (no reportedMs upgrade).
 	withRetention(t, undefined);
 	clock();
 	fresh({ compactBeforeExpiry: false });
@@ -476,12 +494,10 @@ test("route lifetimes: Claude on the Anthropic API with Pi's real adapter, short
 		answer: HOUR_WRITE,
 		stream: viaRealAdapter(claude()),
 	});
-	// The route served the marker without ttl for an hour (0.11.3: Pi's, "the request's cache lasts 5 min by the route's data").
-	assert.equal(await ownedRefresh(h, HOUR), 3_421_000);
-	assert.equal(
-		traces().find((r) => r.event === "warm" && r.action !== "pi-stopped").lifetimeSource,
-		"reported by the provider",
-	);
+	h.emit("agent_settled");
+	assert.deepEqual(h.decide(), { action: "stop" }, "unadvertised 1h on plain marker stops Pi");
+	await h.idle(HOUR + 10_000);
+	assert.equal(h.state.attempts, 0, "unadvertised 1h sends no refresh");
 });
 
 test("route lifetimes: a format whose answers report no bucket goes by the data, as before (GPT-6.1 Sol on OpenAI's API, providers.dev's 30 minutes)", async (t) => {

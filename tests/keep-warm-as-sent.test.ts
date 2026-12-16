@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
-import { HOUR, WITH_WRITE, allTraces, clock, fresh, harness, traces, withPiWarmer } from "./keep-warm-harness.ts";
+import {
+	CONFIRMING_HOUR,
+	HOUR,
+	WITH_WRITE,
+	allTraces,
+	clock,
+	fresh,
+	harness,
+	traces,
+	withPiWarmer,
+} from "./keep-warm-harness.ts";
 import {
 	GPT_DATA,
 	MODELS,
@@ -147,6 +157,7 @@ test("R8: the tier is the one the request asks for, not the setting", async (t) 
 		const h = harness({
 			model: { ...claude(), cost: WITH_WRITE, promptCache: FIVE_AND_HOUR },
 			sent,
+			...(built === "long" ? { answer: CONFIRMING_HOUR } : {}),
 			stream: viaRealAdapter(claude()),
 		});
 		assert.equal(await ownedRefresh(h), at, label);
@@ -182,7 +193,7 @@ test("R8: an answer that reports cache writes in both buckets, or a bucket whose
 		fresh({ compactBeforeExpiry: false });
 		const h = harness({ cost: WITH_WRITE, model: { promptCache: FIVE_AND_HOUR }, sent, answer });
 		h.emit("agent_settled");
-		assert.equal(h.decide(), undefined, label);
+		assert.deepEqual(h.decide(), { action: "stop" }, label);
 		assert.match(await h.command("cache-keeper"), reason, label);
 		await h.idle(2 * HOUR);
 		assert.equal(h.state.attempts, 0, label);
@@ -197,7 +208,7 @@ test("R8: an answer that reports cache writes in both buckets, or a bucket whose
 		answer: { cacheWrite: 120_000, cacheWrite1h: 120_000 },
 	});
 	assert.equal(await ownedRefresh(same), 3_421_000);
-	// Its split not told (Pi's 1-hour count of 0, never five minutes): the hour the request states, owned.
+	// Its split not told (Pi's 1-hour count of 0): unconfirmed 1h is refused and stops Pi.
 	clock();
 	fresh({ compactBeforeExpiry: false });
 	const untold = harness({
@@ -206,9 +217,11 @@ test("R8: an answer that reports cache writes in both buckets, or a bucket whose
 		sent: oneHour,
 		answer: { cacheWrite: 120_000, cacheWrite1h: 0 },
 	});
-	assert.equal(await ownedRefresh(untold), 3_421_000, "the 1-hour request, its split not told");
-	// A request that states no lifetime, whose answer wrote all of it as 1-hour writes where the route's data gives 5
-	// minutes: the route served it for the hour (0.11.3 left it to Pi: "the request's cache lasts 5 min by the route's data").
+	untold.emit("agent_settled");
+	assert.deepEqual(untold.decide(), { action: "stop" }, "the 1-hour request, its split not told: Pi stopped");
+	await untold.idle(2 * HOUR);
+	assert.equal(untold.state.attempts, 0, "the 1-hour request, its split not told: nothing sent");
+	// No reportedMs upgrade on an unadvertised 1h write where route data gives 5 minutes.
 	clock();
 	fresh({ compactBeforeExpiry: false });
 	const unstated = harness({
@@ -216,10 +229,13 @@ test("R8: an answer that reports cache writes in both buckets, or a bucket whose
 		model: { promptCache: FIVE_AND_HOUR },
 		answer: { cacheWrite: 120_000, cacheWrite1h: 120_000 },
 	});
-	assert.equal(await ownedRefresh(unstated), 3_421_000, "the 1-hour bucket for a request with no marker");
+	unstated.emit("agent_settled");
+	assert.deepEqual(unstated.decide(), { action: "stop" }, "unadvertised 1-hour bucket: Pi stopped");
+	await unstated.idle(2 * HOUR);
+	assert.equal(unstated.state.attempts, 0, "unadvertised 1-hour bucket: nothing sent");
 });
 
-test("R8: without declared data, the tier the answer reports gives the lifetime; owned when the request asked for that tier", async (t) => {
+test("R8: without declared data, no published lifetime is never warmed", async (t) => {
 	t.after(() => mock.timers.reset());
 	withRetention(t, "long");
 	const marked = (control: Record<string, unknown>) => ({
@@ -229,8 +245,12 @@ test("R8: without declared data, the tier the answer reports gives the lifetime;
 		messages: [{ role: "user", content: "hi" }],
 		thinking: { type: "adaptive" },
 	});
-	for (const [control, answer, at] of [
-		[{ type: "ephemeral", ttl: "1h" }, { cacheWrite: 120_000, cacheWrite1h: 120_000 }, 3_421_000],
+	for (const [control, answer] of [
+		[
+			{ type: "ephemeral", ttl: "1h" },
+			{ cacheWrite: 120_000, cacheWrite1h: 120_000 },
+		],
+		[{ type: "ephemeral" }, { cacheWrite: 120_000, cacheWrite1h: 120_000 }],
 	] as const) {
 		clock();
 		fresh({ compactBeforeExpiry: false });
@@ -240,11 +260,10 @@ test("R8: without declared data, the tier the answer reports gives the lifetime;
 			sent: marked(control),
 			answer,
 		});
-		assert.equal(await ownedRefresh(h), at);
-		assert.equal(
-			traces().find((r) => r.event === "warm" && r.action !== "pi-stopped").lifetimeSource,
-			"reported by the provider",
-		);
+		h.emit("agent_settled");
+		assert.deepEqual(h.decide(), { action: "stop" });
+		await h.idle(2 * HOUR);
+		assert.equal(h.state.attempts, 0);
 	}
 	// A marker without ttl whose answer's split was not told (Pi's 0): no lifetime from it, and none declared: Pi's.
 	clock();
@@ -257,16 +276,6 @@ test("R8: without declared data, the tier the answer reports gives the lifetime;
 	});
 	untold.emit("agent_settled");
 	assert.equal(untold.decide(), undefined, "a split not told is never five minutes");
-	clock();
-	fresh({ compactBeforeExpiry: false });
-	// A marker without ttl whose answer wrote all of it as 1-hour writes: the route served it for an hour (0.11.3 left it to Pi).
-	const other = harness({
-		cost: WITH_WRITE,
-		model: { provider: "gateway", promptCache: undefined },
-		sent: marked({ type: "ephemeral" }),
-		answer: { cacheWrite: 120_000, cacheWrite1h: 120_000 },
-	});
-	assert.equal(await ownedRefresh(other), 3_421_000, "a marker without ttl whose answer reports 1-hour writes");
 });
 
 test("R8: no lifetime is assumed for a model family: GPT-6.1 Sol with no published lifetime is Pi's on OpenAI's API and elsewhere; with providers.dev's 30 minutes it is owned on both", async (t) => {
@@ -428,7 +437,12 @@ test("R8: the ordinary cases with Pi's real adapters and tools: Claude and Kimi 
 			cost: WITH_WRITE,
 		};
 		const sent = await adapterPayload(model, { maxTokens: 8192, cacheRetention: retention }, systemAndUser);
-		const h = harness({ model, sent, stream: viaRealAdapter(model) });
+		const h = harness({
+			model,
+			sent,
+			...(provider === "anthropic" && retention === "long" ? { answer: CONFIRMING_HOUR } : {}),
+			stream: viaRealAdapter(model),
+		});
 		const label = `${id} ${retention}`;
 		if (at === undefined) {
 			h.emit("agent_settled");

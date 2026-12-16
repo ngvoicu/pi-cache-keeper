@@ -202,15 +202,16 @@ test("askedLifetimeFor: adds null makes lifetime unknown unless Claude block has
 			`${r.name}: explicit client hint`,
 		);
 	}
-	// Claude preserved explicit 5m survives `adds: null` via forecastClaudeBlock.
+	// Claude explicit 5m still fails closed under `adds: null` (no preserved bypass).
 	const preserved5m: R.ClaudeBlock = { ttl: "5m", preserved: true, eligible: true, client_default: null };
-	const resolved = askedLifetimeFor(decoded(LOGIN_ENTRY), "5m", null, {
-		api: "anthropic-messages",
-		claude_block: preserved5m,
-	});
-	assert.equal(resolved.unknown, undefined);
-	assert.deepEqual([resolved.value, resolved.profile, resolved.retention_s], ["5m", "short", 300]);
-	// Implicit Claude block (ttl: null) remains unknown under `adds: null`.
+	assert.equal(
+		askedLifetimeFor(decoded(LOGIN_ENTRY), "5m", null, {
+			api: "anthropic-messages",
+			claude_block: preserved5m,
+		}).unknown,
+		true,
+	);
+	// Implicit Claude block (ttl: null) also remains unknown under `adds: null`.
 	const implicit: R.ClaudeBlock = { ttl: null, preserved: true, eligible: true, client_default: null };
 	assert.equal(
 		askedLifetimeFor(decoded(LOGIN_ENTRY), null, null, { api: "anthropic-messages", claude_block: implicit }).unknown,
@@ -317,11 +318,15 @@ test("the gate on Codex and Claude routes: {} uses client/default, adds fills ab
 			}
 		}
 	}
-	// Explicit preserved 5m on Claude Messages succeeds even with `adds: null`.
-	const preserved5m: R.ClaudeBlock = { ttl: "5m", preserved: true, eligible: true, client_default: null };
-	const ok = mayDispatch(input(LOGIN, "anthropic-messages", null, { carried: "5m", claudeBlock: preserved5m }));
-	assert.ok(ok.ok, `preserved Claude 5m should pass under adds:null: ${JSON.stringify(ok)}`);
-	assert.deepEqual([ok.quote.lifetime, ok.quote.price.cache_write], [{ value: "5m", seconds: 300 }, 5]);
+	// Explicit 5m or 1h on Claude Messages still refuses under `adds: null` (no preserved bypass).
+	for (const ttl of ["5m", "1h"] as const) {
+		const block: R.ClaudeBlock = { ttl, preserved: true, eligible: true, client_default: null };
+		assert.deepEqual(
+			mayDispatch(input(LOGIN, "anthropic-messages", null, { carried: ttl, claudeBlock: block })),
+			{ ok: false, reason: REFUSED.addsUnknown, halt: true },
+			`explicit Claude ${ttl} refuses under adds:null`,
+		);
+	}
 });
 
 test("adds null on the answering account: bodyLifetime, ledger and samePriceAt are unknown; preserved 5m resolves", () => {

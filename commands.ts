@@ -15,7 +15,7 @@ import { StatusNotes } from "./notes.ts";
 import { CARD_TYPE, hhmm, REFRESH_LINE_TYPE, type KeeperState } from "./profile-state.ts";
 import type { RouteReader } from "./route-reader.ts";
 import { openSettingsMenu } from "./settings-ui.ts";
-import { addsUnknown, claudeBlockFromPayload } from "./shown.ts";
+import { addsUnknown } from "./shown.ts";
 import { agentDirLabel, firstSaid, stopPathLabel, writeStop } from "./stop-record.ts";
 import { readTraces, tracePathLabel, type TraceRecord } from "./trace.ts";
 import { comparison, describeTrace, traceDetails } from "./trace-log.ts";
@@ -204,14 +204,17 @@ export function registerCommands(deps: CommandDeps): void {
 			const entries = ctx.sessionManager.getBranch();
 			const model = ctx.model;
 			const view = model && clock.look(ctx, { model, entries });
-			const req = model ? routes.requestOf(model) : undefined;
-			const ruled =
+			const ruled = model !== undefined && addsUnknown(routes.routeOf(model, routes.answers.lastServed(ctx, model)));
+			const safetyWhy =
+				!ruled &&
+				state.warmMinutes() > 0 &&
+				state.period?.safetyDeclined === true &&
 				model !== undefined &&
-				addsUnknown(
-					routes.routeOf(model, routes.answers.lastServed(ctx, model)),
-					claudeBlockFromPayload(model.api, req?.payload),
-				);
-			let cache = `lifetime unknown${ruled ? ` (${REFUSED.addsUnknown})` : ""}, so no countdown; this extension neither compacts before expiry nor keeps it warm`;
+				state.period.model === `${model.provider}/${model.id}` &&
+				state.period.notOwned
+					? state.period.notOwned
+					: undefined;
+			let cache = `lifetime unknown${ruled ? ` (${REFUSED.addsUnknown})` : safetyWhy ? ` (${safetyWhy})` : ""}, so no countdown; this extension neither compacts before expiry nor keeps it warm`;
 			if (view?.lifetime) {
 				let left = view.replied
 					? "the last request did not use the prompt cache"

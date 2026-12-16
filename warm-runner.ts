@@ -126,7 +126,9 @@ export class WarmRunner {
 			model: requestPath.request.model,
 			request: requestPath.request,
 			size: period.quote?.size ?? 0,
-			...(period.quote ? { expected: { entry: period.quote.entry, marker: period.quote.marker } } : {}),
+			...(period.quote
+				? { expected: { entry: period.quote.entry, marker: period.quote.marker, adds: period.fixed.adds } }
+				: {}),
 			budget: {
 				refreshes,
 				refreshLimit: period.budget.refreshLimit,
@@ -190,7 +192,7 @@ export class WarmRunner {
 			attempt.checkedAtSend = true;
 			let sendRefusal: ReturnType<typeof sendCheck>;
 			try {
-				sendRefusal = sendCheck(this.parts, period, attempt.passedFor);
+				sendRefusal = sendCheck(this.parts, ctx, period, attempt.passedFor);
 			} catch {
 				sendRefusal = { refuse: "the session ended before the refresh went out" };
 			}

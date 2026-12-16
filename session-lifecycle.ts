@@ -239,7 +239,14 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 		clock.obeyStop(ctx, true);
 		const idle = !state.running && ctx.isIdle();
 		const view = idle && p?.taken ? clock.look(ctx) : undefined;
-		const who = clock.warmerOf(state.period);
+		const currentKey = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
+		const otherModel = p?.model !== undefined && currentKey !== undefined && p.model !== currentKey;
+		const rawWho = clock.warmerOf(state.period);
+		const who =
+			(rawWho === "Pi, handed over" && view?.regime !== "period") ||
+			(rawWho === "nobody" && p?.safetyDeclined === true && otherModel)
+				? "Pi"
+				: rawWho;
 		clock.syncKeeperActive();
 		const action = answerToPi({ warmer: who, idle, goneBy: view?.goneBy, now: Date.now() });
 		if (action && p) {
@@ -256,7 +263,9 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 						? given
 						: who === "Pi, handed over"
 							? "this idle period's cache is gone by everything seen, Pi's own refreshes included, so a refresh would write it again"
-							: "this extension keeps this idle period's cache warm"
+							: who === "nobody" && p.safetyDeclined && p.notOwned
+								? p.notOwned
+								: "this extension keeps this idle period's cache warm"
 				} (Pi would have ${event.action === "warm" ? "refreshed" : "stopped"})`,
 				...(p.taken && p.budget ? { budget: clock.budgetRecord({ ...p, budget: p.budget }) } : {}),
 			});

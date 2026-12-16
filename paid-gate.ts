@@ -10,10 +10,13 @@ import { latestWrite } from "./cache-state.ts";
 import type { Payload } from "./cached-request.ts";
 import {
 	bodyLifetime,
+	buildSituation,
 	mayDispatch,
 	REFUSED,
 	registeredHandlerServes,
+	requestLifetime,
 	samePriceAt,
+	servingOf,
 	type Approved,
 	type DispatchInput,
 	type GatewayServing,
@@ -25,6 +28,7 @@ import type { KeeperPinController } from "./keeper-pin.ts";
 import { estimate, type Estimate } from "./ledger.ts";
 import { written } from "./lifetime-evidence.ts";
 import type { KeeperState, QuoteAsk } from "./profile-state.ts";
+import * as R from "./readings/index.ts";
 import type { RouteReader } from "./route-reader.ts";
 import { carriedLifetime, claudeBlockFromPayload, regionFromPayload, shownValues } from "./shown.ts";
 
@@ -206,10 +210,42 @@ export class PaidGate {
 		};
 	};
 
+	/**
+	 * Verify live disk catalog lifetime safety for refresh dispatch without altering start-catalog prices or ledger quotes.
+	 */
+	private liveRefreshLifetimeRefusal = (
+		input: DispatchInput,
+		live: R.ReadingsCatalog,
+	): Extract<Verdict, { ok: false }> | undefined => {
+		if (live === input.data) return undefined;
+		const serving = servingOf(input, false);
+		if ("reason" in serving) return undefined;
+		const { route, lifetime, unknown } = requestLifetime(live, serving.route, input.evidence, input.carried, {
+			api: input.api,
+		});
+		const blockActive = route === serving.route && lifetime === input.carried;
+		const values = shownValues(
+			live,
+			route,
+			buildSituation(input, input.size, lifetime, serving.billingMode, blockActive),
+		);
+		if (values.entries.length === 0) return { ok: false, reason: REFUSED.noEntry, halt: true };
+		if (unknown) return { ok: false, reason: REFUSED.hourOption, halt: true };
+		if (values.lifetime_s === null) return { ok: false, reason: REFUSED.lifetime, halt: true };
+		if (!(values.lifetime_s > 0)) return { ok: false, reason: REFUSED.lifetimeZero, halt: true };
+		if (values.raw_billing !== "included" && R.isImportedSource(values.rely_on_source))
+			return { ok: false, reason: REFUSED.importedLifetime, halt: false };
+		return undefined;
+	};
+
 	quoteFor = (kind: PaidKind, ctx: ExtensionContext | undefined, ask: QuoteAsk): Verdict => {
 		if (this.state.paidHalted) return { ok: false, reason: this.state.paidHalted, halt: false };
 		const input = this.dispatchInput(kind, ctx, ask);
-		const verdict = "ok" in input ? input : mayDispatch(input);
+		let verdict = "ok" in input ? input : mayDispatch(input);
+		if (verdict.ok && kind === "refresh" && !("ok" in input)) {
+			const liveRefusal = this.liveRefreshLifetimeRefusal(input, this.routes.liveCatalog());
+			if (liveRefusal) verdict = liveRefusal;
+		}
 		if (!verdict.ok && verdict.halt) this.state.paidHalted = verdict.reason;
 		return verdict;
 	};

@@ -77,6 +77,8 @@ export function noticeOf(record: WarmTrace, limit?: string): Notice | undefined 
 	const readOnly = () => `read only ${read}${colonCost}`;
 	const handed = (text: string) => (record.handedOver === "let go" ? info(text) : warning(text));
 	switch (record.action) {
+		case "declined":
+			return warning(`Keep-warm stopped for this idle period (Pi's own warming is told to stop): ${reason}`);
 		case "left":
 			return info(`Keep-warm: this session is left to Pi's own warming: ${reason}`);
 		case "pi-stopped":
@@ -88,8 +90,10 @@ export function noticeOf(record: WarmTrace, limit?: string): Notice | undefined 
 				);
 			if (record.stop === "budget" || record.stop === "limit")
 				return info(`${warmed()}. Keep-warm ended until your next message (${stopLabel(record.stop, limit)}).`);
-			if (record.stop === "unable" || record.handedOver)
+			if (record.handedOver)
 				return handed(`${warmed()}. Keep-warm ended, and this idle period is left to Pi's own warming: ${reason}.`);
+			if (record.stop === "unable")
+				return warning(`${warmed()}. Keep-warm ended until your next message: ${reason}.`);
 			return info(warmed());
 		}
 		case "missed": {

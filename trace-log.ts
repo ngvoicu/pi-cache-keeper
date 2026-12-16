@@ -122,6 +122,7 @@ export function describeTrace(record: TraceRecord): string {
 				return `${time} keeping the cache warm failed: ${record.reason}${used}${budget}${ended}${leftToPi}`;
 			if (record.action === "pi-stopped")
 				return `${time} told Pi's own idle warming to stop: ${record.reason}${budget}`;
+			if (record.action === "declined") return `${time} keep-warm: stopped, ${record.reason}`;
 			if (record.action === "left") return `${time} keep-warm: left to Pi's own warming, ${record.reason}`;
 			if (record.action === "cancelled")
 				return `${time} a refresh of the cache was cancelled: ${record.reason}${used}${budget}${ended}${leftToPi}`;

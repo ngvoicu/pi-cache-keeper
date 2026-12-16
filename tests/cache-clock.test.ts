@@ -9,7 +9,6 @@ import {
 	ONE_HOUR_MS,
 	periodLifetime,
 	requestLifetime,
-	routeLifetime,
 	type Report,
 } from "../lifetime-evidence.ts";
 
@@ -104,7 +103,7 @@ function started(
 		api,
 		cache,
 		dataMs: atStart === undefined ? undefined : atStart * S,
-		defaultMs: FIVE,
+		baseMs: FIVE,
 		routeKey,
 	});
 	assert.ok("clock" in start, `the period starts: ${"declined" in start ? start.declined.reason : ""}`);
@@ -151,18 +150,27 @@ test("the same write on the first refresh: 3,720 s", () => {
 	const c = started("anthropic-messages", { short: 3600, long: 3600 }, PLAIN, HOUR_ANSWER);
 	c.clock.hit(3420 * S);
 	c.clock.wrote("both");
-	assert.deepEqual(seconds(c.read()), { sendBy: 3720, goneBy: 3720, lifetime: 300, unknown: undefined });
+	assert.deepEqual(seconds(c.read()), {
+		sendBy: 3720,
+		goneBy: 3720,
+		lifetime: 300,
+		unknown: undefined,
+	});
 });
 
-// Pi's split is never five-minute evidence: a refresh whose 1-hour count is 0 (a split the provider left out reads 0) is
-// not told, and the period's hour holds.
-test("a refresh whose split was not told (1-hour count 0) is no evidence: the hour holds, 7,020 s", () => {
+// A refresh whose split was not told (1-hour count 0) on a split-capable 1h period invalidates the period.
+test("a refresh whose split was not told (1-hour count 0) on a 1h Anthropic period ends warming (unknown)", () => {
 	const c = started("anthropic-messages", { short: 3600, long: 3600 }, PLAIN, HOUR_ANSWER);
 	c.clock.hit(3420 * S);
 	c.clock.wrote("no breakdown");
 	const v = c.read();
-	assert.deepEqual(seconds(v), { sendBy: 7020, goneBy: 7020, lifetime: 3600, unknown: undefined });
-	assert.equal(v.against, undefined);
+	assert.deepEqual(seconds(v), {
+		sendBy: undefined,
+		goneBy: undefined,
+		lifetime: undefined,
+		unknown: "no lifetime can be read",
+	});
+	assert.equal(v.against?.label, "the refresh wrote otherwise");
 });
 
 test("a Chat Completions gateway: the refresh at 3,420 s misses and the gateway announces its 150-second route: unknown, gone by 150 s", () => {
@@ -217,25 +225,20 @@ test("a 300-second route announced at 100 s as a 150-second one: gone by 150 s; 
 	});
 });
 
-test("a covered period: Pi's refresh recorded at 273 s writes into the five-minute cache, the gateway names its API key's route: gone by 573 s", () => {
+test("a covered period: Pi's refresh recorded at 273 s writes with no breakdown (5m downgrade), the gateway names its API key's route: unknown", () => {
 	const c = started("anthropic-messages", { short: 3600, long: 3600 }, PLAIN, HOUR_ANSWER);
 	c.pi(273 * S, FIVE_WRITE);
 	c.clock.served("key");
 	assert.deepEqual(seconds(c.read({ routeKey: "key", route: { short: 300, long: 3600 } })), {
 		sendBy: undefined,
-		goneBy: 573,
-		lifetime: 300,
+		goneBy: undefined,
+		lifetime: undefined,
 		unknown: "the route changed",
 	});
 });
 
-test("a stated hour, the route now giving its tier five minutes, Pi's refresh recorded at 350 s: sendable until 300 s, gone by 650 s", () => {
-	const c = started("anthropic-messages", { short: 300, long: 3600 }, STATED_HOUR, {
-		input: 2,
-		output: 5,
-		cacheRead: 600_000,
-		cacheWrite: 0,
-	});
+test("a stated hour (confirmed), the route now giving its tier five minutes, Pi's refresh recorded at 350 s: sendable until 300 s, gone by 650 s", () => {
+	const c = started("anthropic-messages", { short: 300, long: 3600 }, STATED_HOUR, HOUR_ANSWER);
 	c.pi(350 * S, { input: 5, output: 1, cacheRead: 600_000, cacheWrite: 0, cacheWrite1h: 0 });
 	assert.deepEqual(seconds(c.read({ route: { short: 300, long: 300 } })), {
 		sendBy: 300,
@@ -245,7 +248,7 @@ test("a stated hour, the route now giving its tier five minutes, Pi's refresh re
 	});
 });
 
-test("the route's data five minutes, then an hour again, on the same route: the floor stays at five minutes, the evidence against is kept", () => {
+test("the route's data five minutes, then an hour again, on the same route: floor stays 5m, evidence against is kept", () => {
 	const c = started("anthropic-messages", { short: 3600, long: 3600 }, PLAIN, HOUR_ANSWER);
 	assert.deepEqual(seconds(c.read()), { sendBy: 3600, goneBy: 3600, lifetime: 3600, unknown: undefined });
 	assert.equal(c.read().against, undefined);
@@ -368,8 +371,8 @@ const START_CASES: {
 	},
 ];
 const LABELS: Record<string, RegExp> = {
-	unconfirmed: /^route's lifetime unconfirmed$/,
-	route: /^(lifetime differs from the data|the route's lifetime changed)$/,
+	unconfirmed: /^(route's lifetime unconfirmed|Pi's refresh wrote otherwise|the refresh wrote otherwise)$/,
+	route: /^(no cache lifetime|lifetime differs from the data|the route's lifetime changed)$/,
 	write: /^(both tiers written|Pi's refresh wrote otherwise|mixed cache write|the answer's write lasts otherwise)$/,
 };
 
@@ -428,31 +431,18 @@ test("the start: every start case of the evidence's own tests gives the same ver
 			FIVE,
 			c.cache.markers.some((x) => x.implied),
 		);
-		// A request that states no lifetime takes the hour where its own answer wrote all of it there and the data (or the
-		// format's default) gives less.
-		const floor = c.dataMs ?? asked.defaultMs;
-		const reported =
-			asked.statedMs === undefined &&
-			asked.defaultMs !== undefined &&
-			c.answer === "hour" &&
-			floor !== undefined &&
-			ONE_HOUR_MS > floor
-				? ONE_HOUR_MS
-				: undefined;
-		const routeData = reported ?? c.dataMs;
-		const lifetime = periodLifetime(asked, routeData)!;
+		const lifetime = periodLifetime(asked, c.dataMs)!;
 		const reports: Report[] = [{ from: "answer", written: c.answer }];
 		if (c.earlier && (c.answer === "nothing" || c.answer === "no breakdown"))
 			reports.push({ from: "earlier answer", written: c.earlier });
 		if (c.pi) reports.push({ from: "Pi's refresh", written: c.pi });
-		const verdict = agrees(lifetime, { reports, routeMs: routeLifetime(asked, routeData) }, true);
-		// The start facts count with the period's lifetime where they agree (the data, or the bucket that confirms it).
+		const verdict = agrees(lifetime, { reports, routeMs: c.dataMs }, true);
 		const start = PeriodClock.start({
 			facts: { ...facts, lifetime: { ms: lifetime.ms, source: "providers.dev" } },
 			api: "anthropic-messages",
 			cache: c.cache,
 			dataMs: c.dataMs,
-			defaultMs: FIVE,
+			baseMs: FIVE,
 			routeKey: "A",
 		});
 		assert.equal("clock" in start, verdict.agrees, c.label);
@@ -469,7 +459,7 @@ test("the start: a lifetime the start facts do not count with, or none at all, i
 			api: "anthropic-messages",
 			cache: PLAIN,
 			dataMs: HOUR,
-			defaultMs: FIVE,
+			baseMs: FIVE,
 			routeKey: "A",
 		}),
 		{
@@ -510,7 +500,7 @@ test("over random sequences of facts: the sending edge moves later only in the r
 		const pick = <T>(list: readonly T[]) => list[Math.floor(next() * list.length)];
 		const [api, cache, answer, route] = pick([
 			["anthropic-messages", PLAIN, HOUR_ANSWER, { short: 3600, long: 3600 }],
-			["anthropic-messages", STATED_HOUR, READ, { short: 300, long: 3600 }],
+			["anthropic-messages", STATED_HOUR, HOUR_ANSWER, { short: 300, long: 3600 }],
 			["openai-completions", NO_MARKER, READ, { short: 1800, long: 1800 }],
 		] as const);
 		const c = started(api, route, cache, answer);

@@ -61,12 +61,14 @@ export type Countdown =
 
 /**
  * Keeping the cache warm, where it matters to the user: two missed refreshes left the model to Pi's own warming (until
- * /cache-keeper-warm), warming ended for this idle period and why (with the amounts), the period is left to Pi's own
- * warming and why, or keep-warm was switched on during a period and starts with the next message.
+ * /cache-keeper-warm), warming ended for this idle period and why (with the amounts), warming was stopped for lifetime
+ * safety (and Pi's own warming is told to stop too), the period is left to Pi's own warming and why, or keep-warm was
+ * switched on during a period and starts with the next message.
  */
 export type KeepWarmView =
 	| { fallback: true }
 	| { ended: { stop: WarmStop; limit: string; amounts: string } }
+	| { stopped: string }
 	| { leftToPi: string }
 	| { pending: true }
 	| { goal: WarmGoal };

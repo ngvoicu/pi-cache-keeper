@@ -837,9 +837,9 @@ for (const on of [11, 1]) {
 						"the extension's refresh reports a cache write partly in the 5-minute and partly in the 1-hour cache; the request's cache lasts 60 min by the route's data",
 					],
 				],
-				"handed over",
+				"ended on evidence",
 			);
-			assert.equal(s.decide(), undefined, "Pi's warming decides");
+			assert.deepEqual(s.decide(), { action: "stop" }, "Pi's warming stays stopped on evidence against");
 		}
 		// The countdown runs to five minutes after that refresh left.
 		const expiry = last + 300;
@@ -1028,8 +1028,8 @@ for (const variant of ["reads everything", "reads 570,000 and writes 30,000 into
 		assert.deepEqual(s.compactions, []);
 		assert.match(
 			s.statuses.at(-1) ?? "",
-			/^cache cold · next message full price · keep-warm: Pi's \(/,
-			"cold, and the period is Pi's",
+			/^cache cold · next message full price · ⚠ keep-warm ended \(the request can't be re-sent\)/,
+			"cold, and warming ended",
 		);
 		assert.match(
 			await s.command(),
@@ -1069,7 +1069,7 @@ test("another route with the same hour announced at 100 s, the first again at 13
 	);
 	assert.match(
 		s.statuses.at(-1) ?? "",
-		/^cache cold · next message full price · keep-warm: Pi's \(the route changed\)/,
+		/^cache cold · next message full price · ⚠ keep-warm ended \(the request can't be re-sent\)/,
 	);
 	assert.match(
 		await s.command(),
@@ -1125,21 +1125,9 @@ for (const [label, ttl] of [
 			"the extension sends nothing",
 		);
 		const pi = s.wires.filter((w) => w.kind === "pi");
-		if (ttl === 150) {
-			// Gone by 150 s: Pi's six full-price refreshes ($5.73 on the third review) are stopped at the first.
-			assert.deepEqual(s.decisions, [{ at: 270, answer: "stop" }]);
-			assert.deepEqual(pi, []);
-		} else {
-			// Gone by 300 s, then by 300 s after each of Pi's own refreshes: none is stopped, and each reads the cache.
-			assert.deepEqual(
-				s.decisions,
-				[270, 540, 810, 1080, 1350, 1620].map((at) => ({ at, answer: undefined })),
-			);
-			assert.deepEqual(
-				pi.map((w) => [Math.round(w.at), w.read]),
-				[270, 540, 810, 1080, 1350, 1620].map((at) => [at, N]),
-			);
-		}
+		// Route change while idle ends warming and keeps Pi stopped (never hands over to Pi).
+		assert.deepEqual(s.decisions, [{ at: 270, answer: "stop" }]);
+		assert.deepEqual(pi, []);
 	});
 }
 
@@ -1192,11 +1180,11 @@ test("a covered period handed over: Pi's question at 543 s is not stopped, its o
 	receipt({ cacheRead: 570_000, cacheWrite: 30_000 });
 	s.announce([{ provider: "anthropic", model: CLAUDE_ID, subscription: false }]);
 	await s.until(543);
-	assert.equal(s.decide(), undefined, "Pi's request at 543 s goes out");
+	assert.deepEqual(s.decide(), { action: "stop" }, "Pi stays stopped on route/write evidence against");
 	await s.until(544);
 	receipt({});
 	await s.until(843);
-	assert.equal(s.decide(), undefined, "alive until 844 s by Pi's own refresh");
+	assert.deepEqual(s.decide(), { action: "stop" }, "Pi stays stopped");
 	await s.until(845);
 	assert.deepEqual(s.decide(), { action: "stop" }, "nothing seen says the cache is alive any more");
 	assert.deepEqual(s.wires, [], "the extension sends nothing");
@@ -1300,7 +1288,7 @@ test("a reported switch from a subscription to an API key of one upstream is a c
 	provider.use("key");
 	s.announce([key]);
 	await s.until(615);
-	assert.equal(s.decide(), undefined, "the period is Pi's");
+	assert.deepEqual(s.decide(), { action: "stop" }, "Pi stays stopped on route change");
 	// Nothing is known of the key's cache: cold, whatever Pi sent (it read "49m left by Pi's own warming").
 	assert.match(s.statuses.at(-1) ?? "", /^cache cold · /);
 	assert.match(
@@ -1629,7 +1617,7 @@ test("the helper's report after Pi went idle: the configured login stands in, an
 	await s.until(14);
 	s.announce([KEY]);
 	await s.until(270);
-	assert.equal(s.decide(), undefined, "Pi's");
+	assert.deepEqual(s.decide(), { action: "stop" }, "Pi stays stopped on route change");
 	await s.until(3700);
 	assert.deepEqual(s.wires, []);
 });
@@ -1813,7 +1801,7 @@ test("an unnamed answer during a period is a change of route: the helper's answe
 	assert.match(s.statuses.at(-1) ?? "", /^cache cold/, "nothing says which cache is warm");
 	assert.match(
 		await s.command(),
-		/: the route changed \(the proxy's report of what answered differs from its report for the answer that wrote this cache, so the next request may not read this cache\); this extension counts it as expired/,
+		/cache: lifetime unknown, so no countdown[\s\S]*the prompt cache's expiry is unknown: the route changed/,
 	);
 	await s.until(3500);
 	assert.deepEqual(
@@ -1821,13 +1809,13 @@ test("an unnamed answer during a period is a change of route: the helper's answe
 		[],
 		"no refresh on a guessed route",
 	);
-	// Warming ended once, and the period is Pi's (what the clock read first against it is logged as the reason).
+	// Warming ended once (not handed over to Pi on evidence against).
 	assert.deepEqual(
 		s
 			.traces()
 			.filter((r: { stop?: string }) => r.stop)
 			.map((r: { stop: string; handedOver?: string }) => [r.stop, r.handedOver]),
-		[["unable", "evidence"]],
+		[["unable", undefined]],
 	);
 });
 

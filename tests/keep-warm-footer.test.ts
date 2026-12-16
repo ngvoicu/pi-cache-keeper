@@ -183,7 +183,13 @@ test("footer: after a model switch, the new model's lifetimes and price, and not
 		cost: { input: 1.25, output: 10, cacheRead: 0.125, cacheWrite: 0 },
 	};
 	const geminiCached = { ...gemini, id: "gemini-3.8-cached", promptCache: { short: 300, long: 3600 } };
-	const h = harness({ ui: true, cost: WITH_WRITE, sent, moreModels: [gemini, geminiCached] });
+	const h = harness({
+		ui: true,
+		cost: WITH_WRITE,
+		sent,
+		answer: CONFIRMING_HOUR,
+		moreModels: [gemini, geminiCached],
+	});
 	h.emit("agent_settled");
 	// The retention in force is Pi's short default, so the request's hour is said against it.
 	// Kept warm by the extension (keep-warm 2 h): the goal, until when, and its budget.
@@ -215,12 +221,13 @@ test("footer: after a model switch, the new model's lifetimes and price, and not
 	fresh();
 	const left = harness({
 		ui: true,
+		lifetime: 300,
 		cost: WITH_WRITE,
 		thinking: { type: "enabled", budget_tokens: 1024 },
 		moreModels: [gemini],
 	});
 	left.emit("agent_settled");
-	assert.match(lastFooter(left)!, /^cache warm · 60m left · keep-warm: Pi's \(thinking on\) · /);
+	assert.match(lastFooter(left)!, /^cache warm · 5m left · keep-warm: Pi's \(thinking on\) · /);
 	left.ctx.model = gemini as never;
 	left.emit("model_select");
 	assert.equal(lastFooter(left), "keep-warm 2h · cache lifetime unknown · api $1.25/$10 per M");
@@ -512,7 +519,7 @@ test("footer: after a hand-over to a five-minute write, the countdown, the lifet
 	const left = formatRemaining(3_721_000 - Date.now());
 	assert.equal(
 		lastFooter(h),
-		`cache warm · ${left} left · keep-warm: Pi's (the refresh wrote otherwise) · short 5m (in use) · long 1h · ⚠ sent short · api $3/$15 per M`,
+		`cache warm · ${left} left · ⚠ keep-warm ended (the request can't be re-sent): 1 of 11 refreshes, $0.28 spent (estimated at providers.dev's published prices), a miss costs $2.07 · short 5m (in use) · long 1h · ⚠ sent short · api $3/$15 per M`,
 	);
 	assert.match(
 		await h.command("cache-keeper"),
