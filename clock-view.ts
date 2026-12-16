@@ -388,7 +388,6 @@ export class ClockView {
 		this.state.captured = this.state.answerRequest = undefined;
 		const period = this.state.period;
 		if (period) {
-			period.safetyDeclined = false;
 			const letGo = { reason: REQUEST_LET_GO, label: REQUEST_LET_GO_LABEL };
 			this.handTo(ctx, period, letGo, undefined, undefined, "let go");
 			period.request = undefined;

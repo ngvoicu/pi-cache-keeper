@@ -19,9 +19,11 @@ import { describeTrace } from "../trace-log.ts";
 import {
 	GPT_DATA,
 	MODELS,
+	RULE,
 	STATED_HOUR,
 	adapterPayload,
 	claude,
+	keepWarmLineOf,
 	lastFooter,
 	noNetwork,
 	ownedRefresh,
@@ -1197,6 +1199,123 @@ test("Pi is not blocked when keepWarmMinutes: 0, unsupported API, or user handov
 	assert.deepEqual(handover.decide(), { action: "stop" }, "owned before handover");
 	handover.emit("session_tree");
 	assert.equal(handover.decide(), undefined, "user /tree handover releases Pi");
+});
+
+// A safety decline holds through a user handover: back on the same branch and model before Pi's timer fires, Pi's old
+// run is current again, and it stays stopped. The next confirmed answer opens a period of its own, warmed as usual.
+for (const event of ["session_tree", "model_select"] as const) {
+	test(`a safety-declined period keeps Pi stopped after ${event} away and back; the next confirmed answer warms`, async (t) => {
+		t.after(() => mock.timers.reset());
+		clock();
+		fresh({ compactBeforeExpiry: false });
+		const h = harness({
+			cost: WITH_WRITE,
+			model: { promptCache: FIVE_AND_HOUR },
+			sent: STATED_HOUR,
+			answer: { cacheRead: 480_000, cacheWrite: 120_000, cacheWrite1h: 0 },
+		});
+		const pi = withPiWarmer(h);
+		pi.start();
+		h.emit("agent_settled");
+		pi.warmer.onAgentSettled();
+		assert.deepEqual(h.decide(), { action: "stop" }, "safety-declined: Pi stopped");
+
+		const own = h.ctx.model;
+		const turn1 = h.branch.slice();
+		await pi.advance(60_000);
+		if (event === "session_tree") h.branch.length = 0;
+		else h.ctx.model = { ...own, provider: "google", id: "gemini-3.8-pro", api: "google-generative-ai" } as never;
+		h.emit(event);
+		await pi.advance(60_000);
+		h.branch.splice(0, h.branch.length, ...turn1);
+		h.ctx.model = own;
+		h.emit(event);
+		assert.deepEqual(h.decide(), { action: "stop" }, "back on the same context and model: Pi stays stopped");
+		await pi.advance(30 * 60_000);
+		assert.deepEqual(
+			pi.decisions.map((d) => d.answer),
+			[{ action: "stop" }],
+			"Pi's old run asked once and was told to stop",
+		);
+		assert.deepEqual(pi.piRefreshes, [], "0 Pi refreshes of the old context");
+		assert.deepEqual(refreshesOf(h), [], "0 Keeper refreshes of the old context");
+
+		// A new branch whose answer confirms its hour.
+		h.branch.length = 0;
+		const answeredAt = Date.now();
+		h.run(true, () =>
+			Object.assign((h.branch.at(-1) as { message: { usage: object } }).message.usage, CONFIRMING_HOUR),
+		);
+		assert.deepEqual(h.decide(), { action: "stop" }, "the new period is owned");
+		await h.idle(HOUR);
+		assert.deepEqual(
+			refreshesOf(h).map((w) => w.at - answeredAt),
+			[3_420_000],
+			"the new period refreshes on schedule",
+		);
+	});
+}
+
+// The decline is model A's: switched to model B, /cache-keeper says Pi's own warming is free there, as the decision
+// handler answers, and B's confirmed answer opens a period of B's own.
+test("after a switch away from a safety-declined model, /cache-keeper on the other model leaves it to Pi; its confirmed answer warms", async (t) => {
+	t.after(() => mock.timers.reset());
+	const pricedB = {
+		provider: "provimux",
+		id: "sub/other",
+		api: "anthropic-messages",
+		contextWindow: 1_000_000,
+		maxTokens: 64_000,
+		promptCache: FIVE_AND_HOUR,
+		cost: WITH_WRITE,
+	};
+	const switchedFromDeclined = async (other: Record<string, unknown>) => {
+		clock();
+		fresh({ compactBeforeExpiry: false });
+		const h = harness({
+			cost: WITH_WRITE,
+			model: { promptCache: FIVE_AND_HOUR },
+			sent: STATED_HOUR,
+			answer: { cacheRead: 480_000, cacheWrite: 120_000, cacheWrite1h: 0 },
+			moreModels: [pricedB],
+		});
+		h.emit("agent_settled");
+		assert.match(
+			(await keepWarmLineOf(h)) ?? "",
+			/; warming is stopped for this idle period \(Pi's own warming is told to stop\): /,
+			"on A: stopped",
+		);
+		mock.timers.tick(60_000);
+		h.ctx.model = { ...h.model, ...other } as never;
+		h.emit("model_select");
+		assert.equal(h.decide(), undefined, `${other.id}: Pi's warming is free`);
+		return h;
+	};
+	const leftToPi = "; this session is left to Pi's own warming: ";
+
+	const unpriced = await switchedFromDeclined({
+		provider: "google",
+		id: "gemini-3.8-pro",
+		api: "google-generative-ai",
+	});
+	const unpricedRule =
+		"keep warm while you are away: re-sends your last request with a one-token answer shortly before the cache expires, for up to 2 h after Pi goes idle; sends none for this model and leaves keeping it warm to Pi (providers.dev publishes no price for this model, so the cost of a miss is unknown)";
+	assert.ok((await keepWarmLineOf(unpriced))?.startsWith(`${unpricedRule}${leftToPi}`), "unpriced B: left to Pi");
+
+	const h = await switchedFromDeclined(pricedB);
+	assert.ok((await keepWarmLineOf(h))?.startsWith(`${RULE}${leftToPi}`), "priced B: left to Pi");
+
+	// B's answer confirms its hour.
+	const answeredAt = Date.now();
+	h.run(true, () => Object.assign((h.branch.at(-1) as { message: { usage: object } }).message.usage, CONFIRMING_HOUR));
+	assert.deepEqual(h.decide(), { action: "stop" }, "B's period is owned");
+	assert.match((await keepWarmLineOf(h)) ?? "", /; so far /, "B's own period");
+	await h.idle(HOUR);
+	assert.deepEqual(
+		refreshesOf(h).map((w) => w.at - answeredAt),
+		[3_420_000],
+		"B's period refreshes on schedule",
+	);
 });
 
 test("valid controls: direct 1h, Provimux adds:1h (incl. Fable 3300s), direct 5m, OpenAI 30m, Kimi 1h", async (t) => {

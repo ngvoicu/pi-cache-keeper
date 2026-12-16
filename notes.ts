@@ -168,6 +168,8 @@ export class StatusNotes {
 			return "off: this extension sends no refresh while you are away; Pi's own warming works as usual";
 		if (!this.state.modelDataOn()) return `on, but ${MODEL_DATA_OFF_WARM}`;
 		const p = this.state.period;
+		// A safety decline stops Pi only on the model it was made for; on another model, Pi's warming is free.
+		const declined = p?.safetyDeclined === true && model !== undefined && p.model === `${model.provider}/${model.id}`;
 		const configured = model
 			? this.routes.readFor(model, undefined, { request: this.routes.requestOf(model) })
 			: undefined;
@@ -179,7 +181,7 @@ export class StatusNotes {
 				? p.budget.readPriceUnknown === true
 				: price !== undefined && price.input !== null && !fullyPriced(price),
 			configured !== undefined && addsUnknown(configured.route),
-			!this.state.running && p?.safetyDeclined === true,
+			!this.state.running && declined,
 		);
 		if (!p || this.state.running) return rule;
 		const fellBack = this.state.fallbackFor(model);
@@ -189,7 +191,7 @@ export class StatusNotes {
 			return `${rule}; ${
 				line && p.notOwned === line
 					? line
-					: p.safetyDeclined
+					: declined
 						? `warming is stopped for this idle period (Pi's own warming is told to stop): ${p.notOwned}`
 						: `this session is left to Pi's own warming: ${p.notOwned}`
 			}`;
