@@ -8,7 +8,7 @@
 |---|---|---|
 | `/cache-keeper` | Prints `cache:`, `next compaction:`, `compact when full:`, `keep warm while you are away:`, `stopped:` (if active), `compact before expiry:`, `cache retention:`, `model data from providers.dev:`, `settings:`, `log file:`, and up to 12 recent log lines. | Read-only; refreshes view of shared stop record. |
 | `/cache-keeper-settings` | TUI menu opening on **this session** (`Enter` toggles values; row 1 switches to **defaults for all sessions**; `Esc` closes and saves session overrides). In RPC mode, lists both layers. | Session keys save on the current branch; defaults save immediately to `<agentDir>/settings.json`. |
-| `/cache-keeper-refresh` | Forces a fresh `providers.dev` v2 fetch (coalescing with an in-flight fetch or paired `pi-provimux`), updates `models.json` `modelOverrides`, and reports changed count. | Stages catalog for the next Pi start; active process keeps its startup snapshot. |
+| `/cache-keeper-refresh` | Forces a fresh `providers.dev` v3 fetch (coalescing with an in-flight fetch or paired `pi-provimux`), updates `models.json` `modelOverrides`, and reports changed count. | Stages catalog for the next Pi start; active process keeps its startup snapshot. |
 | `/cache-keeper-stop` | Writes `<agentDir>/cache-keeper-stop.json` to halt new idle refreshes in every window sharing `<agentDir>`. | Per window until the first real answer after that window's next user message. |
 | `/cache-keeper-warm` | Clears the two-miss pause and resets miss counters across all models in this profile runtime. | Survives `/new`, `/resume`, `/reload`; resets on Pi restart. Does **not** lift `/cache-keeper-stop`. |
 

@@ -64,7 +64,7 @@ export class CatalogSync {
 		return ctx.modelRegistry.getAvailable().map((model) => ({ model, subscribed: subscribed(model) }));
 	};
 
-	/** Compute sorted `providers.dev` v2 provider shard ids required by available models, gateway routes, and answered entries. */
+	/** Compute sorted `providers.dev` v3 provider shard ids required by available models, gateway routes, and answered entries. */
 	neededProviders = (
 		models: readonly CatalogModel[],
 		catalog: R.ReadingsCatalog,
@@ -209,7 +209,7 @@ export class CatalogSync {
 			}
 
 			if (nextCatalog.snapshot === null && !isOfflineEnv()) {
-				throw new Error("providers.dev v2 catalog could not be fetched");
+				throw new Error("providers.dev v3 catalog could not be fetched");
 			}
 
 			const at = new Date().toISOString();

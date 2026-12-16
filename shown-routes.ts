@@ -1,6 +1,6 @@
 /**
  * Route descriptors, Pi API/endpoint mapping, Claude cache-block inspection, and reading lookups
- * against `providers.dev` v2 `ReadingsCatalog`. Pure: zero side effects.
+ * against `providers.dev` v3 `ReadingsCatalog`. Pure: zero side effects.
  */
 import { cacheSites } from "./cache-sites.ts";
 import type { AccountRow, Upstream } from "./models-overrides.ts";
@@ -111,7 +111,7 @@ export interface RouteMember {
 
 export const EMPTY_CATALOG: R.ReadingsCatalog = R.createReadingsCatalog(null, [], true);
 
-/** Map a Pi adapter API id or HTTP endpoint suffix to its providers.dev v2 reading API name. */
+/** Map a Pi adapter API id or HTTP endpoint suffix to its providers.dev v3 reading API name. */
 export function piApiToReadingsApi(api: string | undefined): string | undefined {
 	if (!api) return undefined;
 	if (api === "anthropic-messages" || api === "messages" || api.endsWith("/messages")) return "messages";

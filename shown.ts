@@ -1,5 +1,5 @@
 /**
- * Pure adapter translating `providers.dev` v2 `ReadingsCatalog` + `readings/select.ts` outputs into
+ * Pure adapter translating `providers.dev` v3 `ReadingsCatalog` + `readings/select.ts` outputs into
  * the values `pi-cache-keeper`'s footer, keep-warm, compaction, dispatch gate, and `models.json` sync read.
  *
  * Delegates all regime, pricing, `through["agent+cliproxyapi"]`, Claude preserved-TTL (`forecastClaudeBlock`),
@@ -214,7 +214,7 @@ function valuedReading(estimate: R.RouteEstimate, readings: R.Reading[], tier: u
 	return offered ? readings[0]! : null;
 }
 
-/** Evaluate one route in one situation against `providers.dev` v2 `ReadingsCatalog`. Pure. */
+/** Evaluate one route in one situation against `providers.dev` v3 `ReadingsCatalog`. Pure. */
 export function shownValues(catalog: R.ReadingsCatalog, route: Route, situation: Situation): ShownValues {
 	const generatedAt = catalog.snapshot?.generated_at ?? null;
 	if (!generatedAt) return emptyValues();

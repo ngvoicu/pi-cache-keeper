@@ -53,7 +53,7 @@ export interface StopSeen {
 /** Cached startup state surviving `/reload`, `/new`, `/resume`, and `/fork` for one `(agentDir, instanceScope)`. */
 export interface StartState {
 	at: string;
-	/** Lazily created standalone v2 client — never instantiated while paired with `pi-provimux`. */
+	/** Lazily created standalone v3 client — never instantiated while paired with `pi-provimux`. */
 	standaloneClient?: ReadingsClient;
 	/** Held standalone catalog fixed for this process once first populated (updated only on initial cold fill). */
 	heldCatalog?: ReadingsCatalog;

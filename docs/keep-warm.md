@@ -20,7 +20,7 @@ When a turn is cancelled before sending a request, the current idle period conti
 
 ## Budget, timing, and limits
 
-At the start of a taken period, `mayDispatch` (`dispatch.ts`) quotes the request at `providers.dev` v2 prices for its size, date, service tier, billing regime, and effective lifetime:
+At the start of a taken period, `mayDispatch` (`dispatch.ts`) quotes the request at `providers.dev` v3 prices for its size, date, service tier, billing regime, and effective lifetime:
 
 - **Refresh count:** `floor(missCost / refreshCost)`, fixed for the whole period. `refreshCost` is the prompt at cache-read price plus one output token; `missCost` is the prompt at cache-write price (or input price if no write price exists) minus cache-read price. Examples: ~11 refreshes at 10% read / 1.25× write; ~8 at 10% read / 1× write; 23 for Opus 5.5 at 200k on 5m cache; 38 on 1h cache.
 - **10% token rule:** warming also ends once cumulative cache-write tokens reported by the period's refreshes reach 10% of the period's context size. (A hit reads `>= 90%` from cache.)

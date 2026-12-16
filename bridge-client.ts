@@ -262,7 +262,7 @@ export class ProvimuxBridgeClient {
 		return this.disposed || !this.bridge || this.isRebindPending() ? EMPTY_ROUTES : this.bridge.getAllModelRoutes();
 	}
 
-	/** Shared-first v2 `ReadingsCatalog`: paired host first, else lazy standalone `ReadingsClient`. */
+	/** Shared-first v3 `ReadingsCatalog`: paired host first, else lazy standalone `ReadingsClient`. */
 	getReadingsCatalog(): R.ReadingsCatalog {
 		return this.bridge
 			? this.bridge.getReadingsCatalog()
