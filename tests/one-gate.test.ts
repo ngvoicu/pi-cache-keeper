@@ -648,7 +648,24 @@ test("every send path re-quotes at fetch, or is not used for a paid action", () 
 		/export const sendChecked =[\s\S]{0,400}if \(why\) return Promise\.reject\(new Error\(why\)\);\n\t\tsent\(\);\n\t\treturn \(own \?\? globalThis\.fetch\)\(input, init\);/,
 	);
 
-	for (const api of ["claude-bridge", "bedrock-converse-stream", "pi-virtual"]) assert.ok(!FETCH_APIS.has(api), api);
+	// Paid requests leave only on a format whose summary request can be cloned from the cached one (compact-policy.ts):
+	// Google's, Mistral's and pi-messages rebuild the prefix differently, so the gate cannot check them at send.
+	assert.deepEqual([...FETCH_APIS].sort(), [
+		"anthropic-messages",
+		"azure-openai-responses",
+		"openai-completions",
+		"openai-responses",
+	]);
+	for (const api of [
+		"claude-bridge",
+		"bedrock-converse-stream",
+		"pi-virtual",
+		"google-generative-ai",
+		"google-vertex",
+		"mistral-conversations",
+		"pi-messages",
+	])
+		assert.ok(!FETCH_APIS.has(api), api);
 	assert.deepEqual([...WEBSOCKET_APIS].sort(), ["openai-codex-responses", "provimux-codex-responses"]);
 	for (const api of WEBSOCKET_APIS) assert.ok(!FETCH_APIS.has(api), api);
 	for (const name of sources) assert.doesNotMatch(source(name), /x-claude-bridge-fork|FORK_REQUEST_HEADER/, name);
@@ -1083,6 +1100,8 @@ test("Pi's compaction cost is unknown where a cache meter it used has no price, 
 	};
 	const saved = (cost: string, share = "55% of 9k") =>
 		`Pi's compaction saved: ${share} from cache, 200 out, ${cost}, summary 13 chars`;
+	// On the Claude plan the cost is kept in the record, but the line claims no money.
+	const onPlan = (share?: string) => saved("on a plan, quota rather than money", share);
 	// Row, then what Pi's compaction costs and the card's line say.
 	const rows: Array<[string, Row, number | undefined, true | undefined, string]> = [
 		["write unpriced", { readings: [key([3, 15, 0.3, null])], usage: usage() }, 0, true, saved("cost unknown")],
@@ -1094,33 +1113,27 @@ test("Pi's compaction cost is unknown where a cache meter it used has no price, 
 			saved("cost unknown"),
 		],
 		["read unpriced", { readings: [key([3, 15, null, 3.75])], usage: usage() }, 0, true, saved("cost unknown")],
-		[
-			"an unreadable Claude marker",
-			{ readings: claude(), marker: { ttl: 123 }, usage: usage() },
-			0,
-			true,
-			saved("cost unknown"),
-		],
+		["an unreadable Claude marker", { readings: claude(), marker: { ttl: 123 }, usage: usage() }, 0, true, onPlan()],
 		[
 			"an unreadable Claude marker, no write",
 			{ readings: claude(), marker: { ttl: 123 }, usage: usage({ cacheWrite: 0, totalTokens: 6200 }) },
 			0.017,
 			undefined,
-			saved("$0.017", "83% of 6k"),
+			onPlan("83% of 6k"),
 		],
 		[
 			"a preserved 5m Claude marker",
 			{ readings: claude(), marker: { ttl: "5m" }, usage: usage() },
 			0.047,
 			undefined,
-			saved("$0.047"),
+			onPlan(),
 		],
 		[
 			"an unmarked Claude block, 1h added",
 			{ readings: claude(), marker: {}, usage: usage() },
 			0.065,
 			undefined,
-			saved("$0.065"),
+			onPlan(),
 		],
 		["zero read and write", { readings: [key([3, 15, 0, 0])], usage: usage() }, 0.006, undefined, saved("$0.006")],
 		[

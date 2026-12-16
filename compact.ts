@@ -2,12 +2,12 @@
  * The `session_before_compact` handler (`handleBeforeCompact`), and the compactor that hands the proactive triggers
  * (`compactBeforeExpiry`, `compactWhenFull`, in compact-triggers.ts) what they use.
  *
- * Uses inherited subscription reference prices (`savingsPrice`) for compaction savings comparison
+ * Uses inherited subscription reference prices (`piEstimateOf`) for compaction savings comparison
  * (`piEstimate`), passes effective per-session `cacheRetention` when overriding, and enforces
  * the single-exit invariant (`ownStarted ? { cancel: true } : undefined`).
  */
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { calculateCost, contentText, type AssistantMessage, type Usage } from "@earendil-works/pi-ai";
+import { contentText, type AssistantMessage } from "@earendil-works/pi-ai";
 import {
 	convertToLlm,
 	estimateTokens,
@@ -28,9 +28,10 @@ import {
 	type PrefixMismatch,
 } from "./cached-request.ts";
 import type { ClockView } from "./clock-view.ts";
+import { adapterOf, effortAfterPrefix, EXPIRED, summaryEffort, unsentApi, whyNot } from "./compact-policy.ts";
 import * as triggers from "./compact-triggers.ts";
 import { MIN_SUMMARY_TOKENS, summaryBudget } from "./config.ts";
-import { FETCH_APIS, unsentApi, type Quote, type Verdict } from "./dispatch.ts";
+import { FETCH_APIS, type Quote, type Verdict } from "./dispatch.ts";
 import { formatTokens } from "./format.ts";
 import {
 	describeGuardedFailure,
@@ -45,7 +46,6 @@ import {
 	COMPACTION_ABORTED,
 	CUSTOM_INSTRUCTIONS,
 	ifSessionAlive,
-	isOpenAiResponses,
 	OUTPUT_UNKNOWN,
 	PREFIX_MISMATCH,
 	traceUsage,
@@ -54,7 +54,7 @@ import {
 } from "./profile-state.ts";
 import { streamRetentionOverride } from "./retention.ts";
 import type { RouteReader } from "./route-reader.ts";
-import { savingsPrice } from "./shown.ts";
+import { piEstimateOf } from "./shown.ts";
 import type { CompactTrace, TimerContext, Trigger } from "./trace.ts";
 
 export class Compactor {
@@ -188,23 +188,28 @@ export class Compactor {
 			} catch {
 				view = undefined;
 			}
-			const against = this.clock.expiryAgainst(request.model, ctx.sessionManager.getBranch(), view);
+			// The trigger's rule (the status's too), read again live up to the send.
+			const ruled = triggers.triggerVerdict(this.parts, ctx, view);
+			const against = whyNot(ruled);
 			if (!against && view?.sendBy !== undefined && Date.now() < view.sendBy) return;
-			if (against)
+			const byView = ruled.kind === "waiting" && ruled.cause === "request" && (view?.unknown || against === EXPIRED);
+			if (against && !byView)
 				expiredAtGate = `${against}, read again before the summary request left: compacting is left to Pi`;
 			else if (view?.unknown)
 				expiredAtGate = `the prompt cache's expiry became unknown before the summary request left: ${view.unknown}`;
 			else expiredAtGate = "the prompt cache expired before the summary request left";
 			throw new Error(expiredAtGate);
 		};
-		const thinkingLevel = this.state.pi.getThinkingLevel();
+		const adapter = adapterOf(request.model.api);
+		const cap = fromExpiry ? adapter?.effortCap : undefined;
+		const level = summaryEffort(this.state.pi.getThinkingLevel(), cap, effortAfterPrefix(prefix.payload[prefix.key]));
 		const controller = new AbortController();
-		const disableTools = isOpenAiResponses(request.model);
+		const disableTools = adapter?.toolChoiceNone === true;
 		const cacheNeutral = new Set(disableTools ? ["tool_choice"] : []);
 		const retention = this.state.effectiveRetention();
 		const shared = this.routes.sharedFor(request.model, ctx.cwd, retention);
 		const requestInfo = {
-			thinking: thinkingLevel,
+			thinking: level ?? "off",
 			bridgeFork: false,
 			toolChoiceNone: disableTools,
 			sharedPrefix: false,
@@ -298,7 +303,7 @@ export class Compactor {
 				request.model,
 				{ messages: convertToLlm(sent) },
 				{
-					reasoning: thinkingLevel === "off" ? undefined : thinkingLevel,
+					reasoning: level,
 					maxTokens,
 					...(guarded
 						? {
@@ -369,6 +374,9 @@ export class Compactor {
 				? this.gate.ledger("summary", ctx, request.model, response.usage, request, paid?.upstreams, paid?.receipt)
 				: null;
 		this.state.lastBooked = cost ? cost.total : null;
+		record.billing = this.routes.readFor(request.model, this.routes.servedNow(request.model), {
+			request,
+		}).values.raw_billing;
 		record.response = {
 			stopReason: response.stopReason,
 			seconds: (Date.now() - started) / 1000,
@@ -404,29 +412,11 @@ export class Compactor {
 		const promptTokens = response.usage.input + response.usage.cacheRead + response.usage.cacheWrite;
 		if (promptTokens > 0) {
 			const piInput = piCompactionInput(preparation, sent, promptTokens);
-			const piUsage: Usage = {
-				...response.usage,
-				input: piInput,
-				cacheRead: 0,
-				cacheWrite: 0,
-				cacheWrite1h: 0,
-				cost: { ...response.usage.cost },
-			};
 			const read = this.routes.readFor(request.model, this.routes.servedNow(request.model), {
 				request,
 				tokens: piInput,
 			});
-			const referencePrice = savingsPrice(read.values);
-			const pricedModel = {
-				...read.model,
-				cost: {
-					input: referencePrice.input ?? 0,
-					output: referencePrice.output ?? 0,
-					cacheRead: referencePrice.cache_read ?? 0,
-					cacheWrite: referencePrice.cache_write ?? 0,
-				},
-			};
-			record.piEstimate = { input: piInput, cost: calculateCost(pricedModel, piUsage).total };
+			record.piEstimate = piEstimateOf(read.values, read.model, response.usage, piInput);
 		}
 		this.state.decision = this.state.trace(ctx, record);
 

@@ -43,6 +43,7 @@ const saveConfig = (patch: Parameters<typeof saveConfigAt>[0], target = dir) => 
 const DEFAULTS = {
 	cacheRetention: "long",
 	compactBeforeExpiry: true,
+	compactBeforeExpiryMeasured: false,
 	minContextTokens: 140_000,
 	compactAtPercent: 90,
 	compactAtTokens: 0,
@@ -81,6 +82,7 @@ test("the global-only keys are refused per session: cacheRetention and modelData
 		"compactAtPercent",
 		"compactAtTokens",
 		"compactBeforeExpiry",
+		"compactBeforeExpiryMeasured",
 		"keepWarmMinutes",
 		"minContextTokens",
 	]);
@@ -214,7 +216,7 @@ test("the menu opens on this session; values set there are saved in the session 
 			);
 			assert.match(
 				status,
-				/\ncompact before expiry: on, from 140k tokens of context; waiting on anthropic\/claude-sonnet-4-6: the last answer wrote nothing to the cache, so it reported no lifetime — nothing is compacted before this cache expires\ncache retention: short: /,
+				/\ncompact before expiry: on, from 140k tokens of context; waiting on anthropic\/claude-sonnet-4-6: the last answer wrote nothing to the cache, so it reported no lifetime — nothing is compacted before this cache expires\ncompact before expiry on a measured lifetime: off: [^\n]+\ncache retention: short: /,
 				"a key it didn't set: unmarked",
 			);
 			assert.equal(lineOf(status, "settings:"), OWN);
@@ -348,7 +350,7 @@ test("the defaults are one step away in the menu: changed there, they are saved 
 		);
 		assert.match(
 			status,
-			/\ncompact before expiry: off: this extension does not compact an idle session before its cache expires\ncache retention: short: /,
+			/\ncompact before expiry: off: this extension does not compact an idle session before its cache expires\ncompact before expiry on a measured lifetime: off: [^\n]+\ncache retention: short: /,
 			"the changed default holds where it set nothing",
 		);
 		assert.equal(
@@ -427,17 +429,21 @@ test("outside the TUI, /cache-keeper-settings lists both layers", async () => {
 				lines[2],
 				"compactBeforeExpiry: true [default] · minContextTokens: 140000 [default] (waiting on anthropic/claude-sonnet-4-6: the last answer wrote nothing to the cache, so it reported no lifetime)",
 			);
-			assert.match(
+			assert.equal(
 				lines[3],
+				"compactBeforeExpiryMeasured: false [default] (off: on openai-responses, azure-openai-responses and openai-completions, whose answers show only that the cache was used, this extension does not compact before the cache expires)",
+			);
+			assert.match(
+				lines[4],
 				/^keepWarmMinutes: 240 \[this session; default 120\] \(re-sends your last request with a one-token answer shortly before the cache expires, for up to 4 h after Pi goes idle/,
 			);
-			assert.equal(lines[4], "cacheRetention: short (all sessions)");
+			assert.equal(lines[5], "cacheRetention: short (all sessions)");
 			assert.match(
-				lines[5],
+				lines[6],
 				/^modelData: true \(all sessions\) \(from providers\.dev: anthropic\/claude-sonnet-4-6: API, window 1,000,000/,
 			);
 			assert.equal(
-				lines[6],
+				lines[7],
 				"This session's own: compactAtTokens 400k tokens (default off), keepWarmMinutes 4 h (default 2 h); every other setting follows the defaults.",
 			);
 		},

@@ -29,6 +29,8 @@ const DEFAULT_SUFFIX = " · default";
 const OWN_SUFFIX = " · this session";
 const SESSION_SCOPE = "this session";
 const DEFAULTS_SCOPE = "defaults for all sessions";
+/** Ends `text` as a sentence, without a second period. */
+const sentence = (text: string) => (text.endsWith(".") ? text : `${text}.`);
 
 export interface SettingsMenuDeps {
 	readonly pi: ExtensionAPI;
@@ -61,14 +63,16 @@ export async function openSettingsMenu(ctx: ExtensionCommandContext, deps: Setti
 		}
 	};
 	let scope: "session" | "defaults" = "session";
+	const offeredNumbers: Partial<Record<SessionKey, readonly number[]>> = {
+		compactAtPercent: COMPACT_AT_PERCENTS,
+		compactAtTokens: COMPACT_AT_TOKEN_CHOICES,
+		minContextTokens: MIN_CONTEXT_CHOICES,
+		keepWarmMinutes: KEEP_WARM_CHOICES,
+	};
+	// A setting with no numbers offered is a switch.
 	const choicesOf = (name: SessionKey, current: SessionValue): (number | boolean)[] => {
-		if (name === "compactBeforeExpiry") return [true, false];
-		const offered = {
-			compactAtPercent: COMPACT_AT_PERCENTS,
-			compactAtTokens: COMPACT_AT_TOKEN_CHOICES,
-			minContextTokens: MIN_CONTEXT_CHOICES,
-			keepWarmMinutes: KEEP_WARM_CHOICES,
-		}[name];
+		const offered = offeredNumbers[name];
+		if (!offered) return [true, false];
 		return [...new Set([...offered, current as number])].sort((a, b) => a - b);
 	};
 	const ROWS: { name: SessionKey; label: string; describe: () => string }[] = [
@@ -88,7 +92,7 @@ export async function openSettingsMenu(ctx: ExtensionCommandContext, deps: Setti
 			name: "compactBeforeExpiry",
 			label: "Compact before the cache expires",
 			describe: () =>
-				`In the last 20 s before the prompt cache expires, when Pi is idle and its automatic compaction is on, compact from the still-warm cache instead of paying to write the whole session again with your next message. It runs only where the last answer wrote its whole cache in the lifetime providers.dev publishes for the request (today Anthropic's 5-minute and 1-hour caches); elsewhere compaction is left to Pi. ${notes.expiryNow(ctx)}.`,
+				`In the last 20 s before the prompt cache expires, when Pi is idle and its automatic compaction is on, compact from the still-warm cache instead of paying to write the whole session again with your next message. It runs only where the last answer wrote its whole cache in the lifetime providers.dev publishes for the request (today Anthropic's 5-minute and 1-hour caches), and with "Also on a measured lifetime" on, where answers show only that the cache was used and providers.dev measured its lifetime; elsewhere compaction is left to Pi. ${sentence(notes.expiryNow(ctx))}`,
 		},
 		{
 			name: "keepWarmMinutes",
@@ -101,6 +105,12 @@ export async function openSettingsMenu(ctx: ExtensionCommandContext, deps: Setti
 			label: "Before expiry, only from",
 			describe: () =>
 				"The smallest context compacted before the cache expires; smaller sessions are cheap to write again, so they are left to cool. Keeping the cache warm doesn't use it: its budget grows and shrinks with the context.",
+		},
+		{
+			name: "compactBeforeExpiryMeasured",
+			label: "Also on a measured lifetime",
+			describe: () =>
+				`Compact before the cache expires also where answers show only that the cache was used, not the lifetime it was written with, relying on the lifetime providers.dev measured for the connection; a lifetime imported from elsewhere or only declared is never relied on. A measured lifetime is no guarantee: if the cache is gone when the summary is sent, the summary is billed as uncached input. On a subscription each summary spends plan quota, not money. Effective only while compacting before expiry is on. Now ${notes.measuredNote()}.`,
 		},
 	];
 	const retentionText =
@@ -240,7 +250,7 @@ export async function openSettingsMenu(ctx: ExtensionCommandContext, deps: Setti
 				return build(id);
 			}
 			let patch: Partial<CacheKeeperConfig>;
-			if (name === "compactBeforeExpiry") patch = { compactBeforeExpiry: value === "on" };
+			if (name && typeof notes.defaultOf(name) === "boolean") patch = { [name]: value === "on" };
 			else if (name) patch = { [name]: parse(name, value, notes.defaultOf(name)) ?? notes.defaultOf(name) };
 			else if (id === "modelData") patch = { modelData: value === "on" };
 			else patch = { cacheRetention: value === "long" ? "long" : "short" };

@@ -23,6 +23,7 @@ const {
 	writeStore,
 } = await import("./data-fixture.ts");
 const { formatRemaining } = await import("../format.ts");
+const { unpinnedGateway } = await import("../compact-policy.ts");
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async () => {
 	throw new Error("no network in tests");
@@ -959,8 +960,8 @@ for (const route of [
 			["limit"],
 			"the hour covers the 30 minutes",
 		);
-		// Chat Completions answers report no cache write: no lifetime is evidenced, so compacting before expiry is Pi's
-		// and nothing starts at 3,580 s, whether the route changes or stays.
+		// Chat Completions through Provimux has no send-time pin, so compacting before expiry is Pi's and nothing starts
+		// at 3,580 s, whether the route changes or stays.
 		assert.deepEqual(s.compactions, []);
 		assert.deepEqual(
 			s.wires.filter((w) => w.kind === "summary"),
@@ -972,7 +973,7 @@ for (const route of [
 				.traces()
 				.filter((r: Any) => r.event === "expiry")
 				.map((r: Any) => [r.action, r.reason]),
-			[["skip", "the last answer wrote nothing to the cache, so it reported no lifetime: compacting is left to Pi"]],
+			[["skip", unpinnedGateway("openai-completions")]],
 		);
 	});
 }

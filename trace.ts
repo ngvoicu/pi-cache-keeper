@@ -44,6 +44,9 @@ export interface ColdTrace {
 	skipped?: string;
 }
 
+/** A route's billing as a record keeps it: per use, included in a plan, or not known. */
+export type TraceBilling = "per_use" | "included" | null;
+
 export interface CompactTrace {
 	event: "compact";
 	trigger: Trigger;
@@ -59,7 +62,10 @@ export interface CompactTrace {
 	cache?: { lifetimeSeconds?: number; source?: string; expiresInSeconds?: number };
 	request?: { thinking: string; bridgeFork: boolean; toolChoiceNone: boolean; sharedPrefix: boolean };
 	response?: { stopReason: string; seconds: number; usage: TraceUsage; summaryChars: number; error?: string };
+	/** Pi's own compaction: its input tokens and its cost at the savings card. */
 	piEstimate?: { input: number; cost: number };
+	/** The summary request's billing: its cost is money only where the route bills per use. */
+	billing?: TraceBilling;
 	cold?: ColdTrace;
 }
 
@@ -70,6 +76,8 @@ export interface ResultTrace {
 	entryId: string;
 	tokensBefore: number;
 	usage?: TraceUsage;
+	/** Pi's compaction's billing: its cost is money only where the route bills per use. */
+	billing?: TraceBilling;
 	summaryChars: number;
 }
 

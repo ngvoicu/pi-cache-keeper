@@ -644,13 +644,46 @@ export const KEY_UPSTREAM = {
 	account: KEY_MARKER,
 };
 
+/**
+ * A Provimux gateway for the next harness: pi-provimux's bridge listing `routes`, the readings it serves (saved on disk as
+ * well), and what it reports served the first answer.
+ */
+export const useGateway = (
+	t: { after: (fn: () => void) => void },
+	setup: {
+		readings: ReturnType<typeof summary>[];
+		routes: NonNullable<Parameters<typeof createFakeProvimuxBridge>[1]["routes"]>;
+		report: unknown;
+		keeperPinSupported?: boolean;
+	},
+) => {
+	const path = readingsCachePath(dir);
+	const disk = store(setup.readings);
+	writeStore(dir, disk);
+	gatewayBridgeSetup = (events) =>
+		createFakeProvimuxBridge(events, {
+			agentDir: dir,
+			keeperPinSupported: setup.keeperPinSupported ?? false,
+			catalog: createReadingsCatalog(
+				disk.meta.body,
+				Object.values(disk.providers).map((p) => p.body.data),
+				true,
+			),
+			routes: setup.routes,
+		});
+	t.after(() => {
+		rmSync(path, { force: true });
+		gatewayBridgeSetup = undefined;
+	});
+	gatewayReport = setup.report;
+};
+
 export const gateway = (
 	t: { after: (fn: () => void) => void },
 	keyShort: number,
 	login = 3600,
 	cost: typeof WITH_WRITE = WITH_WRITE,
 ) => {
-	const path = readingsCachePath(dir);
 	const readings = [
 		summary("claude-subscription/claude-sonnet-5-5", {
 			window: 1_000_000,
@@ -672,62 +705,49 @@ export const gateway = (
 			piRef: null,
 		}),
 	];
-	const disk = store(readings);
-	writeStore(dir, disk);
-	gatewayBridgeSetup = (events) =>
-		createFakeProvimuxBridge(events, {
-			agentDir: dir,
-			keeperPinSupported: false,
-			catalog: createReadingsCatalog(
-				disk.meta.body,
-				Object.values(disk.providers).map((p) => p.body.data),
-				true,
-			),
-			routes: {
-				"sub/claude": {
-					modelId: "sub/claude",
-					ownedBy: "anthropic",
-					registeredApi: "anthropic-messages",
-					accounts: [
-						{
-							provider: "claude-subscription",
-							kind: "oauth",
-							priority: 1,
-							host: null,
-							forecast: {
-								gateway_protocol: 3,
-								account: LOGIN_MARKER,
-								model: "sub/claude",
-								answered: [],
-								expected: "claude-subscription/claude-sonnet-5-5",
-								adds: {},
-								billing_mode: null,
-							},
+	useGateway(t, {
+		readings,
+		report: { provider: "provimux", model: "sub/claude", upstreams: [LOGIN_UPSTREAM] },
+		routes: {
+			"sub/claude": {
+				modelId: "sub/claude",
+				ownedBy: "anthropic",
+				registeredApi: "anthropic-messages",
+				accounts: [
+					{
+						provider: "claude-subscription",
+						kind: "oauth",
+						priority: 1,
+						host: null,
+						forecast: {
+							gateway_protocol: 3,
+							account: LOGIN_MARKER,
+							model: "sub/claude",
+							answered: [],
+							expected: "claude-subscription/claude-sonnet-5-5",
+							adds: {},
+							billing_mode: null,
 						},
-						{
-							provider: "anthropic",
-							kind: "apikey",
-							priority: 0,
-							host: null,
-							forecast: {
-								gateway_protocol: 3,
-								account: KEY_MARKER,
-								model: "sub/claude",
-								answered: [],
-								expected: "anthropic/claude-sonnet-5-5",
-								adds: {},
-								billing_mode: null,
-							},
+					},
+					{
+						provider: "anthropic",
+						kind: "apikey",
+						priority: 0,
+						host: null,
+						forecast: {
+							gateway_protocol: 3,
+							account: KEY_MARKER,
+							model: "sub/claude",
+							answered: [],
+							expected: "anthropic/claude-sonnet-5-5",
+							adds: {},
+							billing_mode: null,
 						},
-					],
-				},
+					},
+				],
 			},
-		});
-	t.after(() => {
-		rmSync(path, { force: true });
-		gatewayBridgeSetup = undefined;
+		},
 	});
-	gatewayReport = { provider: "provimux", model: "sub/claude", upstreams: [LOGIN_UPSTREAM] };
 	const keyRoute = (h: ReturnType<typeof harness>) =>
 		h.signal("model-upstreams:answered", { provider: "provimux", model: "sub/claude", upstreams: [KEY_UPSTREAM] });
 	return keyRoute;

@@ -1,10 +1,12 @@
 /** Paid-action gate (`mayDispatch`): pure function of `ReadingsCatalog` + protocol-3 route facts. */
+import { ADAPTERS, adapterOf } from "./compact-policy.ts";
 import { sameAdds } from "./lifetime-evidence.ts";
 import * as R from "./readings/index.ts";
 import {
 	accountsRoute,
 	addsUnknown,
 	askedLifetimeFor,
+	implicitWrite,
 	namesOf,
 	optionValue,
 	piApiToReadingsApi,
@@ -313,18 +315,28 @@ function gate(input: DispatchInput): Verdict {
 		return refuse(REFUSED.importedLifetime, false);
 	if (values.window === null || !(values.window > 0)) return refuse(REFUSED.window);
 	if (values.max_output === null || !(values.max_output > 0)) return refuse(REFUSED.output);
-	const price = values.price;
-	if (!completePrice(price)) return refuse(REFUSED.price);
-	for (const value of retentionValues(input.data, route, input.api)) {
+	const optionPrices = retentionValues(input.data, route, input.api).map((value) => {
 		const optionSituation: Situation = {
 			...situation(input.size, value),
 			...(piApiToReadingsApi(input.api) === "messages" && R.isClaudeTtl(value)
 				? { claude_block: { ttl: value, preserved: true, eligible: true, client_default: null } }
 				: {}),
 		};
-		const option = shownValues(input.data, withoutAdds(route), optionSituation);
-		if (option.price.cache_write === null) return refuse(REFUSED.retentionPrices);
-	}
+		return shownValues(input.data, withoutAdds(route), optionSituation).price;
+	});
+	const reading = R.isRef(entry) ? input.data.lookup(entry) : undefined;
+	// A summary on an implicit cache (answers show only its use, and the entry publishes no write price anywhere) pays
+	// its write as plain input. A refresh there is refused for that price without halting: the summary stays allowed.
+	const asInput = { ...values.price, cache_write: values.price.input };
+	const writeAsInput =
+		adapterOf(input.api ?? "")?.wire === "use" &&
+		completePrice(asInput) &&
+		implicitWrite(reading, [values.price, ...optionPrices]);
+	const summaryAsInput = writeAsInput && input.kind === "summary";
+	const price = summaryAsInput ? asInput : values.price;
+	if (!completePrice(price)) return refuse(REFUSED.price, !writeAsInput);
+	if (!summaryAsInput && optionPrices.some((card) => card.cache_write === null))
+		return refuse(REFUSED.retentionPrices);
 	const boundaries = priceSizes(input.data, route, input.serviceTier);
 	if (
 		input.kind === "refresh" &&
@@ -341,7 +353,6 @@ function gate(input: DispatchInput): Verdict {
 		return refuse(REFUSED.summaryTier);
 	}
 	const expected = (input.size * price.cache_read + price.output) / PER_MILLION;
-	const reading = R.isRef(entry) ? input.data.lookup(entry) : undefined;
 	const adds = route.kind === "provimux" && route.accounts.length === 1 ? route.accounts[0]!.adds : {};
 	const asked = reading
 		? askedLifetimeFor(reading, lifetime, adds, {
@@ -425,20 +436,7 @@ export const situationOf = (quote: Quote, at: string): Situation => ({
 	...(quote.billingMode !== undefined ? { billing_mode: quote.billingMode } : {}),
 });
 
-export const FETCH_APIS: ReadonlySet<string> = new Set([
-	"anthropic-messages",
-	"openai-completions",
-	"openai-responses",
-	"azure-openai-responses",
-	"google-generative-ai",
-	"google-vertex",
-	"mistral-conversations",
-	"pi-messages",
-]);
+/** The formats a paid request is sent and checked on: those with a capability row (compact-policy.ts's `ADAPTERS`). */
+export const FETCH_APIS: ReadonlySet<string> = new Set(Object.keys(ADAPTERS));
 
 export const WEBSOCKET_APIS: ReadonlySet<string> = new Set(["openai-codex-responses", "provimux-codex-responses"]);
-
-export const unsentApi = (api: string): string =>
-	api === "claude-bridge"
-		? "a summary through pi-claude-bridge can't be checked by the gate at the moment it is sent, so this extension doesn't send one"
-		: `its requests (${api}) can't be checked by the gate at the moment they are sent, so this extension sends none`;

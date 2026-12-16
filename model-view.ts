@@ -118,7 +118,9 @@ export function modelViewOf(
 	const countdownTier = fixed ? fixed.tier : cacheTier(entries, undefined, clock.routes.shownTier(request), retention);
 	const counted = view.lifetime;
 	const cache =
-		request?.payload && MARKERS_READ.has(model.api) ? (request.cache ?? requestCache(request.payload)) : undefined;
+		request?.payload && MARKERS_READ.has(model.api)
+			? (request.cache ?? requestCache(request.payload, clock.routes.longFor(model)?.value))
+			: undefined;
 	const countdownMs = counted?.ms;
 	const askedTier = cache ? (clock.routes.shownTier(request) ?? cache.tier) : fixed?.requested;
 	const periodTier = (tier: Tier): Tier => {

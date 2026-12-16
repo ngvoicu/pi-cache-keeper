@@ -107,6 +107,7 @@ export class PaidGate {
 		ctx: ExtensionContext | undefined,
 		ask: QuoteAsk,
 		forLedger = false,
+		peek = false,
 	): DispatchInput | Extract<Verdict, { ok: false }> => {
 		const held = this.routes.catalog();
 		const isGateway = this.routes.isGatewayProvider(ask.model.provider);
@@ -189,7 +190,7 @@ export class PaidGate {
 				: undefined;
 		return {
 			kind,
-			modelDataOn: this.state.modelDataOn(),
+			modelDataOn: peek ? !this.state.modelDataSeenOff && this.state.dataOnNow() : this.state.modelDataOn(),
 			data: held,
 			route,
 			marker,
@@ -236,6 +237,16 @@ export class PaidGate {
 		if (values.raw_billing !== "included" && R.isImportedSource(values.rely_on_source))
 			return { ok: false, reason: REFUSED.importedLifetime, halt: false };
 		return undefined;
+	};
+
+	/**
+	 * The gate's verdict on `ask` as a status reads it: nothing is quoted or latched (`paidHalted`, model data), and a
+	 * halt latched already refuses as `quoteFor` does.
+	 */
+	preview = (kind: PaidKind, ctx: ExtensionContext | undefined, ask: QuoteAsk): Verdict => {
+		if (this.state.paidHalted) return { ok: false, reason: this.state.paidHalted, halt: false };
+		const input = this.dispatchInput(kind, ctx, ask, false, true);
+		return "ok" in input ? input : mayDispatch(input);
 	};
 
 	quoteFor = (kind: PaidKind, ctx: ExtensionContext | undefined, ask: QuoteAsk): Verdict => {

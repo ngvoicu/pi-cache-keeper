@@ -1,0 +1,169 @@
+/**
+ * The facts compacting before expiry is decided on (compact-policy.ts's one rule), gathered alike for the status lines,
+ * the trigger and the send. Read-only: the status asks the gate through `preview` (nothing quoted or latched) and model
+ * data through `dataOnNow`; the trigger and the send leave both to the gate's own quote, which follows them. The
+ * published lifetime is read from the live catalog, and the clock only through the view the caller holds.
+ */
+import type { Api, Model } from "@earendil-works/pi-ai";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { CacheView } from "./cache-clock.ts";
+import type { ClockView } from "./clock-view.ts";
+import {
+	adapterOf,
+	cacheUse,
+	evaluateCompactBeforeExpiry,
+	EXPIRED,
+	LIFETIME_CHANGED,
+	NO_CACHED_ANSWER,
+	NO_REQUEST,
+	NOT_CACHED,
+	type ExpiryFacts,
+	type ExpiryVerdict,
+} from "./compact-policy.ts";
+import { REFUSED } from "./dispatch.ts";
+import { formatTokens } from "./format.ts";
+import type { PaidGate } from "./paid-gate.ts";
+import { EXPIRY_UNKNOWN, type CapturedRequest, type KeeperState } from "./profile-state.ts";
+import type { RouteReader } from "./route-reader.ts";
+
+/** What the triggers and the status read: the keeper's state, its routes, the paid gate and the clock. */
+export interface CompactorParts {
+	readonly state: KeeperState;
+	readonly routes: RouteReader;
+	readonly gate: PaidGate;
+	readonly clock: ClockView;
+}
+
+/** Gate refusals that hold for the route whatever the next answer brings: the rule reads them first. */
+const FOR_GOOD: ReadonlySet<string> = new Set([REFUSED.registeredHandler, REFUSED.pool, REFUSED.addsUnknown]);
+
+/** Why the cached request cannot be repeated now, read from the request captured and the clock's view. */
+function requestProblem(captured: boolean, view: CacheView | undefined): string | undefined {
+	if (!captured) return NO_REQUEST;
+	if (!view) return undefined;
+	if (!view.cached) return NOT_CACHED;
+	if (view.unknown) return `${EXPIRY_UNKNOWN}: ${view.unknown}`;
+	return view.sendBy !== undefined && Date.now() >= view.sendBy ? EXPIRED : undefined;
+}
+
+/**
+ * The lifetime providers.dev publishes for `request` now, from the live catalog: what the measured rule holds a cache
+ * to. Kept on the request when its answer settles (`CapturedRequest.settledLifetime`), so a lifetime that changes later
+ * (30 min to 12 h, say) cannot time a cache written under the old one.
+ */
+export const publishedLifetime = (routes: RouteReader, model: Model<Api>, request: CapturedRequest): number | null =>
+	routes.readFor(model, undefined, { request }, undefined, routes.liveCatalog()).values.lifetime_s;
+
+/** How the gate's own facts (model data, the route's binding, prices and limits) are read. */
+export type GateFacts = "preview" | "quote";
+
+/**
+ * The facts on the current connection. `piBlocked` is why Pi's settings keep compaction off, worded by the caller (the
+ * trigger's log and the status say it differently); `view` is the clock's read the caller holds, if any. `gateFacts`:
+ * the status previews what the gate would say ("preview"); the trigger and the send leave those facts to the gate's
+ * quote that follows them ("quote"), so its refusals keep their words and what they latch.
+ */
+export function expiryFacts(
+	{ state, routes, gate, clock }: CompactorParts,
+	ctx: ExtensionContext,
+	view: CacheView | undefined,
+	piBlocked: string | undefined,
+	gateFacts: GateFacts = "preview",
+): ExpiryFacts {
+	const { compactBeforeExpiry, compactBeforeExpiryMeasured, minContextTokens } = state.inEffect();
+	const previewed = gateFacts === "preview";
+	const dataOn = state.dataOnNow();
+	const dataOff =
+		previewed && (state.modelDataSeenOff || !dataOn)
+			? state.modelDataSeenOff && dataOn
+				? "model data from providers.dev was turned off in this session"
+				: "model data from providers.dev is off"
+			: undefined;
+	const tokens = ctx.getContextUsage?.()?.tokens ?? undefined;
+	const facts: ExpiryFacts = {
+		on: compactBeforeExpiry,
+		measured: compactBeforeExpiryMeasured,
+		settingBlock: piBlocked ?? dataOff,
+		viaGateway: false,
+		lifetime: { seconds: null, source: null, hitRate: null },
+		cacheUse: "none",
+		context:
+			tokens === undefined
+				? "the context size is unknown"
+				: tokens < minContextTokens
+					? `the context holds ${formatTokens(tokens)} tokens, under minContextTokens (${formatTokens(minContextTokens)})`
+					: undefined,
+		keepWarm: false,
+		included: false,
+	};
+	const model = ctx.model;
+	// Nothing past the first permanent blocker is read: the rule stops there.
+	if (!facts.on || facts.settingBlock || !model) return facts;
+	const key = `${model.provider}/${model.id}`;
+	const adapter = adapterOf(model.api);
+	const viaGateway = routes.isGatewayProvider(model.provider);
+	if (!adapter) return { ...facts, model: { key, api: model.api }, viaGateway };
+	const branch = ctx.sessionManager.getBranch();
+	const request = routes.requestOf(model);
+	const read = routes.readFor(
+		model,
+		routes.servedNow(model),
+		{ request, ...(tokens !== undefined ? { tokens } : {}) },
+		undefined,
+		routes.liveCatalog(),
+	);
+	// The measured rule holds the cache to the request whose answer used it (`answerRequest`, kept as it settles), not to
+	// a later one that failed or was aborted before using it: that request's lifetime (another retention, say) and the
+	// one published now must both be the lifetime the cache was written with. With no such answer since the model or
+	// branch changed, which cache is alive is not known.
+	const answered = state.answerRequest;
+	const written = answered?.model.provider === model.provider && answered.model.id === model.id ? answered : undefined;
+	const settled = written?.settledLifetime;
+	const heldTo = (asked: CapturedRequest) => publishedLifetime(routes, model, asked) === settled;
+	const cacheUnknown =
+		adapter.wire !== "use" || !compactBeforeExpiryMeasured || request === undefined
+			? undefined
+			: written === undefined || settled === undefined
+				? NO_CACHED_ANSWER
+				: heldTo(written) && heldTo(request)
+					? undefined
+					: LIFETIME_CHANGED;
+	const preview = previewed ? gate.preview("summary", ctx, { model, request, size: tokens ?? 0 }) : undefined;
+	const refusal = preview && !preview.ok ? preview.reason : undefined;
+	const period = state.period;
+	return {
+		...facts,
+		model: { key, api: model.api },
+		viaGateway,
+		routeBlock: refusal !== undefined && FOR_GOOD.has(refusal) ? refusal : undefined,
+		lifetime: {
+			seconds: read.values.lifetime_s,
+			source: read.values.rely_on_source,
+			hitRate: read.values.hit_rate_inside,
+		},
+		tierEvidence: clock.expiryAgainst(model, branch, view),
+		cacheUse: cacheUse(branch, model),
+		...(cacheUnknown ? { cacheUnknown } : {}),
+		gateRefusal:
+			refusal !== undefined && !FOR_GOOD.has(refusal) && refusal !== REFUSED.summaryTier ? refusal : undefined,
+		request: requestProblem(request !== undefined, view),
+		tierSpan: refusal === REFUSED.summaryTier ? refusal : undefined,
+		keepWarm:
+			!state.running &&
+			period !== undefined &&
+			!period.ended &&
+			!period.stopped &&
+			period.fixed?.model === key &&
+			clock.warmerOf(period) === "the extension",
+		included: read.values.raw_billing === "included",
+	};
+}
+
+/** The one rule's verdict on the current connection (`evaluateCompactBeforeExpiry` over `expiryFacts`). */
+export const expiryVerdict = (
+	parts: CompactorParts,
+	ctx: ExtensionContext,
+	view: CacheView | undefined,
+	piBlocked: string | undefined,
+	gateFacts: GateFacts = "preview",
+): ExpiryVerdict => evaluateCompactBeforeExpiry(expiryFacts(parts, ctx, view, piBlocked, gateFacts));

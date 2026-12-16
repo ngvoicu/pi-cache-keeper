@@ -19,7 +19,7 @@ import { KeeperState } from "../profile-state.ts";
 import { RouteReader } from "../route-reader.ts";
 import { getProfileRuntime, resetProfileRuntime } from "../runtime.ts";
 import { openSettingsMenu } from "../settings-ui.ts";
-import { storeForModels, writeStore } from "./data-fixture.ts";
+import { createFakeProvimuxBridge, storeForModels, writeStore } from "./data-fixture.ts";
 
 const themeModule = await import(
 	new URL("../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js", import.meta.url)
@@ -52,6 +52,8 @@ interface FixtureOptions {
 	registered?: { api?: string; streamSimple?: unknown };
 	keepWarmActive?: boolean;
 	stopped?: boolean;
+	/** Served through a Provimux gateway (pi-provimux's bridge registered). */
+	gateway?: boolean;
 }
 
 function createFixture(opts: FixtureOptions = {}) {
@@ -86,10 +88,22 @@ function createFixture(opts: FixtureOptions = {}) {
 	if (model) writeStore(dir, storeForModels([model as never]));
 
 	const commands = new Map<string, (args: string, ctx: ExtensionCommandContext) => Promise<void> | void>();
+	const listeners = new Map<string, Set<(data: unknown) => void>>();
+	const events = {
+		on(channel: string, fn: (data: unknown) => void) {
+			const set = listeners.get(channel) ?? new Set();
+			set.add(fn);
+			listeners.set(channel, set);
+			return () => set.delete(fn);
+		},
+		emit(channel: string, data: unknown) {
+			for (const fn of [...(listeners.get(channel) ?? [])]) fn(data);
+		},
+	};
 	const pi = {
 		on: () => {},
 		registerEntryRenderer: () => {},
-		events: { on: () => () => {}, emit: () => {} },
+		events,
 		registerCommand: (name: string, cmd: { handler: (args: string, ctx: ExtensionCommandContext) => void }) =>
 			commands.set(name, cmd.handler),
 		appendEntry: () => {},
@@ -100,13 +114,15 @@ function createFixture(opts: FixtureOptions = {}) {
 	const state = new KeeperState(pi as never, profile);
 	state.interactive = true;
 	const bridge = new ProvimuxBridgeClient({ pi: pi as never, profile });
+	const host = opts.gateway ? createFakeProvimuxBridge(events, { agentDir: dir }) : undefined;
+	if (host) bridge.register();
 	const routes = new RouteReader(state, bridge);
 	const keeperPin = new KeeperPinController(bridge, routes.answers.provenAnswerOf, profile.summaryAttempts);
 	const gate = new PaidGate(state, routes, keeperPin);
 	const clock = new ClockView(state, routes);
 	const catalogSync = new CatalogSync(state, bridge, routes, clock.showData);
-	const notes = new StatusNotes(state, routes, clock);
-	registerCommands({ pi: pi as never, state, bridge, routes, catalogSync, clock, startTimer: () => {} });
+	const notes = new StatusNotes(state, routes, clock, gate);
+	registerCommands({ pi: pi as never, state, bridge, routes, catalogSync, clock, gate, startTimer: () => {} });
 
 	const now = Date.now();
 	const answerAt = now - 60_000;
@@ -270,6 +286,8 @@ function createFixture(opts: FixtureOptions = {}) {
 		return { result, compacts, view };
 	};
 	const cleanup = () => {
+		host?.dispose();
+		bridge.dispose();
 		resetProfileRuntime(dir);
 		rmSync(dir, { recursive: true, force: true });
 	};
@@ -558,14 +576,33 @@ test("all 5 UI surfaces separate saved preference from live route status cleanly
 		assert.match(await f.runCommand("cache-keeper"), /\nstopped: .*; compacting before expiry still runs/);
 	}
 
-	// 3. Direct Codex & Provimux Codex: blocked even before Turn 1 across all 5 surfaces, zero doubled "so this extension"
+	// 3. Direct Codex, Provimux Codex and Provimux OpenAI Responses (no send-time pin): blocked even before Turn 1 across
+	// all 5 surfaces, zero doubled "so this extension"
+	// As a pattern; the menu wraps a long description at any space.
+	const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replaceAll(" ", "\\s+");
 	for (const route of [
-		{ provider: "openai-codex", id: "gpt-6.2-sol", api: "openai-codex-responses" },
+		{
+			provider: "openai-codex",
+			id: "gpt-6.2-sol",
+			api: "openai-codex-responses",
+			blocker:
+				"its requests (openai-codex-responses) go over a WebSocket, which the gate can't check at the moment they are sent, and whether a summary sent over HTTP reads the cache a WebSocket turn wrote is unmeasured",
+		},
 		{
 			provider: "provimux",
 			id: "gpt-6.2-sol",
 			api: "provimux-codex-responses",
 			registered: { api: "provimux-codex-responses", streamSimple: () => undefined },
+			blocker:
+				"its requests (provimux-codex-responses) go through pi-provimux's own stream handler, which the gate can't check at the moment they are sent, and the gateway has no keeper-pin to hold a Responses summary to the answer's account",
+		},
+		{
+			provider: "provimux",
+			id: "gpt-6.2-sol",
+			api: "openai-responses",
+			gateway: true,
+			blocker:
+				"Provimux has no send-time pin for openai-responses requests, so a change of account or cache rewrite in the gateway since Pi started would reach a summary unseen",
 		},
 	]) {
 		const f = createFixture({
@@ -573,36 +610,32 @@ test("all 5 UI surfaces separate saved preference from live route status cleanly
 			answer: null,
 			registered: route.registered,
 			stopped: true,
+			gateway: route.gateway,
 		});
 		t.after(f.cleanup);
 		const key = `${route.provider}/${route.id}`;
 		const menu = await f.readSettingsDescription();
-		assert.match(
-			menu,
-			new RegExp(
-				`Now on ${key}: blocked — its requests \\(${route.api}\\) can't be checked by the gate at the moment they are sent\\.`,
-			),
-		);
+		assert.match(menu, new RegExp(`Now on ${key}: blocked — ${escaped(route.blocker)}\\.`));
 		const status = await f.runCommand("cache-keeper");
 		const line = status.split("\n").find((l) => l.startsWith("compact before expiry:"))!;
 		assert.equal(
 			line,
-			`compact before expiry: on, but not on ${key}: its requests (${route.api}) can't be checked by the gate at the moment they are sent, so this extension does not compact before the cache expires here`,
+			`compact before expiry: on, but not on ${key}: ${route.blocker}${route.blocker.includes(", so ") ? ";" : ", so"} this extension does not compact before the cache expires here`,
 		);
-		assert.equal(line.split("so this extension").length - 1, 1, "no doubled 'so this extension' clause");
+		assert.equal(line.split("this extension").length - 1, 1, "no doubled 'this extension' clause");
 		const stoppedLine = status.split("\n").find((l) => l.startsWith("stopped:"))!;
 		assert.doesNotMatch(stoppedLine, /compacting before expiry still runs/, "never claim it runs on Codex");
 		const stopReply = await f.runCommand("cache-keeper-stop");
 		assert.match(
 			stopReply,
 			new RegExp(
-				`Compacting before the cache expires still runs in other windows where it is on and the model's answers confirm the cache's lifetime \\(compactBeforeExpiry\\); it starts no warming again\\. Not in this window \\(${key}\\): its requests \\(${route.api}\\) can't be checked by the gate at the moment they are sent\\.$`,
+				`Compacting before the cache expires still runs in other windows where it is on and the model's answers confirm the cache's lifetime \\(compactBeforeExpiry\\); it starts no warming again\\. Not in this window \\(${key}\\): ${escaped(route.blocker)}\\.$`,
 			),
 		);
 		assert.match(
 			f.notes.settingsListing(f.ctx),
 			new RegExp(
-				`compactBeforeExpiry: true \\[default\\] · minContextTokens: 140000 \\[default\\] \\(blocked on ${key}: its requests \\(${route.api}\\) can't be checked by the gate at the moment they are sent\\)`,
+				`compactBeforeExpiry: true \\[default\\] · minContextTokens: 140000 \\[default\\] \\(blocked on ${key}: ${escaped(route.blocker)}\\)`,
 			),
 		);
 	}

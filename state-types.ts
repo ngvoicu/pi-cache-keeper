@@ -28,6 +28,8 @@ export interface CapturedRequest {
 	sentSeq?: number;
 	answeredSeq?: number;
 	resent?: boolean;
+	/** The lifetime providers.dev published when its answer settled (expiry-facts.ts's `publishedLifetime`). */
+	settledLifetime?: number | null;
 }
 
 export interface RouteReport {
@@ -193,9 +195,6 @@ export function ifSessionAlive(action: () => void): void {
 		action();
 	} catch {}
 }
-
-export const isOpenAiResponses = (model: Model<Api>): boolean =>
-	model.provider === "openai" && model.api === "openai-responses";
 
 /** The key a project's sessions share their prefix under when effective retention is `"long"`. */
 export function sharedPrefixKey(cwd: string, retention: RetentionTier): string | undefined {

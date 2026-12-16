@@ -88,6 +88,7 @@ export function createCacheKeeperExtension(options?: CacheKeeperExtensionOptions
 			routes,
 			catalogSync,
 			clock,
+			gate,
 			startTimer,
 		});
 	};

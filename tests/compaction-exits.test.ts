@@ -470,6 +470,12 @@ test("/compact with instructions of your own: Pi's own compaction writes the sum
 // Cut 2: Pi's Codex adapter (and pi-provimux's copy of it) tries a WebSocket first, so the checked fetch may never run.
 // No summary request of the extension's on it in 0.12.
 test("the Codex adapters (openai-codex-responses, provimux-codex-responses): no summary request of the extension's", async (t) => {
+	const blockers: Record<string, string> = {
+		"openai-codex-responses":
+			"go over a WebSocket, which the gate can't check at the moment they are sent, and whether a summary sent over HTTP reads the cache a WebSocket turn wrote is unmeasured",
+		"provimux-codex-responses":
+			"go through pi-provimux's own stream handler, which the gate can't check at the moment they are sent, and the gateway has no keeper-pin to hold a Responses summary to the answer's account",
+	};
 	for (const api of ["openai-codex-responses", "provimux-codex-responses"]) {
 		for (const trigger of ["manual", "full"] as const) {
 			mock.timers.reset();
@@ -478,10 +484,7 @@ test("the Codex adapters (openai-codex-responses, provimux-codex-responses): no 
 			const result = await (trigger === "full" ? h.full() : h.compaction(trigger));
 			assert.deepEqual(result, trigger === "full" ? CANCEL : undefined, `${api}, ${trigger}`);
 			assert.equal(h.calls.length, 0, `${api}: nothing sent`);
-			assert.equal(
-				lastRecord().reason,
-				`its requests (${api}) can't be checked by the gate at the moment they are sent, so this extension sends none`,
-			);
+			assert.equal(lastRecord().reason, `its requests (${api}) ${blockers[api]}, so this extension sends none`);
 		}
 	}
 });

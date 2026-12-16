@@ -67,6 +67,7 @@ test("settings: compacting when full is on at 90% by default, takes a whole perc
 		assert.deepEqual(saved, {
 			cacheRetention: "short",
 			compactBeforeExpiry: true,
+			compactBeforeExpiryMeasured: false,
 			minContextTokens: 200_000,
 			compactAtPercent: 80,
 			compactAtTokens: 0,
@@ -175,6 +176,7 @@ test("settings: only cacheKeeper is read; pi-cached-compaction's cachedCompactio
 		assert.deepEqual(loadConfig(), {
 			cacheRetention: "long",
 			compactBeforeExpiry: true,
+			compactBeforeExpiryMeasured: false,
 			minContextTokens: 140_000,
 			compactAtPercent: 90,
 			compactAtTokens: 0,

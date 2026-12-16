@@ -1,5 +1,6 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import { answersSince, NO_ANSWER, OTHER_ANSWER } from "./compact-policy.ts";
 import {
 	FIVE_MINUTES_MS,
 	hourCacheMs,
@@ -276,7 +277,8 @@ export function cacheState(
 /**
  * Whether compacting before expiry may rely on the cache's lifetime; the reason it may not, else undefined. Only the
  * latest answer on the branch since the last compaction is read, and it must be `model`'s own (a switch of model, an
- * answer of another model after it, resets it). That answer must have written to the cache. Where it wrote all of it in
+ * answer of another model after it, resets it). That answer must have written to the cache, or on Anthropic Messages
+ * only read it after a write of this model on the branch, which is then the evidence. Where it wrote all of it in
  * the 1-hour cache (a positive count of Anthropic's split), the hour must be the lifetime `model` declares for the tier
  * the request asked for (`asked`). Where its split was not told (Pi reports a split left out as 0), on Anthropic Messages
  * R5's next source decides, the request's default, five minutes: relied on only where the tier asked is declared that
@@ -293,30 +295,19 @@ export function expiryEvidence(
 	deadline?: { hourMs: number; ms: number | undefined },
 	latestReceipt?: TimestampedReceipt,
 ): string | undefined {
-	let latest:
-		| { own: boolean; at: number; usage: { cacheRead: number; cacheWrite: number; cacheWrite1h?: number } }
-		| undefined;
-	for (const entry of entries) {
-		if (entry.type === "compaction") latest = undefined;
-		else if (entry.type === "message" && entry.message.role === "assistant") {
-			const { usage, stopReason } = entry.message;
-			// A failed request that used no cache may not have reached it.
-			if ((stopReason === "error" || stopReason === "aborted") && usage.cacheRead + usage.cacheWrite === 0) continue;
-			latest = {
-				own: entry.message.provider === model.provider && entry.message.model === model.id,
-				at: entry.message.timestamp,
-				usage,
-			};
-		}
-	}
-	if (!latest) return "no answer of this model since the last compaction";
-	if (!latest.own) return "the latest answer on this branch is another model's";
-	const rec = latestReceipt && latestReceipt.at === latest.at ? latestReceipt.receipt : undefined;
-	const wrote = written(latest.usage, rec);
+	const { latest, wrote: lastWrite } = answersSince(entries, model);
+	if (!latest) return NO_ANSWER;
+	if (!latest.own) return OTHER_ANSWER;
+	// On Anthropic Messages an answer that only read the cache read the one this model's latest write on the branch made
+	// (and kept it): that write is the evidence. With no such write, a read alone confirms nothing.
+	const inherits = model.api === "anthropic-messages" && latest.usage.cacheWrite === 0 && latest.usage.cacheRead > 0;
+	const answer = inherits && lastWrite ? lastWrite : latest;
+	const rec = latestReceipt && latestReceipt.at === answer.at ? latestReceipt.receipt : undefined;
+	const wrote = written(answer.usage, rec);
 	if (wrote === "nothing") return "the last answer wrote nothing to the cache, so it reported no lifetime";
 	// Not told on Anthropic Messages (Pi's split reads 0): the request's default, five minutes, where the tier asked is
 	// declared that; anything longer is unconfirmed.
-	if (wrote === "no breakdown" && latest.usage.cacheWrite1h !== undefined && model.api === "anthropic-messages") {
+	if (wrote === "no breakdown" && answer.usage.cacheWrite1h !== undefined && model.api === "anthropic-messages") {
 		const declared = model.promptCache?.[asked];
 		if (declared === undefined) return `the model declares no lifetime for the ${asked} tier the request asked for`;
 		return declared * 1000 === FIVE_MINUTES_MS

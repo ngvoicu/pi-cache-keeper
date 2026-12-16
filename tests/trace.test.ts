@@ -5,7 +5,11 @@ import type { CompactTrace, TraceRecord, TraceUsage, WarmTrace } from "../trace.
 import { comparison, describeTrace, traceDetails } from "../trace-log.ts";
 import { noticeOf, stopLabel, SWITCHED_OFF } from "../warm-notice.ts";
 
-const cached = (usage: Partial<TraceUsage>, piEstimate: CompactTrace["piEstimate"]): CompactTrace => ({
+const cached = (
+	usage: Partial<TraceUsage>,
+	piEstimate: CompactTrace["piEstimate"],
+	billing?: CompactTrace["billing"],
+): CompactTrace => ({
 	event: "compact",
 	trigger: "manual",
 	model: "m",
@@ -19,17 +23,82 @@ const cached = (usage: Partial<TraceUsage>, piEstimate: CompactTrace["piEstimate
 		usage: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, cost: 0, ...usage },
 	},
 	piEstimate,
+	...(billing !== undefined ? { billing } : {}),
 });
 
 test("the card compares a cached compaction with Pi's: by cost when the model has prices, else by tokens not read from the cache", () => {
 	assert.equal(
-		comparison(cached({ cost: 0.061 }, { input: 186_000, cost: 0.47 }))?.text,
+		comparison(cached({ cost: 0.061 }, { input: 186_000, cost: 0.47 }, "per_use"))?.text,
 		"vs Pi's compaction: 87% less, $0.061 instead of ~$0.47 (it sends ~186k tokens, none from cache)",
 	);
 	assert.equal(
 		comparison(cached({ input: 2, cacheRead: 39_559, cacheWrite: 457_879 }, { input: 186_000, cost: 0 }))?.text,
 		"vs Pi's compaction: 2.5× as much, 458k tokens not from cache instead of ~186k",
 	);
+});
+
+test("the card claims money only where the route bills per use: a plan's summary is compared in tokens of its quota", () => {
+	const usage = { input: 34_332, cacheRead: 152_405, output: 3_060, cost: 0.0022 };
+	assert.equal(
+		comparison(cached(usage, { input: 152_158, cost: 0.014 }, "per_use"))?.text,
+		"vs Pi's compaction: 84% less, $0.0022 instead of ~$0.014 (it sends ~152k tokens, none from cache)",
+	);
+	for (const billing of ["included", null, undefined] as const) {
+		const text = comparison(cached(usage, { input: 152_158, cost: 0.014 }, billing))?.text;
+		assert.doesNotMatch(text ?? "", /\$/, `${billing}: no money claimed`);
+		assert.equal(
+			text,
+			`vs Pi's compaction: 77% less, 34k tokens not from cache instead of ~152k${billing === "included" ? "; on a plan, quota rather than money" : ""}`,
+			String(billing),
+		);
+	}
+});
+
+test("a compaction's own cost is money only where the route bills per use: a cancelled summary and Pi's compaction on a plan say quota", () => {
+	const usage = { input: 34_332, cacheRead: 152_405, cacheWrite: 0, output: 3_060, cost: 0.0022 };
+	const at = "2026-12-17T10:00:00.000Z";
+	const cancelled = (billing?: CompactTrace["billing"]): TraceRecord => ({
+		...cached(usage, undefined, billing),
+		outcome: "cancelled",
+		reason: "the prompt cache expired before the summary request left",
+		at,
+		session: "s",
+	});
+	const piSaved = (billing?: CompactTrace["billing"]): TraceRecord => ({
+		event: "result",
+		trigger: "manual",
+		by: "pi",
+		entryId: "e",
+		tokensBefore: 190_000,
+		usage: { input: 152_158, cacheRead: 0, cacheWrite: 0, output: 3_000, cost: 0.014 },
+		...(billing !== undefined ? { billing } : {}),
+		summaryChars: 300,
+		at,
+		session: "s",
+	});
+	const line = (record: TraceRecord) => describeTrace(record).replace(/^\S+ /, "");
+	const cases: [CompactTrace["billing"] | undefined, string, string][] = [
+		["per_use", "$0.0022", "$0.014"],
+		["included", "on a plan, quota rather than money", "on a plan, quota rather than money"],
+		[null, "billing not known", "billing not known"],
+		[undefined, "billing not known", "billing not known"],
+	];
+	for (const [billing, summaryCost, piCost] of cases) {
+		assert.equal(
+			line(cancelled(billing)),
+			`/compact: cancelled, the prompt cache expired before the summary request left (the summary request used 81% of 187k from cache, 3k out, ${summaryCost})`,
+			String(billing),
+		);
+		assert.equal(
+			line(piSaved(billing)),
+			`  Pi's compaction saved: 0% of 152k from cache, 3k out, ${piCost}, summary 300 chars`,
+			String(billing),
+		);
+		if (billing !== "per_use") {
+			assert.doesNotMatch(line(cancelled(billing)), /\$/, `${billing}: no money on the summary's line`);
+			assert.doesNotMatch(line(piSaved(billing)), /\$/, `${billing}: no money on Pi's compaction's line`);
+		}
+	}
 });
 
 test("the log describes compacting when full", () => {

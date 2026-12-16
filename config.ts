@@ -6,6 +6,11 @@ import { isPlainObject } from "./cached-request.ts";
 export interface CacheKeeperConfig {
 	cacheRetention: "short" | "long";
 	compactBeforeExpiry: boolean;
+	/**
+	 * Also compact before expiry where answers show only that the cache was used (compact-policy.ts's "use" formats),
+	 * relying on a lifetime providers.dev measured; effective only while compactBeforeExpiry is on.
+	 */
+	compactBeforeExpiryMeasured: boolean;
 	minContextTokens: number;
 	/** Compact once the context fills this share of the model's window, 0 = off. */
 	compactAtPercent: number;
@@ -26,6 +31,7 @@ export const RETIRED_KEYS: ReadonlySet<string> = new Set(["fallbackCompactionMod
 const DEFAULTS: CacheKeeperConfig = {
 	cacheRetention: "long",
 	compactBeforeExpiry: true,
+	compactBeforeExpiryMeasured: false,
 	minContextTokens: 140_000,
 	compactAtPercent: 90,
 	compactAtTokens: 0,
@@ -78,6 +84,7 @@ export function loadConfig(agentDir: string): CacheKeeperConfig {
 	const {
 		cacheRetention = DEFAULTS.cacheRetention,
 		compactBeforeExpiry = DEFAULTS.compactBeforeExpiry,
+		compactBeforeExpiryMeasured = DEFAULTS.compactBeforeExpiryMeasured,
 		minContextTokens = DEFAULTS.minContextTokens,
 		compactAtPercent = DEFAULTS.compactAtPercent,
 		compactAtTokens = DEFAULTS.compactAtTokens,
@@ -87,6 +94,7 @@ export function loadConfig(agentDir: string): CacheKeeperConfig {
 	const values = {
 		cacheRetention,
 		compactBeforeExpiry,
+		compactBeforeExpiryMeasured,
 		minContextTokens,
 		compactAtPercent,
 		compactAtTokens,
@@ -109,6 +117,7 @@ function valueProblem(name: keyof CacheKeeperConfig, value: unknown): string | u
 		case "cacheRetention":
 			return value === "short" || value === "long" ? undefined : 'must be "short" or "long"';
 		case "compactBeforeExpiry":
+		case "compactBeforeExpiryMeasured":
 		case "modelData":
 			return typeof value === "boolean" ? undefined : "must be true or false";
 		case "minContextTokens":
@@ -132,6 +141,7 @@ export const SESSION_KEYS = [
 	"compactAtPercent",
 	"compactAtTokens",
 	"compactBeforeExpiry",
+	"compactBeforeExpiryMeasured",
 	"minContextTokens",
 	"keepWarmMinutes",
 ] as const;

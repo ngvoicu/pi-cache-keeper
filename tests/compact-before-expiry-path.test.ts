@@ -1,0 +1,625 @@
+// Compacting before expiry on the whole path, Pi's compaction stood in for as keep-warm-compaction.test.ts does: the
+// timer's trigger, the summary request through the payload hook and the checked fetch, and what the log records.
+import assert from "node:assert/strict";
+import test, { mock } from "node:test";
+import { LIFETIME_CHANGED, NO_CACHED_ANSWER, unpinnedGateway } from "../compact-policy.ts";
+import { REFUSED } from "../dispatch.ts";
+import { comparison, describeTrace } from "../trace-log.ts";
+import type { EntryValues, FixtureReading } from "./data-fixture.ts";
+import * as h from "./keep-warm-harness.ts";
+
+const MEASURED: EntryValues = {
+	window: 1_000_000,
+	maxOutput: 128_000,
+	short: 1800,
+	long: 43_200,
+	cost: { input: 2, output: 8, cacheRead: 0.2, cacheWrite: 2 },
+	source: { short: "measured", long: "measured" },
+	rate: { short: 0.83, long: 0.9 },
+};
+
+/** An implicit cache: no card of the entry publishes a write price. */
+const noWritePrice = (reading: FixtureReading): FixtureReading => {
+	const one = structuredClone(reading) as any;
+	for (const row of one.price.text)
+		if (row.value)
+			row.value.cache_write = Object.fromEntries(Object.keys(row.value.cache_write).map((k) => [k, null]));
+	return one;
+};
+
+const OPTED_IN = {
+	keepWarmMinutes: 0,
+	compactBeforeExpiry: true,
+	compactBeforeExpiryMeasured: true,
+	minContextTokens: 140_000,
+};
+const SYSTEM_AND_USER = [
+	{ role: "system", content: "s" },
+	{ role: "user", content: "hi" },
+];
+const effort = (level: unknown) => ({ type: "configuration_update", reasoning: { effort: level } });
+const GPT = { provider: "openai", id: "gpt-6.1-sol", api: "openai-responses" };
+const responsesSent = (trailingEffort = false) => ({
+	model: GPT.id,
+	input: trailingEffort ? [...SYSTEM_AND_USER, effort("high")] : SYSTEM_AND_USER,
+	prompt_cache_key: "s1",
+});
+// The trigger starts the summary 20 s before the measured 30 min (the answer at 1 s), and it leaves at once.
+const STARTED = 1_000 + 1_780_000;
+
+interface PathCase {
+	model: { provider: string; id: string; api: string };
+	reading: FixtureReading;
+	/** Other models' readings on disk beside the model's own. */
+	others?: FixtureReading[];
+	/** The answer's request, as Pi's adapter built it. */
+	sent: Record<string, unknown>;
+	config?: Record<string, unknown>;
+	/** A subscription login. */
+	login?: boolean;
+	/** Settings changed in the stand-in stream: before the payload hook, or after it and before the fetch. */
+	drift?: { at: "payload" | "fetch"; settings: Record<string, unknown> };
+	/** `/compact` once the answer settled, rather than the timer's trigger. */
+	manual?: boolean;
+	/** Sets up the Provimux gateway the model is served through (keep-warm-harness.ts's `useGateway`). */
+	gateway?: () => void;
+	/** What happens once the answer settled, before the idle hour. */
+	after?: (run: ReturnType<typeof h.harness>) => Promise<void>;
+	/** How the summary request ends, where not with its text. */
+	stopReason?: string;
+}
+
+/** One answer, then the session idles for an hour (or is compacted by hand): what left, and what the log says. */
+async function compactPath(c: PathCase) {
+	h.clock();
+	const config = { ...OPTED_IN, ...c.config };
+	h.fresh(config);
+	h.writeStore(h.dir, h.store([c.reading, ...(c.others ?? [])]));
+	c.gateway?.();
+	const key = Array.isArray(c.sent.input) ? "input" : "messages";
+	const prefix = c.sent[key] as unknown[];
+	const trailing = prefix.at(-1) as { type?: string } | undefined;
+	const summaries: { at: number; options: Record<string, unknown> }[] = [];
+	let wire = 0;
+	let compaction: Promise<unknown> | undefined;
+	const run = h.harness({
+		model: c.model,
+		sent: c.sent,
+		answer: { cacheRead: 600_000, cacheWrite: 0 },
+		stream: (o) => ({
+			result: async () => {
+				if (c.drift?.at === "payload") h.settings({ ...config, ...c.drift.settings });
+				// As Pi's adapter builds it: the summary instruction after the prefix, an effort item last.
+				const head = trailing?.type === "configuration_update" ? prefix.slice(0, -1) : prefix;
+				const messages = [...head, { role: "user", content: "Summarize." }];
+				try {
+					await o.onPayload({
+						...c.sent,
+						// The model in use, which may have changed since the first answer.
+						model: (run.ctx.model as { id: string }).id,
+						[key]: trailing?.type === "configuration_update" ? [...messages, effort(o.reasoning)] : messages,
+					});
+					if (c.drift?.at === "fetch") h.settings({ ...config, ...c.drift.settings });
+					assert.equal(typeof o.fetch, "function", "the summary leaves through the checked fetch");
+					await h.viaCaller(o.fetch as typeof fetch, async () => {
+						wire++;
+						return new Response("{}");
+					})("https://fixture.invalid/v1", { method: "POST", body: "{}" });
+				} catch (error) {
+					return {
+						stopReason: "error",
+						errorMessage: (error as Error).message,
+						content: [],
+						usage: run.usage({ input: 0, output: 0, cacheRead: 0 }),
+					};
+				}
+				summaries.push({ at: Date.now(), options: o });
+				const stopReason = c.stopReason ?? "stop";
+				return { stopReason, content: [{ type: "text", text: "The summary." }], usage: run.usage() };
+			},
+		}),
+	});
+	if (c.login)
+		Object.assign(run.ctx.modelRegistry, {
+			isUsingOAuth: () => true,
+			getProvider: () => ({ auth: { oauth: { isSubscription: true } } }),
+		});
+	const compact = () =>
+		run.emit("session_before_compact", {
+			reason: "manual",
+			branchEntries: [...run.branch],
+			signal: new AbortController().signal,
+			preparation: {
+				tokensBefore: 600_000,
+				firstKeptEntryId: "u",
+				messagesToSummarize: [],
+				turnPrefixMessages: [],
+				isSplitTurn: false,
+				fileOps: { read: new Set(), written: new Set(), edited: new Set() },
+				settings: { reserveTokens: 16_384, keepRecentTokens: 20_000 },
+			},
+		}) as Promise<unknown>;
+	run.ctx.compact = () => {
+		compaction = compact();
+	};
+	run.emit("agent_settled");
+	await c.after?.(run);
+	if (c.manual) compaction = compact();
+	else await run.idle(h.HOUR);
+	const result = await compaction;
+	const status = await run.command("cache-keeper");
+	const traces = h.allTraces();
+	const started = traces.find((r) => r.event === "expiry" && r.action === "compact");
+	const record = traces.find((r) => r.event === "compact");
+	mock.timers.reset();
+	return { run, result, started: started && Date.parse(started.at), record, summaries, wire, traces, status };
+}
+
+test("on OpenAI Responses, opted in: the summary leaves 20 s before the measured 30 min, its effort capped only after the prefix and only before expiry", async () => {
+	for (const trailingEffort of [false, true]) {
+		const label = trailingEffort ? "the effort after the prefix" : "the effort in the prefix";
+		const out = await compactPath({
+			model: GPT,
+			reading: h.summary(`openai/${GPT.id}`, MEASURED),
+			sent: responsesSent(trailingEffort),
+		});
+		assert.equal(out.started, STARTED, `${label}: started 20 s before the measured 30 min`);
+		assert.deepEqual(
+			out.summaries.map((s) => s.at),
+			[STARTED],
+			`${label}: it left at once, while the cache was warm`,
+		);
+		assert.equal(out.wire, 1, `${label}: through the checked fetch`);
+		assert.equal(out.summaries[0]!.options.toolChoice, "none", `${label}: tools off keeps the Responses prefix`);
+		assert.equal(
+			out.summaries[0]!.options.reasoning,
+			trailingEffort ? "low" : "high",
+			`${label}: the summary's effort`,
+		);
+		assert.equal(out.record.outcome, "cached", label);
+		assert.equal(out.record.request.thinking, trailingEffort ? "low" : "high", `${label}: the effort logged`);
+	}
+	// A /compact keeps the session's effort, the effort item after the prefix or not: the cap is the trigger's.
+	const manual = await compactPath({
+		model: GPT,
+		reading: h.summary(`openai/${GPT.id}`, MEASURED),
+		sent: responsesSent(true),
+		manual: true,
+	});
+	assert.equal(manual.record.trigger, "manual");
+	assert.equal(manual.record.outcome, "cached");
+	assert.equal(manual.summaries[0]!.options.reasoning, "high", "/compact: the session's effort");
+});
+
+test("the rule is read again up to the moment the summary leaves: the opt-in turned off before the payload hook, or after it and before the fetch, sends nothing", async () => {
+	for (const at of ["payload", "fetch"] as const) {
+		const out = await compactPath({
+			model: GPT,
+			reading: h.summary(`openai/${GPT.id}`, MEASURED),
+			sent: responsesSent(),
+			drift: { at, settings: { compactBeforeExpiryMeasured: false } },
+		});
+		assert.equal(out.started, STARTED, `${at}: the trigger started it`);
+		assert.deepEqual(out.summaries, [], `${at}: no summary`);
+		assert.equal(out.wire, 0, `${at}: not one byte on the wire`);
+		assert.deepEqual(out.result, { cancel: true }, at);
+		assert.deepEqual(
+			[out.record.outcome, out.record.reason],
+			[
+				"cancelled",
+				"the last answer wrote nothing to the cache, so it reported no lifetime, read again before the summary request left: compacting is left to Pi",
+			],
+			at,
+		);
+	}
+});
+
+test("an implicit cache with no published write price, per use and on a plan, keep-warm off or on: the refresh it refuses latches nothing, and the summary leaves at the measured edge", async () => {
+	const perUse = {
+		model: { provider: "openai", id: "chat-latest", api: "openai-completions" },
+		reading: noWritePrice(h.summary("openai/chat-latest", MEASURED)),
+		billing: "per_use",
+	};
+	const META = { provider: "meta", id: "muse-ember-1.0", api: "openai-completions" };
+	const plan = {
+		model: META,
+		reading: noWritePrice(
+			h.summary("meta/muse-ember-1.0", {
+				...MEASURED,
+				access: "subscription",
+				billingRules: [{ when: {}, value: "included" }],
+				pi: [{ provider: "meta", sign_in: "login", model: META.id }],
+			}),
+		),
+		billing: "included",
+		login: true,
+	};
+	for (const route of [perUse, plan]) {
+		for (const keepWarmMinutes of [0, 60]) {
+			const label = `${route.billing}, keep-warm ${keepWarmMinutes}`;
+			const out = await compactPath({
+				...route,
+				// An output limit, so the idle period quotes a refresh of this request.
+				sent: { model: route.model.id, messages: SYSTEM_AND_USER, max_completion_tokens: 64_000, stream: true },
+				config: { keepWarmMinutes },
+			});
+			if (keepWarmMinutes > 0)
+				assert.ok(
+					out.traces.some((r) => String(r.reason).includes("providers.dev publishes no complete price")),
+					`${label}: the refresh was refused for its price`,
+				);
+			assert.equal(out.started, STARTED, `${label}: started 20 s before the measured 30 min`);
+			assert.deepEqual(
+				out.summaries.map((s) => s.at),
+				[STARTED],
+				label,
+			);
+			assert.equal(out.wire, 1, label);
+			assert.equal(out.record.outcome, "cached", label);
+			// The receipt: money only where the route bills per use.
+			assert.equal(out.record.billing, route.billing, label);
+			const versus = comparison(out.record)?.text ?? "";
+			if (route.billing === "per_use") assert.match(versus, /\$/, label);
+			else
+				assert.match(
+					versus,
+					/^vs Pi's compaction: .* tokens not from cache .*; on a plan, quota rather than money$/,
+					label,
+				);
+		}
+	}
+});
+
+test("a lifetime that grows after the answer (30 min to 12 h on disk) leaves the cache it wrote to Pi: the status says so, and nothing is sent", async () => {
+	const out = await compactPath({
+		model: GPT,
+		reading: h.summary(`openai/${GPT.id}`, MEASURED),
+		sent: responsesSent(),
+		manual: true,
+	});
+	assert.equal(out.record.outcome, "cached", "the control: a /compact right after the answer");
+	h.clock();
+	h.fresh(OPTED_IN);
+	h.writeStore(h.dir, h.store([h.summary(`openai/${GPT.id}`, MEASURED)]));
+	const run = h.harness({ model: GPT, sent: responsesSent(), answer: { cacheRead: 600_000, cacheWrite: 0 } });
+	let compacted = 0;
+	run.ctx.compact = () => {
+		compacted++;
+	};
+	run.emit("agent_settled");
+	h.writeStore(h.dir, h.store([h.summary(`openai/${GPT.id}`, { ...MEASURED, short: 43_200 })]));
+	const status = await run.command("cache-keeper");
+	assert.match(status, new RegExp(`compact before expiry: [^\\n]*${LIFETIME_CHANGED}`));
+	await run.idle(h.HOUR);
+	assert.equal(compacted, 0, "no summary in the hour the cache was written for");
+	mock.timers.reset();
+});
+
+test("through Provimux, OpenAI Responses has no send-time pin: never compacted before expiry, opted in or not, while /compact still sends its cached summary", async (t) => {
+	const PMX = { provider: "provimux", id: GPT.id, api: "openai-responses" };
+	const ref = `openai/${GPT.id}`;
+	const account = "a.oooooooooooooooooooo";
+	const reading = h.summary(ref, MEASURED);
+	const gateway = () =>
+		h.useGateway(t, {
+			readings: [reading],
+			// A gateway that pins Claude Messages at send: no pin for a Responses request all the same.
+			keeperPinSupported: true,
+			report: { provider: "provimux", model: GPT.id, upstreams: [{ account, entry: ref }] },
+			routes: {
+				[GPT.id]: {
+					modelId: GPT.id,
+					ownedBy: "openai",
+					registeredApi: "openai-responses",
+					accounts: [
+						{
+							provider: "openai",
+							kind: "apikey",
+							priority: 10,
+							host: null,
+							forecast: {
+								gateway_protocol: 3,
+								account,
+								model: GPT.id,
+								answered: [ref as never],
+								expected: ref as never,
+								adds: {},
+								billing_mode: "per_use",
+							},
+						},
+					],
+				},
+			},
+		});
+	for (const measured of [true, false]) {
+		const label = measured ? "opted in" : "opt-in off";
+		const out = await compactPath({
+			model: PMX,
+			reading,
+			sent: responsesSent(),
+			config: { compactBeforeExpiryMeasured: measured },
+			gateway,
+		});
+		assert.equal(out.started, undefined, `${label}: no compaction started`);
+		assert.deepEqual(out.summaries, [], `${label}: no summary`);
+		assert.equal(out.wire, 0, `${label}: nothing on the wire in the hour`);
+		assert.ok(
+			out.status.includes(
+				`compact before expiry: on, but not on provimux/${GPT.id}: ${unpinnedGateway("openai-responses")}`,
+			),
+			`${label}: ${out.status}`,
+		);
+	}
+	const manual = await compactPath({ model: PMX, reading, sent: responsesSent(), manual: true, gateway });
+	assert.equal(manual.record.trigger, "manual");
+	assert.equal(manual.record.outcome, "cached", "/compact: the cached summary, as before");
+	assert.equal(manual.wire, 1, "/compact: through the checked fetch");
+});
+
+test("a request that fails before using the cache leaves the answer's cache as it was: a lifetime that grows after it still leaves compacting to Pi", async () => {
+	for (const failure of ["error", "aborted"] as const) {
+		const out = await compactPath({
+			model: GPT,
+			reading: h.summary(`openai/${GPT.id}`, MEASURED),
+			sent: responsesSent(),
+			after: async (run) => {
+				await run.idle(60_000);
+				// The next request fails, or is aborted, before its answer uses the cache: it is the latest request now.
+				run.run("error");
+				if (failure === "aborted") (run.branch.at(-1)!.message as { stopReason: string }).stopReason = "aborted";
+				h.writeStore(h.dir, h.store([h.summary(`openai/${GPT.id}`, { ...MEASURED, short: 43_200 })]));
+				assert.match(
+					await run.command("cache-keeper"),
+					new RegExp(`compact before expiry: [^\\n]*${LIFETIME_CHANGED}`),
+				);
+				// Past the edge of the 12 hours too: the cache A wrote lasted 30 min.
+				await run.idle(12 * h.HOUR);
+			},
+		});
+		assert.equal(out.started, undefined, `${failure}: no compaction started`);
+		assert.deepEqual(out.summaries, [], `${failure}: no summary`);
+		assert.equal(out.wire, 0, `${failure}: nothing on the wire`);
+	}
+});
+
+test("a model switch leaves no lifetime behind: the new model's answer is held to its own, and compacts at its own edge", async () => {
+	const MINI = { provider: "openai", id: "gpt-6.1-mini", api: "openai-responses" };
+	const miniHour = (short: number) => h.summary(`openai/${MINI.id}`, { ...MEASURED, short });
+	// The new model answers 60 s after the first; its measured hour is its own.
+	const ANSWERED = 1_000 + 60_000;
+	const out = await compactPath({
+		model: GPT,
+		reading: h.summary(`openai/${GPT.id}`, MEASURED),
+		others: [miniHour(3600)],
+		sent: responsesSent(),
+		after: async (run) => {
+			await run.idle(60_000);
+			run.ctx.model = { ...run.ctx.model, ...MINI } as never;
+			run.emit("model_select");
+			const user = { role: "user", content: [{ type: "text", text: "on mini" }], timestamp: Date.now() };
+			const answer = {
+				role: "assistant",
+				content: [{ type: "text", text: "ok" }],
+				timestamp: Date.now(),
+				stopReason: "stop",
+				provider: MINI.provider,
+				model: MINI.id,
+				usage: { input: 2, output: 5, cacheRead: 600_000, cacheWrite: 0 },
+			};
+			run.emit("agent_start");
+			run.emit("context_with_system", { messages: [user] });
+			run.emit("before_provider_request", { payload: { ...responsesSent(), model: MINI.id } });
+			run.branch.push(
+				{ type: "message", id: "um", parentId: "a", timestamp: new Date().toISOString(), message: user } as never,
+				{
+					type: "message",
+					id: "am",
+					parentId: "um",
+					timestamp: new Date().toISOString(),
+					message: answer,
+				} as never,
+			);
+			run.emit("message_end", { message: answer });
+			run.emit("agent_settled");
+			// The first model's lifetime grows on disk: not the cache the new model wrote.
+			h.writeStore(h.dir, h.store([h.summary(`openai/${GPT.id}`, { ...MEASURED, short: 43_200 }), miniHour(3600)]));
+		},
+	});
+	assert.equal(out.started, ANSWERED + 3_580_000, "20 s before the new model's hour");
+	assert.deepEqual(
+		out.summaries.map((s) => s.at),
+		[ANSWERED + 3_580_000],
+	);
+	assert.equal(out.wire, 1);
+	assert.equal(out.record.outcome, "cached");
+});
+
+test("after a model round trip or /tree, a request that fails before using the cache arms nothing: compacting waits for an answer that used it", async () => {
+	for (const change of ["model round trip", "/tree"] as const) {
+		const out = await compactPath({
+			model: GPT,
+			reading: h.summary(`openai/${GPT.id}`, MEASURED),
+			sent: responsesSent(),
+			after: async (run) => {
+				await run.idle(60_000);
+				if (change === "/tree") run.emit("session_tree");
+				else {
+					const first = run.ctx.model;
+					run.ctx.model = { ...first, id: "gpt-6.1-mini" } as never;
+					run.emit("model_select");
+					run.ctx.model = first;
+					run.emit("model_select");
+				}
+				run.run("error");
+				h.writeStore(h.dir, h.store([h.summary(`openai/${GPT.id}`, { ...MEASURED, short: 43_200 })]));
+				assert.match(
+					await run.command("cache-keeper"),
+					new RegExp(`compact before expiry: [^\\n]*waiting on openai/${GPT.id}: ${NO_CACHED_ANSWER}`),
+					change,
+				);
+				await run.idle(13 * h.HOUR);
+			},
+		});
+		assert.equal(out.started, undefined, `${change}: no compaction started in 13 h`);
+		assert.deepEqual(out.summaries, [], `${change}: no summary`);
+		assert.equal(out.wire, 0, `${change}: nothing on the wire`);
+	}
+});
+
+test("a retention flipped after the answer, then a request that fails before using the cache: the 30-min cache is not timed on the 12 h", async () => {
+	const out = await compactPath({
+		model: GPT,
+		reading: h.summary(`openai/${GPT.id}`, MEASURED),
+		sent: responsesSent(),
+		after: async (run) => {
+			await run.idle(10_000);
+			// The next request asks for the long retention (12 h, as a flip to "long" sends it) and fails before its answer
+			// uses the cache.
+			const user = { role: "user", content: [{ type: "text", text: "more" }], timestamp: Date.now() };
+			const failed = {
+				role: "assistant",
+				content: [],
+				timestamp: Date.now(),
+				stopReason: "error",
+				provider: GPT.provider,
+				model: GPT.id,
+				usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			};
+			run.emit("agent_start");
+			run.emit("context_with_system", { messages: [user] });
+			run.emit("before_provider_request", {
+				payload: { ...responsesSent(), prompt_cache_options: { mode: "implicit", ttl: "12h" } },
+			});
+			run.branch.push(
+				{ type: "message", id: "uf", parentId: "a", timestamp: new Date().toISOString(), message: user } as never,
+				{
+					type: "message",
+					id: "af",
+					parentId: "uf",
+					timestamp: new Date().toISOString(),
+					message: failed,
+				} as never,
+			);
+			run.emit("message_end", { message: failed });
+			run.emit("agent_settled", { aborted: true });
+			assert.match(
+				await run.command("cache-keeper"),
+				new RegExp(`compact before expiry: [^\\n]*waiting on openai/${GPT.id}: ${LIFETIME_CHANGED}`),
+			);
+			await run.idle(13 * h.HOUR);
+		},
+	});
+	assert.equal(out.started, undefined, "no compaction started in 13 h");
+	assert.deepEqual(out.summaries, [], "no summary");
+	assert.equal(out.wire, 0, "nothing on the wire");
+});
+
+const META = { provider: "meta", id: "muse-ember-1.0", api: "openai-completions" };
+/** Meta's implicit cache per use, and on a plan: the summary's write is quoted at the input price. */
+const metaRoutes = [
+	{ billing: "per_use", reading: noWritePrice(h.summary(`meta/${META.id}`, MEASURED)) },
+	{
+		billing: "included",
+		login: true,
+		reading: noWritePrice(
+			h.summary(`meta/${META.id}`, {
+				...MEASURED,
+				access: "subscription",
+				billingRules: [{ when: {}, value: "included" }],
+				pi: [{ provider: "meta", sign_in: "login", model: META.id }],
+			}),
+		),
+	},
+];
+const completionsSent = (model: string) => ({
+	model,
+	messages: SYSTEM_AND_USER,
+	max_completion_tokens: 64_000,
+	stream: true,
+});
+
+test("a /compact whose summary hit the output limit: its line claims money only where the route bills per use", async () => {
+	for (const { billing, login, reading } of metaRoutes) {
+		const out = await compactPath({
+			model: META,
+			reading,
+			login,
+			sent: completionsSent(META.id),
+			manual: true,
+			stopReason: "length",
+		});
+		assert.equal(out.wire, 1, `${billing}: the summary request left`);
+		assert.deepEqual(
+			[out.record.outcome, out.record.reason, out.record.billing],
+			["fallback", "the summary hit the output limit", billing],
+			billing,
+		);
+		const line = describeTrace(out.record).replace(/^\S+ /, "");
+		const spent = billing === "per_use" ? "\\$[0-9.]+" : "on a plan, quota rather than money";
+		assert.match(
+			line,
+			new RegExp(
+				`^/compact: Pi's compaction, the summary hit the output limit \\(the summary request used [^)]*, ${spent}\\)$`,
+			),
+			billing,
+		);
+		if (billing === "included") assert.doesNotMatch(line, /\$/, "no money on a plan");
+	}
+});
+
+test("an explicit cache priced by lifetime on a format with no lifetime control, per use and on a token plan: /cache-keeper names Pi's compaction for the price, as /compact then falls back", async () => {
+	const QWEN = { provider: "alibaba", id: "qwen3.7-max", api: "openai-completions" };
+	const ref = `alibaba/${QWEN.id}`;
+	const byLifetime = {
+		...MEASURED,
+		retention: null,
+		textRates: [{ when: {}, value: { input: 2, output: 8, cache_read: 0.2, cache_write: { "5m": 2.5, "1h": 4 } } }],
+	};
+	const routes = [
+		{ billing: "per_use", reading: h.summary(ref, byLifetime) },
+		{
+			billing: "included",
+			login: true,
+			reading: h.summary(ref, {
+				...byLifetime,
+				access: "subscription",
+				billingRules: [{ when: {}, value: "included" }],
+				pi: [{ provider: "alibaba", sign_in: "login", model: QWEN.id }],
+			}),
+		},
+	];
+	for (const { billing, login, reading } of routes) {
+		let before = "";
+		const out = await compactPath({
+			model: QWEN,
+			reading,
+			login,
+			sent: completionsSent(QWEN.id),
+			manual: true,
+			after: async (run) => {
+				before = await run.command("cache-keeper");
+			},
+		});
+		const next = (status: string) => status.split("\n").find((line) => line.startsWith("next compaction:"));
+		assert.equal(next(before), `next compaction: Pi's own compaction, because ${REFUSED.price}`, billing);
+		assert.deepEqual([out.record.outcome, out.record.reason], ["fallback", REFUSED.price], `${billing}: /compact`);
+		assert.deepEqual(out.summaries, [], `${billing}: no summary`);
+		assert.equal(out.wire, 0, `${billing}: nothing on the wire`);
+	}
+	// The control: Meta's implicit cache is quoted, and the line still reads the cache.
+	for (const { billing, login, reading } of metaRoutes) {
+		let before = "";
+		const out = await compactPath({
+			model: META,
+			reading,
+			login,
+			sent: completionsSent(META.id),
+			manual: true,
+			after: async (run) => {
+				before = await run.command("cache-keeper");
+			},
+		});
+		assert.match(before, /\nnext compaction: from the cache, as far as can be told now;/, billing);
+		assert.equal(out.record.outcome, "cached", billing);
+	}
+});

@@ -1,7 +1,7 @@
 // The `/cache-keeper` log: one line per trace record, the details under a compaction, and its comparison with Pi's.
 import { formatDuration, formatTokens, formatWindow } from "./format.ts";
 import { formatUsd } from "./keep-warm.ts";
-import type { ColdTrace, CompactTrace, TraceRecord, TraceUsage, Trigger, WarmTrace } from "./trace.ts";
+import type { ColdTrace, CompactTrace, TraceBilling, TraceRecord, TraceUsage, Trigger, WarmTrace } from "./trace.ts";
 import { amountsText, stopLabel } from "./warm-notice.ts";
 
 const TRIGGER_LABELS: Record<Trigger, string> = {
@@ -24,6 +24,12 @@ function cacheShare(usage: TraceUsage): string {
 
 /** A call's estimated cost, as the texts say it. */
 export const costText = (usage: TraceUsage): string => (usage.costUnknown ? "cost unknown" : formatCost(usage.cost));
+
+const ON_A_PLAN = "on a plan, quota rather than money";
+
+/** A compaction's cost: money only where the route bills per use; on a plan, its quota; else no amount. */
+const spentText = (usage: TraceUsage, billing: TraceBilling | undefined): string =>
+	billing === "per_use" ? costText(usage) : billing === "included" ? ON_A_PLAN : "billing not known";
 
 /**
  * A fallback summary's cost, as its requests recorded it: a cost is shown as that cost (also through a route announced
@@ -49,17 +55,22 @@ function deltaText(ratio: number): string {
 	return `${ratio.toFixed(1)}× as much`;
 }
 
-/** The line under a cached compaction: against Pi's compaction. A summary the fallback model wrote has none: its own cost is on its line. */
+/**
+ * The line under a cached compaction: against Pi's compaction. In money only where the route bills per use; on a plan,
+ * or where the billing is not known, in the tokens not read from the cache. A summary the fallback model wrote has
+ * none: its own cost is on its line.
+ */
 export function comparison(record: CompactTrace): { text: string; ratio: number } | undefined {
-	const { piEstimate, response } = record;
+	const { piEstimate, response, billing } = record;
 	if (record.outcome !== "cached" || !piEstimate || !response) return undefined;
 	const { usage } = response;
-	const priced = piEstimate.cost > 0 && !usage.costUnknown;
+	const priced = billing === "per_use" && piEstimate.cost > 0 && !usage.costUnknown;
 	const ratio = priced ? usage.cost / piEstimate.cost : (usage.input + usage.cacheWrite) / piEstimate.input;
 	const delta = deltaText(ratio);
+	const quota = billing === "included" ? `; ${ON_A_PLAN}` : "";
 	const text = priced
 		? `vs Pi's compaction: ${delta}, ${formatCost(usage.cost)} instead of ~${formatCost(piEstimate.cost)} (it sends ~${formatTokens(piEstimate.input)} tokens, none from cache)`
-		: `vs Pi's compaction: ${delta}, ${formatTokens(usage.input + usage.cacheWrite)} tokens not from cache instead of ~${formatTokens(piEstimate.input)}`;
+		: `vs Pi's compaction: ${delta}, ${formatTokens(usage.input + usage.cacheWrite)} tokens not from cache instead of ~${formatTokens(piEstimate.input)}${quota}`;
 	return { text, ratio };
 }
 
@@ -88,7 +99,7 @@ export function describeTrace(record: TraceRecord): string {
 			const usage = record.response?.usage;
 			const spent =
 				usage && usage.input + usage.cacheRead + usage.cacheWrite > 0
-					? ` (the summary request used ${cacheShare(usage)}, ${costText(usage)})`
+					? ` (the summary request used ${cacheShare(usage)}, ${spentText(usage, record.billing)})`
 					: "";
 			const fallbackNote =
 				record.outcome === "fallback" && cold?.skipped
@@ -98,7 +109,7 @@ export function describeTrace(record: TraceRecord): string {
 		}
 		case "result": {
 			if (record.by !== "pi") return `${time}   saved, ${formatTokens(record.tokensBefore)} tokens summarized`;
-			const used = record.usage ? `: ${cacheShare(record.usage)}, ${costText(record.usage)}` : "";
+			const used = record.usage ? `: ${cacheShare(record.usage)}, ${spentText(record.usage, record.billing)}` : "";
 			return `${time}   Pi's compaction saved${used}, summary ${record.summaryChars} chars`;
 		}
 		case "failed":

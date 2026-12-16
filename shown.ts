@@ -28,7 +28,7 @@ import {
 } from "./shown-routes.ts";
 
 export * from "./shown-controls.ts";
-export { fullyPriced, priceSizes, savingsPrice } from "./shown-price.ts";
+export { fullyPriced, implicitWrite, piEstimateOf, priceSizes, savingsPrice } from "./shown-price.ts";
 export { describeValues, lowerBounds } from "./shown-text.ts";
 export {
 	accountsRoute,

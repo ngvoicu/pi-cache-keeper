@@ -5,6 +5,7 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { CacheView } from "./cache-clock.ts";
 import type { ClockView } from "./clock-view.ts";
+import { EXPIRED, NO_ANSWER, NO_REQUEST, USE_FORMATS, type ExpiryVerdict } from "./compact-policy.ts";
 import {
 	autoCompactionEnabled,
 	fullThreshold,
@@ -15,10 +16,11 @@ import {
 	type SessionKey,
 	type SessionSettings,
 } from "./config.ts";
-import { FETCH_APIS, REFUSED, registeredHandlerServes, unsentApi } from "./dispatch.ts";
+import { expiryVerdict } from "./expiry-facts.ts";
 import { keepWarmLabel, keepWarmRule, spendingText } from "./keep-warm.ts";
 import { NOTE_ID_COLUMNS, servedText, servedView } from "./footer-view.ts";
 import { formatDuration, formatTokens } from "./format.ts";
+import type { PaidGate } from "./paid-gate.ts";
 import {
 	BRIDGE_API,
 	EXPIRY_LEAD_MS,
@@ -41,36 +43,17 @@ import { stopPathLabel } from "./stop-record.ts";
 
 export type SessionValue = number | boolean | string;
 
-export type ExpiryState =
-	| { readonly kind: "off" }
-	| { readonly kind: "blocked"; readonly scope: "setting" | "route"; readonly reason: string; readonly model?: string }
-	| {
-			readonly kind: "waiting";
-			readonly cause: "answer" | "context" | "keep-warm";
-			readonly reason: string;
-			readonly model: string;
-	  }
-	| { readonly kind: "available"; readonly model: string };
-
-type RegisteredRegistry = {
-	getRegisteredProviderConfig?: (provider: string) => { api?: string; streamSimple?: unknown } | undefined;
-};
-
 const EXPIRY_OFF = "this extension does not compact an idle session before its cache expires";
 const EXPIRY_SEND_CHECKS = "context size, price gate and expiry are checked at send";
 const EXPIRY_STOP_TAIL =
 	"where it is on and the model's answers confirm the cache's lifetime (compactBeforeExpiry); it starts no warming again.";
 
-const hasRegisteredHandler = (ctx: ExtensionContext, model: Model<Api>): boolean => {
-	try {
-		const registry = ctx.modelRegistry as RegisteredRegistry | undefined;
-		return registeredHandlerServes(registry?.getRegisteredProviderConfig?.(model.provider), model.api);
-	} catch {
-		return true;
-	}
-};
-
-const unsentApiReason = (api: string): string => unsentApi(api).replace(/, so this extension .*$/, "");
+/** Waiting reasons that say no cache of this model is known yet: "nothing is compacted before it expires" adds nothing. */
+const NO_CACHE_YET: ReadonlySet<string> = new Set([NO_ANSWER, NO_REQUEST, EXPIRED]);
+const USE_FORMAT_NAMES = USE_FORMATS.join(", ").replace(/, ([^,]*)$/, " and $1");
+/** An armed verdict's caveats (the measured lifetime's limits, a subscription's quota), after a sentence ends. */
+const caveatText = (verdict: ExpiryVerdict) =>
+	verdict.kind === "available" && verdict.caveats.length > 0 ? `. ${verdict.caveats.join(" ")}` : "";
 
 export const percentLabel = (percent: number) => (percent === 0 ? "off" : `${percent}%`);
 export const capLabel = (tokens: number) => (tokens === 0 ? "off" : `${formatTokens(tokens)} tokens`);
@@ -78,7 +61,7 @@ export const capLabel = (tokens: number) => (tokens === 0 ? "off" : `${formatTok
 export const valueLabel = (name: SessionKey, value: SessionValue): string => {
 	if (name === "compactAtPercent") return percentLabel(value as number);
 	if (name === "compactAtTokens") return capLabel(value as number);
-	if (name === "compactBeforeExpiry") return value ? "on" : "off";
+	if (name === "compactBeforeExpiry" || name === "compactBeforeExpiryMeasured") return value ? "on" : "off";
 	if (name === "minContextTokens") return formatTokens(value as number);
 	return keepWarmLabel(value as number);
 };
@@ -87,11 +70,13 @@ export class StatusNotes {
 	private readonly state: KeeperState;
 	private readonly routes: RouteReader;
 	private readonly clock: ClockView;
+	private readonly gate: PaidGate;
 
-	constructor(state: KeeperState, routes: RouteReader, clock: ClockView) {
+	constructor(state: KeeperState, routes: RouteReader, clock: ClockView, gate: PaidGate) {
 		this.state = state;
 		this.routes = routes;
 		this.clock = clock;
+		this.gate = gate;
 	}
 
 	defaultOf = (name: SessionKey): SessionValue => this.state.defaultsNow()[name];
@@ -163,56 +148,25 @@ export class StatusNotes {
 		return `${mark} on ${model.provider}/${model.id}${room}${tight}${piOff}`;
 	};
 
-	/** Strictly read-only compact-before-expiry status on the current connection (never calls `gate.quoteFor`). */
-	expiryState = (ctx: ExtensionContext, view?: CacheView, piBlocked = this.compactionBlocked(ctx)): ExpiryState => {
-		const { compactBeforeExpiry, minContextTokens } = this.state.inEffect();
-		if (!compactBeforeExpiry) return { kind: "off" };
-		if (piBlocked) return { kind: "blocked", scope: "setting", reason: piBlocked };
-		if (this.state.modelDataSeenOff || !this.state.dataOnNow()) {
-			const reason =
-				this.state.modelDataSeenOff && this.state.dataOnNow()
-					? "model data from providers.dev was turned off in this session"
-					: "model data from providers.dev is off";
-			return { kind: "blocked", scope: "setting", reason };
-		}
-		const model = ctx.model;
-		if (!model) return { kind: "blocked", scope: "route", reason: "no model is selected" };
-		const here = `${model.provider}/${model.id}`;
-		if (!FETCH_APIS.has(model.api))
-			return { kind: "blocked", scope: "route", model: here, reason: unsentApiReason(model.api) };
-		if (hasRegisteredHandler(ctx, model))
-			return { kind: "blocked", scope: "route", model: here, reason: REFUSED.registeredHandler };
-		const against = this.clock.expiryAgainst(model, ctx.sessionManager.getBranch(), view);
-		if (against) return { kind: "waiting", cause: "answer", model: here, reason: against };
-		const contextTokens = ctx.getContextUsage?.()?.tokens ?? undefined;
-		if (contextTokens === undefined)
-			return { kind: "waiting", cause: "context", model: here, reason: "the context size is unknown" };
-		if (contextTokens < minContextTokens) {
-			return {
-				kind: "waiting",
-				cause: "context",
-				model: here,
-				reason: `the context holds ${formatTokens(contextTokens)} tokens, under minContextTokens (${formatTokens(minContextTokens)})`,
-			};
-		}
-		const p = this.state.period;
-		if (
-			!this.state.running &&
-			p &&
-			!p.ended &&
-			!p.stopped &&
-			p.fixed?.model === here &&
-			this.clock.warmerOf(p) === "the extension"
-		) {
-			return {
-				kind: "waiting",
-				cause: "keep-warm",
-				model: here,
-				reason:
-					"keep-warm is still keeping this cache warm; compacting before expiry waits until warming ends or is stopped",
-			};
-		}
-		return { kind: "available", model: here };
+	/**
+	 * Strictly read-only compact-before-expiry status on the current connection: the trigger's and the send's own rule
+	 * (expiry-facts.ts), read without quoting or latching anything.
+	 */
+	expiryState = (ctx: ExtensionContext, view?: CacheView, piBlocked = this.compactionBlocked(ctx)): ExpiryVerdict =>
+		expiryVerdict(
+			{ state: this.state, routes: this.routes, gate: this.gate, clock: this.clock },
+			ctx,
+			view,
+			piBlocked,
+		);
+
+	/** The measured-lifetime opt-in, as the listing reads it. */
+	measuredNote = (): string => {
+		const { compactBeforeExpiry, compactBeforeExpiryMeasured } = this.state.inEffect();
+		if (!compactBeforeExpiryMeasured)
+			return `off: on ${USE_FORMAT_NAMES}, whose answers show only that the cache was used, this extension does not compact before the cache expires`;
+		const effective = compactBeforeExpiry ? "" : ", but compactBeforeExpiry is off, so it does nothing";
+		return `on: on ${USE_FORMAT_NAMES}, compacting before expiry relies on a cache lifetime providers.dev measured${effective}`;
 	};
 
 	expiryNow = (ctx: ExtensionContext, view?: CacheView): string => {
@@ -224,7 +178,7 @@ export class StatusNotes {
 				: `Now: blocked — ${current.reason}`;
 		}
 		if (current.kind === "waiting") return `Now on ${current.model}: waiting — ${current.reason}`;
-		return `Now on ${current.model}: armed from ${formatTokens(this.state.inEffect().minContextTokens)} tokens (${EXPIRY_SEND_CHECKS})`;
+		return `Now on ${current.model}: armed from ${formatTokens(this.state.inEffect().minContextTokens)} tokens (${EXPIRY_SEND_CHECKS})${caveatText(current)}`;
 	};
 
 	expirySummary = (ctx: ExtensionContext, view?: CacheView): string => {
@@ -271,12 +225,12 @@ export class StatusNotes {
 		}
 		if (current.kind === "waiting") {
 			const tail =
-				current.cause === "keep-warm" || current.reason === "no answer of this model since the last compaction"
+				current.cause === "keep-warm" || NO_CACHE_YET.has(current.reason)
 					? ""
 					: " — nothing is compacted before this cache expires";
 			return `on${m("compactBeforeExpiry")}, from ${formatTokens(minContextTokens)} tokens of context${m("minContextTokens")}; waiting on ${current.model}: ${current.reason}${tail}`;
 		}
-		return `on${m("compactBeforeExpiry")}, from ${formatTokens(minContextTokens)} tokens of context${m("minContextTokens")} (armed on ${current.model}; ${EXPIRY_SEND_CHECKS}): in the last ${EXPIRY_LEAD_MS / 1000} s before the cache expires, while Pi is idle with no message queued and the cache can be read, it starts a compaction from the still-warm cache; when that succeeds, your next message writes a summary and the recent messages again, not the whole session`;
+		return `on${m("compactBeforeExpiry")}, from ${formatTokens(minContextTokens)} tokens of context${m("minContextTokens")} (armed on ${current.model}; ${EXPIRY_SEND_CHECKS}): in the last ${EXPIRY_LEAD_MS / 1000} s before the cache expires, while Pi is idle with no message queued and the cache can be read, it starts a compaction from the still-warm cache; when that succeeds, your next message writes a summary and the recent messages again, not the whole session${caveatText(current)}`;
 	};
 
 	retentionNote = (model: Model<Api> | undefined): string => {
@@ -420,6 +374,7 @@ export class StatusNotes {
 			`pi-cache-keeper settings: the defaults for all sessions (${SETTINGS_KEY} in ~/.pi/agent/settings.json), and over them this session's own values (saved in the session); /cache-keeper-settings in the TUI changes either`,
 			`compactAtPercent: ${layer("compactAtPercent")} · compactAtTokens: ${layer("compactAtTokens")} (${this.fullNote(ctx.model)})`,
 			`compactBeforeExpiry: ${layer("compactBeforeExpiry")} · minContextTokens: ${layer("minContextTokens")} (${this.expirySummary(ctx)})`,
+			`compactBeforeExpiryMeasured: ${layer("compactBeforeExpiryMeasured")} (${this.measuredNote()})`,
 			`keepWarmMinutes: ${layer("keepWarmMinutes")} (${this.keepWarmNote(ctx.model)})`,
 			`cacheRetention: ${this.state.config.cacheRetention} (all sessions)`,
 			`modelData: ${this.state.config.modelData} (all sessions) (${this.state.config.modelData ? `from providers.dev: ${this.dataNote(ctx)}` : "off"})`,

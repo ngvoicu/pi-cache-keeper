@@ -316,7 +316,7 @@ export class RouteReader {
 			});
 			if (profile !== undefined) return profile;
 		}
-		return payloadTier(request.model.api, request.payload);
+		return payloadTier(request.model.api, request.payload, this.longFor(request.model)?.value);
 	};
 
 	longAskedUnread = (request: { model: Model<Api>; payload?: Payload }, served?: Upstream[]): boolean => {

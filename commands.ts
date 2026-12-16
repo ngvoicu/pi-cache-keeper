@@ -8,10 +8,12 @@ import type { ProvimuxBridgeClient } from "./bridge-client.ts";
 import type { CatalogSync } from "./catalog-sync.ts";
 import type { ClockView } from "./clock-view.ts";
 import { readSessionSettings, SESSION_SETTINGS_TYPE } from "./config.ts";
-import { FETCH_APIS, REFUSED, unsentApi } from "./dispatch.ts";
+import { unsentApi } from "./compact-policy.ts";
+import { FETCH_APIS, REFUSED } from "./dispatch.ts";
 import { formatDuration, formatRemaining } from "./format.ts";
 import { spendingText } from "./keep-warm.ts";
 import { StatusNotes } from "./notes.ts";
+import type { PaidGate } from "./paid-gate.ts";
 import { CARD_TYPE, hhmm, REFRESH_LINE_TYPE, type KeeperState } from "./profile-state.ts";
 import type { RouteReader } from "./route-reader.ts";
 import { openSettingsMenu } from "./settings-ui.ts";
@@ -27,12 +29,13 @@ export interface CommandDeps {
 	readonly routes: RouteReader;
 	readonly catalogSync: CatalogSync;
 	readonly clock: ClockView;
+	readonly gate: PaidGate;
 	readonly startTimer: (ctx: ExtensionContext, triedFor?: number) => void;
 }
 
 export function registerCommands(deps: CommandDeps): void {
-	const { pi, state, bridge, routes, catalogSync, clock, startTimer } = deps;
-	const notes = new StatusNotes(state, routes, clock);
+	const { pi, state, bridge, routes, catalogSync, clock, gate, startTimer } = deps;
+	const notes = new StatusNotes(state, routes, clock, gate);
 
 	pi.registerEntryRenderer<{ level?: string; text?: string }>(REFRESH_LINE_TYPE, (entry, _options, theme) => {
 		const text = entry.data?.text;
@@ -252,10 +255,21 @@ export function registerCommands(deps: CommandDeps): void {
 				"reason" in found || (found.prefix && FETCH_APIS.has(found.request.model.api))
 					? found
 					: { reason: unsentApi(found.request.model.api) };
+			// The price gate /compact asks first, read only: nothing is quoted or latched.
+			const priced =
+				model && !("reason" in check)
+					? gate.preview("summary", ctx, {
+							model,
+							request: routes.requestOf(model),
+							size: ctx.getContextUsage?.()?.tokens ?? 0,
+						})
+					: undefined;
 			const next =
 				"reason" in check
 					? `Pi's own compaction, because ${check.reason}`
-					: `from the cache, as far as can be told now; last request ${formatDuration(Date.now() - check.request.at)} ago with ${check.request.transcript.length} messages, ${check.trailing.length} since. When it runs, it checks that its request begins with the same prefix as your last request, so the cache can be read.`;
+					: priced && !priced.ok
+						? `Pi's own compaction, because ${priced.reason}`
+						: `from the cache, as far as can be told now; last request ${formatDuration(Date.now() - check.request.at)} ago with ${check.request.transcript.length} messages, ${check.trailing.length} since. When it runs, it checks that its request begins with the same prefix as your last request, so the cache can be read.`;
 			const piBlocked = notes.compactionBlocked(ctx);
 			const stopped = notes.stopNote(ctx, view, piBlocked);
 			let log: string[];
@@ -281,6 +295,7 @@ export function registerCommands(deps: CommandDeps): void {
 					`keep warm while you are away${notes.ownMark("keepWarmMinutes")}: ${notes.keepWarmNote(model)}`,
 					...(stopped ? [`stopped: ${stopped}`] : []),
 					`compact before expiry: ${notes.expiryNote(ctx, view, true, piBlocked)}`,
+					`compact before expiry on a measured lifetime${notes.ownMark("compactBeforeExpiryMeasured")}: ${notes.measuredNote()}`,
 					`cache retention: ${notes.retentionNote(model)}`,
 					`model data from providers.dev: ${notes.dataNote(ctx)}`,
 					`settings: ${notes.ownKeys().length > 0 ? `this session's own: ${notes.describeOwn(state.own, true)}; every other follows the defaults` : "the defaults (this session has none of its own)"} · change them with /cache-keeper-settings`,

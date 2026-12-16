@@ -111,7 +111,10 @@ export function evaluatePeriodOwnership(
 	// Evaluate lifetime/evidence/adds safety independently of non-safety declines (e.g. thinking enabled,
 	// missing price, missing output limit, route change, or low-discount pricing) whenever the API is
 	// supported and providers.dev publishes an entry for this route.
-	const cache = request?.payload && !request.resent ? (request.cache ?? requestCache(request.payload)) : undefined;
+	const cache =
+		request?.payload && !request.resent
+			? (request.cache ?? requestCache(request.payload, routes.longFor(request.model)?.value))
+			: undefined;
 	let live: ReturnType<RouteReader["livePeriodData"]> | undefined;
 	let started: ReturnType<typeof PeriodClock.start> | undefined;
 	const checkLifetimeSafety = () => {

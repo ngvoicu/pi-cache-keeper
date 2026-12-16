@@ -70,9 +70,9 @@ const OPENAI_FORMAT_APIS: ReadonlySet<string> = new Set([
  * Completions provider without a longer cache) asks for none. A provider's own API is read as OpenAI's format where its
  * payload is: an `input` list or a `prompt_cache_key`. Which tier another value names (`prompt_cache_options.ttl:
  * "12h"`) is the route's data, not this reading: the profile of the option with that value (shown.ts's `profileOf`),
- * which index.ts asks first.
+ * which route-reader.ts asks first, else the route's long option (`longTtl`) as `requestCache` reads it.
  */
-export function payloadTier(api: string, payload: Payload): "short" | "long" | undefined {
+export function payloadTier(api: string, payload: Payload, longTtl?: string): "short" | "long" | undefined {
 	if (api === "anthropic-messages") {
 		let found: "short" | "long" | undefined;
 		// The system blocks, the messages and their blocks, the tool definitions (cache-sites.ts), not the request itself.
@@ -84,7 +84,7 @@ export function payloadTier(api: string, payload: Payload): "short" | "long" | u
 	}
 	const options = payload.prompt_cache_options;
 	if (OPENAI_FORMAT_APIS.has(api) || Array.isArray(payload.input) || typeof payload.prompt_cache_key === "string")
-		return requestCache(payload).tier;
+		return requestCache(payload, longTtl).tier;
 	if (payload.prompt_cache_retention === "24h" || (isPlainObject(options) && options.ttl === "1h")) return "long";
 	return undefined;
 }
@@ -121,9 +121,9 @@ export interface CacheMarker {
  * - Anthropic's `cache_control` (top level, system blocks, tools, message content): without `ttl` it asks for the
  *   default cache (the route's default, providers.dev's); `ttl: "5m"` the short tier; `ttl: "1h"` the extended cache.
  * - OpenAI's `prompt_cache_retention`: `"24h"` is the extended cache (also Kimi's long option), `"in_memory"` the
- *   default; `prompt_cache_options.ttl` (OpenAI's explicit mode, Kimi's 1-hour option as `"1h"`): `"1h"` is the
- *   extended cache, any other duration the default cache with that lifetime; a `prompt_cache_breakpoint` with its own
- *   `ttl` states a lifetime for a part of the request.
+ *   default; `prompt_cache_options.ttl` (OpenAI's explicit mode, Kimi's 1-hour option as `"1h"`): the route's long
+ *   option (`longTtl`, `"12h"` on OpenAI's Responses; else `"1h"`) is the extended cache, any other duration the default
+ *   cache with that lifetime; a `prompt_cache_breakpoint` with its own `ttl` states a lifetime for a part of the request.
  * A request with no marker at all asks for the provider's default (automatic) cache: tier `short`. A `cache_control`
  * whose `type` is not `"ephemeral"`, or an option or breakpoint with a `mode` other than `"implicit"` or `"explicit"`,
  * is a marker the extension does not read, with or without a `ttl`.
@@ -133,12 +133,8 @@ export interface CacheMarker {
 /** The cache modes OpenAI's explicit prompt cache and Kimi's option are known to take; absent is fine. */
 const knownMode = (mode: unknown) => mode === undefined || mode === "implicit" || mode === "explicit";
 
-export function requestCache(payload: Payload): {
-	tier: "short" | "long";
-	markers: CacheMarker[];
-	unreadable?: string;
-	mixed: boolean;
-} {
+type RequestCacheRead = { tier: "short" | "long"; markers: CacheMarker[]; unreadable?: string; mixed: boolean };
+export function requestCache(payload: Payload, longTtl = "1h"): RequestCacheRead {
 	const markers: CacheMarker[] = [];
 	let unreadable: string | undefined;
 	const bad = (at: string, value: unknown) => (unreadable ??= `${at}: ${JSON.stringify(value)}`);
@@ -169,7 +165,7 @@ export function requestCache(payload: Payload): {
 			else if (field.ttl !== undefined) {
 				const ms = ttlMs(field.ttl);
 				if (ms === null) bad(at, field);
-				else markers.push({ at: `${at}.ttl`, tier: field.ttl === "1h" ? "long" : "short", ms });
+				else markers.push({ at: `${at}.ttl`, tier: field.ttl === longTtl ? "long" : "short", ms });
 			}
 		}
 	}

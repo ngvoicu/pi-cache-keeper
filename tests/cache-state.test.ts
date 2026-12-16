@@ -326,10 +326,41 @@ test("compacting before expiry relies on the cache's lifetime only where the mod
 		/split between the 5-minute and the 1-hour cache/,
 	);
 	assert.match(expiryEvidence(route, [own({ cacheWrite: 500 })], "long")!, /did not report which cache it wrote/);
+	// On Anthropic Messages an answer that only read the cache inherits the write it read: this model's latest on the
+	// branch since the last compaction. A read with no such write confirms nothing.
+	assert.equal(
+		expiryEvidence(route, [hour, own({ cacheRead: 500 })], "long"),
+		undefined,
+		"a pure read after this model's 1-hour write: that write is the evidence",
+	);
 	assert.match(
-		expiryEvidence(route, [hour, own({ cacheRead: 500 })], "long")!,
+		expiryEvidence(route, [five, own({ cacheRead: 500 })], "long")!,
+		/did not report which cache it wrote/,
+		"the inherited write is read as written: a split not told, on a declared hour",
+	);
+	assert.match(
+		expiryEvidence(route, [own({ cacheRead: 500 })], "long")!,
 		/wrote nothing to the cache/,
-		"only the latest answer counts",
+		"a pure read with no write of this model before it (Turn 1 on a cache another session wrote)",
+	);
+	assert.match(
+		expiryEvidence(route, [hour, compaction, own({ cacheRead: 500 })], "long")!,
+		/wrote nothing to the cache/,
+		"a compaction ends what a read inherits",
+	);
+	assert.match(
+		expiryEvidence(route, [hour, of("openai", "gpt", { cacheWrite: 500 }), own({ cacheRead: 500 })], "long")!,
+		/wrote nothing to the cache/,
+		"another model's answer in between ends it too",
+	);
+	assert.match(
+		expiryEvidence(
+			{ ...route, api: "openai-completions" } as Model<Api>,
+			[own({ cacheWrite: 500, cacheWrite1h: 500 }), own({ cacheRead: 500 })],
+			"long",
+		)!,
+		/wrote nothing to the cache/,
+		"only on Anthropic Messages",
 	);
 	assert.match(
 		expiryEvidence(route, [hour, of("openai", "gpt", { cacheRead: 500 })], "long")!,

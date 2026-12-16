@@ -1,7 +1,9 @@
 /**
- * The price helpers of a route's shown values: the card savings are shown at, whether all four token prices are
- * published, and the input sizes a published price tier starts above. Pure.
+ * The price helpers of a route's shown values: the card savings are shown at, Pi's own compaction at that card, whether
+ * all four token prices are published, whether a cache is implicit, and the input sizes a published price tier starts
+ * above. Pure.
  */
+import { calculateCost, type Api, type Model, type Usage } from "@earendil-works/pi-ai";
 import * as R from "./readings/index.ts";
 import { reached, type PriceCard, type Route, type ShownValues } from "./shown-routes.ts";
 
@@ -10,6 +12,45 @@ export function savingsPrice(values: Pick<ShownValues, "price" | "reference_pric
 	return values.price.input !== null && values.price.output !== null
 		? values.price
 		: (values.reference_price ?? values.price);
+}
+
+/** What Pi's own compaction would have cost: `input` tokens, none from the cache, at the savings card. */
+export function piEstimateOf(
+	values: Pick<ShownValues, "price" | "reference_price">,
+	model: Model<Api>,
+	usage: Usage,
+	input: number,
+): { input: number; cost: number } {
+	const price = savingsPrice(values);
+	const priced = {
+		...model,
+		cost: {
+			input: price.input ?? 0,
+			output: price.output ?? 0,
+			cacheRead: price.cache_read ?? 0,
+			cacheWrite: price.cache_write ?? 0,
+		},
+	};
+	const piUsage: Usage = { ...usage, input, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, cost: { ...usage.cost } };
+	return { input, cost: calculateCost(priced, piUsage).total };
+}
+
+/**
+ * Whether an entry's cache is implicit: it publishes no cache-write price anywhere, neither in `cards` (the prices of
+ * the lifetimes a request can ask for) nor in any card of its table. A write price published anywhere is the entry's,
+ * so one missing for a lifetime stays unknown.
+ */
+export function implicitWrite(
+	reading: Pick<R.Reading, "price"> | undefined,
+	cards: readonly Pick<PriceCard, "cache_write">[],
+): boolean {
+	const published = (rates: Readonly<Record<string, number | null>> | undefined) =>
+		Object.values(rates ?? {}).some((rate) => rate !== null);
+	return (
+		reading !== undefined &&
+		cards.every((card) => card.cache_write === null) &&
+		!reading.price.text.some((rule) => published(rule.value?.cache_write))
+	);
 }
 
 /** Whether all four token prices are published (`input`, `output`, `cache_read`, `cache_write`). */

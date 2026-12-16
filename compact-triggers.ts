@@ -5,22 +5,16 @@
  */
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { CacheView } from "./cache-clock.ts";
-import type { ClockView } from "./clock-view.ts";
+import { unsentApi, whyNot } from "./compact-policy.ts";
 import { autoCompactionEnabled, fullThreshold } from "./config.ts";
-import { FETCH_APIS, unsentApi } from "./dispatch.ts";
+import { FETCH_APIS } from "./dispatch.ts";
+import { expiryVerdict, type CompactorParts } from "./expiry-facts.ts";
 import { formatTokens } from "./format.ts";
-import { dispatchCompact, type PaidGate } from "./paid-gate.ts";
+import { dispatchCompact } from "./paid-gate.ts";
 import { ifSessionAlive, type KeeperState } from "./profile-state.ts";
-import type { RouteReader } from "./route-reader.ts";
 import type { TimerContext } from "./trace.ts";
 
-/** What the triggers use of the compactor: the keeper's state, its routes, the paid gate and the clock. */
-export interface CompactorParts {
-	readonly state: KeeperState;
-	readonly routes: RouteReader;
-	readonly gate: PaidGate;
-	readonly clock: ClockView;
-}
+export type { CompactorParts } from "./expiry-facts.ts";
 
 /** Why Pi's settings keep the extension from compacting: automatic compaction is off, or they could not be read. */
 function autoCompactionOff(state: KeeperState, ctx: ExtensionContext): string | undefined {
@@ -34,6 +28,10 @@ function autoCompactionOff(state: KeeperState, ctx: ExtensionContext): string | 
 	return undefined;
 }
 
+/** The one rule's verdict as the trigger and the send read it, before the gate's own quote (Pi's settings worded for the log). */
+export const triggerVerdict = (parts: CompactorParts, ctx: ExtensionContext, view: CacheView | undefined) =>
+	expiryVerdict(parts, ctx, view, autoCompactionOff(parts.state, ctx), "quote");
+
 export function compactBeforeExpiry(
 	compactor: CompactorParts,
 	ctx: ExtensionContext,
@@ -43,7 +41,6 @@ export function compactBeforeExpiry(
 	traced: Set<string>,
 	timer: TimerContext = {},
 ): "compacting" | "postponed" | "skipped" {
-	if (!compactor.state.inEffect().compactBeforeExpiry) return "skipped";
 	const secondsLeft = Math.ceil(remainingMs / 1000);
 	const contextTokens = ctx.getContextUsage()?.tokens ?? undefined;
 	const skip = (reason: string, outcome: "postponed" | "skipped" = "skipped") => {
@@ -53,20 +50,14 @@ export function compactBeforeExpiry(
 		traced.add(reason);
 		return outcome;
 	};
-	const compactionOff = autoCompactionOff(compactor.state, ctx);
-	if (compactionOff) return skip(compactionOff);
-	const against = ctx.model
-		? compactor.clock.expiryAgainst(ctx.model, ctx.sessionManager.getBranch(), view)
-		: "no model";
-	if (against) return skip(`${against}: compacting is left to Pi`);
-	if (!ctx.isIdle() || ctx.hasPendingMessages()) return skip("Pi is busy or has queued messages", "postponed");
+	// The one rule the status lines show (compact-policy.ts); keep-warm's wait is the timer's, which called this.
+	const ruled = triggerVerdict(compactor, ctx, view);
+	if (ruled.kind === "off") return "skipped";
+	const why = whyNot(ruled);
+	if (why)
+		return skip(ruled.kind === "waiting" && ruled.cause === "answer" ? `${why}: compacting is left to Pi` : why);
 	if (contextTokens === undefined) return skip("the context size is unknown");
-	const { minContextTokens } = compactor.state.inEffect();
-	if (contextTokens < minContextTokens) {
-		return skip(
-			`the context holds ${formatTokens(contextTokens)} tokens, under minContextTokens (${formatTokens(minContextTokens)})`,
-		);
-	}
+	if (!ctx.isIdle() || ctx.hasPendingMessages()) return skip("Pi is busy or has queued messages", "postponed");
 	const cachedPath = compactor.clock.checkCachedPath(ctx, ctx.sessionManager.getBranch(), ctx.model);
 	if ("reason" in cachedPath) return skip(cachedPath.reason);
 	if (!cachedPath.prefix || !FETCH_APIS.has(cachedPath.request.model.api))

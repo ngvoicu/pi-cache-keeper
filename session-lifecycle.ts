@@ -9,6 +9,7 @@ import { isPlainObject, withLongSettings, withSharedPrefixCache } from "./cached
 import type { CatalogSync } from "./catalog-sync.ts";
 import type { ClockView } from "./clock-view.ts";
 import type { Compactor } from "./compact.ts";
+import { publishedLifetime } from "./expiry-facts.ts";
 import { requestCache } from "./keep-warm.ts";
 import type { KeeperPinController } from "./keeper-pin.ts";
 import {
@@ -132,7 +133,7 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 				model: ctx.model,
 				at: Date.now(),
 				tier,
-				cache: requestCache(payload),
+				cache: requestCache(payload, routes.longFor(ctx.model)?.value),
 				sharedPrefix,
 				sentSeq: reqSeq,
 			};
@@ -181,6 +182,7 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 		if (message.usage.cacheRead + message.usage.cacheWrite <= 0) return;
 		state.captured.answeredAt = message.timestamp;
 		state.captured.answeredSeq = ++routes.answers.order;
+		state.captured.settledLifetime = publishedLifetime(routes, state.captured.model, state.captured);
 		if (message.diagnostics?.some((d) => RESENT_DIAGNOSTICS.has(d.type))) state.captured.resent = true;
 		state.answerRequest = state.captured;
 	});
@@ -306,9 +308,10 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 
 	pi.on("session_compact", (event, ctx) => {
 		const entry = event.compactionEntry;
+		const read =
+			ctx.model && routes.readFor(ctx.model, routes.servedNow(ctx.model), { request: routes.requestOf(ctx.model) });
 		const piCost = (): number | null => {
-			if (!ctx.model || !entry.usage) return 0;
-			const read = routes.readFor(ctx.model, routes.servedNow(ctx.model), { request: routes.requestOf(ctx.model) });
+			if (!read || !entry.usage) return 0;
 			const card = savingsPrice(read.values);
 			if (card.input === null || card.output === null) return null;
 			// A cache meter the summary used with no price makes the cost unknown; a known zero is a price, and a meter
@@ -340,6 +343,7 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 						event.fromExtension && state.lastBooked !== undefined ? state.lastBooked : piCost(),
 					)
 				: undefined,
+			...(!event.fromExtension && read ? { billing: read.values.raw_billing } : {}),
 			summaryChars: entry.summary.length,
 		});
 		const records = state.decision ? [state.decision, result] : [result];

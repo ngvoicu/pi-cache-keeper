@@ -7,6 +7,7 @@ import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-a
 import { cacheView, type CacheView } from "./cache-clock.ts";
 import { expiryEvidence } from "./cache-state.ts";
 import { messageArrayKey, trailingMessages, type CachedPrefix } from "./cached-request.ts";
+import { EXPIRED, NO_REQUEST, NOT_CACHED } from "./compact-policy.ts";
 import { formatFooter } from "./footer.ts";
 import type { FooterView, KeepWarmView } from "./footer-view.ts";
 import { formatTokens } from "./format.ts";
@@ -408,8 +409,7 @@ export class ClockView {
 		model: Model<Api> | undefined,
 		request: CapturedRequest | undefined,
 	): CachedPath | { reason: string } => {
-		if (!request)
-			return { reason: "no request since the session started or compacted, or since the model or branch changed" };
+		if (!request) return { reason: NO_REQUEST };
 		if (model?.provider !== request.model.provider || model.id !== request.model.id) {
 			return { reason: "the model changed since the last request" };
 		}
@@ -423,9 +423,9 @@ export class ClockView {
 		if ("reason" in trailing)
 			return { reason: `the conversation changed since the last request: ${trailing.reason}` };
 		const cache = this.look(ctx, { model: request.model, entries });
-		if (!cache.cached) return { reason: "the last request did not use the prompt cache" };
+		if (!cache.cached) return { reason: NOT_CACHED };
 		if (cache.unknown) return { reason: `${EXPIRY_UNKNOWN}: ${cache.unknown}` };
-		if (cache.sendBy !== undefined && Date.now() >= cache.sendBy) return { reason: "the prompt cache has expired" };
+		if (cache.sendBy !== undefined && Date.now() >= cache.sendBy) return { reason: EXPIRED };
 		return { request, prefix, trailing: trailing.messages, cache };
 	};
 }

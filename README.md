@@ -28,15 +28,16 @@ Then run `/reload` in Pi (extensions load at startup or on `/reload`).
 **On by default:**
 - **Cached compaction** (`/compact`, threshold compaction, and pre-expiry compaction): re-sends the exact conversation prefix plus one summary instruction so the provider reads it from cache, preserving full tool outputs instead of Pi's 2,000-character truncation. Verifies the prefix byte-for-byte before sending.
 - **After-turn threshold compaction** (`compactAtPercent: 90`): compacts while the cache is still warm instead of waiting until only 16k tokens remain.
-- **Compact before expiry** (`compactBeforeExpiry: true`, `minContextTokens: 140000`): summarizes idle chats 20 s before expiry when the last answer wrote all cache tokens in the declared lifetime (Anthropic's 5m/1h split).
+- **Compact before expiry** (`compactBeforeExpiry: true`, `minContextTokens: 140000`): summarizes idle chats 20 s before expiry when the last answer wrote all cache tokens in the declared lifetime (Anthropic's 5m/1h split; an answer that only read inherits this model's earlier write on the branch).
 - **Longer interactive cache** (`cacheRetention: "long"`): requests the longer tier (1h on Anthropic, where writes are 2× input instead of 1.25×; headless runs stay `"short"`).
 - **Model data from providers.dev** (`modelData: true`): fetches lifetimes, windows, output limits, and conditional prices and writes `modelOverrides` into Pi's `models.json`.
 - **Footer countdown:** shows time left (`cache warm · 59m left` → `cache cold · next message full price`), tier/price, and warnings.
 
 **Off by default:**
 - **Idle keep-warm** (`keepWarmMinutes: 0`): sends one-token refreshes shortly before expiry up to `floor(miss / refresh)` times (and at most 10% of context in cumulative cache writes). Turn it on in `/cache-keeper-settings`.
+- **Compact before expiry on a measured lifetime** (`compactBeforeExpiryMeasured: false`): also compacts before expiry on OpenAI Responses, Azure OpenAI Responses and OpenAI Chat Completions, whose answers show only that the cache was used. It relies on a lifetime `providers.dev` **measured** for the connection (an imported or declared one is never relied on) and an answer that read or wrote the cache. A measured lifetime is no guarantee: if the cache is gone when the summary leaves, the summary is billed as uncached input, and the status says so with the measured reuse rate. On a subscription each summary spends plan quota, not money. The summary asks for at most `low` effort where the request carries its effort after the cached prefix. Through Provimux it runs only on Claude Messages, the one format the gateway pins at send (`keeper-pin`): pi-provimux reads the gateway's accounts when Pi starts, so on Provimux's Responses and Chat Completions routes a later change of account or rewrite could reach a summary unseen, and compacting before expiry stays off there, opted in or not (the status says why). `/compact` there still sends a cached summary; direct routes are unaffected.
 
-**Paid requests require published values.** Every refresh or cached summary passes a single gate (`mayDispatch`) before preparation and again synchronously at `fetch` send. Without every required price and limit from `providers.dev`, compaction and warming fall back to Pi's own (and compactions started by this extension are cancelled). A refresh you pay for (not included in a subscription) is refused when its cache lifetime is imported from `models.dev` or `pi.dev`, catalogs nobody checked; such a period is left to Pi (`keep-warm: Pi's (imported lifetime)`), while its countdown and cached compaction stay. `measured`, `providers.dev`, and `provider-docs` lifetimes are kept warm as before, and so, for compatibility, are a lifetime whose source the data does not state and an hour the provider reported writing where no lifetime is published. Codex adapters (`openai-codex-responses`, `provimux-codex-responses`) and `pi-claude-bridge` cannot be checked at HTTP send and are left to Pi.
+**Paid requests require published values.** Every refresh or cached summary passes a single gate (`mayDispatch`) before preparation and again synchronously at `fetch` send. Without every required price and limit from `providers.dev`, compaction and warming fall back to Pi's own (and compactions started by this extension are cancelled). A refresh you pay for (not included in a subscription) is refused when its cache lifetime is imported from `models.dev` or `pi.dev`, catalogs nobody checked; such a period is left to Pi (`keep-warm: Pi's (imported lifetime)`), while its countdown and cached compaction stay. `measured`, `providers.dev`, and `provider-docs` lifetimes are kept warm as before, and so, for compatibility, are a lifetime whose source the data does not state and an hour the provider reported writing where no lifetime is published. Codex adapters (`openai-codex-responses`, `provimux-codex-responses`) and `pi-claude-bridge` cannot be checked at HTTP send and are left to Pi, and so are Google's formats, Mistral's and `pi-messages`, whose cached prefix cannot be repeated as sent, and Bedrock, which leaves through the AWS SDK with no custom fetch.
 
 ### Compared with `pi-cached-compaction` 0.2.0
 
@@ -59,10 +60,10 @@ When switching from `pi-cached-compaction`, move settings from `cachedCompaction
 |---|---|---|---|---|
 | Anthropic API, Claude on `opencode-go` | Yes | 1h (`5m` on `"short"`) | Yes (matching write split) | 1h (2× write vs 1.25×) |
 | Provimux Claude Messages (`keeper-pin`) | Yes (guarded) | Answering entry | Yes (guarded, matching split) | Gateway `adds` (e.g. 1h cloaked); when the gateway reports `adds: null`, there is no countdown and no paid action |
-| Provimux HTTP Responses | Yes (`unpinned_responses`) | Answering entry | No (no split reported) | Gateway / provider default |
-| GPT-5.6+, GPT-6, Daybreak (`openai`) | Yes | 30m conversation | No (no split reported) | 12h shared prefix when system-first |
-| GPT-5.6 / GPT-6 Luna (`opencode-go`) | Yes | After `compat` flag | No | After `compat` flag |
-| Kimi K3 (`moonshotai`, `moonshotai-cn`) | Yes | 5m or 1h | No (no split reported) | 1h via `prompt_cache_options` |
+| Provimux HTTP Responses | Yes (`unpinned_responses`) | Answering entry | No (no send-time pin) | Gateway / provider default |
+| GPT-5.6+, GPT-6, Daybreak (`openai`) | Yes | 30m conversation | Opt-in, measured lifetime | 12h shared prefix when system-first |
+| GPT-5.6 / GPT-6 Luna (`opencode-go`) | Yes | After `compat` flag | Opt-in, measured lifetime | After `compat` flag |
+| Kimi K3 (`moonshotai`, `moonshotai-cn`) | Yes | 5m or 1h | Opt-in, measured lifetime | 1h via `prompt_cache_options` |
 | `pi-claude-bridge` | No (no send gate) | 1h | No | Claude Code decides |
 | `openai-codex` / `provimux-codex-responses` | No (WebSocket-first) | Published lifetime | No | No |
 | Google, Bedrock, Mistral, others | No | Published + cache used | No | No |
@@ -108,6 +109,7 @@ Edit with `/cache-keeper-settings` or under `cacheKeeper` in `<agentDir>/setting
 | `compactAtPercent` | `90` | yes | Compact after a turn once context fills this % of the window (`0` = off). |
 | `compactAtTokens` | `0` | yes | Also compact after a turn at this fixed token count (`0` = off). |
 | `compactBeforeExpiry` | `true` | yes | Compact 20 s before expiry while idle, when the last answer confirms the declared lifetime. |
+| `compactBeforeExpiryMeasured` | `false` | yes | Also compact before expiry where answers show only the cache's use (OpenAI Responses, Azure, Chat Completions), on a lifetime `providers.dev` measured; not through Provimux. |
 | `minContextTokens` | `140000` | yes | Minimum context tokens for pre-expiry compaction (does not apply to keep-warm). |
 | `keepWarmMinutes` | `0` | yes | Max idle minutes to keep the cache warm (`0` = off, up to `1440`). |
 | `cacheRetention` | `"long"` | no (per folder) | `"long"` requests the extended cache in interactive/RPC sessions; `"short"` keeps Pi's default. |
