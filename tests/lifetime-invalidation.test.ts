@@ -1159,6 +1159,8 @@ test("pure-read Turn 1 on ttl:1h is refused, while Turn 2 pure read after confir
 
 test("Pi is not blocked when keepWarmMinutes: 0, unsupported API, or user handover", async (t) => {
 	t.after(() => mock.timers.reset());
+	// Pi times its refreshes by the tier PI_CACHE_RETENTION names: "long" where the request asks for the hour, else unset.
+	withRetention(t, "long");
 	// keepWarmMinutes: 0
 	clock();
 	fresh({ keepWarmMinutes: 0, compactBeforeExpiry: false });
@@ -1170,8 +1172,11 @@ test("Pi is not blocked when keepWarmMinutes: 0, unsupported API, or user handov
 	});
 	off.emit("agent_settled");
 	assert.equal(off.decide(), undefined, "keepWarmMinutes: 0 does not block Pi");
+	// Unset, Pi times the hour by its five minutes: told to stop, keep-warm on or off.
+	withRetention(t, undefined);
+	assert.deepEqual(off.decide(), { action: "stop" }, "a 4.5-minute refresh of the hour cache");
 
-	// Unsupported API (google-generative-ai)
+	// Unsupported API (google-generative-ai), on its default (five-minute) tier
 	clock();
 	fresh({ compactBeforeExpiry: false });
 	const unsupported = harness({
@@ -1187,6 +1192,7 @@ test("Pi is not blocked when keepWarmMinutes: 0, unsupported API, or user handov
 	assert.equal(unsupported.decide(), undefined, "unsupported API does not block Pi");
 
 	// User handover (/tree)
+	withRetention(t, "long");
 	clock();
 	fresh({ compactBeforeExpiry: false });
 	const handover = harness({

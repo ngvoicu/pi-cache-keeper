@@ -129,14 +129,17 @@ export function onAgainst(
  * What Pi's own warming is told when it asks while Pi is idle (`idle`): "stop" while the extension warms the period or
  * nobody does (stopped periods and safety-declined/invalidated periods included); for a period handed over to Pi,
  * "stop" whenever no lifetime can be read (`goneBy` undefined) or at or after `goneBy`; nothing for a period that is
- * Pi's. The only place "stop" is written.
+ * Pi's. And "stop", idle or running and whoever warms, where Pi's warmer times its refreshes by another lifetime than
+ * the cache in use (`misfit`, read by pi-warm-fit.ts). The only place "stop" is written.
  */
 export function answerToPi(o: {
 	warmer: Warmer;
 	idle: boolean;
 	goneBy: number | undefined;
 	now: number;
+	misfit?: boolean;
 }): "stop" | undefined {
+	if (o.misfit) return "stop";
 	if (!o.idle || o.warmer === "Pi") return undefined;
 	if (o.warmer === "Pi, handed over") return o.goneBy === undefined || o.now >= o.goneBy ? "stop" : undefined;
 	return "stop";

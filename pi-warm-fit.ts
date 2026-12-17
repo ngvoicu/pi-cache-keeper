@@ -1,0 +1,105 @@
+/**
+ * Whether Pi's own warmer times its refreshes by the cache this session's requests use: what Pi is told at
+ * `cache_warming_decision` where no period of this extension already tells it to stop (warm-period.ts's `answerToPi`).
+ *
+ * Pi starts its warmer with a session request's options, then calls the model runtime's `streamSimple` (Pi 1.10.0
+ * `sdk.js`, the agent's stream function). The warmer refreshes at 90% of the lifetime Pi's model gives the tier those
+ * options name (pi-ai's `getPromptCacheTtlMs`): `cacheRetention`, which Pi's session requests never set, else
+ * `PI_CACHE_RETENTION` ("long" the long tier, anything else the short one). The tier this extension asks for is set
+ * inside `streamSimple` (retention.ts), after the warmer read the options. An answer to Pi can let its refresh go or
+ * stop its warming, never move it, so Pi is told to stop where:
+ * - the cache in use (the tier the latest answer's write reported, else the tier its request sent) is another tier than
+ *   the one Pi times by, and Pi's model does not give both the same lifetime. With `cacheRetention: "long"` here and
+ *   `PI_CACHE_RETENTION` unset, Pi would refresh a one-hour cache every 4.5 minutes; the other way round, a five-minute
+ *   cache 54 minutes in, long after it expired. Where neither the answers nor the request say, nothing is claimed;
+ * - the lifetime Pi times by is one this extension had written into `models.json` when this process loaded it, and the
+ *   model data now has from models.dev only, which this extension no longer writes (published-override.ts). Pi keeps
+ *   it until it reads `models.json` again (its next start), after a model data refresh took it out. One from pi.dev is
+ *   Pi's own catalog's value, which Pi's model most likely has anyway: Pi warms on it as without this extension.
+ * Otherwise Pi warms as it would without this extension. Nothing is kept between asks: each reads the current model,
+ * its own answers on the branch and its own last request, so a model switched to never inherits another's answer.
+ */
+import type { Api, Model } from "@earendil-works/pi-ai";
+import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import { cacheTier } from "./cache-state.ts";
+import { formatDuration } from "./format.ts";
+import type { KeeperState } from "./profile-state.ts";
+import type { RouteReader } from "./route-reader.ts";
+import { reached, tierEvidence } from "./shown.ts";
+
+export type Tier = "short" | "long";
+type Lifetimes = { short?: number; long?: number } | undefined;
+
+/** Why Pi's warming is told to stop, and the lifetime in seconds of the cache in use, where Pi's model gives one. */
+export interface PiWarmMisfit {
+	readonly reason: string;
+	readonly lifetimeSeconds?: number;
+}
+
+/** The tier Pi's warmer times a session request by. */
+export const piWarmerTier = (env: NodeJS.ProcessEnv = process.env): Tier =>
+	env.PI_CACHE_RETENTION === "long" ? "long" : "short";
+
+const timedBy = (tier: Tier, seconds: number): string =>
+	`Pi times its refreshes by the ${tier} tier, ${formatDuration(seconds * 1000)} (PI_CACHE_RETENTION is${tier === "long" ? "" : " not"} "long")`;
+
+/**
+ * Why Pi's warmer, timing by the tier `scheduled`, does not fit the cache in use (`inUse`), else undefined. Where Pi's
+ * model gives `scheduled` no lifetime, Pi does not warm at all.
+ */
+export function tierMisfit(promptCache: Lifetimes, inUse: Tier, scheduled: Tier): PiWarmMisfit | undefined {
+	const by = promptCache?.[scheduled];
+	const used = promptCache?.[inUse];
+	if (by === undefined || inUse === scheduled || used === by) return undefined;
+	if (used === undefined)
+		return {
+			reason: `${timedBy(scheduled, by)}, but this session's cache is the ${inUse} tier, which Pi's model gives no lifetime`,
+		};
+	const when =
+		by < used ? "long before the cache expires" : "after the cache expired, so it would write the cache again";
+	return {
+		reason: `${timedBy(scheduled, by)}, but this session's cache is the ${inUse} tier, ${formatDuration(used * 1000)}: Pi's refresh would come ${when}`,
+		lifetimeSeconds: used,
+	};
+}
+
+/**
+ * Why Pi's warmer times by a lifetime this extension had written into `models.json` when this process loaded it
+ * (`owned`, still Pi's `scheduledSeconds`) where the model data now has that tier from models.dev only (`source`), which
+ * is no longer written, else undefined.
+ */
+export function staleWriteMisfit(
+	tier: Tier,
+	scheduledSeconds: number | undefined,
+	owned: number | undefined,
+	source: string | null,
+): PiWarmMisfit | undefined {
+	if (scheduledSeconds === undefined || owned !== scheduledSeconds || source !== "models.dev") return undefined;
+	return {
+		reason: `${timedBy(tier, scheduledSeconds)}, a lifetime this extension wrote into models.json; the model data has that tier from models.dev only now, which nobody checked and this extension no longer writes, so a model data refresh takes it out and Pi drops it at its next start`,
+		lifetimeSeconds: scheduledSeconds,
+	};
+}
+
+/** Why Pi's own warming is told to stop for `model`, from its answers on `entries`, else undefined. */
+export function piWarmMisfit(
+	state: KeeperState,
+	routes: RouteReader,
+	model: Model<Api>,
+	entries: SessionEntry[],
+): PiWarmMisfit | undefined {
+	const scheduled = piWarmerTier();
+	// Where neither the answers nor the request (forgotten after a switch, /tree or compaction) say, Pi's own tier.
+	const inUse = cacheTier(entries, model, routes.shownTier(routes.requestOf(model)), scheduled);
+	const mistimed = tierMisfit(model.promptCache, inUse, scheduled);
+	if (mistimed || routes.isGatewayProvider(model.provider)) return mistimed;
+	const scheduledSeconds = model.promptCache?.[scheduled];
+	const owned = state.profile.start.writtenAtLoad?.[model.provider]?.[model.id]?.promptCache?.[scheduled];
+	if (scheduledSeconds === undefined || owned !== scheduledSeconds) return undefined;
+	const catalog = routes.catalog();
+	const route = routes.routeOf(model);
+	// Unread data says nothing against what was written.
+	if (catalog.snapshot === null || reached(catalog, route).length === 0) return undefined;
+	const evidence = tierEvidence(catalog, route, state.profile.start.at, undefined, { api: model.api })[scheduled];
+	return staleWriteMisfit(scheduled, scheduledSeconds, owned, evidence.rely_on_source);
+}

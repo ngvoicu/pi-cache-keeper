@@ -142,6 +142,10 @@ export const withRetention = (t: { after: (fn: () => void) => void }, value: str
 // GPT-6.1 Sol with the values providers.dev gives it: a 30-minute conversation cache, and 12 hours with long retention.
 export const GPT_DATA = { short: 1800, long: 43_200 };
 
+// What /cache-keeper says of Pi's warming on GPT_DATA with PI_CACHE_RETENTION=long and a 30-minute conversation cache.
+export const GPT_MISTIMED =
+	/Pi's own warming is told to stop when it asks: Pi times its refreshes by the long tier, 720 min \(PI_CACHE_RETENTION is "long"\), but this session's cache is the short tier, 30 min: Pi's refresh would come after the cache expired, so it would write the cache again/;
+
 export const systemAndUser = [{ role: "system", content: "You are pi.", timestamp: 0 }, adapterUser];
 
 // Owned, and when the first refresh goes out (the answer is at 1 s).

@@ -19,6 +19,7 @@ import {
 import type { Options } from "./keep-warm-harness.ts";
 import {
 	GPT_DATA,
+	GPT_MISTIMED,
 	MODELS,
 	adapterPayload,
 	noNetwork,
@@ -415,7 +416,9 @@ for (const windowMinutes of [120, 1440]) {
 		};
 		const off = await runOnce(0);
 		const on = await runOnce(windowMinutes);
-		assert.equal(on.decided, undefined, "the handler returns nothing");
+		// Pi's warming times by the long tier's 12 hours; the conversation's cache is the 30-minute one: told to stop.
+		assert.deepEqual(on.decided, { action: "stop" }, "the handler stops only Pi's mistimed warming");
+		assert.match(on.shown, GPT_MISTIMED);
 		assert.ok(on.answers.every((a) => a === undefined));
 		assert.deepEqual(on.pi, off.pi, "Pi decides as with keep-warm off");
 		assert.equal(on.attempts, 0, "the extension sends nothing");
@@ -432,7 +435,8 @@ test("R7c/1: with the default settings (long retention) and Pi's tools, Claude o
 		["moonshotai", "kimi-k3", { action: "stop" }, "lifetime 60 min"],
 		// With tools first in its request, no shared prefix: the conversation's 30 minutes only.
 		["openai", "gpt-6.1-sol", { action: "stop" }, "lifetime 30 min, providers.dev"],
-		["openai", "gpt-5.6-cyber", undefined, undefined],
+		// Left to Pi, whose warming times by the long tier's 12 hours while the conversation's cache is the 30-minute one.
+		["openai", "gpt-5.6-cyber", { action: "stop" }, undefined],
 	];
 	for (const [provider, id, decision, source] of cases) {
 		clock();
@@ -458,7 +462,10 @@ test("R7c/1: with the default settings (long retention) and Pi's tools, Claude o
 		assert.deepEqual(h.decide(), decision, id);
 		const shown = await h.command("cache-keeper");
 		if (source) assert.match(shown, new RegExp(source), id);
-		else assert.match(shown, /left to Pi's own warming: the request carries more than one cache lifetime/, id);
+		else {
+			assert.match(shown, /left to Pi's own warming: the request carries more than one cache lifetime/, id);
+			assert.match(shown, GPT_MISTIMED, id);
+		}
 	}
 });
 

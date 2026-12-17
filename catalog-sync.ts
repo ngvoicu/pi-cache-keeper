@@ -33,7 +33,8 @@ import {
 import * as R from "./readings/index.ts";
 import type { RouteReader } from "./route-reader.ts";
 import { diskStampOf } from "./runtime.ts";
-import { describeValues, lowerBounds, piRoute, piRouteProviders, publishedOverride, shownValues } from "./shown.ts";
+import { publishedOverride } from "./published-override.ts";
+import { describeValues, lowerBounds, piRoute, piRouteProviders, shownValues } from "./shown.ts";
 
 export type CatalogModel = { model: Model<Api>; subscribed: boolean };
 

@@ -9,12 +9,12 @@ import { ModelConfig } from "../node_modules/@earendil-works/pi-coding-agent/dis
 import { composeModelProvider } from "../node_modules/@earendil-works/pi-coding-agent/dist/core/provider-composer.js";
 import { planOverrides } from "../models-overrides.ts";
 import * as R from "../readings/index.ts";
+import { publishedOverride } from "../published-override.ts";
 import {
 	accountsRoute,
 	describeValues,
 	lowerBounds,
 	piRoute,
-	publishedOverride,
 	shownValues,
 	tierLifetimes,
 	valuedModel,

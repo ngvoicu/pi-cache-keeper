@@ -29,6 +29,7 @@ import {
 	MODEL_DATA_OFF_WARM,
 	type KeeperState,
 } from "./profile-state.ts";
+import { piWarmMisfit } from "./pi-warm-fit.ts";
 import type { RouteReader } from "./route-reader.ts";
 import {
 	addsUnknown,
@@ -253,10 +254,19 @@ export class StatusNotes {
 		return retention;
 	};
 
+	/** Where Pi's own warming does not fit the cache in use (pi-warm-fit.ts): that it is told to stop, and why. */
+	piWarmingNote = (model: Model<Api> | undefined): string | undefined => {
+		const ctx = this.state.sessionCtx ?? this.state.lastCtx;
+		const misfit = model && ctx && piWarmMisfit(this.state, this.routes, model, ctx.sessionManager.getBranch());
+		return misfit ? `Pi's own warming is told to stop when it asks: ${misfit.reason}` : undefined;
+	};
+
 	keepWarmNote = (model: Model<Api> | undefined): string => {
 		const minutes = this.state.warmMinutes(true);
+		const piNote = this.piWarmingNote(model);
+		const pi = piNote ? `; ${piNote}` : "";
 		if (minutes <= 0)
-			return "off: this extension sends no refresh while you are away; Pi's own warming works as usual";
+			return `off: this extension sends no refresh while you are away; ${piNote ?? "Pi's own warming works as usual"}`;
 		if (!this.state.modelDataOn()) return `on, but ${MODEL_DATA_OFF_WARM}`;
 		const p = this.state.period;
 		// A safety decline stops Pi only on the model it was made for; on another model, Pi's warming is free.
@@ -274,7 +284,7 @@ export class StatusNotes {
 			configured !== undefined && addsUnknown(configured.route),
 			!this.state.running && declined,
 		);
-		if (!p || this.state.running) return rule;
+		if (!p || this.state.running) return `${rule}${pi}`;
 		const fellBack = this.state.fallbackFor(model);
 		const line = fellBack && this.state.fallbackLine(fellBack.key, fellBack.at);
 		if (p.stopped && (!p.ended || p.ended.stop === "stopped")) return line ? `${rule}; ${line}` : rule;
@@ -284,10 +294,10 @@ export class StatusNotes {
 					? line
 					: declined
 						? `warming is stopped for this idle period (Pi's own warming is told to stop): ${p.notOwned}`
-						: `this session is left to Pi's own warming: ${p.notOwned}`
+						: `this session is left to Pi's own warming: ${p.notOwned}${pi}`
 			}`;
 		}
-		if (!this.clock.owns(p)) return line ? `${rule}; ${line}` : rule;
+		if (!this.clock.owns(p)) return `${line ? `${rule}; ${line}` : rule}${pi}`;
 		const window = line ? `; ${line}` : "";
 		if (p.ended) return `${rule}; ${this.clock.endedStatus(p)}, until your next message (${p.ended.reason})${window}`;
 		return `${rule}; so far ${spendingText(p.budget, p.spending)}`;

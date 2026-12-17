@@ -63,6 +63,11 @@ export interface StartState {
 	checkedAt?: number;
 	/** Most recent warning emitted by standalone `ReadingsClient.ensureProviders`. */
 	lastWarning?: string;
+	/**
+	 * What this extension owned in `models.json` (`cache-keeper-overrides.json`) when this process first loaded it. Pi's
+	 * models keep those values until Pi reads `models.json` again, whatever a data refresh writes since (pi-warm-fit.ts).
+	 */
+	writtenAtLoad?: Record<string, Record<string, { promptCache?: { short?: number; long?: number } }>>;
 }
 
 /** Wrapped `ModelRuntime.streamSimple` hook stored in a `WeakMap` keyed by `ModelRuntime` object. */

@@ -13,6 +13,7 @@ import {
 } from "./keep-warm-harness.ts";
 import {
 	GPT_DATA,
+	GPT_MISTIMED,
 	MODELS,
 	adapterPayload,
 	claude,
@@ -446,8 +447,11 @@ test("R8: the ordinary cases with Pi's real adapters and tools: Claude and Kimi 
 		const label = `${id} ${retention}`;
 		if (at === undefined) {
 			h.emit("agent_settled");
-			assert.equal(h.decide(), undefined, label);
-			assert.match(await h.command("cache-keeper"), /the request carries more than one cache lifetime/, label);
+			// Left to Pi, whose warming times by the long tier's 12 hours: the conversation's cache is the 30-minute one.
+			assert.deepEqual(h.decide(), { action: "stop" }, label);
+			const shown = await h.command("cache-keeper");
+			assert.match(shown, /the request carries more than one cache lifetime/, label);
+			assert.match(shown, GPT_MISTIMED, label);
 		} else assert.equal(await ownedRefresh(h), at, label);
 	}
 });

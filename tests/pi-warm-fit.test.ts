@@ -1,0 +1,488 @@
+// Pi's own warmer times its refreshes by the tier `PI_CACHE_RETENTION` names (Pi's session requests never set
+// `cacheRetention`); this extension sets its tier after the warmer read the options. Where the two differ, Pi is told to
+// stop (pi-warm-fit.ts). Lifetimes imported from models.dev or pi.dev are not written into models.json, where Pi's
+// warmer would start on them (published-override.ts); the extension's own views still read them, marked imported.
+import assert from "node:assert/strict";
+import { rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import test, { mock } from "node:test";
+import { planOverrides } from "../models-overrides.ts";
+import { piWarmerTier, staleWriteMisfit, tierMisfit } from "../pi-warm-fit.ts";
+import { publishedOverride } from "../published-override.ts";
+import { tierStates } from "../route-reader.ts";
+import { piRoute, tierLifetimes } from "../shown.ts";
+import { describeTrace } from "../trace-log.ts";
+import { catalogOf, store, summary, writeStore } from "./data-fixture.ts";
+import {
+	adapterPayload,
+	GPT_DATA,
+	MODELS,
+	noNetwork,
+	refreshesOf,
+	systemAndUser,
+	viaRealAdapter,
+	withRetention,
+} from "./keep-warm-cases.ts";
+import {
+	CONFIRMING_HOUR,
+	clock,
+	dir,
+	fresh,
+	gateway,
+	harness,
+	traces,
+	WITH_WRITE,
+	withPiWarmer,
+} from "./keep-warm-harness.ts";
+
+const AT = "2026-12-11T12:00:00.000Z";
+const FIVE_AND_HOUR = { short: 300, long: 3600 };
+const CLAUDE = {
+	provider: "anthropic",
+	id: "claude-sonnet-4-6",
+	api: "anthropic-messages",
+	promptCache: FIVE_AND_HOUR,
+};
+const asking = (ttl: "5m" | "1h", model = CLAUDE.id) => ({
+	model,
+	max_tokens: 64_000,
+	system: [{ type: "text", text: "s", cache_control: { type: "ephemeral", ttl } }],
+	messages: [{ role: "user", content: "hi" }],
+	thinking: { type: "adaptive" },
+});
+const FIVE_MINUTE_WRITE = { cacheRead: 480_000, cacheWrite: 120_000, cacheWrite1h: 0 };
+const MISTIMED_HOUR =
+	"Pi times its refreshes by the short tier, 5 min (PI_CACHE_RETENTION is not \"long\"), but this session's cache is the long tier, 60 min: Pi's refresh would come long before the cache expires";
+const MISTIMED_FIVE =
+	"Pi times its refreshes by the long tier, 60 min (PI_CACHE_RETENTION is \"long\"), but this session's cache is the short tier, 5 min: Pi's refresh would come after the cache expired, so it would write the cache again";
+const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const since = (start: number, times: number[]) => times.map((at) => Math.round((at - start) / 1000));
+
+// ------------------------------------------------------------------------------------------------------- the rules
+
+test('Pi\'s warmer tier: PI_CACHE_RETENTION "long" is the long tier, anything else the short one', () => {
+	assert.equal(piWarmerTier({}), "short");
+	assert.equal(piWarmerTier({ PI_CACHE_RETENTION: "short" }), "short");
+	assert.equal(piWarmerTier({ PI_CACHE_RETENTION: "LONG" }), "short");
+	assert.equal(piWarmerTier({ PI_CACHE_RETENTION: "long" }), "long");
+});
+
+test("tier misfit: both directions stop; the same tier, the same lifetime, or no lifetime to time by do not", () => {
+	assert.deepEqual(tierMisfit(FIVE_AND_HOUR, "long", "short"), { reason: MISTIMED_HOUR, lifetimeSeconds: 3600 });
+	assert.deepEqual(tierMisfit(FIVE_AND_HOUR, "short", "long"), { reason: MISTIMED_FIVE, lifetimeSeconds: 300 });
+	assert.equal(tierMisfit(FIVE_AND_HOUR, "short", "short"), undefined, "the 5-minute control");
+	assert.equal(tierMisfit(FIVE_AND_HOUR, "long", "long"), undefined);
+	assert.equal(tierMisfit({ short: 3600, long: 3600 }, "long", "short"), undefined, "one lifetime for both tiers");
+	assert.equal(
+		tierMisfit({ long: 3600 }, "long", "short"),
+		undefined,
+		"Pi does not warm a tier it has no lifetime for",
+	);
+	assert.equal(tierMisfit(undefined, "long", "short"), undefined);
+	assert.deepEqual(tierMisfit({ short: 300 }, "long", "short"), {
+		reason:
+			"Pi times its refreshes by the short tier, 5 min (PI_CACHE_RETENTION is not \"long\"), but this session's cache is the long tier, which Pi's model gives no lifetime",
+	});
+});
+
+test("stale write: only a lifetime this extension wrote, still Pi's, and no longer written", () => {
+	const stale = staleWriteMisfit("short", 300, 300, "models.dev");
+	assert.match(
+		stale?.reason ?? "",
+		/^Pi times its refreshes by the short tier, 5 min .*, a lifetime this extension wrote into models\.json; the model data has that tier from models\.dev only now, .*a model data refresh takes it out and Pi drops it at its next start$/,
+	);
+	assert.equal(stale?.lifetimeSeconds, 300);
+	for (const source of ["measured", "providers.dev", "provider-docs", null])
+		assert.equal(staleWriteMisfit("short", 300, 300, source), undefined, `${source}: still written`);
+	assert.equal(staleWriteMisfit("short", 300, 300, "pi.dev"), undefined, "Pi's own catalog's value");
+	assert.equal(staleWriteMisfit("short", 300, undefined, "models.dev"), undefined, "not written by this extension");
+	assert.equal(staleWriteMisfit("short", 120, 300, "models.dev"), undefined, "the user's value over it");
+	assert.equal(staleWriteMisfit("short", undefined, 300, "models.dev"), undefined, "Pi has no lifetime: no warming");
+});
+
+// --------------------------------------------------------------------------------------- what models.json gets
+
+const sourced = (short: string, long: string) =>
+	catalogOf([
+		summary("acme/model", {
+			window: 200_000,
+			maxOutput: 64_000,
+			short: 300,
+			long: 3600,
+			cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+			source: { short, long },
+		}),
+	]);
+const ACME = piRoute({ provider: "acme", id: "model" }, false);
+
+test("models.json: an imported lifetime is never written; a checked one is; size and prices as before", () => {
+	const checked = publishedOverride(sourced("measured", "providers.dev"), ACME, AT);
+	assert.deepEqual(checked.promptCache, { short: 300, long: 3600 });
+	for (const [short, long, promptCache] of [
+		["models.dev", "pi.dev", undefined],
+		["pi.dev", "models.dev", undefined],
+		["models.dev", "measured", { long: 3600 }],
+		["provider-docs", "models.dev", { short: 300 }],
+	] as const) {
+		const written = publishedOverride(sourced(short, long), ACME, AT);
+		assert.deepEqual(written.promptCache, promptCache, `${short}, ${long}`);
+		assert.deepEqual(
+			{ ...written, promptCache: undefined },
+			{ ...checked, promptCache: undefined },
+			`${short}, ${long}: window, output and prices unchanged`,
+		);
+	}
+	// The extension's own views still read the imported lifetimes, marked as such (footer, clock, /cache-keeper).
+	const imported = sourced("models.dev", "pi.dev");
+	assert.deepEqual(tierLifetimes(imported, ACME, AT), { short: 300, long: 3600 });
+	assert.deepEqual(tierStates(imported, ACME, AT), {
+		short: { kind: "timed", seconds: 300, approx: false, imported: true },
+		long: { kind: "timed", seconds: 3600, approx: false, imported: true },
+	});
+});
+
+test("models.json: the next data refresh takes out the imported lifetimes this extension wrote before, never the user's", () => {
+	// Written by an earlier version: both tiers, imported. The user since changed the long one and named the model.
+	const before = {
+		providers: { acme: { modelOverrides: { model: { name: "Mine", promptCache: { short: 300, long: 7200 } } } } },
+	};
+	const written = { acme: { model: { promptCache: { short: 300, long: 3600 } } } };
+	const imported = sourced("models.dev", "pi.dev");
+	const plan = planOverrides(before, written, [{ provider: "acme", id: "model" }], () =>
+		publishedOverride(imported, ACME, AT),
+	);
+	const model = (plan.file.providers as typeof before.providers).acme.modelOverrides.model as Record<string, unknown>;
+	assert.equal(model.name, "Mine");
+	assert.deepEqual(model.promptCache, { long: 7200 }, "the user's long kept, the imported short taken out");
+	assert.equal(model.contextWindow, 200_000, "the checked values written as before");
+	assert.equal(plan.written.acme?.model?.promptCache, undefined, "no lifetime owned any more");
+	// A measured tier beside an imported one: the measured one stays, the imported one goes.
+	const mixed = planOverrides(
+		{ providers: { acme: { modelOverrides: { model: { promptCache: { short: 300, long: 3600 } } } } } },
+		written,
+		[{ provider: "acme", id: "model" }],
+		() => publishedOverride(sourced("measured", "models.dev"), ACME, AT),
+	);
+	const kept = (mixed.file.providers as typeof before.providers).acme.modelOverrides.model as Record<string, unknown>;
+	assert.deepEqual(kept.promptCache, { short: 300 });
+	assert.deepEqual(mixed.written.acme?.model?.promptCache, { short: 300 });
+});
+
+// ------------------------------------------------------------------------------------ Pi's warmer, end to end
+
+type Retention = "short" | "long" | undefined;
+const SETTINGS: Retention[] = [undefined, "short", "long"];
+
+/** The tier this extension asks for: its explicit setting, else PI_CACHE_RETENTION, else long (interactive). */
+const effectiveOf = (env: Retention, keeper: Retention): "short" | "long" => keeper ?? env ?? "long";
+
+/** A direct Claude session asking `tier`, answered from that cache, idle under Pi's real warmer for `seconds`. */
+async function idleUnderPi(o: {
+	tier: "short" | "long";
+	keepWarmMinutes: number;
+	keeper?: Retention;
+	seconds: number;
+}) {
+	clock();
+	fresh({
+		keepWarmMinutes: o.keepWarmMinutes,
+		compactBeforeExpiry: false,
+		...(o.keeper ? { cacheRetention: o.keeper } : {}),
+	});
+	const h = harness({
+		ui: true,
+		cost: WITH_WRITE,
+		model: CLAUDE,
+		sent: asking(o.tier === "long" ? "1h" : "5m"),
+		answer: o.tier === "long" ? CONFIRMING_HOUR : FIVE_MINUTE_WRITE,
+	});
+	const start = Date.now();
+	const pi = withPiWarmer(h);
+	pi.start();
+	h.emit("agent_settled");
+	pi.warmer.onAgentSettled();
+	await pi.advance(o.seconds * 1000);
+	const result = {
+		h,
+		pi: since(start, pi.piRefreshes),
+		asked: pi.decisions.map((d) => ({ at: since(start, [d.at])[0], answer: d.answer })),
+		keeper: since(
+			start,
+			refreshesOf(h).map((w) => w.at),
+		),
+	};
+	pi.warmer.cancel();
+	return result;
+}
+
+test("direct Claude 1 h, PI_CACHE_RETENTION unset, keep-warm off: Pi asks at 270 s and is told to stop; no refresh in 30 min, said in /cache-keeper and the log", async (t) => {
+	t.after(() => mock.timers.reset());
+	noNetwork(t);
+	withRetention(t, undefined);
+	const run = await idleUnderPi({ tier: "long", keepWarmMinutes: 0, seconds: 1800 });
+	assert.deepEqual(run.pi, [], "before: six refreshes at 270 … 1,620 s of a cache that lives an hour");
+	assert.deepEqual(run.asked, [{ at: 270, answer: { action: "stop" } }]);
+	assert.deepEqual(run.keeper, []);
+	const shown = await run.h.command("cache-keeper");
+	assert.match(
+		shown,
+		new RegExp(
+			`\\nkeep warm while you are away: off: this extension sends no refresh while you are away; Pi's own warming is told to stop when it asks: ${escaped(MISTIMED_HOUR)}\\n`,
+		),
+	);
+	assert.match(shown, /\ncache: \d+m left \(lifetime 60 min, /, "the clock counts the hour as before");
+	const record = traces().find((r) => r.action === "pi-stopped");
+	assert.equal(record?.lifetimeSeconds, 3600);
+	assert.equal(record?.secondsLeft, 3600 - 270 - 0);
+	assert.equal(record?.running, undefined);
+	assert.equal(record?.model, "anthropic/claude-sonnet-4-6");
+	assert.match(
+		describeTrace(record),
+		new RegExp(`told Pi's own idle warming to stop: ${escaped(MISTIMED_HOUR)} \\(Pi would have refreshed\\)$`),
+	);
+});
+
+test("the 5-minute control: Pi times by the cache in use and warms as without this extension", async (t) => {
+	t.after(() => mock.timers.reset());
+	noNetwork(t);
+	withRetention(t, undefined);
+	const run = await idleUnderPi({ tier: "short", keepWarmMinutes: 0, keeper: "short", seconds: 1800 });
+	assert.deepEqual(run.pi, [270, 540, 810, 1080, 1350, 1620]);
+	assert.ok(run.asked.length === 6 && run.asked.every((d) => d.answer === undefined), "never answered");
+	assert.doesNotMatch(await run.h.command("cache-keeper"), /told to stop/);
+	assert.equal(
+		traces().find((r) => r.action === "pi-stopped"),
+		undefined,
+	);
+});
+
+for (const keepWarmMinutes of [0, 120])
+	for (const env of SETTINGS)
+		for (const keeper of SETTINGS) {
+			const tier = effectiveOf(env, keeper);
+			const piTier = env === "long" ? "long" : "short";
+			test(`settings: PI_CACHE_RETENTION ${env ?? "unset"}, cacheRetention ${keeper ?? "unset"}, keep-warm ${keepWarmMinutes ? "2 h" : "off"}: the ${tier} tier, Pi timed by ${piTier}; never two warmers`, async (t) => {
+				t.after(() => mock.timers.reset());
+				noNetwork(t);
+				withRetention(t, env);
+				const lifetime = FIVE_AND_HOUR[tier];
+				const seconds = keepWarmMinutes ? lifetime + 30 : 1800;
+				const run = await idleUnderPi({ tier, keepWarmMinutes, keeper, seconds });
+				assert.ok(run.pi.length === 0 || run.keeper.length === 0, "never Pi's and this extension's refreshes");
+				const decided = run.h.decide();
+				if (keepWarmMinutes) {
+					// Owned: Pi is told to stop by the period, whatever its timing; one refresh before the cache expires.
+					assert.deepEqual(run.pi, []);
+					assert.deepEqual(run.keeper, [tier === "long" ? 3420 : 275]);
+					assert.deepEqual(decided, { action: "stop" });
+				} else if (tier !== piTier) {
+					// Pi's refresh would come at the wrong time: told to stop when it asks (the long-tier ask comes past
+					// Pi's 30-minute idle limit, so only a running ask meets it).
+					assert.deepEqual(run.pi, []);
+					assert.deepEqual(run.asked, piTier === "short" ? [{ at: 270, answer: { action: "stop" } }] : []);
+					assert.deepEqual(decided, { action: "stop" });
+					assert.match(
+						await run.h.command("cache-keeper"),
+						new RegExp(escaped(tier === "long" ? MISTIMED_HOUR : MISTIMED_FIVE)),
+					);
+				} else {
+					// Pi times by the cache in use: its warming as without this extension.
+					assert.deepEqual(run.pi, tier === "short" ? [270, 540, 810, 1080, 1350, 1620] : []);
+					assert.ok(run.asked.every((d) => d.answer === undefined));
+					assert.equal(decided, undefined);
+				}
+			});
+		}
+
+test("through Provimux: the login's hour, Pi timed by five minutes, is told to stop; with PI_CACHE_RETENTION long Pi decides", async (t) => {
+	t.after(() => mock.timers.reset());
+	noNetwork(t);
+	for (const env of [undefined, "long"] as const) {
+		withRetention(t, env);
+		clock();
+		fresh({ keepWarmMinutes: 0, compactBeforeExpiry: false });
+		gateway(t, 300);
+		const h = harness({
+			ui: true,
+			cost: WITH_WRITE,
+			model: { promptCache: FIVE_AND_HOUR },
+			sent: asking("1h"),
+			answer: CONFIRMING_HOUR,
+		});
+		const start = Date.now();
+		const pi = withPiWarmer(h);
+		pi.start();
+		h.emit("agent_settled");
+		pi.warmer.onAgentSettled();
+		await pi.advance(1800_000);
+		pi.warmer.cancel();
+		assert.deepEqual(pi.piRefreshes, [], `${env}: no refresh of the login's hour`);
+		const asked = pi.decisions.map((d) => ({ at: since(start, [d.at])[0], answer: d.answer }));
+		if (env === "long") {
+			assert.deepEqual(asked, [], "Pi's first refresh (3,240 s) is past its idle limit");
+			assert.equal(h.decide(), undefined);
+		} else {
+			assert.deepEqual(asked, [{ at: 270, answer: { action: "stop" } }]);
+			assert.match(await h.command("cache-keeper"), new RegExp(escaped(MISTIMED_HOUR)));
+		}
+	}
+});
+
+test("a running ask is answered too, and said as Pi's own warming (not idle)", async (t) => {
+	t.after(() => mock.timers.reset());
+	noNetwork(t);
+	withRetention(t, undefined);
+	clock();
+	fresh({ compactBeforeExpiry: false });
+	const h = harness({ ui: true, cost: WITH_WRITE, model: CLAUDE, sent: asking("1h"), answer: CONFIRMING_HOUR });
+	h.emit("agent_settled");
+	h.state.idle = false;
+	h.emit("agent_start");
+	assert.deepEqual(h.decide(), { action: "stop" }, "before: Pi refreshed the hour every 4.5 minutes during a run");
+	const record = traces().findLast((r) => r.action === "pi-stopped");
+	assert.equal(record?.running, true);
+	assert.match(
+		describeTrace(record),
+		new RegExp(`told Pi's own warming to stop: ${escaped(MISTIMED_HOUR)} \\(Pi would have refreshed\\)$`),
+	);
+});
+
+test("a model switch: each model's ask reads its own request and answers, never another's stop", async (t) => {
+	t.after(() => mock.timers.reset());
+	noNetwork(t);
+	withRetention(t, undefined);
+	clock();
+	fresh({ keepWarmMinutes: 0, compactBeforeExpiry: false });
+	const haiku = { ...CLAUDE, id: "claude-haiku-4-5", cost: WITH_WRITE, contextWindow: 200_000, maxTokens: 64_000 };
+	const h = harness({
+		ui: true,
+		cost: WITH_WRITE,
+		model: CLAUDE,
+		sent: asking("1h"),
+		answer: CONFIRMING_HOUR,
+		moreModels: [haiku],
+	});
+	h.emit("agent_settled");
+	assert.deepEqual(h.decide(), { action: "stop" }, "Claude's hour");
+	// Haiku asks for the five-minute cache and reads it: its answer names no tier, its request does (Claude's answer,
+	// which wrote the hour, is another model's).
+	h.ctx.model = haiku as never;
+	h.emit("model_select");
+	h.emit("agent_start");
+	const answer = {
+		role: "assistant",
+		content: [{ type: "text", text: "ok" }],
+		provider: haiku.provider,
+		model: haiku.id,
+		usage: { input: 2, output: 5, cacheRead: 600_000, cacheWrite: 0 },
+		stopReason: "stop",
+		timestamp: Date.now(),
+	};
+	h.emit("context_with_system", { messages: [] });
+	h.emit("before_provider_request", { payload: asking("5m", haiku.id) });
+	h.emit("message_end", { message: answer });
+	h.branch.push({
+		type: "message",
+		id: "haiku",
+		parentId: "a",
+		timestamp: new Date().toISOString(),
+		message: answer,
+	} as never);
+	h.emit("agent_settled", { aborted: false });
+	assert.equal(h.decide(), undefined, "Haiku's five minutes: Pi's warming as usual");
+	// Back on Claude: its own answer still wrote the hour.
+	h.ctx.model = CLAUDE as never;
+	h.emit("model_select");
+	assert.deepEqual(h.decide(), { action: "stop" });
+});
+
+test("a forgotten request claims no tier: GPT's 30-minute conversation with long retention, after a switch away and back, is Pi's", async (t) => {
+	t.after(() => mock.timers.reset());
+	noNetwork(t);
+	withRetention(t, undefined);
+	clock();
+	fresh({ keepWarmMinutes: 0, compactBeforeExpiry: false });
+	const real = MODELS.openai["gpt-6.1-sol"];
+	const sent = await adapterPayload(real, { maxTokens: 8192, cacheRetention: "long" }, systemAndUser);
+	const h = harness({
+		ui: true,
+		model: { ...real, cost: WITH_WRITE, promptCache: GPT_DATA },
+		sent,
+		stream: viaRealAdapter(real),
+		moreModels: [{ ...CLAUDE, cost: WITH_WRITE, contextWindow: 1_000_000, maxTokens: 64_000 }],
+	});
+	// An interactive session: the long retention setting (the default) is in force.
+	h.emit("session_start", { reason: "startup" });
+	assert.match(await h.command("cache-keeper"), /\ncache retention: long/);
+	h.emit("agent_settled");
+	assert.equal(h.decide(), undefined, "the request sent the 30-minute tier Pi times by");
+	h.ctx.model = CLAUDE as never;
+	h.emit("model_select");
+	h.ctx.model = h.model as never;
+	h.emit("model_select");
+	// Pi's run from before the switch still asks; the long retention setting does not make its cache the 12 hours.
+	assert.equal(h.decide(), undefined);
+	assert.match(await h.command("cache-keeper"), /Pi's own warming works as usual/);
+});
+
+test("a lifetime this extension wrote and writes no longer (imported) stops Pi until Pi next starts; a checked one, Pi's own catalog's or the user's does not", async (t) => {
+	t.after(() => mock.timers.reset());
+	const overrides = join(dir, "cache-keeper-overrides.json");
+	t.after(() => rmSync(overrides, { force: true }));
+	noNetwork(t);
+	withRetention(t, undefined);
+	const ask = (source: string, owned: Record<string, unknown> | undefined, piShort = 300) => {
+		clock();
+		fresh({ keepWarmMinutes: 0, compactBeforeExpiry: false });
+		writeStore(
+			dir,
+			store(
+				[
+					summary(`anthropic/${CLAUDE.id}`, {
+						window: 1_000_000,
+						maxOutput: 64_000,
+						short: 300,
+						long: 3600,
+						cost: WITH_WRITE,
+						source: { short: source, long: source },
+					}),
+				],
+				{ piProviders: { anthropic: { apiKey: ["anthropic"], login: null } } },
+			),
+		);
+		if (owned)
+			writeFileSync(overrides, JSON.stringify({ version: 1, written: { anthropic: { [CLAUDE.id]: owned } } }));
+		else rmSync(overrides, { force: true });
+		const h = harness({
+			ui: true,
+			cost: WITH_WRITE,
+			model: { ...CLAUDE, promptCache: { short: piShort, long: 3600 } },
+			sent: asking("5m"),
+			answer: FIVE_MINUTE_WRITE,
+		});
+		h.emit("agent_settled");
+		return h;
+	};
+	const written = { promptCache: { short: 300, long: 3600 } };
+	const stale = ask("models.dev", written);
+	assert.deepEqual(stale.decide(), { action: "stop" });
+	const record = traces().findLast((r) => r.action === "pi-stopped");
+	assert.deepEqual([record?.lifetimeSeconds, record?.secondsLeft], [300, 300]);
+	// A model data refresh in this process takes it out of models.json; Pi keeps the value it loaded until it starts again.
+	writeFileSync(overrides, JSON.stringify({ version: 1, written: {} }));
+	assert.deepEqual(stale.decide(), { action: "stop" }, "Pi still times by the value it loaded");
+	const shown = await stale.command("cache-keeper");
+	assert.match(
+		shown,
+		/Pi's own warming is told to stop when it asks: Pi times its refreshes by the short tier, 5 min \(PI_CACHE_RETENTION is not "long"\), a lifetime this extension wrote into models\.json; /,
+	);
+	assert.match(shown, /imported/, "the status still reads the imported lifetime, marked");
+	assert.equal(ask("measured", written).decide(), undefined, "checked: still written");
+	assert.equal(
+		ask("pi.dev", written).decide(),
+		undefined,
+		"Pi's own catalog's value: Pi warms as without this extension",
+	);
+	assert.equal(ask("models.dev", undefined).decide(), undefined, "Pi's own lifetime (or a new Pi process)");
+	assert.equal(ask("models.dev", written, 240).decide(), undefined, "the user's value over the written one");
+});

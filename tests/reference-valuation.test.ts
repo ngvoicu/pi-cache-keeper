@@ -11,11 +11,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { mayDispatch } from "../dispatch.ts";
 import * as R from "../readings/index.ts";
+import { publishedOverride } from "../published-override.ts";
 import {
 	describeValues,
 	type GatewayRouteAccount,
 	piRoute,
-	publishedOverride,
 	type Route,
 	type Situation,
 	type ShownValues,

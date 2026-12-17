@@ -490,7 +490,13 @@ for (const tier of ["short", "long"] as const) {
 		assert.equal(decided, "stop", "ended on its budget: Pi's warming stays stopped");
 	});
 
-	test(`direct Anthropic, ${tier} tier: after two misses in a row the third period is Pi's`, async () => {
+	test(`direct Anthropic, ${tier} tier: after two misses in a row the third period is Pi's`, async (t) => {
+		// Pi times its refreshes by the tier asked for (PI_CACHE_RETENTION), else it is told to stop for its timing.
+		const saved = process.env.PI_CACHE_RETENTION;
+		t.after(() =>
+			saved === undefined ? delete process.env.PI_CACHE_RETENTION : (process.env.PI_CACHE_RETENTION = saved),
+		);
+		if (tier === "long") process.env.PI_CACHE_RETENTION = "long";
 		const decisions: unknown[] = [];
 		const { sent, result } = await run(
 			miss,

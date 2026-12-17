@@ -195,6 +195,8 @@ test("R9: two misses in a row: left to Pi from the next period's start, warned o
 test("/cache-keeper-warm takes effect at the latest from the next message: a period already running whose warming had not ended is kept warm again at once", async (t) => {
 	clock();
 	t.after(() => mock.timers.reset());
+	// Pi times its refreshes by the hour the running period's request states (else it is told to stop for its timing).
+	withRetention(t, "long");
 	fresh({ compactBeforeExpiry: false });
 	// Another session's period, on the same model at the 1-hour cache (its request states the hour), owned and not ended.
 	const tiers = { promptCache: { short: 300, long: 3600 } };

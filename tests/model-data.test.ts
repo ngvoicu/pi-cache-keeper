@@ -14,6 +14,7 @@ import {
 	writeModelsFile,
 	type Written,
 } from "../models-overrides.ts";
+import { publishedOverride } from "../published-override.ts";
 import * as R from "../readings/index.ts";
 import {
 	carriedLifetime,
@@ -23,7 +24,6 @@ import {
 	longOption,
 	piRoute,
 	profileOf,
-	publishedOverride,
 	shownValues,
 	tierLifetimes,
 } from "../shown.ts";

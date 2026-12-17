@@ -588,7 +588,9 @@ async function runCombo(combo: Combo, variant: Variant = {}): Promise<Outcome> {
 				fail("owned or left alone", `safety-declined period status line claims Pi warms it: ${line}`);
 			if (!expectSafetyStop && leftReason === undefined)
 				fail("owned or left alone", `non-safety reason "${reason}" was reported as safety-stopped: ${line}`);
-			const expectedDecision = expectSafetyStop ? { action: "stop" } : undefined;
+			// Left to Pi, but Pi times its refreshes by another tier's lifetime than the cache in use: told to stop too.
+			const mistimed = !expectSafetyStop && /; Pi's own warming is told to stop when it asks: /.test(line);
+			const expectedDecision = expectSafetyStop || mistimed ? { action: "stop" } : undefined;
 			if (JSON.stringify(onWarm) !== JSON.stringify(expectedDecision))
 				fail(
 					"owned or left alone",
@@ -1066,7 +1068,7 @@ function coverageDocument(): string {
 		`- model data: none from providers.dev (every lifetime unknown, whatever Pi's catalog says), or providers.dev's entry for the model with a cache lifetime for both tiers (the extension counts with providers.dev's values only; the sweep uses ${DATA.short} s and ${n(DATA.long)} s, so this shows the extension's behaviour with data, not the data);`,
 		"- thinking off, and `high` where the model has it.",
 		"",
-		"Each request is built by pi's own adapter for the model's API, with a system prompt, one tool and one user message, and passes through the extension as Pi sends it. Its answer reads the cached prompt and writes a little, reporting the 1-hour share of the write where pi's adapter reports one (Anthropic Messages, Bedrock). Keep-warm is on for 2 hours. \"Kept warm\" means the extension owns the idle period (Pi's own idle warming is told to stop) and sends one capped refresh before the cache expires; \"Stopped\" means the extension declined the period for lifetime safety and told Pi's own idle warming to stop too (neither warms, and no unproven countdown is shown); \"Pi\" means it is left to Pi's own warming and the extension sends nothing.",
+		"Each request is built by pi's own adapter for the model's API, with a system prompt, one tool and one user message, and passes through the extension as Pi sends it. Its answer reads the cached prompt and writes a little, reporting the 1-hour share of the write where pi's adapter reports one (Anthropic Messages, Bedrock). Keep-warm is on for 2 hours. \"Kept warm\" means the extension owns the idle period (Pi's own idle warming is told to stop) and sends one capped refresh before the cache expires; \"Stopped\" means the extension declined the period for lifetime safety and told Pi's own idle warming to stop too (neither warms, and no unproven countdown is shown); \"Pi\" means it is left to Pi's own warming and the extension sends nothing; where Pi would time its refreshes by another tier's lifetime than the cache in use (\`PI_CACHE_RETENTION\` names the tier Pi times by, the extension may ask for the other), the reason ends in what \`/cache-keeper\` says of it, and Pi's own warming is told to stop too.",
 		"",
 		"## Totals",
 		"",

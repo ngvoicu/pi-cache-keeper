@@ -7,16 +7,8 @@ import { cacheState, expiryEvidence, latestWrite } from "../cache-state.ts";
 import { agrees, FIVE_MINUTES_MS, ONE_HOUR_MS, written, writtenMs } from "../lifetime-evidence.ts";
 import * as R from "../readings/index.ts";
 import { bindRuntimeRetention, streamRetentionOverride } from "../retention.ts";
-import {
-	CLIENT_PATH,
-	longGains,
-	longOption,
-	piRoute,
-	publishedOverride,
-	shownValues,
-	valuedModel,
-	type Route,
-} from "../shown.ts";
+import { publishedOverride } from "../published-override.ts";
+import { CLIENT_PATH, longGains, longOption, piRoute, shownValues, valuedModel, type Route } from "../shown.ts";
 import { catalogOf, summary } from "./data-fixture.ts";
 
 const AT = "2026-12-01T12:00:00.000Z";

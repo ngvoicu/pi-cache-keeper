@@ -82,7 +82,7 @@ export function noticeOf(record: WarmTrace, limit?: string): Notice | undefined 
 		case "left":
 			return info(`Keep-warm: this session is left to Pi's own warming: ${reason}`);
 		case "pi-stopped":
-			return info(`Told Pi's own idle warming to stop: ${reason}`);
+			return info(`Told Pi's own ${record.running ? "" : "idle "}warming to stop: ${reason}`);
 		case "warm": {
 			if (record.stop === "unknown" || !read)
 				return warning(

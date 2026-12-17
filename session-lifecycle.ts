@@ -12,6 +12,7 @@ import type { Compactor } from "./compact.ts";
 import { publishedLifetime } from "./expiry-facts.ts";
 import { requestCache } from "./keep-warm.ts";
 import type { KeeperPinController } from "./keeper-pin.ts";
+import { piWarmMisfit } from "./pi-warm-fit.ts";
 import {
 	BRIDGE_API,
 	hhmm,
@@ -272,6 +273,25 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 				...(p.taken && p.budget ? { budget: clock.budgetRecord({ ...p, budget: p.budget }) } : {}),
 			});
 			return { action };
+		}
+		// Pi's refresh comes at a time set by another lifetime than the cache in use: told to stop, idle or running.
+		const entries = ctx.model ? ctx.sessionManager.getBranch() : [];
+		const misfit = ctx.model && piWarmMisfit(state, routes, ctx.model, entries);
+		const mistimed = misfit && answerToPi({ warmer: who, idle, goneBy: view?.goneBy, now: Date.now(), misfit: true });
+		if (misfit && mistimed && ctx.model) {
+			const answer = lastAnswerOf(entries, ctx.model);
+			const expiresAt =
+				answer && misfit.lifetimeSeconds !== undefined ? answer.at + misfit.lifetimeSeconds * 1000 : 0;
+			state.trace(ctx, {
+				event: "warm",
+				action: "pi-stopped",
+				secondsLeft: Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000)),
+				model: currentKey,
+				...(misfit.lifetimeSeconds !== undefined ? { lifetimeSeconds: misfit.lifetimeSeconds } : {}),
+				...(idle ? {} : { running: true as const }),
+				reason: `${misfit.reason} (Pi would have ${event.action === "warm" ? "refreshed" : "stopped"})`,
+			});
+			return { action: mistimed };
 		}
 		if (event.action === "warm") state.piWarmAt = Date.now();
 		return undefined;

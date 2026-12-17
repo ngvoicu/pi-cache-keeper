@@ -752,6 +752,11 @@ async function session(s: Setup) {
 	};
 }
 
+// Pi's warming asks at 270 s: it times its refreshes by the five minutes the request asked for, and the answer wrote the
+// login's hour cache, so it is told to stop (a refresh 4.5 minutes into an hour).
+const PI_MISTIMED =
+	/Pi's own warming is told to stop when it asks: Pi times its refreshes by the short tier, 5 min \(PI_CACHE_RETENTION is not "long"\), but this session's cache is the long tier, 60 min: Pi's refresh would come long before the cache expires/;
+
 const claudeGateway = (promptCache = { short: 3600, long: 3600 }) => ({
 	...MODELS.anthropic["claude-sonnet-4-6"],
 	provider: "gateway-fixture",
@@ -1330,17 +1335,19 @@ for (const [label, later] of [
 		});
 		t.after(() => s.done());
 		await s.until(270);
-		assert.equal(s.decide(), undefined, "not taken: Pi's warming decides");
+		assert.deepEqual(s.decide(), { action: "stop" }, "not taken; Pi's timing does not fit the hour cache");
+		const shown = await s.command();
 		assert.match(
-			await s.command(),
+			shown,
 			/left to Pi's own warming: the proxy reported a route for this model after the last answer ended that is not the answer's own/,
 		);
+		assert.match(shown, PI_MISTIMED);
 		await s.until(3700);
 		assert.deepEqual(s.wires, [], "no refresh at 3,420 s");
 	});
 }
 
-test("a model switch away and back keeps the route's report: 58 min on return, Pi's 26 min at 3,601 s", async (t) => {
+test("a model switch away and back keeps the route's report: 58 min on return; Pi's warming, timed by five minutes, is told to stop on the hour cache", async (t) => {
 	const N = 600_000;
 	const s = await session({
 		model: claudeGateway(keyValues),
@@ -1363,13 +1370,24 @@ test("a model switch away and back keeps the route's report: 58 min on return, P
 	const shown = await s.command();
 	assert.match(shown, /\ncache: 58m left \(lifetime 60 min, /, "the hour cache, as on 0.5.3");
 	assert.doesNotMatch(shown, /the route changed/);
-	// Pi's warming keeps it (its six refreshes, the last at 1,620 s); the answer's own hour has passed.
+	// Pi's warming asks at 270 s and is told to stop: before, its six refreshes (270 s to 1,620 s) renewed the hour
+	// cache every 4.5 minutes. The answer's own hour has passed at 3,601 s.
 	await s.until(3601);
 	assert.deepEqual(
-		s.wires.filter((w) => w.kind === "pi").map((w) => Math.round(w.at)),
-		[270, 540, 810, 1080, 1350, 1620],
+		s.wires.filter((w) => w.kind === "pi"),
+		[],
 	);
-	assert.match(await s.command(), /\ncache: 26m left by Pi's own warming \(lifetime 60 min, /);
+	assert.deepEqual(s.decisions, [{ at: 270, answer: "stop" }]);
+	const atHour = await s.command();
+	assert.match(
+		atHour,
+		/\ncache: expired \(lifetime 60 min, providers\.dev\); your next message pays full price to write it again\n/,
+	);
+	assert.match(atHour, PI_MISTIMED);
+	assert.match(
+		atHour,
+		/\n\d\d:\d\d:\d\d told Pi's own idle warming to stop: Pi times its refreshes by the short tier, 5 min \(PI_CACHE_RETENTION is not "long"\), but this session's cache is the long tier, 60 min: Pi's refresh would come long before the cache expires \(Pi would have refreshed\)/,
+	);
 });
 
 // The second look's old-account receipt: the period was let go (a model switch away and back); Pi's refresh at 270 s
@@ -1702,7 +1720,7 @@ const strictSession = (unions: number, o: Partial<Setup> = {}) => {
 	});
 };
 
-test("Pi re-sent the answer's request without strict tools (17 unions, a 400): the period is Pi's, no refresh at 3,420 s, Pi's renewals go out, and the message at 4,000 s reads the cache", async (t) => {
+test("Pi re-sent the answer's request without strict tools (17 unions, a 400): the period is Pi's, no refresh at 3,420 s; Pi's warming, timed by five minutes, is told to stop on the hour cache, which the message at 4,000 s writes again", async (t) => {
 	const s = await strictSession(17, { piWarmer: true });
 	t.after(() => s.done());
 	assert.deepEqual(
@@ -1714,8 +1732,10 @@ test("Pi re-sent the answer's request without strict tools (17 unions, a 400): t
 		"the strict form rejected, the plain one wrote the hour cache",
 	);
 	await s.until(270);
-	assert.equal(s.decide(), undefined, "not taken: Pi's warming decides");
-	assert.match(await s.command(), /left to Pi's own warming: Pi re-sent the last answer's request in another form/);
+	assert.deepEqual(s.decide(), { action: "stop" }, "not taken; Pi's timing does not fit the hour cache");
+	const shown = await s.command();
+	assert.match(shown, /left to Pi's own warming: Pi re-sent the last answer's request in another form/);
+	assert.match(shown, PI_MISTIMED);
 	assert.match(s.statuses.at(-1) ?? "", /keep-warm: Pi's \(request re-sent\)/);
 	await s.until(3700);
 	assert.deepEqual(
@@ -1723,21 +1743,15 @@ test("Pi re-sent the answer's request without strict tools (17 unions, a 400): t
 		[],
 		"no refresh (it re-sent the rejected form at 3,420 s and got a 400 again)",
 	);
-	assert.ok(
-		s.decisions.length > 0 && s.decisions.every((d) => d.answer === undefined),
-		"Pi's questions answered with nothing",
+	assert.deepEqual(s.decisions, [{ at: 270, answer: "stop" }], "Pi asked once, at 270 s, and was told to stop");
+	assert.deepEqual(
+		s.wires.filter((w) => w.kind === "pi"),
+		[],
+		"no renewal every 4.5 minutes",
 	);
-	const pis = s.wires.filter((w) => w.kind === "pi");
-	assert.ok(
-		pis.length > 0 && pis.every((w) => !w.rejected && w.read === 600_000),
-		"Pi's renewals go out and read the cache",
-	);
+	// As where Pi times by the hour (PI_CACHE_RETENTION=long): its refresh at 3,240 s is past its 30-minute idle limit.
 	const next = await s.continueAt(4000);
-	assert.equal(
-		next.usage.cacheRead,
-		600_000,
-		"the message at 4,000 s reads the cache ($0.18, not a rewrite for $3.60)",
-	);
+	assert.equal(next.usage.cacheRead, 0, "the hour cache expired at 3,600 s: the message at 4,000 s writes it again");
 });
 
 test("strict tools within the provider's limits (16 unions): the request is sent as captured, refreshed at 3,420 s reading all 600,000", async (t) => {
@@ -1833,11 +1847,13 @@ test("an answer whose own report names no route: the period is Pi's from its sta
 	});
 	t.after(() => s.done());
 	await s.until(270);
-	assert.equal(s.decide(), undefined, "Pi's own warming decides");
+	assert.deepEqual(s.decide(), { action: "stop" }, "not taken; Pi's timing does not fit the hour cache");
+	const shown = await s.command();
 	assert.match(
-		await s.command(),
+		shown,
 		/this session is left to Pi's own warming: the proxy did not name the route that served the last answer, so which route's cache it wrote is not known/,
 	);
+	assert.match(shown, PI_MISTIMED);
 	assert.match(s.statuses.at(-1) ?? "", /keep-warm: Pi's \(the route is unknown\)/);
 	await s.until(3500);
 	assert.deepEqual(

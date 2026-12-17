@@ -6,10 +6,8 @@
  * and multi-account route combining to `readings/select.ts`.
  */
 import type { Api, Model } from "@earendil-works/pi-ai";
-import type { Cost, CostTier, Written } from "./models-overrides.ts";
 import * as R from "./readings/index.ts";
 import { longOption, profileValue } from "./shown-controls.ts";
-import { fullyPriced, priceSizes } from "./shown-price.ts";
 import {
 	addsUnknown,
 	CLIENT_PATH,
@@ -62,7 +60,6 @@ export {
 	type TierStates,
 } from "./shown-routes.ts";
 
-const BASE_AT = new Date(0).toISOString();
 const NULL_PRICE: PriceCard = { input: null, output: null, cache_read: null, cache_write: null };
 const toPriceCard = (tuple: readonly [number | null, number | null, number | null, number | null]): PriceCard => ({
 	input: tuple[0],
@@ -357,23 +354,29 @@ export const tierSituation = (at: string, lifetime: string | null, options: Tier
 	...(options.payload_region !== undefined ? { payload_region: options.payload_region } : {}),
 });
 
-/** The safe lifetime (seconds) of the short and long tiers for a route. */
-export function tierLifetimes(
+/** The safe lifetime of the short and long tiers for a route, with the evidence each rests on. */
+export function tierEvidence(
 	catalog: R.ReadingsCatalog,
 	route: Route,
 	at: string,
 	carried?: { tier: "short" | "long"; value: string | null },
 	options: TierOptions = {},
-): TierLifetimes {
-	if (addsUnknown(route)) return { short: null, long: null };
+): { short: Evidence; long: Evidence } {
+	if (addsUnknown(route)) return { short: NO_EVIDENCE, long: NO_EVIDENCE };
 	const routeWithoutAdds = withoutAdds(route);
-	const lifetime = (tier: "short" | "long"): number | null => {
+	const evidence = (tier: "short" | "long"): Evidence => {
 		const carriedValue = carried?.tier === tier ? carried.value : null;
 		const value = carriedValue !== null ? carriedValue : profileValue(catalog, routeWithoutAdds, tier, options.api);
-		if (tier === "long" && value === null) return null;
-		return relyOnEvidence(catalog, routeWithoutAdds, tierSituation(at, value, options)).seconds;
+		if (tier === "long" && value === null) return NO_EVIDENCE;
+		return relyOnEvidence(catalog, routeWithoutAdds, tierSituation(at, value, options));
 	};
-	return { short: lifetime("short"), long: lifetime("long") };
+	return { short: evidence("short"), long: evidence("long") };
+}
+
+/** The safe lifetime (seconds) of the short and long tiers for a route. */
+export function tierLifetimes(...args: Parameters<typeof tierEvidence>): TierLifetimes {
+	const { short, long } = tierEvidence(...args);
+	return { short: short.seconds, long: long.seconds };
 }
 
 /** Whether `long` retention has a known lifetime strictly greater than a known `short` lifetime (`long-must-gain`). */
@@ -405,41 +408,4 @@ export function valuedModel<M extends Pick<Model<Api>, "contextWindow" | "maxTok
 		},
 		...(Object.keys(promptCache).length > 0 ? { promptCache } : {}),
 	} as M;
-}
-
-/** Build the `models.json` override object for a direct Pi model from `providers.dev` readings. */
-export function publishedOverride(catalog: R.ReadingsCatalog, route: Route, at: string, api?: string): Written {
-	const when = at || BASE_AT;
-	const valuesAt = (inputTokens: number): ShownValues =>
-		shownValues(catalog, route, {
-			input_tokens: inputTokens,
-			lifetime: null,
-			service_tier: null,
-			at: when,
-			...(api ? { api } : {}),
-		});
-	const baseValues = valuesAt(0);
-	if (baseValues.entries.length === 0 && baseValues.window === null && baseValues.max_output === null) return {};
-	const override: Written = {};
-	if (baseValues.window !== null) override.contextWindow = baseValues.window;
-	if (baseValues.max_output !== null) override.maxTokens = baseValues.max_output;
-	const lifetimes = tierLifetimes(catalog, route, when, undefined, api ? { api } : {});
-	if (lifetimes.short !== null) (override.promptCache ??= {}).short = lifetimes.short;
-	if (longGains(lifetimes)) (override.promptCache ??= {}).long = lifetimes.long as number;
-	const piCostOf = (price: PriceCard) => ({
-		input: price.input as number,
-		output: price.output as number,
-		cacheRead: price.cache_read as number,
-		cacheWrite: price.cache_write as number,
-	});
-	if (fullyPriced(baseValues.price)) {
-		const cost: Cost = piCostOf(baseValues.price);
-		const tiers: CostTier[] = priceSizes(catalog, route).flatMap((above) => {
-			const tierPrice = valuesAt(above + 1).price;
-			return fullyPriced(tierPrice) ? [{ inputTokensAbove: above, ...piCostOf(tierPrice) }] : [];
-		});
-		if (tiers.length > 0) cost.tiers = tiers;
-		override.cost = cost;
-	}
-	return override;
 }

@@ -8,7 +8,7 @@ Who keeps an idle cache warm, for every model in the catalog of pi-ai 1.9.0 (1,7
 - model data: none from providers.dev (every lifetime unknown, whatever Pi's catalog says), or providers.dev's entry for the model with a cache lifetime for both tiers (the extension counts with providers.dev's values only; the sweep uses 300 s and 3,600 s, so this shows the extension's behaviour with data, not the data);
 - thinking off, and `high` where the model has it.
 
-Each request is built by pi's own adapter for the model's API, with a system prompt, one tool and one user message, and passes through the extension as Pi sends it. Its answer reads the cached prompt and writes a little, reporting the 1-hour share of the write where pi's adapter reports one (Anthropic Messages, Bedrock). Keep-warm is on for 2 hours. "Kept warm" means the extension owns the idle period (Pi's own idle warming is told to stop) and sends one capped refresh before the cache expires; "Stopped" means the extension declined the period for lifetime safety and told Pi's own idle warming to stop too (neither warms, and no unproven countdown is shown); "Pi" means it is left to Pi's own warming and the extension sends nothing.
+Each request is built by pi's own adapter for the model's API, with a system prompt, one tool and one user message, and passes through the extension as Pi sends it. Its answer reads the cached prompt and writes a little, reporting the 1-hour share of the write where pi's adapter reports one (Anthropic Messages, Bedrock). Keep-warm is on for 2 hours. "Kept warm" means the extension owns the idle period (Pi's own idle warming is told to stop) and sends one capped refresh before the cache expires; "Stopped" means the extension declined the period for lifetime safety and told Pi's own idle warming to stop too (neither warms, and no unproven countdown is shown); "Pi" means it is left to Pi's own warming and the extension sends nothing; where Pi would time its refreshes by another tier's lifetime than the cache in use (`PI_CACHE_RETENTION` names the tier Pi times by, the extension may ask for the other), the reason ends in what `/cache-keeper` says of it, and Pi's own warming is told to stop too.
 
 ## Totals
 
@@ -33,12 +33,13 @@ A period the extension keeps warm always sends its refresh: where the model's pr
 | Reason (as `/cache-keeper` says it) | short, no data | short, with lifetimes | long, no data | long, with lifetimes | All |
 | --- | --- | --- | --- | --- | --- |
 | the cache lifetime is unknown (*no lifetime*) | 3,202 | 0 | 2,261 | 0 | 5,463 |
-| this API's requests are not re-sent by the extension (*API not re-sent*) | 0 | 694 | 164 | 694 | 1,552 |
+| this API's requests are not re-sent by the extension (*API not re-sent*) | 0 | 694 | 164 | 676 | 1,534 |
 | the request turns thinking on (thinking: { type: "enabled" }), which a refresh capped at one output token cannot re-send as it was (*thinking enabled*) | 0 | 313 | 271 | 285 | 869 |
 | no providers.dev entry serves the request (*no entry*) | 0 | 0 | 506 | 0 | 506 |
 | providers.dev publishes no complete price for this request (input, output, cache read and cache write), so what a refresh costs and the miss it avoids are unknown; keeping the cache warm is left to Pi (*no price*) | 0 | 246 | 0 | 34 | 280 |
 | at this model's prices a refresh costs as much as a miss (*refresh costs a miss*) | 0 | 140 | 0 | 17 | 157 |
 | providers.dev publishes a cache-write price for this request that makes a miss cost nothing more than a read, so there is nothing to keep warm (*a miss costs nothing*) | 0 | 39 | 0 | 3 | 42 |
+| this API's requests are not re-sent by the extension (pi-messages); Pi's own warming is told to stop when it asks: Pi times its refreshes by the long tier, 60 min (PI_CACHE_RETENTION is "long"), but this session's cache is the short tier, 5 min: Pi's refresh would come after the cache expired, so it would write the cache again (*API not re-sent*) | 0 | 0 | 0 | 18 | 18 |
 | the request carries more than one cache lifetime (*two lifetimes*) | 0 | 0 | 0 | 12 | 12 |
 
 ## Per provider and API

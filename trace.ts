@@ -129,7 +129,9 @@ export interface WarmTrace extends TimerContext {
 	 * "warm": the cache was refreshed; "missed": the refresh wrote the cache again instead of reading it; "cancelled": a
 	 * new request (or a change of session) cancelled a refresh that had gone out, still counted; "skip": no refresh went
 	 * out (with `stop`: warming ended); "pi-stopped": Pi's own idle warming was told to stop, since the extension keeps
-	 * this idle period's cache warm (or a /cache-keeper-stop holds, or lifetime safety stopped warming); "declined": a
+	 * this idle period's cache warm (or a /cache-keeper-stop holds, or lifetime safety stopped warming), or Pi's own
+	 * warming, idle or running, since it times its refreshes by another lifetime than the cache in use (pi-warm-fit.ts,
+	 * `running` where Pi was running); "declined": a
 	 * period declined for lifetime safety with Pi's own warming stopped too (`reason`: why); "left": a period left to
 	 * Pi's own warming from its start, written when the reason changes (`reason`: why).
 	 */
@@ -171,6 +173,8 @@ export interface WarmTrace extends TimerContext {
 	hold?: "busy" | "settling" | "late";
 	/** On the record where a period changes hands: why it is Pi's from now (evidence against it, or its request let go). */
 	handedOver?: "evidence" | "let go";
+	/** On a `pi-stopped` record: Pi's warmer asked while Pi was running, not idle. */
+	running?: true;
 }
 
 export interface DataTrace {
