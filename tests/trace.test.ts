@@ -145,7 +145,15 @@ test("the log describes keeping the cache warm", () => {
 		minute: "2-digit",
 		second: "2-digit",
 	});
-	const base = { event: "warm" as const, secondsLeft: 180, contextTokens: 692_000, idleMinutes: 57, at, session: "s" };
+	const base = {
+		event: "warm" as const,
+		secondsLeft: 180,
+		contextTokens: 692_000,
+		idleMinutes: 57,
+		at,
+		session: "s",
+		billing: "per_use" as const,
+	};
 	const usage = { input: 2, cacheRead: 692_000, cacheWrite: 0, output: 1, cost: 0.144 };
 	assert.equal(
 		describeTrace({ ...base, action: "warm", usage } as TraceRecord),
@@ -177,6 +185,7 @@ test("the log says what keeping warm has spent and why it ended; records from be
 		idleMinutes: 50,
 		at,
 		session: "s",
+		billing: "per_use" as const,
 		...timer,
 	};
 	const usage = { input: 2, cacheRead: 600_000, cacheWrite: 0, output: 1, cost: 0.18 };
@@ -255,7 +264,7 @@ test("the log says what keeping warm has spent and why it ended; records from be
 		} as TraceRecord),
 		`${time} told Pi's own idle warming to stop: this extension keeps this idle period's cache warm (Pi would have refreshed)`,
 	);
-	// 0.4 records: no model, lifetime, budget or end reason.
+	// 0.4 records: no model, lifetime, budget, billing or end reason; no billing, so no money.
 	const old = JSON.parse(
 		'{"event":"expiry","action":"compact","secondsLeft":20,"contextTokens":600000,"at":"2026-11-19T10:00:00.000Z","session":"s"}',
 	);
@@ -265,7 +274,7 @@ test("the log says what keeping warm has spent and why it ended; records from be
 	);
 	assert.equal(
 		describeTrace(oldMissed),
-		`${time} keeping the cache warm missed the cache, idle 57 min: 0% of 692k from cache, 1 out, $2.6; stopped until your next message`,
+		`${time} keeping the cache warm missed the cache, idle 57 min: 0% of 692k from cache, 1 out, billing not known; stopped until your next message`,
 	);
 });
 
@@ -278,7 +287,14 @@ test("a /cache-keeper-stop in the log: its label, the end of a period's warming,
 		minute: "2-digit",
 		second: "2-digit",
 	});
-	const base = { event: "warm" as const, secondsLeft: 2400, at, session: "s", model: "anthropic/claude-sonnet-4-6" };
+	const base = {
+		event: "warm" as const,
+		secondsLeft: 2400,
+		at,
+		session: "s",
+		model: "anthropic/claude-sonnet-4-6",
+		billing: "per_use" as const,
+	};
 	assert.equal(
 		describeTrace({
 			...base,
@@ -297,7 +313,7 @@ test("a /cache-keeper-stop in the log: its label, the end of a period's warming,
 });
 
 test("what each record says in the transcript: its words and level, with prices and without", () => {
-	const base = { event: "warm" as const, secondsLeft: 12 };
+	const base = { event: "warm" as const, secondsLeft: 12, billing: "per_use" as const };
 	const usd = { unit: "usd" as const, spent: 0.36, limit: 2.07 };
 	const none = { unit: "refreshes" as const, spent: 3, limit: 10 };
 	const hit = { input: 2, cacheRead: 600_000, cacheWrite: 0, output: 1, cost: 0.18 };

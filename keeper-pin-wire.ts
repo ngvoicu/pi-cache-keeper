@@ -16,6 +16,8 @@ import { canonical, type ProvenAnswer } from "./state-types.ts";
 
 export const KEEPER_PIN_REFUSAL_TYPE = "provimux_keeper_pin_refused" as const;
 export const KEEPER_RECEIPT_FIELD = "provimux_account" as const;
+/** The billing mode the gateway stamps beside the account ("included", "usage_credits", or null: not known). */
+export const KEEPER_BILLING_FIELD = "provimux_billing_mode" as const;
 
 const VALID_SERVICE_TIERS = new Set(["auto", "standard_only", "fast"]);
 
@@ -71,6 +73,8 @@ export interface SummaryAttemptInput {
 }
 export interface KeeperReceiptSnapshot {
 	readonly marker: string | null;
+	/** `provimux_billing_mode` on `message_stop`; null where none was stamped (an older gateway, or not known). */
+	readonly billingMode: string | null;
 	readonly stopCount: number;
 	readonly invalidated: boolean;
 	readonly errorEvent?: string;

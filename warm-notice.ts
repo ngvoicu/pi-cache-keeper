@@ -1,20 +1,54 @@
 // What keeping warm says in the transcript: a `warm` record's notice, and why warming ended, in a few words.
 import { formatTokens } from "./format.ts";
-import { formatUsd } from "./keep-warm.ts";
-import type { TraceUsage, WarmStop, WarmTrace } from "./trace.ts";
+import { formatUsd, type WarmBudget, type WarmSpending } from "./keep-warm.ts";
+import type { TraceBilling, TraceUsage, WarmStop, WarmTrace } from "./trace.ts";
 
-/** A budget record's amounts: "2 of 23 refreshes, $0.08 spent (estimated at providers.dev's published prices), a miss costs $0.96". */
-export function amountsText(budget: NonNullable<WarmTrace["budget"]>): string {
+/** What a request on a plan costs, as the texts say it: the plan's quota, never money. */
+export const ON_A_PLAN = "on a plan, quota rather than money";
+
+/**
+ * A cost as the texts say it: in money (`money`, already worded) only where the request is billed per use; on a plan,
+ * its quota; where the billing is not known, no amount at all.
+ */
+export const spentText = (money: string, billing: TraceBilling | undefined): string =>
+	billing === "per_use" ? money : billing === "included" ? ON_A_PLAN : "billing not known";
+
+/** A refresh's own cost beside its period's amounts: money where billed per use; else the amounts say the billing. */
+export const costBeside = (money: string, billing: TraceBilling | undefined, amounts: boolean): string | undefined =>
+	billing === "per_use" ? money : amounts ? undefined : spentText(money, billing);
+
+/**
+ * A budget record's amounts: "2 of 23 refreshes, $0.08 spent (estimated at providers.dev's published prices), a miss
+ * costs $0.96" where the period is billed per use; "2 of 23 refreshes, on a plan, quota rather than money" on a plan;
+ * "2 of 23 refreshes, billing not known" else. A budget that names no billing (an earlier version's) has its record's.
+ */
+export function amountsText(budget: NonNullable<WarmTrace["budget"]>, recordBilling?: TraceBilling): string {
+	const billing = budget.unit === "count" && budget.billing !== undefined ? budget.billing : recordBilling;
 	if (budget.unit === "count") {
+		if (billing !== "per_use") return `${budget.refreshes} of ${budget.limit} refreshes, ${spentText("", billing)}`;
 		const spent =
 			budget.spent === null
 				? "cost unknown (a refresh reported no usage, or a price it needs is not published)"
 				: `${formatUsd(budget.spent)} spent (estimated at providers.dev's published prices)`;
 		return `${budget.refreshes} of ${budget.limit} refreshes, ${spent}, a miss costs ${formatUsd(budget.missCost)}`;
 	}
-	if (budget.unit === "usd") return `${formatUsd(budget.spent)} spent, a miss costs ${formatUsd(budget.limit)}`;
+	if (budget.unit === "usd")
+		return spentText(`${formatUsd(budget.spent)} spent, a miss costs ${formatUsd(budget.limit)}`, billing);
 	return `${budget.spent} of ${budget.limit} refreshes`;
 }
+
+/** A period's amounts as the footer, /cache-keeper and its status say them (`amountsText`). */
+export const spendingText = (budget: WarmBudget, spending: WarmSpending): string =>
+	amountsText({
+		unit: "count",
+		refreshes: spending.refreshes,
+		limit: budget.refreshLimit,
+		written: spending.written,
+		writeLimit: budget.writeLimit,
+		spent: spending.unknown ? null : spending.spent,
+		missCost: budget.missCost,
+		billing: budget.billing ?? null,
+	});
 
 /** Why keeping warm ended, in a few words; `limit` names the time limit when it is known ("2 h limit"). */
 export function stopLabel(stop: WarmStop, limit?: string): string {
@@ -33,6 +67,8 @@ export function stopLabel(stop: WarmStop, limit?: string): string {
 			return "a refresh reported no usage";
 		case "stopped":
 			return "stopped by /cache-keeper-stop";
+		case "billing":
+			return "the billing changed";
 	}
 }
 
@@ -60,14 +96,14 @@ export function noticeOf(record: WarmTrace, limit?: string): Notice | undefined 
 	const info = (text: string): Notice => ({ level: "info", text });
 	const warning = (text: string): Notice => ({ level: "warning", text });
 	const { budget, usage, reason = "" } = record;
-	const amounts = budget ? amountsText(budget) : undefined;
+	const amounts = budget ? amountsText(budget, record.billing) : undefined;
 	const tail = amounts ? `; ${amounts}` : "";
 	const prompt = usage ? usage.input + usage.cacheRead + usage.cacheWrite : 0;
 	const readPercent = usage && prompt > 0 ? Math.floor((100 * usage.cacheRead) / prompt) : undefined;
 	const read = readPercent === undefined ? undefined : `${readPercent}% of ${formatTokens(prompt)} from the cache`;
 	// The cost, for a model with prices only.
 	const priced = budget?.unit === "usd" || budget?.unit === "count";
-	const cost = usage && priced ? refreshCost(usage) : undefined;
+	const cost = usage && priced ? costBeside(refreshCost(usage), record.billing, amounts !== undefined) : undefined;
 	const commaCost = cost ? `, ${cost}` : "";
 	const colonCost = cost ? `: ${cost}` : "";
 	const refreshNumber = record.refresh === undefined ? "" : ` ${record.refresh}`;
@@ -92,7 +128,7 @@ export function noticeOf(record: WarmTrace, limit?: string): Notice | undefined 
 				return info(`${warmed()}. Keep-warm ended until your next message (${stopLabel(record.stop, limit)}).`);
 			if (record.handedOver)
 				return handed(`${warmed()}. Keep-warm ended, and this idle period is left to Pi's own warming: ${reason}.`);
-			if (record.stop === "unable")
+			if (record.stop === "unable" || record.stop === "billing")
 				return warning(`${warmed()}. Keep-warm ended until your next message: ${reason}.`);
 			return info(warmed());
 		}
@@ -141,6 +177,8 @@ export function noticeOf(record: WarmTrace, limit?: string): Notice | undefined 
 					return warning(
 						`pi-cache-keeper could not keep the cache warm: ${reason} (nothing was sent)${tail}. ${UNTIL_NEXT}`,
 					);
+				case "billing":
+					return warning(`Keep-warm ended until your next message: ${reason}${tail}`);
 				case undefined:
 					break;
 				default:

@@ -110,7 +110,7 @@ export async function openSettingsMenu(ctx: ExtensionCommandContext, deps: Setti
 			name: "compactBeforeExpiryMeasured",
 			label: "Also on a measured lifetime",
 			describe: () =>
-				`Compact before the cache expires also where answers show only that the cache was used, not the lifetime it was written with, relying on the lifetime providers.dev measured for the connection; a lifetime imported from elsewhere or only declared is never relied on. A measured lifetime is no guarantee: if the cache is gone when the summary is sent, the summary is billed as uncached input. On a subscription each summary spends plan quota, not money. Effective only while compacting before expiry is on. Now ${notes.measuredNote()}.`,
+				`Compact before the cache expires also where answers show only that the cache was used, not the lifetime it was written with, relying on the lifetime providers.dev measured for the connection; a lifetime imported from elsewhere or only declared is never relied on. A measured lifetime is no guarantee: if the cache is gone when the summary is sent, the summary is billed as uncached input. Billed on a plan as of the last answer, a summary spends plan quota rather than money; that is not guaranteed, since the provider can move the account to usage credits while Pi is idle. Effective only while compacting before expiry is on. Now ${notes.measuredNote()}.`,
 		},
 	];
 	const retentionText =

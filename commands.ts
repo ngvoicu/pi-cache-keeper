@@ -11,7 +11,6 @@ import { readSessionSettings, SESSION_SETTINGS_TYPE } from "./config.ts";
 import { unsentApi } from "./compact-policy.ts";
 import { FETCH_APIS, REFUSED } from "./dispatch.ts";
 import { formatDuration, formatRemaining } from "./format.ts";
-import { spendingText } from "./keep-warm.ts";
 import { StatusNotes } from "./notes.ts";
 import type { PaidGate } from "./paid-gate.ts";
 import { CARD_TYPE, hhmm, REFRESH_LINE_TYPE, type KeeperState } from "./profile-state.ts";
@@ -21,6 +20,7 @@ import { addsUnknown } from "./shown.ts";
 import { agentDirLabel, firstSaid, stopPathLabel, writeStop } from "./stop-record.ts";
 import { readTraces, tracePathLabel, type TraceRecord } from "./trace.ts";
 import { comparison, describeTrace, traceDetails } from "./trace-log.ts";
+import { spendingText } from "./warm-notice.ts";
 
 export interface CommandDeps {
 	readonly pi: ExtensionAPI;

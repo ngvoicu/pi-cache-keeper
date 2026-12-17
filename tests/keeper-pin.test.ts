@@ -16,7 +16,7 @@
 // - Clean unregister in finally (on success, error, abort) and on session_shutdown
 // - cache_warming_decision ownership alongside Pi's default idle warmer
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -222,6 +222,8 @@ function sseAnthropic(
 		errorAfterStop?: boolean;
 		errorAfterHeartbeat?: boolean;
 		truncateBeforeStop?: boolean;
+		/** `provimux_billing_mode` on `message_stop` (undefined: not stamped, as an older gateway). */
+		billingMode?: string | null;
 	} = {},
 ): string {
 	const read = opts.read ?? 200_000;
@@ -284,6 +286,7 @@ function sseAnthropic(
 	if (!opts.truncateBeforeStop) {
 		const stopObj: Record<string, unknown> = { type: "message_stop" };
 		if (opts.marker !== null && opts.marker !== undefined) stopObj.provimux_account = opts.marker;
+		if (opts.billingMode !== undefined) stopObj.provimux_billing_mode = opts.billingMode;
 		evs.push({ name: "message_stop", data: stopObj });
 		if (opts.duplicateStop) evs.push({ name: "message_stop", data: stopObj });
 		if (opts.errorAfterStop) {
@@ -1821,6 +1824,225 @@ test("end-to-end extension: equal-priority A/B/K warming, 412 zero-cost skip, un
 	// session_shutdown leaves zero active registrations
 	fire("session_shutdown");
 	assert.equal(host.registeredFetches.filter((r) => r.active).length, 0);
+});
+
+/**
+ * One guarded idle period on B: the answer billed on `answered`, every refresh's `message_stop` stamping `stamped`
+ * (undefined: not stamped). Runs two refresh windows; returns the refreshes sent, the warm records, and what Pi's own
+ * warmer is told after them.
+ */
+async function guardedBillingRun(
+	t: { after: (fn: () => unknown) => void },
+	answered: string,
+	stamped: string | null | undefined,
+) {
+	const dir = mkdtempSync(join(tmpdir(), "pck-billing-"));
+	const gw = await startFakeGateway();
+	t.after(async () => {
+		mock.timers.reset();
+		await gw.close();
+		resetProfileRuntime(dir);
+		rmSync(dir, { recursive: true, force: true });
+	});
+	writeFileSync(
+		join(dir, "settings.json"),
+		JSON.stringify({
+			cacheKeeper: {
+				keepWarmMinutes: 240,
+				compactBeforeExpiry: false,
+				compactAtPercent: 0,
+				compactAtTokens: 0,
+				minContextTokens: 100_000,
+				cacheRetention: "short",
+			},
+		}),
+	);
+	const { catalog, disk } = makeCatalog();
+	writeStore(dir, disk);
+	const bus = makeBus();
+	const host = createFakeProvimuxBridge(bus, {
+		agentDir: dir,
+		catalog,
+		routes: { [MODEL_ID]: poolRoute() },
+		rootOrigin: gw.origin,
+		authHeader: `Bearer ${API_KEY}`,
+	});
+	t.after(() => host.dispose());
+	const handlers = new Map<string, (e: unknown, c: unknown) => unknown>();
+	const pi = {
+		agentDir: dir,
+		events: bus,
+		on: (ev: string, fn: (e: unknown, c: unknown) => unknown) => handlers.set(ev, fn),
+		registerCommand: () => {},
+		registerEntryRenderer: () => {},
+		appendEntry: () => {},
+		getThinkingLevel: () => "off",
+	};
+	createCacheKeeperExtension({ agentDir: dir })(pi as never);
+	const model = makeModel(gw.origin);
+	const sessionId = "sess-billing";
+	const userMsg = { role: "user", content: [{ type: "text", text: "Fix the bug in app.ts." }], timestamp: 100 };
+	const replyMsg = {
+		role: "assistant",
+		content: [{ type: "text", text: "Done." }],
+		timestamp: 1_000,
+		stopReason: "stop",
+		provider: "provimux",
+		model: MODEL_ID,
+		api: "anthropic-messages",
+		usage: {
+			input: 2,
+			output: 5,
+			cacheRead: 100_000,
+			cacheWrite: 100_000,
+			cacheWrite1h: 100_000,
+			totalTokens: 200_007,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
+	};
+	const branch: Any[] = [];
+	const ctx: Any = {
+		hasUI: true,
+		cwd: dir,
+		model,
+		isIdle: () => true,
+		hasPendingMessages: () => false,
+		isProjectTrusted: () => false,
+		getContextUsage: () => ({ tokens: 200_000 }),
+		ui: {
+			notify: () => {},
+			setStatus: () => {},
+			theme: { fg: (_t: string, s: string) => s, bold: (s: string) => s },
+		},
+		sessionManager: {
+			getSessionId: () => sessionId,
+			getSessionFile: () => undefined,
+			getBranch: () => branch,
+			getEntries: () => branch,
+		},
+		compact: () => {},
+		modelRegistry: {
+			getAll: () => [model],
+			getAvailable: () => [model],
+			isUsingOAuth: () => false,
+			streamSimple: (m: Model<Api>, context: Any, options: Any) =>
+				anthropicStreamSimple(m as Model<"anthropic-messages">, normalizeContext(context), {
+					...options,
+					apiKey: API_KEY,
+				}),
+		},
+	};
+	const fire = (ev: string, payload: unknown = {}) => handlers.get(ev)?.(payload, ctx);
+	const log = join(dir, "cache-keeper.jsonl");
+	const traces = () =>
+		(existsSync(log) ? readFileSync(log, "utf8") : "")
+			.split("\n")
+			.filter(Boolean)
+			.map((l) => JSON.parse(l))
+			.filter((r) => r.event === "warm");
+	const settled = async (count: number) => {
+		const deadline = performance.now() + 2_000;
+		while (traces().filter((r) => r.usage).length < count && performance.now() < deadline)
+			await new Promise((r) => setTimeout(r, 5));
+	};
+	mock.timers.reset();
+	mock.timers.enable({ apis: ["Date", "setInterval"], now: 1_000 });
+	fire("session_start");
+	fire("agent_start");
+	branch.push({ type: "message", id: "u1", parentId: null, timestamp: new Date(100).toISOString(), message: userMsg });
+	fire("context_with_system", { messages: [userMsg] });
+	fire("before_provider_request", {
+		payload: {
+			model: MODEL_ID,
+			max_tokens: 64_000,
+			stream: true,
+			messages: [
+				{
+					role: "user",
+					content: [{ type: "text", text: "Fix the bug in app.ts.", cache_control: { type: "ephemeral" } }],
+				},
+			],
+		},
+	});
+	host.emitAttributed({
+		modelId: MODEL_ID,
+		account: MARKER_B,
+		entry: SUB_ENTRY,
+		billingMode: answered,
+		blockTtls: ["1h"],
+		sessionId,
+	});
+	branch.push({
+		type: "message",
+		id: "a1",
+		parentId: "u1",
+		timestamp: new Date(1_000).toISOString(),
+		message: replyMsg,
+	});
+	fire("message_end", { message: replyMsg });
+	fire("agent_settled");
+	let sent = 0;
+	gw.setOverride((_req, res) => {
+		sent++;
+		res.writeHead(200, { "content-type": "text/event-stream" });
+		res.end(sseAnthropic({ marker: MARKER_B, read: 200_000, billingMode: stamped }));
+		return true;
+	});
+	mock.timers.tick(3_421_000);
+	await settled(1);
+	mock.timers.tick(3_500_000);
+	await settled(2);
+	await new Promise((r) => setTimeout(r, 50));
+	return {
+		sent,
+		warm: traces(),
+		piWarming: fire("cache_warming_decision", { action: "warm" }),
+	};
+}
+
+test("guarded Claude Messages: the billing message_stop stamps is the refresh's, and a change of it stops warming at once, both ways; not stamped or null is not known, and no change", async (t) => {
+	const MODE: Record<string, string> = { included: "plan allowance", usage_credits: "usage credits" };
+	for (const [answered, stamped] of [
+		["included", "usage_credits"],
+		["usage_credits", "included"],
+	] as const) {
+		const label = `${answered} -> ${stamped}`;
+		const run = await guardedBillingRun(t, answered, stamped);
+		assert.equal(run.sent, 1, `${label}: no refresh after the one that showed it`);
+		const refreshed = run.warm.find((r) => r.usage);
+		assert.equal(refreshed?.billing, stamped === "included" ? "included" : "per_use", label);
+		const ends = run.warm.filter((r) => r.stop);
+		assert.equal(ends.length, 1, `${label}: ${JSON.stringify(ends)}`);
+		assert.equal(ends[0].stop, "billing", label);
+		assert.equal(
+			ends[0].reason,
+			`the billing changed since the answer this rests on: a pi-cache-keeper request was billed on ${MODE[stamped]}, the one before on ${MODE[answered]}`,
+			label,
+		);
+		assert.deepEqual(run.piWarming, { action: "stop" }, `${label}: Pi's own warming stays stopped`);
+	}
+	// Stamped as the answer was billed: warming goes on, on the plan.
+	const same = await guardedBillingRun(t, "included", "included");
+	assert.equal(same.sent, 2, "the same billing: a second refresh");
+	assert.deepEqual(
+		same.warm.filter((r) => r.usage).map((r) => r.billing),
+		["included", "included"],
+	);
+	assert.ok(same.warm.every((r) => r.stop !== "billing"));
+	// Stamped null, or not stamped (an older gateway): not known, never the answer's billing, and no change of it.
+	for (const stamped of [null, undefined]) {
+		const unknown = await guardedBillingRun(t, "included", stamped);
+		assert.equal(unknown.sent, 2, `${stamped}: warming goes on`);
+		assert.deepEqual(
+			unknown.warm.filter((r) => r.usage).map((r) => r.billing),
+			[null, null],
+			`${stamped}: billing not known`,
+		);
+		assert.ok(
+			unknown.warm.every((r) => r.stop !== "billing"),
+			String(stamped),
+		);
+	}
 });
 
 test("summary reservation: concurrent hooks blocked, unsent pre-fetch rejection released, sent survives /reload & stays folder-isolated", async (t) => {

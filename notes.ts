@@ -17,7 +17,7 @@ import {
 	type SessionSettings,
 } from "./config.ts";
 import { expiryVerdict } from "./expiry-facts.ts";
-import { keepWarmLabel, keepWarmRule, spendingText } from "./keep-warm.ts";
+import { keepWarmLabel, keepWarmRule } from "./keep-warm.ts";
 import { NOTE_ID_COLUMNS, servedText, servedView } from "./footer-view.ts";
 import { formatDuration, formatTokens } from "./format.ts";
 import type { PaidGate } from "./paid-gate.ts";
@@ -41,6 +41,7 @@ import {
 	type ShownValues,
 } from "./shown.ts";
 import { stopPathLabel } from "./stop-record.ts";
+import { spendingText } from "./warm-notice.ts";
 
 export type SessionValue = number | boolean | string;
 

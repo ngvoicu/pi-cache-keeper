@@ -9,6 +9,7 @@
  */
 import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
 import { convertToLlm, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { isBillingChange, quotedBillingChange } from "./billing-watch.ts";
 import type { Payload } from "./cached-request.ts";
 import type { ClockView } from "./clock-view.ts";
 import { REFUSED, type Quote } from "./dispatch.ts";
@@ -29,6 +30,10 @@ import {
 	type RefreshRun,
 	type WarmRunnerParts,
 } from "./warm-settle.ts";
+
+/** Why warming ends on a refusal: the budget, a change of billing, or a request that can't be re-sent. */
+const stopOf = (reason: string): WarmStop =>
+	reason === REFUSED.budget ? "budget" : isBillingChange(reason) ? "billing" : "unable";
 
 export type FetchDecorator = (
 	model: Model<Api>,
@@ -136,17 +141,17 @@ export class WarmRunner {
 				writeLimit: period.budget.writeLimit,
 			},
 		});
-		const approved = this.gate.quoteFor("refresh", ctx, ask(period.spending.refreshes));
-		if (!approved.ok) {
-			const stop: WarmStop = approved.reason === REFUSED.budget ? "budget" : "unable";
+		const endOn = (reason: string) =>
 			this.state.trace(ctx, {
 				...traceBase,
 				action: "skip",
-				...this.clock.endWarm(period, stop, approved.reason),
+				...this.clock.endWarm(period, stopOf(reason), reason),
 				budget: this.clock.budgetRecord(period),
 			});
-			return;
-		}
+		const approved = this.gate.quoteFor("refresh", ctx, ask(period.spending.refreshes));
+		if (!approved.ok) return void endOn(approved.reason);
+		const changed = quotedBillingChange(period.quote, approved.quote);
+		if (changed) return void endOn(changed);
 		period.doneFor = sendBy;
 		const { request } = requestPath;
 		const attempt: RefreshAttempt = {
@@ -198,8 +203,9 @@ export class WarmRunner {
 			}
 			if (sendRefusal) return { ok: false, reason: sendRefusal.refuse, stop: sendRefusal.stop };
 			const atSend = this.gate.quoteFor("refresh", ctx, ask(spending.refreshes - 1));
-			if (!atSend.ok)
-				return { ok: false, reason: atSend.reason, stop: atSend.reason === REFUSED.budget ? "budget" : "unable" };
+			if (!atSend.ok) return { ok: false, reason: atSend.reason, stop: stopOf(atSend.reason) };
+			const changed = quotedBillingChange(period.quote, atSend.quote);
+			if (changed) return { ok: false, reason: changed, stop: "billing" };
 			const differs = this.gate.sentLifetimeDiffers(
 				"refresh",
 				ctx,

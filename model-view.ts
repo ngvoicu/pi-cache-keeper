@@ -17,7 +17,7 @@ import {
 	type PriceView,
 	type Tier,
 } from "./footer-view.ts";
-import { keepWarmLabel, requestCache, spendingText, type WarmBudget } from "./keep-warm.ts";
+import { keepWarmLabel, requestCache, type WarmBudget } from "./keep-warm.ts";
 import { viaOf } from "./models-overrides.ts";
 import {
 	BRIDGE_API,
@@ -29,6 +29,7 @@ import {
 } from "./profile-state.ts";
 import type { RouteReader } from "./route-reader.ts";
 import { addsUnknown, priceSizes, savingsPrice } from "./shown.ts";
+import { spendingText } from "./warm-notice.ts";
 
 /** A period the extension keeps warm: its budget, the model and tier fixed at its start, and its clock. */
 export type OwnedPeriod = WarmPeriod & {

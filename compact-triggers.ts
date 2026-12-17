@@ -63,7 +63,12 @@ export function compactBeforeExpiry(
 	if (!cachedPath.prefix || !FETCH_APIS.has(cachedPath.request.model.api))
 		return skip(unsentApi(cachedPath.request.model.api));
 	const verdict = ctx.model
-		? compactor.gate.quoteFor("summary", ctx, { model: ctx.model, request: cachedPath.request, size: contextTokens })
+		? compactor.gate.quoteFor("summary", ctx, {
+				model: ctx.model,
+				request: cachedPath.request,
+				size: contextTokens,
+				timed: true,
+			})
 		: undefined;
 	if (!verdict?.ok) return skip(verdict?.reason ?? "no model");
 	compactor.state.trace(ctx, { event: "expiry", action: "compact", secondsLeft, contextTokens, ...timer });

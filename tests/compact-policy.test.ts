@@ -10,6 +10,7 @@ import test from "node:test";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { streamSimple as streamSimpleOpenAIResponses } from "@earendil-works/pi-ai/api/openai-responses";
 import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
+import { BILLING_CHANGED, noteToldBilling } from "../billing-watch.ts";
 import { ProvimuxBridgeClient, type ModelRouteView } from "../bridge-client.ts";
 import { CatalogSync } from "../catalog-sync.ts";
 import { ClockView } from "../clock-view.ts";
@@ -39,6 +40,7 @@ import { RouteReader } from "../route-reader.ts";
 import { getProfileRuntime, resetProfileRuntime } from "../runtime.ts";
 import { openSettingsMenu } from "../settings-ui.ts";
 import { piRoute } from "../shown.ts";
+import { startIdlePeriod } from "../warm-ownership.ts";
 import {
 	catalogOf,
 	createFakeProvimuxBridge,
@@ -175,7 +177,8 @@ test("the measured rule's caveats: the lifetime and rate it relies on, no guaran
 		/a measured cache lifetime of 12 h\. providers\.dev publishes no reuse rate for this connection\./,
 	);
 	assert.deepEqual(caveats({ included: true }).at(-1), QUOTA_WARNING);
-	assert.match(QUOTA_WARNING, /plan quota, not money/);
+	assert.match(QUOTA_WARNING, /^Billed on a plan as of the last answer, this spends plan quota rather than money/);
+	assert.match(QUOTA_WARNING, /not guaranteed for the summary: the provider can move the account to usage credits/);
 	// The tier rule claims nothing it does not rely on; a plan's quota is spent there too.
 	assert.deepEqual(caveats({ model: { key: "anthropic/claude", api: "anthropic-messages" } }), []);
 	assert.deepEqual(caveats({ model: { key: "anthropic/claude", api: "anthropic-messages" }, included: true }), [
@@ -657,6 +660,7 @@ function connection(setup: Setup) {
 		},
 		state,
 		gate,
+		routes,
 		ctx,
 		host,
 		dir,
@@ -925,6 +929,67 @@ test("through Provimux, a format with no send-time pin is never compacted before
 		reason: unpinnedGateway("openai-responses"),
 		model: "provimux/gpt-6.2-sol",
 	});
+});
+
+test("through Provimux, compacting before expiry is refused before it is sent where the billing changed since Pi went idle: as the gateway lists it, both ways and to not known, or as a response of the period showed it", (t) => {
+	const MODE: Record<string, string> = { included: "plan allowance", usage_credits: "usage credits" };
+	const words = (mode: string | null) => (mode ? MODE[mode]! : "billing not known");
+	const billedOn = (mode: string | null) => {
+		const account = gatewayAccount(ACCOUNT_A, {}, CLAUDE_REF);
+		return gatewayRoutes("claude-opus-5-5", "anthropic-messages", [
+			{ ...account, forecast: { ...account.forecast, billing_mode: mode as "per_use" } },
+		]);
+	};
+	const idle = (was: string) => {
+		const c = connection({
+			api: "anthropic-messages",
+			gateway: "one account",
+			answers: [{ cacheRead: 0, cacheWrite: 200_000, cacheWrite1h: 200_000 }],
+		});
+		t.after(c.cleanup);
+		c.host!.setRoutes(billedOn(was));
+		startIdlePeriod(c.state, c.routes, c.gate, c.ctx, true);
+		assert.equal(agree(`${was}, as Pi went idle`, c).kind, "available");
+		return c;
+	};
+	const refused = (label: string, c: ReturnType<typeof connection>, reason: string) => {
+		const status = agree(label, c);
+		assert.equal(status.kind, "blocked", `${label}: ${JSON.stringify(status)}`);
+		assert.equal((status as { reason?: string }).reason, reason, label);
+		assert.equal(c.trigger().compacts, 0, `${label}: nothing compacted, so no summary sent`);
+		assert.match(c.statusLine(), new RegExp(BILLING_CHANGED), label);
+	};
+	for (const [was, is] of [
+		["usage_credits", "included"],
+		["included", "usage_credits"],
+		["included", null],
+	] as const) {
+		const label = `${was} -> ${is}`;
+		const c = idle(was);
+		c.host!.setRoutes(billedOn(is));
+		refused(
+			label,
+			c,
+			`${BILLING_CHANGED}: the gateway now lists account ${ACCOUNT_A} ${is ? `as billed on ${words(is)}` : "with its billing not known"} (${words(was)} when Pi went idle)`,
+		);
+		// Listed as when Pi went idle again: the rule as before.
+		c.host!.setRoutes(billedOn(was));
+		assert.equal(agree(`${label}, back`, c).kind, "available", label);
+	}
+	// A response of the period (a refresh or a summary through Provimux) showed another billing: refused for the rest of
+	// the period, whatever the listing says.
+	const c = idle("included");
+	noteToldBilling(c.state.period!, "included", "usage_credits");
+	refused(
+		"a response showed it",
+		c,
+		`${BILLING_CHANGED}: a pi-cache-keeper request was billed on usage credits, the one before on plan allowance`,
+	);
+	// Pi's /compact (not timed) is not refused for it: the user asked for it.
+	assert.equal(
+		c.gate.preview("summary", c.ctx, { model: c.model, request: c.state.captured, size: 200_000 }).ok,
+		true,
+	);
 });
 
 test("the status reads the gate without latching: model data off is not latched for the session, and a halt the gate latched is reported", (t) => {

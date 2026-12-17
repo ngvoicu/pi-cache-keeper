@@ -20,12 +20,12 @@ import {
 	requestCache,
 	whyNotReplayable,
 	ttlMs,
-	spendingText,
 	wantsWarm,
 	warmBudget,
 	warmLeadMs,
 	warmPayload,
 } from "../keep-warm.ts";
+import { spendingText } from "../warm-notice.ts";
 
 test("the extension refreshes after Pi's own warming would (10% of the lifetime) and before compacting before expiry", () => {
 	assert.equal(warmLeadMs(3_600_000, 20_000), 180_000, "1-hour cache: 3 min before expiry; Pi refreshes at 6 min");
@@ -111,14 +111,25 @@ test("the gate: as many refreshes as one miss pays for, and a tenth of the conte
 	assert.equal(budgetReached(budget, { spent: 0, refreshes: 10, written: 0 }), false);
 	assert.equal(budgetReached(budget, { spent: 0, refreshes: 11, written: 0 }), true);
 	assert.equal(budgetReached(budget, { spent: 0, refreshes: 1, written: 60_000 }), true);
+	// The amounts are money only where the period is billed per use.
+	const perUse = { ...budget, billing: "per_use" as const };
 	assert.equal(
-		spendingText(budget, { spent: 1.98, refreshes: 11, written: 0 }),
+		spendingText(perUse, { spent: 1.98, refreshes: 11, written: 0 }),
 		"11 of 11 refreshes, $1.98 spent (estimated at providers.dev's published prices), a miss costs $2.07",
 	);
 	assert.equal(
-		spendingText(budget, { spent: 0.5, unknown: true, refreshes: 3, written: 0 }),
+		spendingText(perUse, { spent: 0.5, unknown: true, refreshes: 3, written: 0 }),
 		"3 of 11 refreshes, cost unknown (a refresh reported no usage, or a price it needs is not published), a miss costs $2.07",
 	);
+	assert.equal(
+		spendingText({ ...budget, billing: "included" }, { spent: 1.98, refreshes: 11, written: 0 }),
+		"11 of 11 refreshes, on a plan, quota rather than money",
+	);
+	for (const billing of [null, undefined])
+		assert.equal(
+			spendingText({ ...budget, billing }, { spent: 1.98, refreshes: 11, written: 0 }),
+			"11 of 11 refreshes, billing not known",
+		);
 });
 
 test("the rule as the settings say it", () => {

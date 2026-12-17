@@ -1,6 +1,7 @@
 import { calculateCost, type Api, type Model, type Usage } from "@earendil-works/pi-ai";
 import { isPlainObject, type Payload } from "./cached-request.ts";
 import { cacheInstructions } from "./cache-sites.ts";
+import type * as R from "./readings/index.ts";
 
 const OUTPUT_LIMIT_KEYS = ["max_tokens", "max_output_tokens", "max_completion_tokens"] as const;
 
@@ -281,6 +282,8 @@ export interface WarmBudget {
 	missCost: number;
 	refreshLimit: number;
 	writeLimit: number;
+	/** How the period's refreshes are billed as of its answer: per use (money), included in a plan (quota), or not known. */
+	billing?: R.Billing;
 }
 
 function price(
@@ -400,18 +403,6 @@ export function budgetReached(budget: WarmBudget, spending: WarmSpending): boole
 export function formatUsd(amount: number): string {
 	if (amount === 0) return "$0";
 	return amount >= 0.1 ? `$${amount.toFixed(2)}` : `$${Number(amount.toPrecision(2))}`;
-}
-
-/** The ledger's estimate, as the texts say it: "$0.08 spent (estimated at providers.dev's published prices)". */
-export function estimatedText(spending: Pick<WarmSpending, "spent" | "unknown">): string {
-	return spending.unknown
-		? "cost unknown (a refresh reported no usage, or a price it needs is not published)"
-		: `${formatUsd(spending.spent)} spent (estimated at providers.dev's published prices)`;
-}
-
-/** The amounts as the footer, /cache-keeper and the log say them: "2 of 23 refreshes, $0.08 spent (estimated ...), a miss costs $0.96". */
-export function spendingText(budget: WarmBudget, spending: WarmSpending): string {
-	return `${spending.refreshes} of ${budget.refreshLimit} refreshes, ${estimatedText(spending)}, a miss costs ${formatUsd(budget.missCost)}`;
 }
 
 /** The idle period's limit, in words (the settings, /cache-keeper, the README). */

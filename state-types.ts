@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { Api, Model, Usage } from "@earendil-works/pi-ai";
 import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
+import type { PeriodBilling } from "./billing-watch.ts";
 import type { CacheView, PeriodClock } from "./cache-clock.ts";
 import { isPlainObject, type CachedPrefix, type Payload } from "./cached-request.ts";
 import { REFUSED, type DispatchInput, type Quote } from "./dispatch.ts";
@@ -83,6 +84,8 @@ export interface WarmPeriod {
 	seen: string | null;
 	stopped?: { id: string; at: number };
 	fixed?: { model: string; tier: "short" | "long"; requested: "short" | "long"; adds: Record<string, string> };
+	/** The billing the period's timed sends check (billing-watch.ts). */
+	billing?: PeriodBilling;
 }
 
 export interface CachedPath {
@@ -119,6 +122,8 @@ export interface QuoteAsk {
 	budget?: DispatchInput["budget"];
 	evidence?: DispatchInput["evidence"];
 	receipt?: R.AnsweredAttempt;
+	/** A summary a timer sends (compaction before expiry), checked for a change of billing as a refresh is. */
+	timed?: true;
 }
 
 export const STATUS_KEY = "cache-keeper";

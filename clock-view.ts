@@ -11,7 +11,7 @@ import { EXPIRED, NO_REQUEST, NOT_CACHED } from "./compact-policy.ts";
 import { formatFooter } from "./footer.ts";
 import type { FooterView, KeepWarmView } from "./footer-view.ts";
 import { formatTokens } from "./format.ts";
-import { formatUsd, keepWarmLabel, spendingText, wantsWarm, type WarmBudget } from "./keep-warm.ts";
+import { formatUsd, keepWarmLabel, wantsWarm, type WarmBudget } from "./keep-warm.ts";
 import * as modelView from "./model-view.ts";
 import {
 	EXPIRY_UNKNOWN,
@@ -29,7 +29,7 @@ import type { RouteReader } from "./route-reader.ts";
 import { addsUnknown } from "./shown.ts";
 import { covers, firstSaid, type StopRead } from "./stop-record.ts";
 import type { TimerContext, WarmStop, WarmTrace } from "./trace.ts";
-import { stopLabel, SWITCHED_OFF } from "./warm-notice.ts";
+import { spendingText, spentText, stopLabel, SWITCHED_OFF } from "./warm-notice.ts";
 import { end, onAgainst, warmer, type Warmer } from "./warm-period.ts";
 
 const footerWidth = () =>
@@ -79,6 +79,7 @@ export class ClockView {
 		writeLimit: period.budget.writeLimit,
 		spent: period.spending.unknown ? null : period.spending.spent,
 		missCost: period.budget.missCost,
+		billing: period.budget.billing ?? null,
 	});
 
 	endedStatus = (period: WarmPeriod & { budget: WarmBudget }): string | undefined => {
@@ -102,6 +103,8 @@ export class ClockView {
 	): { stop: WarmStop; reason: string } | Record<string, never> => {
 		if (period.ended) return {};
 		period.warm = end(period.warm, stop, reason);
+		// Ended for a change of billing: the period's amounts rest on no one billing since.
+		if (stop === "billing" && period.budget) period.budget.billing = null;
 		return { stop, reason };
 	};
 
@@ -111,7 +114,11 @@ export class ClockView {
 		if (spending.written >= budget.writeLimit) {
 			return `the refreshes since the last answer wrote ${formatTokens(spending.written)} tokens to the cache, a tenth of the context (${formatTokens(budget.writeLimit * 10)}) or more; ${said}`;
 		}
-		return `${spending.refreshes} refreshes since the last answer, as many as one cache miss (${formatUsd(budget.missCost)}) pays for at ${formatUsd(budget.refreshCost)} a refresh; ${said}`;
+		const priced =
+			budget.billing === "per_use"
+				? `(${formatUsd(budget.missCost)}) pays for at ${formatUsd(budget.refreshCost)} a refresh`
+				: `pays for at providers.dev's published prices (${spentText("", budget.billing)})`;
+		return `${spending.refreshes} refreshes since the last answer, as many as one cache miss ${priced}; ${said}`;
 	};
 
 	limitReason = (): string =>
@@ -124,9 +131,14 @@ export class ClockView {
 	): Handed | Record<string, never> => {
 		const what = onAgainst(this.warmerOf(period), period.warm, why);
 		if (what === "stays") return {};
+		// A change of billing a response showed is why, where the clock reads it as another route.
+		const billingChanged = period.billing?.changed;
+		const reason = billingChanged ?? against.reason;
 		const ended =
-			what === "end" || what === "end and hand over" ? this.endWarm(period, "unable", against.reason) : {};
-		if (what === "end") return { ...ended, reason: against.reason };
+			what === "end" || what === "end and hand over"
+				? this.endWarm(period, billingChanged ? "billing" : "unable", reason)
+				: {};
+		if (what === "end") return { ...ended, reason };
 		period.notOwned = against.reason;
 		period.notOwnedLabel = against.label;
 		period.handedOver = why;

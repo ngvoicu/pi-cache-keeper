@@ -17,6 +17,7 @@
  */
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { listedBillingOf } from "./billing-watch.ts";
 import { PeriodClock, startFacts, type StartFacts } from "./cache-clock.ts";
 import { messageArrayKey } from "./cached-request.ts";
 import {
@@ -313,6 +314,7 @@ export function startIdlePeriod(
 						refreshesThatFit(state.warmMinutes(true), refreshInterval(facts?.lifetime?.ms ?? 0) / 1000),
 					),
 					writeLimit: writeLimitOf(startQuote.size),
+					billing: startQuote.billing ?? null,
 				}
 			: undefined;
 	const fixed =
@@ -349,5 +351,6 @@ export function startIdlePeriod(
 		...(startQuote ? { quote: startQuote } : {}),
 		spending: { spent: 0, refreshes: 0, written: 0 },
 		fixed,
+		billing: { atStart: model && listedBillingOf(routes.gatewayModelRoute(model.provider, model.id)?.accounts) },
 	};
 }

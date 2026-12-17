@@ -10,6 +10,7 @@ import {
 	type KeeperTurnOutcome,
 	type ProvimuxBridgeClient,
 } from "./bridge-client.ts";
+import { noteToldBilling } from "./billing-watch.ts";
 import { cleanEntryId, parseStoredUpstreams, type Upstream } from "./models-overrides.ts";
 import {
 	ANSWER_ROUTE_TYPE,
@@ -228,6 +229,12 @@ export class AnswerLedger {
 			this.runLog.push(report);
 		} else {
 			this.paidOutcomes.set(key, { seq, receipt, upstreams });
+			// The answering account's billing, noted before the clock hears of it (another billing reads as another route
+			// there); another account answering is a fallback, not a change of billing.
+			const period = this.state.period;
+			const answered = this.provenAnswers.get(key);
+			if (period?.model === key && answered?.account === receipt.account)
+				noteToldBilling(period, answered.billingMode, receipt.billing_mode);
 		}
 		this.takenClockOf(key)?.served(identity);
 		const entryRef = receipt.entry ? R.splitRef(receipt.entry) : null;

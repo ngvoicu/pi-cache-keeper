@@ -89,6 +89,8 @@ export interface Quote {
 	serviceTier: string | null;
 	api?: string;
 	billingMode?: string | null;
+	/** How the request is billed as of the answer it rests on: per use, included in a plan, or not known. */
+	billing?: R.Billing;
 	lifetime: { value: string | null; seconds: number | null };
 	price: { input: number; output: number; cache_read: number; cache_write: number };
 	size: number;
@@ -368,6 +370,7 @@ function gate(input: DispatchInput): Verdict {
 		serviceTier: input.serviceTier,
 		...(input.api ? { api: input.api } : {}),
 		...(billingMode !== null ? { billingMode } : {}),
+		billing: values.raw_billing,
 		lifetime: { value: asked.value, seconds },
 		price: { ...price },
 		size: input.size,

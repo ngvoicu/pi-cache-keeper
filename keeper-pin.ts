@@ -4,8 +4,9 @@
  * Enforces fail-closed one-shot fetch permits via `bridge.registerKeeperFetch`, blocks unregistered
  * and duplicate/replayed sends locally with zero network I/O, disables redirects, classifies HTTP
  * `412`/`400` refusals without falling back to unpinned `/v1/messages`, verifies terminal
- * `message_stop` `provimux_account` receipts via Pi 1.8's `onProviderStreamEvent`, deduplicates
- * guarded compaction summaries across hooks, and registers Provimux HTTP Responses as `"unpinned_responses"`.
+ * `message_stop` `provimux_account` receipts (and reads the `provimux_billing_mode` beside them) via Pi 1.8's
+ * `onProviderStreamEvent`, deduplicates guarded compaction summaries across hooks, and registers Provimux HTTP
+ * Responses as `"unpinned_responses"`.
  */
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { KeeperTurnOutcome, ProvimuxBridgeClient } from "./bridge-client.ts";
@@ -26,6 +27,7 @@ import {
 	classifyKeeperHttpError,
 	deriveKeeperPinCache,
 	isRedirectRejection,
+	KEEPER_BILLING_FIELD,
 	KEEPER_RECEIPT_FIELD,
 	KeeperPinError,
 	type GuardedDispatchHandle,
@@ -129,6 +131,7 @@ export class KeeperPinController {
 		const baseFetch = options.baseFetch ?? globalThis.fetch;
 		const receipt = {
 			marker: null as string | null,
+			billingMode: null as string | null,
 			stopCount: 0,
 			invalidated: false,
 			errorEvent: undefined as string | undefined,
@@ -320,6 +323,8 @@ export class KeeperPinController {
 					if (receipt.stopCount > 1 || (rawMarker !== undefined && !isValidKeeperMarker(rawMarker)))
 						receipt.invalidated = true;
 					else if (rawMarker !== undefined) receipt.marker = rawMarker;
+					const rawBilling = data[KEEPER_BILLING_FIELD];
+					if (receipt.stopCount === 1) receipt.billingMode = typeof rawBilling === "string" ? rawBilling : null;
 				} else if (receipt.stopCount > 0 && type !== "ping") {
 					receipt.invalidated = true;
 				}

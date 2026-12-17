@@ -5,6 +5,7 @@
  */
 import type { Api, Model, Usage } from "@earendil-works/pi-ai";
 import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
+import { billingFlip, listedBillingOf } from "./billing-watch.ts";
 import type { KeeperTurnOutcome } from "./bridge-client.ts";
 import { latestWrite } from "./cache-state.ts";
 import type { Payload } from "./cached-request.ts";
@@ -140,6 +141,12 @@ export class PaidGate {
 				? (served[0]?.billingMode ?? null)
 				: undefined;
 		const modelRoute = isGateway ? this.routes.gatewayModelRoute(ask.model.provider, ask.model.id) : undefined;
+		if (!forLedger && (kind === "refresh" || ask.timed)) {
+			const period = this.state.period;
+			const ofModel = period?.model === `${ask.model.provider}/${ask.model.id}` ? period.billing : undefined;
+			const flip = billingFlip(ofModel, marker, listedBillingOf(modelRoute?.accounts));
+			if (flip) return { ok: false as const, reason: flip, halt: false };
+		}
 		const gateway: GatewayServing | undefined = isGateway
 			? {
 					model: ask.model.id,

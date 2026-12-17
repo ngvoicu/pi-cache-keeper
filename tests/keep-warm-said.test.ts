@@ -275,3 +275,30 @@ test("a session left to Pi from its start is said once: not after every answer; 
 	cold.emit("session_start", { reason: "startup" });
 	assert.equal(leftSaid(cold).length, 0, "the footer has no label either");
 });
+
+test("what keeping warm says on a direct route, by its billing: money billed per use, the plan's quota on a login", async () => {
+	const said = async (login: boolean) => {
+		clock();
+		fresh({ compactBeforeExpiry: false });
+		const h = harness({ lifetime: 300, cost: WITH_WRITE, ui: true, login });
+		h.emit("agent_settled");
+		await h.idle(280_000);
+		return { lines: h.entries.map((e) => e.data.text as string), footer: h.statuses.at(-1)?.text ?? "" };
+	};
+	const key = await said(false);
+	assert.deepEqual(key.lines, [
+		`Cache warmed (pi-cache-keeper, refresh 1): 99% of 600k from the cache, $0.18; 1 of 11 refreshes, $0.18 spent ${E}, a miss costs $2.07`,
+	]);
+	const plan = await said(true);
+	assert.equal(plan.lines.length, 1, JSON.stringify(plan.lines));
+	assert.match(
+		plan.lines[0]!,
+		/^Cache warmed \(pi-cache-keeper, refresh 1\): 99% of 600k from the cache; 1 of \d+ refreshes, on a plan, quota rather than money$/,
+	);
+	// The footer counts the plan's refreshes, no money spent (its price label is the route's, as before).
+	assert.match(plan.footer, / · keep-warm 2h until \d\d:\d\d, 1 of \d+ refreshes · /, plan.footer);
+	assert.doesNotMatch(plan.footer, /spent|a miss costs/, plan.footer);
+	const trace = traces().find((r) => r.action === "warm");
+	assert.equal(trace?.billing, "included");
+	assert.equal(trace.budget.billing, "included");
+});

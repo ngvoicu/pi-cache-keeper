@@ -5,6 +5,7 @@
  */
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { responseBilling } from "./billing-watch.ts";
 import type { CacheView } from "./cache-clock.ts";
 import type { Payload } from "./cached-request.ts";
 import type { ClockView } from "./clock-view.ts";
@@ -191,6 +192,19 @@ export function settleRefresh(
 		reportedPrompt > 0 &&
 		!runner.gate.priceHoldsAt(ctx, request, attempt.sentQuote, reportedPrompt, paid?.upstreams);
 	const tracedUsage = billed ? traceUsage(reportedUsage, bookedTotal(booked)) : undefined;
+	const { sentQuote } = attempt;
+	const billing = {
+		billing: responseBilling({
+			stamped: guarded?.outcome().receipt,
+			read: (served) => runner.routes.readFor(request.model, served, { request }),
+			served: paid?.upstreams ?? runner.routes.answers.answeredFor(request.model),
+			receipt: paid?.receipt,
+			quote: sentQuote,
+			period: attempt.out ? period : undefined,
+		}),
+	};
+	// Noted as the response told it; a change noted before the send would have refused it.
+	const billingChanged = attempt.out ? period.billing?.changed : undefined;
 	const receiptCheck =
 		guarded && attempt.out && !aborted && !withheld && !baseFailed && !pinFailure
 			? guarded.verifyReceipt(response, aborted)
@@ -221,7 +235,12 @@ export function settleRefresh(
 	let ended: ReturnType<ClockView["endWarm"]> | Partial<Handed> | undefined;
 	if (attempt.out && reportedUsage) period.clock.wrote(written(reportedUsage, paid?.receipt));
 	if (attempt.out) {
-		ended = verdict === "miss" ? undefined : endIfBudgetReached();
+		// A change of billing ends warming before anything else: no further refresh is sent on a billing not agreed to.
+		ended = billingChanged
+			? runner.clock.endWarm(period, "billing", billingChanged)
+			: verdict === "miss"
+				? undefined
+				: endIfBudgetReached();
 		let notHit: [WarmStop, string] | undefined;
 		if (verdict === "miss") notHit = ["missed", failed ? `${missReason} before it failed: ${failure}` : missReason];
 		else if (verdict === undefined && failed) notHit = ["failed", failure];
@@ -271,6 +290,7 @@ export function settleRefresh(
 				...ended,
 				reason: "a new request or a change of session cancelled it",
 				usage: tracedUsage,
+				...billing,
 				budget: runner.clock.budgetRecord(period),
 				...leftToPiRecord,
 				...sentAs,
@@ -336,6 +356,7 @@ export function settleRefresh(
 				...ended,
 				reason: failure,
 				usage: tracedUsage,
+				...billing,
 				budget: runner.clock.budgetRecord(period),
 				...leftToPiRecord,
 				...sentAs,
@@ -353,6 +374,7 @@ export function settleRefresh(
 				seconds,
 				...(ended ?? limitEnded),
 				usage: tracedUsage,
+				...billing,
 				budget: runner.clock.budgetRecord(period),
 				...leftToPiRecord,
 				...sentAs,

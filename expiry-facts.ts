@@ -128,7 +128,9 @@ export function expiryFacts(
 				: heldTo(written) && heldTo(request)
 					? undefined
 					: LIFETIME_CHANGED;
-	const preview = previewed ? gate.preview("summary", ctx, { model, request, size: tokens ?? 0 }) : undefined;
+	const preview = previewed
+		? gate.preview("summary", ctx, { model, request, size: tokens ?? 0, timed: true })
+		: undefined;
 	const refusal = preview && !preview.ok ? preview.reason : undefined;
 	const period = state.period;
 	return {

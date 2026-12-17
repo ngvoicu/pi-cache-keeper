@@ -17,6 +17,7 @@ import {
 	type SessionBeforeCompactEvent,
 	type SessionBeforeCompactResult,
 } from "@earendil-works/pi-coding-agent";
+import { responseBilling } from "./billing-watch.ts";
 import type { CacheView } from "./cache-clock.ts";
 import {
 	checkpointSummary,
@@ -216,7 +217,7 @@ export class Compactor {
 		};
 		record.request = requestInfo;
 		const summarySize = sizeOf(estimateTokens(instruction));
-		const asked: QuoteAsk = { model: request.model, request, ...summarySize };
+		const asked: QuoteAsk = { model: request.model, request, ...summarySize, ...(fromExpiry ? { timed: true } : {}) };
 		const ask = (): Verdict => this.gate.quoteFor("summary", ctx, asked);
 		const approved = ask();
 		if (!approved.ok) return refused(approved.reason);
@@ -374,9 +375,16 @@ export class Compactor {
 				? this.gate.ledger("summary", ctx, request.model, response.usage, request, paid?.upstreams, paid?.receipt)
 				: null;
 		this.state.lastBooked = cost ? cost.total : null;
-		record.billing = this.routes.readFor(request.model, this.routes.servedNow(request.model), {
-			request,
-		}).values.raw_billing;
+		// Billed as the response tells, else as quoted; a change of billing it shows refuses the idle period's timed sends.
+		const period = this.state.period;
+		record.billing = responseBilling({
+			stamped: guarded?.outcome().receipt,
+			read: (served) => this.routes.readFor(request.model, served, { request }),
+			served: paid?.upstreams ?? this.routes.answers.answeredFor(request.model),
+			receipt: paid?.receipt,
+			quote: sentQuote,
+			period: period?.model === `${request.model.provider}/${request.model.id}` ? period : undefined,
+		});
 		record.response = {
 			stopReason: response.stopReason,
 			seconds: (Date.now() - started) / 1000,

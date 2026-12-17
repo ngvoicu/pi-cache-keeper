@@ -5,12 +5,19 @@ import { join } from "node:path";
 import { mock, test } from "node:test";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { PROVIMUX_BRIDGE_VERSION, ProvimuxBridgeClient, type UnattributedReason } from "../bridge-client.ts";
+import { BILLING_CHANGED } from "../billing-watch.ts";
+import {
+	type ModelRouteView,
+	PROVIMUX_BRIDGE_VERSION,
+	ProvimuxBridgeClient,
+	type UnattributedReason,
+} from "../bridge-client.ts";
 import { createCacheKeeperExtension } from "../index.ts";
 import { ANSWER_ROUTE_TYPE, KeeperState } from "../profile-state.ts";
 import * as R from "../readings/index.ts";
 import { RouteReader } from "../route-reader.ts";
 import { getProfileRuntime } from "../runtime.ts";
+import { noticeOf } from "../warm-notice.ts";
 import { catalogOf, createFakeProvimuxBridge, resetProcessModelData, summary } from "./data-fixture.ts";
 
 const AT = "2026-12-01T12:00:00.000Z";
@@ -222,6 +229,17 @@ async function runResponsesKeeperScenario(
 		hasUI?: boolean;
 		compactFirst?: boolean;
 		untilSec?: number;
+		/** The billing mode the gateway lists for account A, which the answer was billed on; entry A bills by it. */
+		listedBilling?: string | null;
+		/** Once Pi is idle after the answer: `routesWith(mode)` lists account A billed on `mode`. */
+		onIdle?: (
+			bridge: ReturnType<typeof createFakeProvimuxBridge>,
+			routesWith: (mode: string | null) => Record<string, ModelRouteView>,
+		) => void;
+		/** Only the idle period: no compaction or /cache-keeper-warm after it. */
+		idleOnly?: boolean;
+		/** providers.dev's readings the gateway serves, in place of the scenario's. */
+		catalog?: R.ReadingsCatalog;
 	},
 ) {
 	const dir = withTempDir(t, "pck-f1-e2e-");
@@ -249,7 +267,13 @@ async function runResponsesKeeperScenario(
 	const entryB = "openrouter/openai/gpt-6" as R.Ref;
 	const acctA = "a.aaaaaaaaaaaaaaaaaaaa";
 	const acctB = "a.bbbbbbbbbbbbbbbbbbbb";
-	const mkRespAcc = (account: string, priority: number, kind: "oauth" | "apikey", entry: R.Ref) => ({
+	const mkRespAcc = (
+		account: string,
+		priority: number,
+		kind: "oauth" | "apikey",
+		entry: R.Ref,
+		billing_mode: string | null = null,
+	) => ({
 		provider: entry.split("/")[0]!,
 		kind,
 		priority,
@@ -261,37 +285,48 @@ async function runResponsesKeeperScenario(
 			answered: [entry],
 			expected: entry,
 			adds: {},
-			billing_mode: null,
+			billing_mode,
 		},
 	});
-	const catalog = catalogOf([
-		summary(entryA, {
-			short: 300,
-			cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2 },
-			window: 400_000,
-			maxOutput: 32_000,
-		}),
-		summary(entryB, {
-			short: 300,
-			cost: { input: 10, output: 50, cacheRead: 1.0, cacheWrite: 10 },
-			window: 400_000,
-			maxOutput: 32_000,
-		}),
-	]);
+	const catalog =
+		opts.catalog ??
+		catalogOf([
+			summary(entryA, {
+				short: 300,
+				cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2 },
+				window: 400_000,
+				maxOutput: 32_000,
+				...(opts.listedBilling !== undefined
+					? {
+							billingRules: [
+								{ when: { billing_mode: "included" }, value: "included" },
+								{ when: { billing_mode: "usage_credits" }, value: "per_use" },
+							] as R.Table<R.Billing>,
+						}
+					: {}),
+			}),
+			summary(entryB, {
+				short: 300,
+				cost: { input: 10, output: 50, cacheRead: 1.0, cacheWrite: 10 },
+				window: 400_000,
+				maxOutput: 32_000,
+			}),
+		]);
+	const routesWith = (mode: string | null): Record<string, ModelRouteView> => ({
+		"gpt-6": {
+			modelId: "gpt-6",
+			ownedBy: "openai",
+			registeredApi: "openai-responses",
+			accounts: [mkRespAcc(acctA, 10, "oauth", entryA, mode), mkRespAcc(acctB, 1, "apikey", entryB)],
+		},
+	});
 	const bus = makeBus();
 	const bridge = createFakeProvimuxBridge(bus, {
 		agentDir: dir,
 		rootOrigin: "http://127.0.0.1:19111",
 		catalog,
 		...(opts.keeperOutcomesSupported !== undefined ? { keeperOutcomesSupported: opts.keeperOutcomesSupported } : {}),
-		routes: {
-			"gpt-6": {
-				modelId: "gpt-6",
-				ownedBy: "openai",
-				registeredApi: "openai-responses",
-				accounts: [mkRespAcc(acctA, 10, "oauth", entryA), mkRespAcc(acctB, 1, "apikey", entryB)],
-			},
-		},
+		routes: routesWith(opts.listedBilling ?? null),
 	});
 	t.after(() => bridge.dispose());
 
@@ -472,6 +507,7 @@ async function runResponsesKeeperScenario(
 		api: "responses",
 		registeredApi: "openai-responses",
 		sessionId,
+		...(opts.listedBilling !== undefined ? { billingMode: opts.listedBilling } : {}),
 	});
 	emit("message_end", { message: replyMsg });
 	branch.push({
@@ -489,10 +525,13 @@ async function runResponsesKeeperScenario(
 		message: replyMsg,
 	} as SessionEntry);
 	emit("agent_settled", { aborted: false });
+	opts.onIdle?.(bridge, routesWith);
 
 	let compact1: unknown;
 	let compact2: unknown;
-	if (opts.compactFirst) {
+	if (opts.idleOnly) {
+		await until(opts.untilSec ?? 600);
+	} else if (opts.compactFirst) {
 		compact1 = await tryCompact();
 		await flush();
 		compact2 = await tryCompact();
@@ -507,8 +546,19 @@ async function runResponsesKeeperScenario(
 		.split("\n")
 		.filter(Boolean)
 		.map((l) => JSON.parse(l));
+	// What Pi's own idle warmer is told, asking once the period has run.
+	const piWarming = (
+		emit("cache_warming_decision", {
+			type: "cache_warming_decision",
+			warmCost: 0.01,
+			missCost: 0.19,
+			continuationProbability: 0.15,
+			action: "warm",
+		}) as { action?: string } | undefined
+	)?.action;
 	emit("session_shutdown");
 	return {
+		piWarming,
 		sends,
 		summariesSent,
 		statuses,
@@ -757,4 +807,252 @@ test("session_tree clears answeredBy/paidOutcomes, and namedAnswers preserves pr
 	handlers.get("session_tree")?.({}, ctx);
 	assert.equal(statuses.at(-1)?.includes("⚠ answered by"), false, "session_tree clears transient answeredBy");
 	handlers.get("session_shutdown")?.({}, ctx);
+});
+
+// A change of billing on the answering account, while Pi is idle: an account moved between plan allowance and usage
+// credits. The billing a period rests on is its answer's, as of that answer; what can be seen is checked before a send,
+// and what only a response shows ends warming at once.
+const ACCOUNT_A = "a.aaaaaaaaaaaaaaaaaaaa";
+const MODE_WORDS: Record<string, string> = { included: "plan allowance", usage_credits: "usage credits" };
+const words = (mode: string | null) => (mode ? MODE_WORDS[mode]! : "billing not known");
+const CLASS_OF: Record<string, R.Billing> = { included: "included", usage_credits: "per_use" };
+
+test("a change of billing the gateway lists while Pi is idle refuses the next refresh before it is sent: both ways, and to not known", async (t) => {
+	const flips: Array<[string, string | null]> = [
+		["usage_credits", "included"],
+		["included", "usage_credits"],
+		["included", null],
+	];
+	for (const [was, is] of flips) {
+		const label = `${was} -> ${is}`;
+		const res = await runResponsesKeeperScenario(t, {
+			keeperOutcomesSupported: true,
+			listedBilling: was,
+			onIdle: (bridge, routesWith) => bridge.setRoutes(routesWith(is)),
+			idleOnly: true,
+			untilSec: 1_200,
+			onRefresh: () => assert.fail(`${label}: no refresh may be sent`),
+		});
+		assert.equal(res.sends, 0, `${label}: nothing on the wire`);
+		const ended = res.traces.find((r) => r.event === "warm" && r.stop);
+		assert.equal(ended?.stop, "billing", `${label}: ${JSON.stringify(ended)}`);
+		assert.equal(ended.action, "skip", label);
+		const reason = `${BILLING_CHANGED}: the gateway now lists account ${ACCOUNT_A} ${is ? `as billed on ${words(is)}` : "with its billing not known"} (${words(was)} when Pi went idle)`;
+		assert.equal(ended.reason, reason, label);
+		const notice = noticeOf(ended);
+		assert.equal(notice?.level, "warning", label);
+		assert.equal(
+			notice?.text,
+			`Keep-warm ended until your next message: ${reason}; 0 of 18 refreshes, billing not known`,
+			label,
+		);
+		// The footer's last line before the session ends (it clears it then).
+		const footer = res.statuses.filter(Boolean).at(-1) ?? "";
+		assert.match(footer, /⚠ keep-warm ended \(the billing changed\): 0 of 18 refreshes, billing not known · /, label);
+		assert.equal(res.traces.filter((r) => r.event === "warm" && r.stop).length, 1, `${label}: ended once`);
+		assert.equal(res.piWarming, "stop", `${label}: Pi's own warming stays stopped`);
+	}
+});
+
+test("a change of billing only the response shows: the record shows the billing it reported, and warming stops at once, both ways", async (t) => {
+	const refreshesOn = async (was: string, is: string) =>
+		runResponsesKeeperScenario(t, {
+			keeperOutcomesSupported: true,
+			listedBilling: was,
+			idleOnly: true,
+			untilSec: 1_500,
+			onRefresh: (bridge, sessionId) =>
+				bridge.emitKeeperOutcome({
+					kind: "attributed",
+					modelId: "gpt-6",
+					account: ACCOUNT_A,
+					entry: "openai-codex/gpt-6" as R.Ref,
+					billingMode: is,
+					sessionId,
+				}),
+		});
+	// The control: billed as the answer was, warming goes on.
+	for (const mode of ["included", "usage_credits"]) {
+		const same = await refreshesOn(mode, mode);
+		assert.ok(same.sends >= 2, `${mode}: warming goes on (${same.sends} refreshes)`);
+		assert.ok(
+			same.traces.every((r) => r.stop !== "billing"),
+			mode,
+		);
+	}
+	for (const [was, is] of [
+		["included", "usage_credits"],
+		["usage_credits", "included"],
+	] as const) {
+		const label = `${was} -> ${is}`;
+		const res = await refreshesOn(was, is);
+		assert.equal(res.sends, 1, `${label}: no refresh after the one that showed it`);
+		const warm = res.traces.find((r) => r.event === "warm" && r.usage);
+		assert.equal(warm?.billing, CLASS_OF[is], `${label}: the record shows the billing reported`);
+		// Warming ends once, for the billing, as the receipt arrives (where the clock also reads another route) or as the
+		// refresh settles.
+		const ends = res.traces.filter((r) => r.event === "warm" && r.stop);
+		assert.equal(ends.length, 1, `${label}: ${JSON.stringify(ends)}`);
+		const [ended] = ends;
+		assert.equal(ended.stop, "billing", label);
+		assert.equal(res.piWarming, "stop", `${label}: Pi's own warming stays stopped`);
+		const reason = `${BILLING_CHANGED}: a pi-cache-keeper request was billed on ${words(is)}, the one before on ${words(was)}`;
+		assert.equal(ended.reason, reason, label);
+		const notice = noticeOf(ended);
+		assert.equal(notice?.level, "warning", label);
+		assert.ok(notice?.text.includes(reason), `${label}: ${notice?.text}`);
+		// The period's amounts no longer rest on one billing; the refresh's own cost is money only where it was billed per
+		// use.
+		const warmed = noticeOf(warm)?.text ?? "";
+		const cost = is === "usage_credits" ? ", \\$0\\.01" : "";
+		assert.match(
+			warmed,
+			new RegExp(
+				`^Cache warmed \\(pi-cache-keeper, refresh 1\\): 99% of 100k from the cache${cost}; 1 of 18 refreshes, billing not known`,
+			),
+			`${label}: ${warmed}`,
+		);
+		assert.match(noticeOf(ended)?.text ?? "", /; 1 of 18 refreshes, billing not known/, label);
+		assert.doesNotMatch(noticeOf(ended)?.text ?? "", /\$/, label);
+		assert.ok(
+			res.statuses.some((line) => line.includes("billing changed")),
+			`${label}: the footer says it`,
+		);
+	}
+});
+
+test("what keeping warm says through Provimux, by the billing of the answer: money per use, quota on a plan, nothing where not known", async (t) => {
+	const cases: Array<[string | null, RegExp]> = [
+		[
+			"usage_credits",
+			/^Cache warmed \(pi-cache-keeper, refresh 1\): 99% of 100k from the cache, \$[0-9.]+; 1 of \d+ refreshes, \$[0-9.]+ spent \(estimated at providers\.dev's published prices\), a miss costs \$[0-9.]+$/,
+		],
+		[
+			"included",
+			/^Cache warmed \(pi-cache-keeper, refresh 1\): 99% of 100k from the cache; 1 of \d+ refreshes, on a plan, quota rather than money$/,
+		],
+		[
+			null,
+			/^Cache warmed \(pi-cache-keeper, refresh 1\): 99% of 100k from the cache; 1 of \d+ refreshes, billing not known$/,
+		],
+	];
+	for (const [mode, says] of cases) {
+		const res = await runResponsesKeeperScenario(t, {
+			keeperOutcomesSupported: true,
+			listedBilling: mode,
+			idleOnly: true,
+			untilSec: 400,
+			onRefresh: (bridge, sessionId) =>
+				bridge.emitKeeperOutcome({
+					kind: "attributed",
+					modelId: "gpt-6",
+					account: ACCOUNT_A,
+					entry: "openai-codex/gpt-6" as R.Ref,
+					billingMode: mode,
+					sessionId,
+				}),
+		});
+		const warm = res.traces.find((r) => r.event === "warm" && r.usage);
+		assert.equal(warm?.billing, mode ? CLASS_OF[mode] : null, String(mode));
+		assert.match(noticeOf(warm)?.text ?? "", says, String(mode));
+		const footer = res.statuses.at(-1) ?? "";
+		if (mode !== "usage_credits") assert.doesNotMatch(footer, /\$/, `${mode}: ${footer}`);
+	}
+});
+
+test("a billing class the gateway's readings republish while Pi is idle (same account, same mode listed): the refresh is refused before it is sent, both ways", async (t) => {
+	const entryA = "openai-codex/gpt-6" as R.Ref;
+	// providers.dev's table for entry A, by the account's billing mode: as when Pi went idle, then republished.
+	const catalogBilling = (billing: R.Billing) =>
+		catalogOf([
+			summary(entryA, {
+				short: 300,
+				cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2 },
+				window: 400_000,
+				maxOutput: 32_000,
+				billingRules: [{ when: { billing_mode: "usage_credits" }, value: billing }],
+			}),
+			summary("openrouter/openai/gpt-6" as R.Ref, {
+				short: 300,
+				cost: { input: 10, output: 50, cacheRead: 1.0, cacheWrite: 10 },
+				window: 400_000,
+				maxOutput: 32_000,
+			}),
+		]);
+	const words: Record<string, string> = { per_use: "billed per use", included: "included in a plan" };
+	for (const [was, is] of [
+		["per_use", "included"],
+		["included", "per_use"],
+	] as const) {
+		const label = `${was} -> ${is}`;
+		const res = await runResponsesKeeperScenario(t, {
+			keeperOutcomesSupported: true,
+			listedBilling: "usage_credits",
+			catalog: catalogBilling(was),
+			onIdle: (bridge) => bridge.setCatalog(catalogBilling(is)),
+			idleOnly: true,
+			untilSec: 1_200,
+			onRefresh: () => assert.fail(`${label}: no refresh may be sent`),
+		});
+		assert.equal(res.sends, 0, `${label}: nothing on the wire`);
+		const ended = res.traces.find((r) => r.event === "warm" && r.stop);
+		assert.equal(ended?.stop, "billing", `${label}: ${JSON.stringify(ended)}`);
+		assert.equal(ended.reason, `${BILLING_CHANGED}: ${words[was]} when Pi went idle, ${words[is]} now`, label);
+	}
+});
+
+test("another account answering a refresh, billed otherwise, is a fallback, not a change of billing on the answering account", async (t) => {
+	const res = await runResponsesKeeperScenario(t, {
+		keeperOutcomesSupported: true,
+		listedBilling: "included",
+		idleOnly: true,
+		untilSec: 1_200,
+		onRefresh: (bridge, sessionId) =>
+			bridge.emitKeeperOutcome({
+				kind: "attributed",
+				modelId: "gpt-6",
+				account: "a.bbbbbbbbbbbbbbbbbbbb",
+				entry: "openrouter/openai/gpt-6" as R.Ref,
+				billingMode: "usage_credits",
+				sessionId,
+			}),
+	});
+	assert.equal(res.sends, 1, "no refresh after the fallback");
+	const ends = res.traces.filter((r) => r.event === "warm" && r.stop);
+	assert.equal(ends.length, 1, JSON.stringify(ends));
+	assert.equal(ends[0].stop, "unable");
+	// The fallback ends warming as another route, as before; no billing is claimed for the answering account.
+	assert.match(ends[0].reason, /a\.b{20}/);
+	assert.ok(
+		res.traces.every((r) => !String(r.reason ?? "").startsWith(BILLING_CHANGED)),
+		"no change of billing claimed",
+	);
+	assert.equal(res.piWarming, "stop");
+});
+
+test("a summary through Provimux shows the billing its receipt reported: the plan, or usage credits where the account moved", async (t) => {
+	for (const [told, billing] of [
+		["included", "included"],
+		["usage_credits", "per_use"],
+	] as const) {
+		const res = await runResponsesKeeperScenario(t, {
+			keeperOutcomesSupported: true,
+			listedBilling: "included",
+			compactFirst: true,
+			untilSec: 60,
+			onRefresh: () => {},
+			onSummary: (bridge, sessionId) =>
+				bridge.emitKeeperOutcome({
+					kind: "attributed",
+					modelId: "gpt-6",
+					account: "a.aaaaaaaaaaaaaaaaaaaa",
+					entry: "openai-codex/gpt-6" as R.Ref,
+					billingMode: told,
+					sessionId,
+				}),
+		});
+		const compacted = res.traces.filter((r) => r.event === "compact" && r.response);
+		assert.ok(compacted.length >= 1 && compacted.length === res.summariesSent, told);
+		for (const record of compacted) assert.equal(record.billing, billing, `${told}: ${JSON.stringify(record)}`);
+	}
 });

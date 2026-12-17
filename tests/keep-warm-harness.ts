@@ -123,6 +123,8 @@ export interface Options {
 	report?: unknown;
 	/** The session's id (another session of the same Pi process, as after /new). */
 	session?: string;
+	/** Pi is signed in to the model's provider with a subscription login (its `-login` reading: billed on the plan). */
+	login?: boolean;
 }
 
 // The store the harnesses saved for their models (each model's own values, the last harness's for a model it shares),
@@ -312,8 +314,8 @@ export function harness(options: Options = {}) {
 			},
 		},
 		modelRegistry: {
-			isUsingOAuth: () => false,
-			getProvider: () => undefined,
+			isUsingOAuth: () => options.login === true,
+			getProvider: () => (options.login ? { auth: { oauth: { isSubscription: true } } } : undefined),
 			getAvailable: () => [ctx.model],
 			streamSimple: (
 				_model: unknown,

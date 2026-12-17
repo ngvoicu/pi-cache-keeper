@@ -119,9 +119,10 @@ export interface FullTrace {
 /**
  * Why keeping warm ended for the rest of an idle period: the budget (refreshing has cost as much as one cache miss, or
  * 10 refreshes without prices), the time limit (the cache lasts to the end of the window), a refresh that missed the
- * cache, a refresh that failed, a request that can no longer be re-sent, or a /cache-keeper-stop.
+ * cache, a refresh that failed, a request that can no longer be re-sent, a /cache-keeper-stop, or a change of the
+ * billing since the answer (billing-watch.ts).
  */
-export type WarmStop = "budget" | "limit" | "missed" | "failed" | "unable" | "unknown" | "stopped";
+export type WarmStop = "budget" | "limit" | "missed" | "failed" | "unable" | "unknown" | "stopped" | "billing";
 
 export interface WarmTrace extends TimerContext {
 	event: "warm";
@@ -142,6 +143,8 @@ export interface WarmTrace extends TimerContext {
 	idleMinutes?: number;
 	seconds?: number;
 	usage?: TraceUsage;
+	/** The refresh's billing, as its response reported it, else as quoted: its cost is money only where billed per use. */
+	billing?: TraceBilling;
 	/**
 	 * What the extension's refreshes did in this idle period against its limit ("count"): the refreshes sent against as
 	 * many as one cache miss pays for (`limit`), the cache writes they reported against a tenth of the context, and the
@@ -157,6 +160,8 @@ export interface WarmTrace extends TimerContext {
 				writeLimit: number;
 				spent: number | null;
 				missCost: number;
+				/** The period's billing: its amounts are money only where it is billed per use. */
+				billing?: TraceBilling;
 		  }
 		| { unit: "usd" | "refreshes"; spent: number; limit: number; next?: number };
 	/** Set on the one record where keeping warm ended for the rest of the idle period. */

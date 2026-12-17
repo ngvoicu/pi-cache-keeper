@@ -235,7 +235,7 @@ export function measuredCaveat(seconds: number, hitRate: number | null): string 
 }
 
 export const QUOTA_WARNING =
-	"On a subscription this spends plan quota, not money, and saves no money: one summary request about the size of your context each time the session sits idle to the edge of the cache lifetime, including sessions you never come back to.";
+	"Billed on a plan as of the last answer, this spends plan quota rather than money, and saves no money: one summary request about the size of your context each time the session sits idle to the edge of the cache lifetime, including sessions you never come back to. That billing is not guaranteed for the summary: the provider can move the account to usage credits while Pi is idle, and only an answer shows how a request was billed.";
 
 /** What to say beside a route's status: the measured lifetime's caveat on "use" formats, the quota on a plan. */
 export function caveatsOf(facts: Pick<ExpiryFacts, "model" | "measured" | "lifetime" | "included">): string[] {

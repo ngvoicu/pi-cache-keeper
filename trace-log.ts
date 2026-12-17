@@ -2,7 +2,7 @@
 import { formatDuration, formatTokens, formatWindow } from "./format.ts";
 import { formatUsd } from "./keep-warm.ts";
 import type { ColdTrace, CompactTrace, TraceBilling, TraceRecord, TraceUsage, Trigger, WarmTrace } from "./trace.ts";
-import { amountsText, stopLabel } from "./warm-notice.ts";
+import { amountsText, costBeside, ON_A_PLAN, spentText as billedText, stopLabel } from "./warm-notice.ts";
 
 const TRIGGER_LABELS: Record<Trigger, string> = {
 	manual: "/compact",
@@ -25,11 +25,9 @@ function cacheShare(usage: TraceUsage): string {
 /** A call's estimated cost, as the texts say it. */
 export const costText = (usage: TraceUsage): string => (usage.costUnknown ? "cost unknown" : formatCost(usage.cost));
 
-const ON_A_PLAN = "on a plan, quota rather than money";
-
 /** A compaction's cost: money only where the route bills per use; on a plan, its quota; else no amount. */
 const spentText = (usage: TraceUsage, billing: TraceBilling | undefined): string =>
-	billing === "per_use" ? costText(usage) : billing === "included" ? ON_A_PLAN : "billing not known";
+	billedText(costText(usage), billing);
 
 /**
  * A fallback summary's cost, as its requests recorded it: a cost is shown as that cost (also through a route announced
@@ -41,10 +39,11 @@ function coldCostText(usage: TraceUsage, via: ColdTrace["via"]): string {
 	return via === "sub" ? "on a subscription" : "no price";
 }
 
-function budgetText(budget: NonNullable<WarmTrace["budget"]>): string {
-	if (budget.unit === "count") return amountsText(budget);
-	if (budget.unit === "usd") return `${formatUsd(budget.spent)} of ${formatUsd(budget.limit)} (one cache miss) spent`;
-	return `${budget.spent} of at most ${budget.limit} refreshes (no prices)`;
+function budgetText(budget: NonNullable<WarmTrace["budget"]>, billing: TraceBilling | undefined): string {
+	if (budget.unit === "refreshes") return `${budget.spent} of at most ${budget.limit} refreshes (no prices)`;
+	if (budget.unit === "usd")
+		return billedText(`${formatUsd(budget.spent)} of ${formatUsd(budget.limit)} (one cache miss) spent`, billing);
+	return amountsText(budget, billing);
 }
 
 /** A cost against Pi's: "40% less", "about the same", "30% more", "2.5× as much". */
@@ -120,8 +119,9 @@ export function describeTrace(record: TraceRecord): string {
 				: `${time} cache expires in ${record.secondsLeft}s: not compacting, ${record.reason}`;
 		case "warm": {
 			const idle = record.idleMinutes === undefined ? "" : `, idle ${record.idleMinutes} min`;
-			const used = record.usage ? `: ${cacheShare(record.usage)}, ${costText(record.usage)}` : "";
-			const budget = record.budget ? `; ${budgetText(record.budget)}` : "";
+			const cost = record.usage && costBeside(costText(record.usage), record.billing, record.budget !== undefined);
+			const used = record.usage ? `: ${cacheShare(record.usage)}${cost ? `, ${cost}` : ""}` : "";
+			const budget = record.budget ? `; ${budgetText(record.budget, record.billing)}` : "";
 			const ended = record.stop ? `; keep-warm ended (${stopLabel(record.stop)})` : "";
 			const leftToPi = record.leftToPi ? `; ${record.leftToPi}` : "";
 			if (record.action === "warm") return `${time} kept the cache warm${idle}${used}${budget}${ended}`;
