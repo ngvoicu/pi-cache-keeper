@@ -626,3 +626,63 @@ test("a lifetime this extension wrote on a route two entries may serve now stops
 		"the user's value over the written one",
 	);
 });
+
+test("standalone, signed in since the data on disk was fetched: the entry fetched after Pi started is the second one, and Pi is told to stop", async (t) => {
+	t.after(() => mock.timers.reset());
+	t.after(() => rmSync(OVERRIDES, { force: true }));
+	withRetention(t, undefined);
+	clock();
+	fresh({ keepWarmMinutes: 0, compactBeforeExpiry: false, cacheRetention: "short" });
+	const gpt = MODELS.openai["gpt-6.1-sol"];
+	const entry = (provider: string, short: number) =>
+		summary(`${provider}/${gpt.id}`, {
+			window: 1_000_000,
+			maxOutput: 128_000,
+			short,
+			cost: WITH_WRITE,
+			source: { short: "measured", long: "measured" },
+			...(provider === "openai-codex" ? { access: "subscription" as const } : {}),
+		});
+	// Pi's openai: an API key reaches openai's entry; Sign in with ChatGPT reaches openai-codex's or openai's.
+	const piProviders = { openai: { apiKey: ["openai"], login: ["openai-codex", "openai"] } };
+	const published = store([entry("openai", 1800), entry("openai-codex", 300)], { piProviders });
+	// What the API-key session left: openai's shard alone on disk, and the lifetime this extension wrote from it.
+	writeStore(dir, store([entry("openai", 1800)], { piProviders }));
+	writeFileSync(
+		OVERRIDES,
+		JSON.stringify({ version: 1, written: { openai: { [gpt.id]: { promptCache: { short: 1800 } } } } }),
+	);
+	const asked: string[] = [];
+	const realFetch = globalThis.fetch;
+	t.after(() => (globalThis.fetch = realFetch));
+	globalThis.fetch = (async (input: string | URL | Request) => {
+		const path = new URL(String(input)).pathname;
+		asked.push(path);
+		const body =
+			path === "/api/v3/meta"
+				? published.meta.body
+				: published.providers[decodeURIComponent(path.slice("/api/v3/readings/".length))]?.body;
+		return body ? new Response(JSON.stringify(body)) : new Response("", { status: 404 });
+	}) as typeof fetch;
+	const sent = await adapterPayload(gpt, { maxTokens: 8192, cacheRetention: "short" }, systemAndUser);
+	const h = harness({
+		ui: true,
+		model: { ...gpt, cost: WITH_WRITE, promptCache: { short: 1800 } },
+		sent,
+		stream: viaRealAdapter(gpt),
+	});
+	Object.assign(h.ctx.modelRegistry, {
+		isUsingOAuth: () => true,
+		getProvider: () => ({ auth: { oauth: { isSubscription: true } } }),
+	});
+	h.emit("session_start", { reason: "startup" });
+	h.emit("agent_settled");
+	assert.equal(h.decide(), undefined, "the data on disk lacks the sign-in's second shard: unread, Pi warms");
+	for (let turn = 0; turn < 30; turn++) await new Promise((resolve) => setImmediate(resolve));
+	assert.deepEqual(asked, ["/api/v3/readings/openai-codex"], "the refresh fetched the sign-in's second entry");
+	assert.deepEqual(h.decide(), { action: "stop" }, "two entries now: the lifetime written from one is told to stop");
+	assert.match(
+		await h.command("cache-keeper"),
+		/Pi's own warming is told to stop when it asks: Pi times its refreshes by the short tier, 30 min \(PI_CACHE_RETENTION is not "long"\), a lifetime this extension wrote into models\.json; more than one providers\.dev entry may serve this model now, /,
+	);
+});

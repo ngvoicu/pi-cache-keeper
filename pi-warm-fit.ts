@@ -105,7 +105,8 @@ export function piWarmMisfit(
 	const scheduledSeconds = model.promptCache?.[scheduled];
 	const owned = state.profile.start.writtenAtLoad?.[model.provider]?.[model.id]?.promptCache?.[scheduled];
 	if (scheduledSeconds === undefined || owned !== scheduledSeconds) return undefined;
-	const catalog = routes.catalog();
+	// The data as it is now: a refresh since Pi started may have added the entry that makes a route served by two.
+	const catalog = routes.liveCatalog();
 	const route = routes.routeOf(model);
 	// Unread data says nothing against what was written.
 	if (catalog.snapshot === null || reached(catalog, route).length === 0) return undefined;
