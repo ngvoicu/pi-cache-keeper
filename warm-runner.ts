@@ -9,7 +9,7 @@
  */
 import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
 import { convertToLlm, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { isBillingChange, quotedBillingChange } from "./billing-watch.ts";
+import { isBillingChange } from "./billing-watch.ts";
 import type { Payload } from "./cached-request.ts";
 import type { ClockView } from "./clock-view.ts";
 import { REFUSED, type Quote } from "./dispatch.ts";
@@ -131,6 +131,7 @@ export class WarmRunner {
 			model: requestPath.request.model,
 			request: requestPath.request,
 			size: period.quote?.size ?? 0,
+			timed: true,
 			...(period.quote
 				? { expected: { entry: period.quote.entry, marker: period.quote.marker, adds: period.fixed.adds } }
 				: {}),
@@ -150,8 +151,6 @@ export class WarmRunner {
 			});
 		const approved = this.gate.quoteFor("refresh", ctx, ask(period.spending.refreshes));
 		if (!approved.ok) return void endOn(approved.reason);
-		const changed = quotedBillingChange(period.quote, approved.quote);
-		if (changed) return void endOn(changed);
 		period.doneFor = sendBy;
 		const { request } = requestPath;
 		const attempt: RefreshAttempt = {
@@ -204,8 +203,6 @@ export class WarmRunner {
 			if (sendRefusal) return { ok: false, reason: sendRefusal.refuse, stop: sendRefusal.stop };
 			const atSend = this.gate.quoteFor("refresh", ctx, ask(spending.refreshes - 1));
 			if (!atSend.ok) return { ok: false, reason: atSend.reason, stop: stopOf(atSend.reason) };
-			const changed = quotedBillingChange(period.quote, atSend.quote);
-			if (changed) return { ok: false, reason: changed, stop: "billing" };
 			const differs = this.gate.sentLifetimeDiffers(
 				"refresh",
 				ctx,

@@ -5,12 +5,13 @@
  * billed the same way. What can be seen is checked:
  * - before a timed send (a refresh, a compaction before expiry), it is refused when a pi-cache-keeper request of the
  *   period was billed otherwise, or when the gateway now expects another billing for the answering account than it did
- *   when Pi went idle (`billingFlip`);
+ *   when Pi went idle (`billingFlip`), or when its quote bills otherwise than the one quoted then (`quotedBillingChange`);
  * - after a send, the billing its response reported, where it reported one (a Provimux receipt), is the billing its
  *   record shows; a change from the billing the period rests on is noted as the receipt arrives (`noteToldBilling`),
  *   and ends the period's warming with it (stop "billing"), however the change is noticed first.
  * A Claude Messages request pinned through Provimux reports its billing beside its account on `message_stop`
- * (`provimux_billing_mode`, `billingOfMode`); an older gateway stamps none, and that response's billing is not known.
+ * (`provimux_billing_mode`, `billingOfMode`). None stamped (`null`, or an older gateway) is not known where the quote
+ * stated a billing mode (an account that can move between them); an API key states none and is billed as quoted.
  */
 import type { Quote } from "./dispatch.ts";
 import type { Upstream } from "./models-overrides.ts";
@@ -18,12 +19,18 @@ import type * as R from "./readings/index.ts";
 
 export const BILLING_CHANGED = "the billing changed since the answer this rests on";
 
+/** What keep-warm's settings and status say of a refresh's billing: the last answer's, not a guarantee. */
+export const REFRESH_BILLING_CAVEAT =
+	"a refresh's billing is the last answer's, as of that answer, and not guaranteed: the provider can move the account between plan allowance and usage credits while Pi is idle, and only an answer shows how a request was billed";
+
 /** The billing mode a gateway expects for each listed account of a model: account marker → mode (null: not known). */
 export type ListedBilling = Readonly<Record<string, string | null>>;
 
 /** What an idle period knows of its billing: the gateway's listing as Pi went idle, and what its own requests showed. */
 export interface PeriodBilling {
 	readonly atStart?: ListedBilling;
+	/** The billing the answer's route was quoted as Pi went idle (null: not known); undefined where nothing was quoted. */
+	readonly quoted?: R.Billing;
 	/** The billing mode the latest pi-cache-keeper response of the period reported. */
 	seen?: string;
 	/** Why the billing changed during the period, once a response showed it: every timed send after it is refused. */
@@ -65,10 +72,10 @@ const BILLING_WORDS: Readonly<Record<string, string>> = { per_use: "billed per u
 const billingWords = (billing: R.Billing | undefined): string =>
 	(billing && BILLING_WORDS[billing]) ?? "billing not known";
 
-/** Why a refresh must not leave on `now`: its billing is not the one the period's start quote had. */
-export function quotedBillingChange(start: Quote | undefined, now: Quote): string | undefined {
-	if (start?.billing === undefined || start.billing === now.billing) return undefined;
-	return `${BILLING_CHANGED}: ${billingWords(start.billing)} when Pi went idle, ${billingWords(now.billing)} now`;
+/** Why a timed send must not leave on a quote billed `now`: not as the route was quoted as Pi went idle (`start`). */
+export function quotedBillingChange(start: R.Billing | undefined, now: R.Billing | undefined): string | undefined {
+	if (start === undefined || start === (now ?? null)) return undefined;
+	return `${BILLING_CHANGED}: ${billingWords(start)} when Pi went idle, ${billingWords(now)} now`;
 }
 
 /** Whether a refusal is a change of billing (its stop is "billing"). */
@@ -116,9 +123,11 @@ export function toldBilling(
 
 /**
  * How a pi-cache-keeper response was billed. A guarded Claude Messages response is read by the billing mode its
- * `message_stop` stamped, and a change of billing it shows is noted on the idle period (`period`). Any other response
- * is read by what answered it (`toldBilling`; a Provimux Responses receipt was noted as it arrived, answer-ledger.ts),
- * else as quoted.
+ * `message_stop` stamped, and a change of billing it shows is noted on the idle period (`period`). None stamped is not
+ * known where the quote stated a billing mode, and the period's amounts no longer rest on its start quote's billing
+ * (warming goes on); where the quote stated none (an API key), it is billed as quoted. Any other response is read by
+ * what answered it (`toldBilling`; a Provimux Responses receipt was noted as it arrived, answer-ledger.ts), else as
+ * quoted.
  */
 export function responseBilling(o: {
 	/** The guarded receipt (`KeeperReceiptSnapshot`): `message_stop`s seen, and the billing mode the first stamped. */
@@ -127,11 +136,17 @@ export function responseBilling(o: {
 	served: Upstream[] | undefined;
 	receipt: R.AnsweredAttempt | undefined;
 	quote: Pick<Quote, "marker" | "billing" | "billingMode">;
-	period: { billing?: PeriodBilling } | undefined;
+	period: { billing?: PeriodBilling; budget?: { billing?: R.Billing } } | undefined;
 }): R.Billing {
 	if (o.stamped?.stopCount) {
-		if (o.period) noteToldBilling(o.period, o.quote.billingMode, o.stamped.billingMode);
-		return billingOfMode(o.stamped.billingMode);
+		const stamp = o.stamped.billingMode;
+		if (stamp) {
+			if (o.period) noteToldBilling(o.period, o.quote.billingMode, stamp);
+			return billingOfMode(stamp);
+		}
+		if (!o.quote.billingMode) return o.quote.billing ?? null;
+		if (o.period?.budget) o.period.budget.billing = null;
+		return null;
 	}
 	const told = toldBilling(o.read, o.served, o.receipt, o.quote.marker);
 	return told === undefined ? (o.quote.billing ?? null) : told;

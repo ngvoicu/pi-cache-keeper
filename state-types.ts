@@ -122,7 +122,7 @@ export interface QuoteAsk {
 	budget?: DispatchInput["budget"];
 	evidence?: DispatchInput["evidence"];
 	receipt?: R.AnsweredAttempt;
-	/** A summary a timer sends (compaction before expiry), checked for a change of billing as a refresh is. */
+	/** A send this extension's timer makes (a refresh, a compaction before expiry): checked for a change of billing. */
 	timed?: true;
 }
 

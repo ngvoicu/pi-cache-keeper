@@ -45,6 +45,7 @@ import {
 } from "../keeper-pin.ts";
 import * as R from "../readings/index.ts";
 import { getProfileRuntime } from "../runtime.ts";
+import { describeTrace } from "../trace-log.ts";
 import type { ProvenAnswer } from "../state-types.ts";
 import {
 	ANTHROPIC_RETENTION,
@@ -61,6 +62,11 @@ const MARKER_B = "a.cnbuzzq6mmcjmwemnzyb";
 const MARKER_K = "s.kkkkkkkkkkkkkkkkkkkk";
 const SUB_ENTRY = "claude-subscription/claude-sonnet-4-6" as R.Ref;
 const KEY_ENTRY = "anthropic/claude-sonnet-4-6" as R.Ref;
+/** How the published subscription entry bills by the mode an answer was billed on (as examples.json publishes it). */
+const SUB_BILLING: R.Table<R.Billing> = [
+	{ when: { billing_mode: "included" }, value: "included" },
+	{ when: { billing_mode: "usage_credits" }, value: "per_use" },
+];
 const OPUS_ENTRY = "claude-subscription/claude-opus-4-6" as R.Ref;
 const OPENAI_ENTRY = "openai/gpt-6-astra" as R.Ref;
 const MODEL_ID = "claude-sonnet-4-6";
@@ -77,6 +83,13 @@ const BAD_PIN_BODY = JSON.stringify({
 });
 const API_KEY = "pmx-test-caller-key";
 const flush = () => new Promise<void>((r) => setImmediate(r));
+// The card renderer reads Pi's theme.
+(
+	await import(
+		new URL("../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js", import.meta.url)
+			.href
+	)
+).initTheme("dark", false);
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -97,7 +110,7 @@ function makeBus() {
 	};
 }
 
-function makeCatalog() {
+function makeCatalog(subBilling = SUB_BILLING) {
 	const cost = { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 };
 	const readings = [
 		summary(SUB_ENTRY, {
@@ -108,7 +121,7 @@ function makeCatalog() {
 			cost,
 			longWrite: 6,
 			access: "subscription",
-			billing: "reference",
+			billingRules: subBilling,
 			priceFrom: KEY_ENTRY,
 			retention: ANTHROPIC_RETENTION,
 			piRef: null,
@@ -1826,16 +1839,31 @@ test("end-to-end extension: equal-priority A/B/K warming, 412 zero-cost skip, un
 	assert.equal(host.registeredFetches.filter((r) => r.active).length, 0);
 });
 
+interface GuardedIdle {
+	/** Who answered: B, a plan login that can move to usage credits, or K, an API key (whose billing mode is null). */
+	account: "plan" | "key";
+	/** The billing mode the answer was attributed with. */
+	answered: string | null;
+	/** What every keeper `message_stop` stamps in `provimux_billing_mode` (undefined: none, as an older gateway). */
+	stamp: string | null | undefined;
+	/** Compact before expiry, keep-warm off unless `keepWarm`, instead of keeping the cache warm. */
+	compact?: true;
+	/** With `compact`: keep-warm on as well, so the period is taken and compacting waits for its warming to end. */
+	keepWarm?: true;
+	/** As Pi goes idle, after the answer settled. */
+	afterIdle?: (host: ReturnType<typeof createFakeProvimuxBridge>) => void;
+	/** Between the trigger's quote and the summary request it started. */
+	beforeSummary?: (host: ReturnType<typeof createFakeProvimuxBridge>) => void;
+	/** After the period, the next answer's billing mode: one more refresh window follows it. */
+	answerAgain?: string | null;
+}
+
 /**
- * One guarded idle period on B: the answer billed on `answered`, every refresh's `message_stop` stamping `stamped`
- * (undefined: not stamped). Runs two refresh windows; returns the refreshes sent, the warm records, and what Pi's own
- * warmer is told after them.
+ * One guarded idle period through the loopback gateway: two refresh windows, or a compaction before expiry. Returns
+ * the keeper requests sent, the records with their log lines, and what a person reads: the notices, the last footer,
+ * the rendered card, and what Pi's own warmer is told.
  */
-async function guardedBillingRun(
-	t: { after: (fn: () => unknown) => void },
-	answered: string,
-	stamped: string | null | undefined,
-) {
+async function guardedIdle(t: { after: (fn: () => unknown) => void }, o: GuardedIdle) {
 	const dir = mkdtempSync(join(tmpdir(), "pck-billing-"));
 	const gw = await startFakeGateway();
 	t.after(async () => {
@@ -1848,12 +1876,13 @@ async function guardedBillingRun(
 		join(dir, "settings.json"),
 		JSON.stringify({
 			cacheKeeper: {
-				keepWarmMinutes: 240,
-				compactBeforeExpiry: false,
+				keepWarmMinutes: o.compact && !o.keepWarm ? 0 : 240,
+				compactBeforeExpiry: o.compact === true,
 				compactAtPercent: 0,
 				compactAtTokens: 0,
 				minContextTokens: 100_000,
-				cacheRetention: "short",
+				// A plan login's 1-hour cache is the gateway's (cloaked); an API key's is asked for, on long retention.
+				cacheRetention: o.account === "key" ? "long" : "short",
 			},
 		}),
 	);
@@ -1869,18 +1898,28 @@ async function guardedBillingRun(
 	});
 	t.after(() => host.dispose());
 	const handlers = new Map<string, (e: unknown, c: unknown) => unknown>();
+	const renderers = new Map<string, Any>();
+	const commands = new Map<string, (args: string, ctx: unknown) => Promise<void>>();
+	const cards: Any[] = [];
+	/** The notices, and the lines written into the transcript. */
+	const notices: string[] = [];
 	const pi = {
 		agentDir: dir,
 		events: bus,
 		on: (ev: string, fn: (e: unknown, c: unknown) => unknown) => handlers.set(ev, fn),
-		registerCommand: () => {},
-		registerEntryRenderer: () => {},
-		appendEntry: () => {},
+		registerCommand: (name: string, command: { handler: (args: string, ctx: unknown) => Promise<void> }) =>
+			commands.set(name, command.handler),
+		registerEntryRenderer: (type: string, render: unknown) => renderers.set(type, render),
+		appendEntry: (type: string, data: Any) => {
+			if (type === "cache-keeper") cards.push(data);
+			if (type === "cache-keeper-refresh") notices.push(data.text);
+		},
 		getThinkingLevel: () => "off",
 	};
 	createCacheKeeperExtension({ agentDir: dir })(pi as never);
 	const model = makeModel(gw.origin);
 	const sessionId = "sess-billing";
+	const [marker, entry] = o.account === "key" ? [MARKER_K, KEY_ENTRY] : [MARKER_B, SUB_ENTRY];
 	const userMsg = { role: "user", content: [{ type: "text", text: "Fix the bug in app.ts." }], timestamp: 100 };
 	const replyMsg = {
 		role: "assistant",
@@ -1901,6 +1940,9 @@ async function guardedBillingRun(
 		},
 	};
 	const branch: Any[] = [];
+	let footer: string | undefined;
+	let compactions = 0;
+	let summarized: Promise<unknown> | undefined;
 	const ctx: Any = {
 		hasUI: true,
 		cwd: dir,
@@ -1910,8 +1952,10 @@ async function guardedBillingRun(
 		isProjectTrusted: () => false,
 		getContextUsage: () => ({ tokens: 200_000 }),
 		ui: {
-			notify: () => {},
-			setStatus: () => {},
+			notify: (text: string) => notices.push(text),
+			setStatus: (key: string, text: string | undefined) => {
+				if (key === "cache-keeper") footer = text;
+			},
 			theme: { fg: (_t: string, s: string) => s, bold: (s: string) => s },
 		},
 		sessionManager: {
@@ -1920,7 +1964,27 @@ async function guardedBillingRun(
 			getBranch: () => branch,
 			getEntries: () => branch,
 		},
-		compact: () => {},
+		compact: () => {
+			compactions++;
+			o.beforeSummary?.(host);
+			summarized = Promise.resolve(
+				fire("session_before_compact", {
+					type: "session_before_compact",
+					reason: "manual",
+					preparation: {
+						firstKeptEntryId: "u1",
+						isSplitTurn: false,
+						tokensBefore: 200_000,
+						messagesToSummarize: [userMsg],
+						turnPrefixMessages: [],
+						fileOps: { read: new Set<string>(), written: new Set<string>(), edited: new Set<string>() },
+						settings: { enabled: true, reserveTokens: 16_384, keepRecentTokens: 20_000 },
+					},
+					branchEntries: [...branch],
+					signal: new AbortController().signal,
+				}),
+			);
+		},
 		modelRegistry: {
 			getAll: () => [model],
 			getAvailable: () => [model],
@@ -1934,114 +1998,362 @@ async function guardedBillingRun(
 	};
 	const fire = (ev: string, payload: unknown = {}) => handlers.get(ev)?.(payload, ctx);
 	const log = join(dir, "cache-keeper.jsonl");
-	const traces = () =>
+	const records = () =>
 		(existsSync(log) ? readFileSync(log, "utf8") : "")
 			.split("\n")
 			.filter(Boolean)
-			.map((l) => JSON.parse(l))
-			.filter((r) => r.event === "warm");
-	const settled = async (count: number) => {
+			.map((l) => JSON.parse(l));
+	const settled = async (done: () => boolean) => {
 		const deadline = performance.now() + 2_000;
-		while (traces().filter((r) => r.usage).length < count && performance.now() < deadline)
-			await new Promise((r) => setTimeout(r, 5));
+		while (!done() && performance.now() < deadline) await new Promise((r) => setTimeout(r, 5));
 	};
 	mock.timers.reset();
 	mock.timers.enable({ apis: ["Date", "setInterval"], now: 1_000 });
 	fire("session_start");
-	fire("agent_start");
-	branch.push({ type: "message", id: "u1", parentId: null, timestamp: new Date(100).toISOString(), message: userMsg });
-	fire("context_with_system", { messages: [userMsg] });
-	fire("before_provider_request", {
-		payload: {
-			model: MODEL_ID,
-			max_tokens: 64_000,
-			stream: true,
-			messages: [
-				{
-					role: "user",
-					content: [{ type: "text", text: "Fix the bug in app.ts.", cache_control: { type: "ephemeral" } }],
-				},
-			],
-		},
-	});
-	host.emitAttributed({
-		modelId: MODEL_ID,
-		account: MARKER_B,
-		entry: SUB_ENTRY,
-		billingMode: answered,
-		blockTtls: ["1h"],
-		sessionId,
-	});
-	branch.push({
-		type: "message",
-		id: "a1",
-		parentId: "u1",
-		timestamp: new Date(1_000).toISOString(),
-		message: replyMsg,
-	});
-	fire("message_end", { message: replyMsg });
-	fire("agent_settled");
+	const cacheControl = o.account === "key" ? { type: "ephemeral", ttl: "1h" } : { type: "ephemeral" };
+	/** A turn answered on `billingMode`, after which Pi goes idle. */
+	const answer = (billingMode: string | null, turn: number) => {
+		const user = { ...userMsg, timestamp: Date.now() - 900 };
+		const reply = { ...replyMsg, timestamp: Date.now() };
+		fire("agent_start");
+		branch.push({
+			type: "message",
+			id: `u${turn}`,
+			parentId: turn > 1 ? `a${turn - 1}` : null,
+			timestamp: new Date(user.timestamp).toISOString(),
+			message: user,
+		});
+		fire("context_with_system", { messages: branch.map((e) => e.message).filter((m) => m.role === "user") });
+		fire("before_provider_request", {
+			payload: {
+				model: MODEL_ID,
+				max_tokens: 64_000,
+				stream: true,
+				messages: [
+					{
+						role: "user",
+						content: [{ type: "text", text: "Fix the bug in app.ts.", cache_control: cacheControl }],
+					},
+				],
+			},
+		});
+		host.emitAttributed({ modelId: MODEL_ID, account: marker, entry, billingMode, blockTtls: ["1h"], sessionId });
+		branch.push({
+			type: "message",
+			id: `a${turn}`,
+			parentId: `u${turn}`,
+			timestamp: new Date(reply.timestamp).toISOString(),
+			message: reply,
+		});
+		fire("message_end", { message: reply });
+		fire("agent_settled");
+	};
+	answer(o.answered, 1);
+	o.afterIdle?.(host);
 	let sent = 0;
 	gw.setOverride((_req, res) => {
 		sent++;
 		res.writeHead(200, { "content-type": "text/event-stream" });
-		res.end(sseAnthropic({ marker: MARKER_B, read: 200_000, billingMode: stamped }));
+		res.end(sseAnthropic({ marker, read: 200_000, billingMode: o.stamp, text: o.compact ? "Summary." : undefined }));
 		return true;
 	});
-	mock.timers.tick(3_421_000);
-	await settled(1);
-	mock.timers.tick(3_500_000);
-	await settled(2);
+	const refreshed = (count: number) => () => records().filter((r) => r.event === "warm" && r.usage).length >= count;
+	if (o.compact) {
+		if (o.keepWarm) {
+			// The refresh window first, then the trigger 15 s before expiry.
+			mock.timers.tick(3_421_000);
+			await settled(() => records().some((r) => r.event === "warm" && (r.usage || r.stop)));
+			mock.timers.tick(169_000);
+		} else mock.timers.tick(3_590_000);
+		await settled(() => summarized !== undefined);
+		// Pi lands the summary the extension wrote; the card follows.
+		const landed = (await summarized) as Any;
+		if (landed?.compaction) {
+			const { summary, tokensBefore, usage } = landed.compaction;
+			fire("session_compact", {
+				reason: "manual",
+				fromExtension: true,
+				compactionEntry: { id: "c1", summary, tokensBefore, usage },
+			});
+		}
+	} else {
+		mock.timers.tick(3_421_000);
+		await settled(refreshed(1));
+		mock.timers.tick(3_500_000);
+		await settled(refreshed(2));
+	}
 	await new Promise((r) => setTimeout(r, 50));
-	return {
+	const theme = { fg: (_t: string, s: string) => s, bold: (s: string) => s };
+	const card = cards.at(-1)
+		? (
+				renderers
+					.get("cache-keeper")({ data: cards.at(-1) }, { expanded: false }, theme)
+					?.render(400) as string[]
+			)
+				.map((line) => line.replace(/\x1b\[[0-9;]*m/g, "").trim())
+				.filter(Boolean)
+				.slice(1)
+				.join("\n")
+		: undefined;
+	const before = notices.length;
+	await commands.get("cache-keeper")?.("", ctx);
+	const period = {
 		sent,
-		warm: traces(),
+		compactions,
+		warmed: notices.filter((notice) => notice.startsWith("Cache warmed")),
+		/** What /cache-keeper says of keep-warm as the period ends (its model data line names published prices). */
+		status:
+			notices
+				.slice(before)
+				.join("\n")
+				.split("\n")
+				.find((line) => line.startsWith("keep warm while you are away")) ?? "",
+		/** What /cache-keeper says of compacting before expiry as the period ends. */
+		expiryStatus:
+			notices
+				.slice(before)
+				.join("\n")
+				.split("\n")
+				.find((line) => line.startsWith("compact before expiry:")) ?? "",
+		/** The footer's keep-warm part (its tail names the published prices the model data counts at). */
+		footerWarm: footer?.split(" · ").find((part) => part.includes("keep-warm")),
+		summary: summarized === undefined ? undefined : await summarized,
+		warm: records().filter((r) => r.event === "warm"),
+		compacted: records().filter((r) => r.event === "compact"),
+		logLines: records().map(describeTrace),
+		notices,
+		card,
 		piWarming: fire("cache_warming_decision", { action: "warm" }),
 	};
+	if (o.answerAgain === undefined) return { ...period, sentAfter: 0 };
+	const count = period.warm.filter((r) => r.usage).length;
+	answer(o.answerAgain, 2);
+	mock.timers.tick(3_421_000);
+	await settled(refreshed(count + 1));
+	await new Promise((r) => setTimeout(r, 50));
+	/** Refreshes sent in the idle period after `answerAgain`. */
+	return { ...period, sentAfter: sent - period.sent };
 }
 
-test("guarded Claude Messages: the billing message_stop stamps is the refresh's, and a change of it stops warming at once, both ways; not stamped or null is not known, and no change", async (t) => {
-	const MODE: Record<string, string> = { included: "plan allowance", usage_credits: "usage credits" };
-	for (const [answered, stamped] of [
+const MODE_WORDS: Record<string, string> = { included: "plan allowance", usage_credits: "usage credits" };
+const changedReason = (from: string, to: string) =>
+	`the billing changed since the answer this rests on: a pi-cache-keeper request was billed on ${MODE_WORDS[to]}, the one before on ${MODE_WORDS[from]}`;
+
+/** A keep-warm log line ("kept the cache warm, idle 57 min: …"), whatever time leads it. */
+const warmLines = (run: { logLines: string[] }) => run.logLines.filter((line) => / kept the cache warm/.test(line));
+/** Amounts in money (the footer's own published price, "$3/$15 per M", is not among what is read here). */
+const MONEY = /\$\d/;
+const CAVEAT = /a refresh's billing is the last answer's, as of that answer, and not guaranteed/;
+
+test("guarded Claude Messages, keep-warm: the billing message_stop stamps is each refresh's, as the notice, the log, the footer and /cache-keeper say; a change stops warming at once, both ways", async (t) => {
+	// Stamped as the answer was billed: on a plan, no money anywhere; per use, money.
+	const plan = await guardedIdle(t, { account: "plan", answered: "included", stamp: "included" });
+	assert.equal(plan.sent, 2, "the same billing: a second refresh");
+	assert.deepEqual(
+		plan.warm.filter((r) => r.usage).map((r) => r.billing),
+		["included", "included"],
+	);
+	assert.match(plan.warmed[0] ?? "", /from the cache; 1 of \d+ refreshes, on a plan, quota rather than money$/);
+	assert.match(warmLines(plan)[1] ?? "", /; 2 of \d+ refreshes, on a plan, quota rather than money$/);
+	assert.match(plan.status, /so far 2 of \d+ refreshes, on a plan, quota rather than money/);
+	assert.match(plan.status, CAVEAT, "a refresh's billing is not guaranteed");
+	assert.match(plan.footerWarm ?? "", /^keep-warm 4h until \S+, 2 of \d+ refreshes$/);
+	for (const said of [...plan.warmed, ...warmLines(plan), plan.status, plan.footerWarm ?? ""])
+		assert.doesNotMatch(said, MONEY, said);
+	const credits = await guardedIdle(t, { account: "plan", answered: "usage_credits", stamp: "usage_credits" });
+	assert.equal(credits.sent, 2);
+	assert.deepEqual(
+		credits.warm.filter((r) => r.usage).map((r) => r.billing),
+		["per_use", "per_use"],
+	);
+	assert.match(credits.warmed[0] ?? "", /from the cache, \$[\d.]+; 1 of \d+ refreshes, \$[\d.]+ spent \(estimated/);
+	assert.match(warmLines(credits)[1] ?? "", /, \$[\d.]+; 2 of \d+ refreshes, \$[\d.]+ spent \(estimated/);
+	assert.match(credits.status, /so far 2 of \d+ refreshes, \$[\d.]+ spent \(estimated/);
+	assert.match(credits.status, CAVEAT, "a plan login billed on usage credits can move back");
+	// A change: that refresh's billing as stamped, the period's amounts not known, warming stopped, Pi's too.
+	for (const [answered, stamp] of [
 		["included", "usage_credits"],
 		["usage_credits", "included"],
 	] as const) {
-		const label = `${answered} -> ${stamped}`;
-		const run = await guardedBillingRun(t, answered, stamped);
+		const label = `${answered} -> ${stamp}`;
+		// The next answer is billed as the refresh was: a new period, warmed again.
+		const run = await guardedIdle(t, { account: "plan", answered, stamp, answerAgain: stamp });
 		assert.equal(run.sent, 1, `${label}: no refresh after the one that showed it`);
-		const refreshed = run.warm.find((r) => r.usage);
-		assert.equal(refreshed?.billing, stamped === "included" ? "included" : "per_use", label);
+		assert.equal(run.sentAfter, 1, `${label}: the next answer's period is warmed; the change before it is not its`);
+		assert.equal(run.warm.find((r) => r.usage)?.billing, stamp === "included" ? "included" : "per_use", label);
 		const ends = run.warm.filter((r) => r.stop);
 		assert.equal(ends.length, 1, `${label}: ${JSON.stringify(ends)}`);
 		assert.equal(ends[0].stop, "billing", label);
+		assert.equal(ends[0].reason, changedReason(answered, stamp), label);
+		assert.deepEqual(run.piWarming, { action: "stop" }, `${label}: Pi's own warming stays stopped`);
+		// Money only for the one refresh stamped per use: the money that change cost.
+		const own = stamp === "usage_credits" ? ", \\$[\\d.]+" : "";
+		const amounts = `from the cache${own}; 1 of \\d+ refreshes, billing not known`;
+		assert.match(run.warmed[0] ?? "", new RegExp(`${amounts}\\. Keep-warm ended until your next message: `), label);
+		assert.match(
+			warmLines(run)[0] ?? "",
+			new RegExp(`from cache, 1 out${own}; 1 of \\d+ refreshes, billing not known`),
+		);
 		assert.equal(
-			ends[0].reason,
-			`the billing changed since the answer this rests on: a pi-cache-keeper request was billed on ${MODE[stamped]}, the one before on ${MODE[answered]}`,
+			run.footerWarm,
+			`⚠ keep-warm ended (the billing changed): ${run.status.match(/1 of \d+ refreshes/)?.[0]}, billing not known`,
 			label,
 		);
-		assert.deepEqual(run.piWarming, { action: "stop" }, `${label}: Pi's own warming stays stopped`);
+		assert.match(
+			run.status,
+			/keep-warm ended \(the billing changed\)[^\n]*1 of \d+ refreshes, billing not known/,
+			label,
+		);
+		for (const said of [run.footerWarm ?? "", run.status])
+			assert.doesNotMatch(said, /on a plan/, `${label}: ${said}`);
+		if (stamp === "included")
+			for (const said of [...run.warmed, ...warmLines(run), run.status]) assert.doesNotMatch(said, MONEY, said);
 	}
-	// Stamped as the answer was billed: warming goes on, on the plan.
-	const same = await guardedBillingRun(t, "included", "included");
-	assert.equal(same.sent, 2, "the same billing: a second refresh");
-	assert.deepEqual(
-		same.warm.filter((r) => r.usage).map((r) => r.billing),
-		["included", "included"],
-	);
-	assert.ok(same.warm.every((r) => r.stop !== "billing"));
-	// Stamped null, or not stamped (an older gateway): not known, never the answer's billing, and no change of it.
-	for (const stamped of [null, undefined]) {
-		const unknown = await guardedBillingRun(t, "included", stamped);
-		assert.equal(unknown.sent, 2, `${stamped}: warming goes on`);
+});
+
+test("guarded Claude Messages, keep-warm: none stamped (null, or an older gateway) on a plan login is not known, never the answer's plan, and warming goes on; on an API key it is billed as quoted, per use", async (t) => {
+	for (const [answered, stamp] of [
+		["included", null],
+		["included", undefined],
+		["usage_credits", null],
+		["usage_credits", undefined],
+	] as const) {
+		const label = `${answered}, stamped ${stamp}`;
+		const run = await guardedIdle(t, { account: "plan", answered, stamp });
+		assert.equal(run.sent, 2, `${label}: warming goes on`);
 		assert.deepEqual(
-			unknown.warm.filter((r) => r.usage).map((r) => r.billing),
+			run.warm.filter((r) => r.usage).map((r) => r.billing),
 			[null, null],
-			`${stamped}: billing not known`,
+			label,
 		);
 		assert.ok(
-			unknown.warm.every((r) => r.stop !== "billing"),
-			String(stamped),
+			run.warm.every((r) => r.stop !== "billing"),
+			label,
 		);
+		assert.match(run.warmed[0] ?? "", /from the cache; 1 of \d+ refreshes, billing not known$/, label);
+		assert.match(run.warmed[1] ?? "", /from the cache; 2 of \d+ refreshes, billing not known$/, label);
+		assert.equal(warmLines(run).length, 2, label);
+		for (const line of warmLines(run))
+			assert.match(line, /from cache, 1 out; \d of \d+ refreshes, billing not known$/);
+		assert.match(run.status, /so far 2 of \d+ refreshes, billing not known/, label);
+		assert.match(run.status, CAVEAT, label);
+		assert.match(run.footerWarm ?? "", /^keep-warm 4h until \S+, 2 of \d+ refreshes$/, label);
+		for (const said of [...run.warmed, ...warmLines(run), run.status, run.footerWarm ?? ""])
+			assert.doesNotMatch(said, /on a plan|\$\d/, `${label}: ${said}`);
+	}
+	for (const stamp of [null, undefined]) {
+		const label = `API key, ${stamp}`;
+		const run = await guardedIdle(t, { account: "key", answered: null, stamp });
+		assert.equal(run.sent, 2, `${label}: warming goes on`);
+		assert.deepEqual(
+			run.warm.filter((r) => r.usage).map((r) => r.billing),
+			["per_use", "per_use"],
+			label,
+		);
+		assert.match(
+			run.warmed[0] ?? "",
+			/from the cache, \$[\d.]+; 1 of \d+ refreshes, \$[\d.]+ spent \(estimated at providers\.dev's published prices\), a miss costs \$[\d.]+$/,
+			label,
+		);
+		assert.match(warmLines(run)[1] ?? "", /, \$[\d.]+; 2 of \d+ refreshes, \$[\d.]+ spent \(estimated/, label);
+		assert.match(run.status, /so far 2 of \d+ refreshes, \$[\d.]+ spent \(estimated/, label);
+		assert.doesNotMatch(run.status, CAVEAT, `${label}: an API key bills per use`);
+	}
+});
+
+test("guarded Claude Messages, compacting before expiry: the summary's card says the billing its message_stop stamped; none stamped is per use on an API key, not known on a plan login", async (t) => {
+	const cases = [
+		{ account: "key", answered: null, stamp: null, billing: "per_use" },
+		{ account: "key", answered: null, stamp: undefined, billing: "per_use" },
+		{ account: "plan", answered: "included", stamp: "included", billing: "included" },
+		{ account: "plan", answered: "usage_credits", stamp: "usage_credits", billing: "per_use" },
+		{ account: "plan", answered: "included", stamp: null, billing: null },
+		{ account: "plan", answered: "included", stamp: undefined, billing: null },
+		{ account: "plan", answered: "usage_credits", stamp: null, billing: null },
+		{ account: "plan", answered: "usage_credits", stamp: undefined, billing: null },
+		{ account: "plan", answered: "included", stamp: "usage_credits", billing: "per_use" },
+		{ account: "plan", answered: "usage_credits", stamp: "included", billing: "included" },
+	] as const;
+	for (const c of cases) {
+		const label = `${c.account}, answered ${c.answered}, stamped ${c.stamp}`;
+		const run = await guardedIdle(t, { account: c.account, answered: c.answered, stamp: c.stamp, compact: true });
+		assert.equal(run.compactions, 1, label);
+		assert.equal(run.sent, 1, label);
+		const [record] = run.compacted;
+		assert.equal(record?.outcome, "cached", `${label}: ${JSON.stringify(record)}`);
+		assert.equal(record.billing, c.billing, label);
+		const versus = (run.card ?? "").split("\n").find((l) => l.startsWith("vs Pi's compaction")) ?? "";
+		if (c.billing === "per_use") assert.match(versus, /, \$[\d.]+ instead of ~\$[\d.]+ \(it sends/, label);
+		else {
+			const words = c.billing === "included" ? "on a plan, quota rather than money" : "billing not known";
+			assert.match(versus, new RegExp(`tokens not from cache instead of ~[\\d.]+k; ${words}$`), label);
+			assert.doesNotMatch(run.card ?? "", /\$\d/, label);
+		}
+	}
+});
+
+test("guarded Claude Messages: a summary before expiry is refused at its own quote, nothing sent, where the readings republish another billing class after the trigger quoted it", async (t) => {
+	for (const [answered, republished] of [
+		["included", "per_use"],
+		["usage_credits", "included"],
+	] as const) {
+		const label = `${answered} -> ${republished}`;
+		const run = await guardedIdle(t, {
+			account: "plan",
+			answered,
+			stamp: answered,
+			compact: true,
+			beforeSummary: (host) =>
+				host.setCatalog(makeCatalog([{ when: { billing_mode: answered }, value: republished }]).catalog),
+		});
+		assert.equal(run.compactions, 1, `${label}: the trigger started it`);
+		assert.equal(run.sent, 0, `${label}: nothing sent`);
+		const [record] = run.compacted;
+		assert.match(
+			record?.reason ?? "",
+			/^the billing changed since the answer this rests on: /,
+			JSON.stringify(record),
+		);
+	}
+});
+
+test("guarded Claude Messages, keep-warm and compacting before expiry both on: a readings republish of the billing class as Pi went idle refuses the refresh and the summary, nothing sent, both ways", async (t) => {
+	// Control: the period is taken and its first refresh leaves.
+	const control = await guardedIdle(t, {
+		account: "plan",
+		answered: "included",
+		stamp: "included",
+		compact: true,
+		keepWarm: true,
+	});
+	assert.equal(control.sent, 1, "taken: the first refresh leaves");
+	assert.equal(control.warm.find((r) => r.usage)?.billing, "included");
+	assert.equal(control.compactions, 0, "the refreshed cache is not due for compacting yet");
+	const WORDS: Record<string, string> = { per_use: "billed per use", included: "included in a plan" };
+	for (const [answered, was, is] of [
+		["included", "included", "per_use"],
+		["usage_credits", "per_use", "included"],
+	] as const) {
+		const label = `${was} -> ${is}`;
+		const reason = `the billing changed since the answer this rests on: ${WORDS[was]} when Pi went idle, ${WORDS[is]} now`;
+		const run = await guardedIdle(t, {
+			account: "plan",
+			answered,
+			stamp: answered,
+			compact: true,
+			keepWarm: true,
+			afterIdle: (host) => host.setCatalog(makeCatalog([{ when: { billing_mode: answered }, value: is }]).catalog),
+		});
+		assert.equal(run.sent, 0, `${label}: nothing sent`);
+		assert.equal(run.compactions, 0, `${label}: no compaction started`);
+		const ends = run.warm.filter((r) => r.stop);
+		assert.deepEqual(
+			ends.map((r) => [r.stop, r.reason]),
+			[["billing", reason]],
+			label,
+		);
+		assert.match(run.expiryStatus, new RegExp(reason.replace(/[()]/g, "\\$&")), `${label}: ${run.expiryStatus}`);
+		assert.deepEqual(run.piWarming, { action: "stop" }, label);
 	}
 });
 

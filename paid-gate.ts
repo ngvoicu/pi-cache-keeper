@@ -5,7 +5,7 @@
  */
 import type { Api, Model, Usage } from "@earendil-works/pi-ai";
 import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
-import { billingFlip, listedBillingOf } from "./billing-watch.ts";
+import { billingFlip, listedBillingOf, quotedBillingChange } from "./billing-watch.ts";
 import type { KeeperTurnOutcome } from "./bridge-client.ts";
 import { latestWrite } from "./cache-state.ts";
 import type { Payload } from "./cached-request.ts";
@@ -141,10 +141,8 @@ export class PaidGate {
 				? (served[0]?.billingMode ?? null)
 				: undefined;
 		const modelRoute = isGateway ? this.routes.gatewayModelRoute(ask.model.provider, ask.model.id) : undefined;
-		if (!forLedger && (kind === "refresh" || ask.timed)) {
-			const period = this.state.period;
-			const ofModel = period?.model === `${ask.model.provider}/${ask.model.id}` ? period.billing : undefined;
-			const flip = billingFlip(ofModel, marker, listedBillingOf(modelRoute?.accounts));
+		if (!forLedger && ask.timed) {
+			const flip = billingFlip(this.periodBilling(ask), marker, listedBillingOf(modelRoute?.accounts));
 			if (flip) return { ok: false as const, reason: flip, halt: false };
 		}
 		const gateway: GatewayServing | undefined = isGateway
@@ -253,19 +251,32 @@ export class PaidGate {
 	preview = (kind: PaidKind, ctx: ExtensionContext | undefined, ask: QuoteAsk): Verdict => {
 		if (this.state.paidHalted) return { ok: false, reason: this.state.paidHalted, halt: false };
 		const input = this.dispatchInput(kind, ctx, ask, false, true);
-		return "ok" in input ? input : mayDispatch(input);
+		return this.billedAsAtIdle(ask, "ok" in input ? input : mayDispatch(input));
 	};
 
 	quoteFor = (kind: PaidKind, ctx: ExtensionContext | undefined, ask: QuoteAsk): Verdict => {
 		if (this.state.paidHalted) return { ok: false, reason: this.state.paidHalted, halt: false };
 		const input = this.dispatchInput(kind, ctx, ask);
-		let verdict = "ok" in input ? input : mayDispatch(input);
+		let verdict = this.billedAsAtIdle(ask, "ok" in input ? input : mayDispatch(input));
 		if (verdict.ok && kind === "refresh" && !("ok" in input)) {
 			const liveRefusal = this.liveRefreshLifetimeRefusal(input, this.routes.liveCatalog());
 			if (liveRefusal) verdict = liveRefusal;
 		}
 		if (!verdict.ok && verdict.halt) this.state.paidHalted = verdict.reason;
 		return verdict;
+	};
+
+	/** What the idle period of `ask`'s model knows of its billing (billing-watch.ts); timed sends check it. */
+	private periodBilling = (ask: QuoteAsk) => {
+		const period = this.state.period;
+		return period?.model === `${ask.model.provider}/${ask.model.id}` ? period.billing : undefined;
+	};
+
+	/** A timed send's quote billed otherwise than the route was quoted as Pi went idle is refused, without halting. */
+	private billedAsAtIdle = (ask: QuoteAsk, verdict: Verdict): Verdict => {
+		if (!verdict.ok || !ask.timed) return verdict;
+		const changed = quotedBillingChange(this.periodBilling(ask)?.quoted, verdict.quote.billing);
+		return changed ? { ok: false, reason: changed, halt: false } : verdict;
 	};
 
 	lifetimeAsBuilt = (

@@ -3,6 +3,7 @@
  */
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { REFRESH_BILLING_CAVEAT } from "./billing-watch.ts";
 import type { CacheView } from "./cache-clock.ts";
 import type { ClockView } from "./clock-view.ts";
 import { EXPIRED, NO_ANSWER, NO_REQUEST, USE_FORMATS, type ExpiryVerdict } from "./compact-policy.ts";
@@ -301,7 +302,8 @@ export class StatusNotes {
 		if (!this.clock.owns(p)) return `${line ? `${rule}; ${line}` : rule}${pi}`;
 		const window = line ? `; ${line}` : "";
 		if (p.ended) return `${rule}; ${this.clock.endedStatus(p)}, until your next message (${p.ended.reason})${window}`;
-		return `${rule}; so far ${spendingText(p.budget, p.spending)}`;
+		const movable = p.quote?.billingMode || p.quote?.billing === "included";
+		return `${rule}; so far ${spendingText(p.budget, p.spending)}${movable ? `; ${REFRESH_BILLING_CAVEAT}` : ""}`;
 	};
 
 	stopNote = (

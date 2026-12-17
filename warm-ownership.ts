@@ -302,6 +302,23 @@ export function startIdlePeriod(
 	const request = clock ? answerRequest : undefined;
 	const onAtStart = state.warmMinutes(true) > 0;
 	const startQuote = "quote" in took ? took.quote : undefined;
+	// The billing the route is quoted at as Pi goes idle, keep-warm on or off: a timed send billed otherwise is refused.
+	// Read only: a quote that can't be read leaves nothing to compare, never the idle period unstarted.
+	const previewed = (): Quote | undefined => {
+		try {
+			const verdict =
+				asked &&
+				gate.preview("summary", ctx, {
+					model: asked.model,
+					request: asked,
+					size: facts?.answerPrompt ?? 0,
+				});
+			return verdict && verdict.ok ? verdict.quote : undefined;
+		} catch {
+			return undefined;
+		}
+	};
+	const quotedAtIdle = startQuote ?? previewed();
 	const startAdds = "adds" in took ? took.adds : undefined;
 	const budget: WarmBudget | undefined =
 		request && startQuote
@@ -351,6 +368,9 @@ export function startIdlePeriod(
 		...(startQuote ? { quote: startQuote } : {}),
 		spending: { spent: 0, refreshes: 0, written: 0 },
 		fixed,
-		billing: { atStart: model && listedBillingOf(routes.gatewayModelRoute(model.provider, model.id)?.accounts) },
+		billing: {
+			atStart: model && listedBillingOf(routes.gatewayModelRoute(model.provider, model.id)?.accounts),
+			...(quotedAtIdle?.billing !== undefined ? { quoted: quotedAtIdle.billing } : {}),
+		},
 	};
 }

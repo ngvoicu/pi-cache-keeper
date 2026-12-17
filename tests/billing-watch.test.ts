@@ -12,7 +12,6 @@ import {
 	responseBilling,
 	toldBilling,
 } from "../billing-watch.ts";
-import type { Quote } from "../dispatch.ts";
 import type * as R from "../readings/index.ts";
 
 const A = "a.aaaaaaaaaaaaaaaaaaaa";
@@ -50,24 +49,23 @@ test("the gateway's listing, as Pi went idle and now: a timed send is refused wh
 	assert.equal(billingFlip({ atStart, changed: "c" }, A, { [A]: "usage_credits" }), "c");
 });
 
-test("a direct route's quote: a refresh is refused where its billing is not the one the period's start quote had", () => {
-	const quote = (billing?: R.Billing) => ({ billing }) as Quote;
-	assert.equal(quotedBillingChange(quote("per_use"), quote("per_use")), undefined);
-	assert.equal(quotedBillingChange(undefined, quote("included")), undefined, "no start quote");
-	assert.equal(quotedBillingChange(quote(), quote("included")), undefined, "a start quote with no billing");
+test("the route's quote: a timed send is refused where it bills otherwise than the route was quoted as Pi went idle", () => {
+	assert.equal(quotedBillingChange("per_use", "per_use"), undefined);
+	assert.equal(quotedBillingChange(undefined, "included"), undefined, "nothing quoted as Pi went idle");
+	assert.equal(quotedBillingChange(null, undefined), undefined, "not known then and now");
 	assert.equal(
-		quotedBillingChange(quote("per_use"), quote("included")),
+		quotedBillingChange("per_use", "included"),
 		`${BILLING_CHANGED}: billed per use when Pi went idle, included in a plan now`,
 	);
 	assert.equal(
-		quotedBillingChange(quote("included"), quote("per_use")),
+		quotedBillingChange("included", "per_use"),
 		`${BILLING_CHANGED}: included in a plan when Pi went idle, billed per use now`,
 	);
 	assert.equal(
-		quotedBillingChange(quote("included"), quote(null)),
+		quotedBillingChange("included", null),
 		`${BILLING_CHANGED}: included in a plan when Pi went idle, billing not known now`,
 	);
-	assert.equal(isBillingChange(quotedBillingChange(quote("included"), quote(null))!), true);
+	assert.equal(isBillingChange(quotedBillingChange("included", null)!), true);
 	assert.equal(isBillingChange("the model changed since the last request"), false);
 });
 
@@ -111,24 +109,47 @@ test("what billed a response: the account that answered where it is not the one 
 	assert.equal(toldBilling(read, [upstream(A, null), upstream(B, null)], undefined, A), undefined, "a pool");
 });
 
-test("a guarded response's billing, as its message_stop stamped it: usage credits per use, the plan included, null or none not known; a change is noted", () => {
+test("a guarded response's billing, as its message_stop stamped it: usage credits per use, the plan included; none stamped is not known where the quote stated a billing mode, as quoted (an API key) where it stated none", () => {
 	assert.equal(billingOfMode("usage_credits"), "per_use");
 	assert.equal(billingOfMode("included"), "included");
 	for (const mode of [null, undefined, "something_else"]) assert.equal(billingOfMode(mode), null, String(mode));
 	const read = () => ({ values: { raw_billing: "per_use" as R.Billing } });
-	const quote = { marker: A, billing: "included" as R.Billing, billingMode: "included" };
-	const responded = (stamped: { stopCount: number; billingMode: string | null } | undefined) => {
-		const period: { billing?: PeriodBilling } = {};
+	type Quoted = { marker: string; billing: R.Billing; billingMode: string | null };
+	const plan: Quoted = { marker: A, billing: "included", billingMode: "included" };
+	const key: Quoted = { marker: B, billing: "per_use", billingMode: null };
+	const responded = (stamped: { stopCount: number; billingMode: string | null } | undefined, quote = plan) => {
+		const period: { billing?: PeriodBilling; budget: { billing?: R.Billing } } = {
+			budget: { billing: quote.billing },
+		};
 		const billing = responseBilling({ stamped, read, served: undefined, receipt: undefined, quote, period });
-		return { billing, changed: period.billing?.changed };
+		return { billing, changed: period.billing?.changed, amounts: period.budget.billing };
 	};
-	assert.deepEqual(responded({ stopCount: 1, billingMode: "included" }), { billing: "included", changed: undefined });
+	assert.deepEqual(responded({ stopCount: 1, billingMode: "included" }), {
+		billing: "included",
+		changed: undefined,
+		amounts: "included",
+	});
 	const flipped = responded({ stopCount: 1, billingMode: "usage_credits" });
 	assert.equal(flipped.billing, "per_use");
 	assert.match(flipped.changed ?? "", /billed on usage credits, the one before on plan allowance$/);
-	// Null or none stamped: not known, never the quote's billing, and no change claimed.
-	assert.deepEqual(responded({ stopCount: 1, billingMode: null }), { billing: null, changed: undefined });
+	// None stamped on an account whose quote stated a billing mode: not known, never the quote's billing, no change
+	// claimed, and the period's amounts no longer rest on the start quote's billing.
+	assert.deepEqual(responded({ stopCount: 1, billingMode: null }), {
+		billing: null,
+		changed: undefined,
+		amounts: null,
+	});
+	// None stamped on an API key (its quote states no billing mode): billed as quoted, per use, amounts kept.
+	assert.deepEqual(responded({ stopCount: 1, billingMode: null }, key), {
+		billing: "per_use",
+		changed: undefined,
+		amounts: "per_use",
+	});
 	// No message_stop (nothing answered, or not guarded): billed as quoted.
-	assert.deepEqual(responded({ stopCount: 0, billingMode: null }), { billing: "included", changed: undefined });
-	assert.deepEqual(responded(undefined), { billing: "included", changed: undefined });
+	assert.deepEqual(responded({ stopCount: 0, billingMode: null }), {
+		billing: "included",
+		changed: undefined,
+		amounts: "included",
+	});
+	assert.deepEqual(responded(undefined), { billing: "included", changed: undefined, amounts: "included" });
 });

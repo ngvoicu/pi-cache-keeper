@@ -33,11 +33,11 @@ test("the card compares a cached compaction with Pi's: by cost when the model ha
 	);
 	assert.equal(
 		comparison(cached({ input: 2, cacheRead: 39_559, cacheWrite: 457_879 }, { input: 186_000, cost: 0 }))?.text,
-		"vs Pi's compaction: 2.5× as much, 458k tokens not from cache instead of ~186k",
+		"vs Pi's compaction: 2.5× as much, 458k tokens not from cache instead of ~186k; billing not known",
 	);
 });
 
-test("the card claims money only where the route bills per use: a plan's summary is compared in tokens of its quota", () => {
+test("the card claims money only where the route bills per use: a plan's summary is compared in tokens of its quota, one whose billing is not known says so", () => {
 	const usage = { input: 34_332, cacheRead: 152_405, output: 3_060, cost: 0.0022 };
 	assert.equal(
 		comparison(cached(usage, { input: 152_158, cost: 0.014 }, "per_use"))?.text,
@@ -48,7 +48,7 @@ test("the card claims money only where the route bills per use: a plan's summary
 		assert.doesNotMatch(text ?? "", /\$/, `${billing}: no money claimed`);
 		assert.equal(
 			text,
-			`vs Pi's compaction: 77% less, 34k tokens not from cache instead of ~152k${billing === "included" ? "; on a plan, quota rather than money" : ""}`,
+			`vs Pi's compaction: 77% less, 34k tokens not from cache instead of ~152k; ${billing === "included" ? "on a plan, quota rather than money" : "billing not known"}`,
 			String(billing),
 		);
 	}

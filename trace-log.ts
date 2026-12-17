@@ -2,7 +2,7 @@
 import { formatDuration, formatTokens, formatWindow } from "./format.ts";
 import { formatUsd } from "./keep-warm.ts";
 import type { ColdTrace, CompactTrace, TraceBilling, TraceRecord, TraceUsage, Trigger, WarmTrace } from "./trace.ts";
-import { amountsText, costBeside, ON_A_PLAN, spentText as billedText, stopLabel } from "./warm-notice.ts";
+import { amountsText, costBeside, spentText as billedText, stopLabel } from "./warm-notice.ts";
 
 const TRIGGER_LABELS: Record<Trigger, string> = {
 	manual: "/compact",
@@ -56,8 +56,8 @@ function deltaText(ratio: number): string {
 
 /**
  * The line under a cached compaction: against Pi's compaction. In money only where the route bills per use; on a plan,
- * or where the billing is not known, in the tokens not read from the cache. A summary the fallback model wrote has
- * none: its own cost is on its line.
+ * or where the billing is not known, in the tokens not read from the cache, saying which. A summary the fallback model
+ * wrote has none: its own cost is on its line.
  */
 export function comparison(record: CompactTrace): { text: string; ratio: number } | undefined {
 	const { piEstimate, response, billing } = record;
@@ -66,7 +66,7 @@ export function comparison(record: CompactTrace): { text: string; ratio: number 
 	const priced = billing === "per_use" && piEstimate.cost > 0 && !usage.costUnknown;
 	const ratio = priced ? usage.cost / piEstimate.cost : (usage.input + usage.cacheWrite) / piEstimate.input;
 	const delta = deltaText(ratio);
-	const quota = billing === "included" ? `; ${ON_A_PLAN}` : "";
+	const quota = billing === "per_use" ? "" : `; ${billedText("", billing)}`;
 	const text = priced
 		? `vs Pi's compaction: ${delta}, ${formatCost(usage.cost)} instead of ~${formatCost(piEstimate.cost)} (it sends ~${formatTokens(piEstimate.input)} tokens, none from cache)`
 		: `vs Pi's compaction: ${delta}, ${formatTokens(usage.input + usage.cacheWrite)} tokens not from cache instead of ~${formatTokens(piEstimate.input)}${quota}`;

@@ -422,6 +422,8 @@ interface Setup {
 	gateway?: "one account" | "pool";
 	/** No request captured since the answers (as after /resume): false. */
 	captured?: boolean;
+	/** keepWarmMinutes (by default 0: off). */
+	keepWarmMinutes?: number;
 }
 
 const BUS = () => {
@@ -508,7 +510,7 @@ function connection(setup: Setup) {
 				compactBeforeExpiry: true,
 				compactBeforeExpiryMeasured: setup.measured ?? true,
 				minContextTokens: 140_000,
-				keepWarmMinutes: 0,
+				keepWarmMinutes: setup.keepWarmMinutes ?? 0,
 				modelData: true,
 			},
 		}),
@@ -636,6 +638,8 @@ function connection(setup: Setup) {
 		ui: { notify: () => {}, setStatus: () => {} },
 	} as unknown as ExtensionContext;
 	let compacts = 0;
+	/** The settings menu as `menu` left it: the rows and the selected row's description. */
+	let menuShown = "";
 	if (answers.length > 0 && setup.captured !== false) {
 		const payload = setup.payload ?? payloadOf(setup.api, id);
 		state.lastCtx = ctx as never;
@@ -664,9 +668,11 @@ function connection(setup: Setup) {
 		ctx,
 		host,
 		dir,
+		menuShown: () => menuShown,
 		/** Opens /cache-keeper-settings in the TUI, moves to `label` and presses space there; the row as it then reads. */
 		menu: async (label: string, presses = 1, scopeToDefaults = false) => {
 			let shown = "";
+			menuShown = "";
 			const theme = {
 				fg: (_tone: string, text: string) => text,
 				bg: (_tone: string, text: string) => text,
@@ -692,6 +698,7 @@ function connection(setup: Setup) {
 				assert.ok(selected().startsWith(label), `the row ${label}`);
 				for (let i = 0; i < presses; i++) menu.handleInput(" ");
 				shown = selected();
+				menuShown = menu.render(400).map(plain).join("\n");
 				menu.handleInput("\x1b");
 				await done;
 			};
@@ -992,6 +999,51 @@ test("through Provimux, compacting before expiry is refused before it is sent wh
 	);
 });
 
+test("through Provimux, compacting before expiry is refused before it is sent where the readings republish another billing class for the answer's mode since Pi went idle: both ways, keep-warm off and on", (t) => {
+	const WORDS: Record<string, string> = { per_use: "billed per use", included: "included in a plan" };
+	const rules = (billing: R.Billing) => [{ when: { billing_mode: "per_use" }, value: billing }] as R.Table<R.Billing>;
+	const publish = (c: ReturnType<typeof connection>, billing: R.Billing) =>
+		c.host!.setCatalog(
+			catalogOf([summary(CLAUDE_REF, { ...MEASURED, short: 300, long: 3600, billingRules: rules(billing) })]),
+		);
+	for (const keepWarmMinutes of [0, 60]) {
+		for (const [was, is] of [
+			["included", "per_use"],
+			["per_use", "included"],
+		] as const) {
+			const label = `keep-warm ${keepWarmMinutes}, ${was} -> ${is}`;
+			const c = connection({
+				api: "anthropic-messages",
+				gateway: "one account",
+				answers: [{ cacheRead: 0, cacheWrite: 200_000, cacheWrite1h: 200_000 }],
+				reading: { billingRules: rules(was) },
+				keepWarmMinutes,
+			});
+			t.after(c.cleanup);
+			startIdlePeriod(c.state, c.routes, c.gate, c.ctx, true);
+			assert.equal(c.state.period?.billing?.quoted, was, `${label}: quoted as Pi went idle`);
+			assert.equal(agree(`${label}, as Pi went idle`, c).kind, "available", label);
+			publish(c, is);
+			const status = agree(label, c);
+			assert.equal(status.kind, "blocked", `${label}: ${JSON.stringify(status)}`);
+			assert.equal(
+				(status as { reason?: string }).reason,
+				`${BILLING_CHANGED}: ${WORDS[was]} when Pi went idle, ${WORDS[is]} now`,
+				label,
+			);
+			assert.equal(c.trigger().compacts, 0, `${label}: nothing compacted, so no summary sent`);
+			// Pi's /compact (not timed) is not refused for it.
+			assert.equal(
+				c.gate.preview("summary", c.ctx, { model: c.model, request: c.state.captured, size: 200_000 }).ok,
+				true,
+				label,
+			);
+			publish(c, was);
+			assert.equal(agree(`${label}, back`, c).kind, "available", label);
+		}
+	}
+});
+
 test("the status reads the gate without latching: model data off is not latched for the session, and a halt the gate latched is reported", (t) => {
 	const c = connection({ api: "openai-responses" });
 	t.after(c.cleanup);
@@ -1113,4 +1165,14 @@ test("the setting: 'Also on a measured lifetime' in /cache-keeper-settings, for 
 	assert.equal(saved.compactBeforeExpiryMeasured, true);
 	assert.equal(folder.state.own.compactBeforeExpiryMeasured, undefined);
 	assert.equal(agree("on by default", folder).kind, "available");
+});
+
+test("keep-warm's setting says a refresh's billing is the last answer's and not guaranteed", async (t) => {
+	const c = connection({ api: "anthropic-messages", login: true });
+	t.after(c.cleanup);
+	assert.match(await c.menu("Keep the cache warm when idle", 0), /^Keep the cache warm when idle/);
+	assert.match(
+		c.menuShown().replace(/\s+/g, " "),
+		/Billing: a refresh's billing is the last answer's, as of that answer, and not guaranteed: the provider can move the account between plan allowance and usage credits while Pi is idle, and only an answer shows how a request was billed; where a change of billing shows, warming stops\./,
+	);
 });
