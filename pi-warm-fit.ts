@@ -12,10 +12,11 @@
  *   the one Pi times by, and Pi's model does not give both the same lifetime. With `cacheRetention: "long"` here and
  *   `PI_CACHE_RETENTION` unset, Pi would refresh a one-hour cache every 4.5 minutes; the other way round, a five-minute
  *   cache 54 minutes in, long after it expired. Where neither the answers nor the request say, nothing is claimed;
- * - the lifetime Pi times by is one this extension had written into `models.json` when this process loaded it, and the
- *   model data now has from models.dev only, which this extension no longer writes (published-override.ts). Pi keeps
- *   it until it reads `models.json` again (its next start), after a model data refresh took it out. One from pi.dev is
- *   Pi's own catalog's value, which Pi's model most likely has anyway: Pi warms on it as without this extension.
+ * - the lifetime Pi times by is one this extension had written into `models.json` when this process loaded it, and no
+ *   longer writes (published-override.ts): the model data now has it from models.dev only, or more than one entry may
+ *   serve the model, so which one's lifetime applies is not known. Pi keeps it until it reads `models.json` again (its
+ *   next start), after a model data refresh took it out. One from pi.dev is Pi's own catalog's value, which Pi's model
+ *   most likely has anyway: Pi warms on it as without this extension.
  * Otherwise Pi warms as it would without this extension. Nothing is kept between asks: each reads the current model,
  * its own answers on the branch and its own last request, so a model switched to never inherits another's answer.
  */
@@ -24,6 +25,7 @@ import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { cacheTier } from "./cache-state.ts";
 import { formatDuration } from "./format.ts";
 import type { KeeperState } from "./profile-state.ts";
+import { servedBySeveralEntries } from "./published-override.ts";
 import type { RouteReader } from "./route-reader.ts";
 import { reached, tierEvidence } from "./shown.ts";
 
@@ -65,18 +67,25 @@ export function tierMisfit(promptCache: Lifetimes, inUse: Tier, scheduled: Tier)
 
 /**
  * Why Pi's warmer times by a lifetime this extension had written into `models.json` when this process loaded it
- * (`owned`, still Pi's `scheduledSeconds`) where the model data now has that tier from models.dev only (`source`), which
- * is no longer written, else undefined.
+ * (`owned`, still Pi's `scheduledSeconds`) and no longer writes, else undefined: more than one entry may serve the model
+ * now (`severalEntries`), or the model data has that tier from models.dev only (`source`).
  */
 export function staleWriteMisfit(
 	tier: Tier,
 	scheduledSeconds: number | undefined,
 	owned: number | undefined,
 	source: string | null,
+	severalEntries = false,
 ): PiWarmMisfit | undefined {
-	if (scheduledSeconds === undefined || owned !== scheduledSeconds || source !== "models.dev") return undefined;
+	if (scheduledSeconds === undefined || owned !== scheduledSeconds) return undefined;
+	const why = severalEntries
+		? "more than one providers.dev entry may serve this model now, and this extension writes no lifetime where it cannot tell which entry's applies"
+		: source === "models.dev"
+			? "the model data has that tier from models.dev only now, which nobody checked and this extension no longer writes"
+			: undefined;
+	if (why === undefined) return undefined;
 	return {
-		reason: `${timedBy(tier, scheduledSeconds)}, a lifetime this extension wrote into models.json; the model data has that tier from models.dev only now, which nobody checked and this extension no longer writes, so a model data refresh takes it out and Pi drops it at its next start`,
+		reason: `${timedBy(tier, scheduledSeconds)}, a lifetime this extension wrote into models.json; ${why}, so a model data refresh takes it out and Pi drops it at its next start`,
 		lifetimeSeconds: scheduledSeconds,
 	};
 }
@@ -100,6 +109,8 @@ export function piWarmMisfit(
 	const route = routes.routeOf(model);
 	// Unread data says nothing against what was written.
 	if (catalog.snapshot === null || reached(catalog, route).length === 0) return undefined;
-	const evidence = tierEvidence(catalog, route, state.profile.start.at, undefined, { api: model.api })[scheduled];
-	return staleWriteMisfit(scheduled, scheduledSeconds, owned, evidence.rely_on_source);
+	const at = state.profile.start.at;
+	const evidence = tierEvidence(catalog, route, at, undefined, { api: model.api })[scheduled];
+	const several = servedBySeveralEntries(catalog, route, at, model.api);
+	return staleWriteMisfit(scheduled, scheduledSeconds, owned, evidence.rely_on_source, several);
 }

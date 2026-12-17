@@ -1,7 +1,8 @@
 // Pi's own warmer times its refreshes by the tier `PI_CACHE_RETENTION` names (Pi's session requests never set
 // `cacheRetention`); this extension sets its tier after the warmer read the options. Where the two differ, Pi is told to
 // stop (pi-warm-fit.ts). Lifetimes imported from models.dev or pi.dev are not written into models.json, where Pi's
-// warmer would start on them (published-override.ts); the extension's own views still read them, marked imported.
+// warmer would start on them (published-override.ts); the extension's own views still read them, marked imported. Nor
+// is any lifetime written for a route more than one entry may serve, where which one's applies is not known.
 import assert from "node:assert/strict";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -100,6 +101,25 @@ test("stale write: only a lifetime this extension wrote, still Pi's, and no long
 	assert.equal(staleWriteMisfit("short", undefined, 300, "models.dev"), undefined, "Pi has no lifetime: no warming");
 });
 
+test("stale write: a route more than one entry may serve now, whatever the lifetime's source", () => {
+	for (const source of ["measured", "providers.dev", "pi.dev", null]) {
+		const stale = staleWriteMisfit("short", 300, 300, source, true);
+		assert.match(
+			stale?.reason ?? "",
+			/^Pi times its refreshes by the short tier, 5 min .*, a lifetime this extension wrote into models\.json; more than one providers\.dev entry may serve this model now, and this extension writes no lifetime where it cannot tell which entry's applies, so a model data refresh takes it out and Pi drops it at its next start$/,
+			`${source}`,
+		);
+		assert.equal(stale?.lifetimeSeconds, 300);
+	}
+	assert.equal(
+		staleWriteMisfit("short", 300, undefined, "measured", true),
+		undefined,
+		"not written by this extension",
+	);
+	assert.equal(staleWriteMisfit("short", 120, 300, "measured", true), undefined, "the user's value over it");
+	assert.equal(staleWriteMisfit("short", undefined, 300, "measured", true), undefined, "Pi has no lifetime");
+});
+
 // --------------------------------------------------------------------------------------- what models.json gets
 
 const sourced = (short: string, long: string) =>
@@ -166,6 +186,82 @@ test("models.json: the next data refresh takes out the imported lifetimes this e
 	const kept = (mixed.file.providers as typeof before.providers).acme.modelOverrides.model as Record<string, unknown>;
 	assert.deepEqual(kept.promptCache, { short: 300 });
 	assert.deepEqual(mixed.written.acme?.model?.promptCache, { short: 300 });
+});
+
+/**
+ * `acme` signs in with a plan login reaching two providers.dev providers, `acme-plan/model` and `acme/model`, which may
+ * serve it (not known which), and with a key reaching `acme/model` alone; `solo` signs in reaching `solo-plan/model`
+ * alone. Every lifetime is measured.
+ */
+const twoOnLogin = catalogOf(
+	[
+		summary("acme/model", {
+			window: 400_000,
+			maxOutput: 64_000,
+			short: 1800,
+			long: 43_200,
+			cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+			source: { short: "measured", long: "measured" },
+		}),
+		summary("acme-plan/model", {
+			window: 300_000,
+			maxOutput: 64_000,
+			short: 300,
+			access: "subscription",
+			source: { short: "measured", long: "measured" },
+		}),
+		summary("solo-plan/model", {
+			window: 300_000,
+			maxOutput: 64_000,
+			short: 300,
+			access: "subscription",
+			source: { short: "measured", long: "measured" },
+		}),
+	],
+	{
+		piProviders: {
+			acme: { apiKey: ["acme"], login: ["acme-plan", "acme"] },
+			solo: { apiKey: null, login: ["solo-plan"] },
+		},
+	},
+);
+const ACME_LOGIN = piRoute({ provider: "acme", id: "model" }, true);
+
+test("models.json: a route more than one entry may serve gets no lifetime; a route one entry serves keeps its own", () => {
+	const ambiguous = publishedOverride(twoOnLogin, ACME_LOGIN, AT);
+	assert.equal(ambiguous.promptCache, undefined, "two entries: which one's lifetime applies is not known");
+	assert.deepEqual(
+		[ambiguous.contextWindow, ambiguous.maxTokens],
+		[300_000, 64_000],
+		"the window and the output limit written as before (the smaller of the two)",
+	);
+	const key = publishedOverride(twoOnLogin, ACME, AT);
+	assert.deepEqual(key.promptCache, { short: 1800, long: 43_200 }, "the key reaches one entry: its lifetimes");
+	assert.deepEqual(key.cost, { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 });
+	const solo = publishedOverride(twoOnLogin, piRoute({ provider: "solo", id: "model" }, true), AT);
+	assert.deepEqual(solo.promptCache, { short: 300 }, "a login reaching one entry: its lifetime");
+});
+
+test("models.json: the next data refresh takes out the lifetime this extension wrote on a route two entries may serve, never the user's", () => {
+	// Written by an earlier version from the shorter of the two entries; the user since set the long tier.
+	const before = {
+		providers: {
+			acme: { modelOverrides: { model: { contextWindow: 300_000, promptCache: { short: 300, long: 900 } } } },
+		},
+	};
+	const written = { acme: { model: { contextWindow: 300_000, promptCache: { short: 300 } } } };
+	const plan = planOverrides(before, written, [{ provider: "acme", id: "model" }], () =>
+		publishedOverride(twoOnLogin, ACME_LOGIN, AT),
+	);
+	const model = (plan.file.providers as typeof before.providers).acme.modelOverrides.model as Record<string, unknown>;
+	assert.deepEqual(model.promptCache, { long: 900 }, "the user's long kept, the written short taken out");
+	assert.equal(model.contextWindow, 300_000, "the window still written");
+	assert.deepEqual(
+		plan.written.acme?.model,
+		{ contextWindow: 300_000, maxTokens: 64_000 },
+		"no lifetime owned any more",
+	);
+	assert.deepEqual(plan.changed, [{ provider: "acme", id: "model" }]);
 });
 
 // ------------------------------------------------------------------------------------ Pi's warmer, end to end
@@ -425,51 +521,65 @@ test("a forgotten request claims no tier: GPT's 30-minute conversation with long
 	assert.match(await h.command("cache-keeper"), /Pi's own warming works as usual/);
 });
 
+const OVERRIDES = join(dir, "cache-keeper-overrides.json");
+const WRITTEN = { promptCache: { short: 300, long: 3600 } };
+
+/**
+ * A direct Claude session answered from its 5-minute cache, idle, on a key reaching the entries of `providers` (each
+ * with lifetimes from `source`); this extension's ownership record holds `owned`, and Pi's model times by `piShort`.
+ */
+function idleAfterWrite(o: {
+	source?: string;
+	owned: Record<string, unknown> | undefined;
+	piShort?: number;
+	providers?: string[];
+}) {
+	const { source = "measured", piShort = 300, providers = ["anthropic"] } = o;
+	clock();
+	fresh({ keepWarmMinutes: 0, compactBeforeExpiry: false });
+	writeStore(
+		dir,
+		store(
+			providers.map((provider) =>
+				summary(`${provider}/${CLAUDE.id}`, {
+					window: 1_000_000,
+					maxOutput: 64_000,
+					short: 300,
+					long: 3600,
+					cost: WITH_WRITE,
+					source: { short: source, long: source },
+				}),
+			),
+			{ piProviders: { anthropic: { apiKey: providers, login: null } } },
+		),
+	);
+	if (o.owned)
+		writeFileSync(OVERRIDES, JSON.stringify({ version: 1, written: { anthropic: { [CLAUDE.id]: o.owned } } }));
+	else rmSync(OVERRIDES, { force: true });
+	const h = harness({
+		ui: true,
+		cost: WITH_WRITE,
+		model: { ...CLAUDE, promptCache: { short: piShort, long: 3600 } },
+		sent: asking("5m"),
+		answer: FIVE_MINUTE_WRITE,
+	});
+	h.emit("agent_settled");
+	return h;
+}
+
 test("a lifetime this extension wrote and writes no longer (imported) stops Pi until Pi next starts; a checked one, Pi's own catalog's or the user's does not", async (t) => {
 	t.after(() => mock.timers.reset());
-	const overrides = join(dir, "cache-keeper-overrides.json");
-	t.after(() => rmSync(overrides, { force: true }));
+	t.after(() => rmSync(OVERRIDES, { force: true }));
 	noNetwork(t);
 	withRetention(t, undefined);
-	const ask = (source: string, owned: Record<string, unknown> | undefined, piShort = 300) => {
-		clock();
-		fresh({ keepWarmMinutes: 0, compactBeforeExpiry: false });
-		writeStore(
-			dir,
-			store(
-				[
-					summary(`anthropic/${CLAUDE.id}`, {
-						window: 1_000_000,
-						maxOutput: 64_000,
-						short: 300,
-						long: 3600,
-						cost: WITH_WRITE,
-						source: { short: source, long: source },
-					}),
-				],
-				{ piProviders: { anthropic: { apiKey: ["anthropic"], login: null } } },
-			),
-		);
-		if (owned)
-			writeFileSync(overrides, JSON.stringify({ version: 1, written: { anthropic: { [CLAUDE.id]: owned } } }));
-		else rmSync(overrides, { force: true });
-		const h = harness({
-			ui: true,
-			cost: WITH_WRITE,
-			model: { ...CLAUDE, promptCache: { short: piShort, long: 3600 } },
-			sent: asking("5m"),
-			answer: FIVE_MINUTE_WRITE,
-		});
-		h.emit("agent_settled");
-		return h;
-	};
-	const written = { promptCache: { short: 300, long: 3600 } };
-	const stale = ask("models.dev", written);
+	const ask = (source: string, owned: Record<string, unknown> | undefined, piShort = 300) =>
+		idleAfterWrite({ source, owned, piShort });
+	const stale = ask("models.dev", WRITTEN);
 	assert.deepEqual(stale.decide(), { action: "stop" });
 	const record = traces().findLast((r) => r.action === "pi-stopped");
 	assert.deepEqual([record?.lifetimeSeconds, record?.secondsLeft], [300, 300]);
 	// A model data refresh in this process takes it out of models.json; Pi keeps the value it loaded until it starts again.
-	writeFileSync(overrides, JSON.stringify({ version: 1, written: {} }));
+	writeFileSync(OVERRIDES, JSON.stringify({ version: 1, written: {} }));
 	assert.deepEqual(stale.decide(), { action: "stop" }, "Pi still times by the value it loaded");
 	const shown = await stale.command("cache-keeper");
 	assert.match(
@@ -477,12 +587,42 @@ test("a lifetime this extension wrote and writes no longer (imported) stops Pi u
 		/Pi's own warming is told to stop when it asks: Pi times its refreshes by the short tier, 5 min \(PI_CACHE_RETENTION is not "long"\), a lifetime this extension wrote into models\.json; /,
 	);
 	assert.match(shown, /imported/, "the status still reads the imported lifetime, marked");
-	assert.equal(ask("measured", written).decide(), undefined, "checked: still written");
+	assert.equal(ask("measured", WRITTEN).decide(), undefined, "checked: still written");
 	assert.equal(
-		ask("pi.dev", written).decide(),
+		ask("pi.dev", WRITTEN).decide(),
 		undefined,
 		"Pi's own catalog's value: Pi warms as without this extension",
 	);
 	assert.equal(ask("models.dev", undefined).decide(), undefined, "Pi's own lifetime (or a new Pi process)");
-	assert.equal(ask("models.dev", written, 240).decide(), undefined, "the user's value over the written one");
+	assert.equal(ask("models.dev", WRITTEN, 240).decide(), undefined, "the user's value over the written one");
+});
+
+test("a lifetime this extension wrote on a route two entries may serve now stops Pi until Pi next starts; on one entry, or the user's, it does not", async (t) => {
+	t.after(() => mock.timers.reset());
+	t.after(() => rmSync(OVERRIDES, { force: true }));
+	noNetwork(t);
+	withRetention(t, undefined);
+	const both = ["anthropic", "anthropic-mirror"];
+	const stale = idleAfterWrite({ owned: WRITTEN, providers: both });
+	assert.deepEqual(stale.decide(), { action: "stop" });
+	const record = traces().findLast((r) => r.action === "pi-stopped");
+	assert.deepEqual([record?.lifetimeSeconds, record?.secondsLeft], [300, 300]);
+	// A model data refresh in this process takes it out of models.json; Pi keeps the value it loaded until it starts again.
+	writeFileSync(OVERRIDES, JSON.stringify({ version: 1, written: {} }));
+	assert.deepEqual(stale.decide(), { action: "stop" }, "Pi still times by the value it loaded");
+	assert.match(
+		await stale.command("cache-keeper"),
+		/Pi's own warming is told to stop when it asks: Pi times its refreshes by the short tier, 5 min \(PI_CACHE_RETENTION is not "long"\), a lifetime this extension wrote into models\.json; more than one providers\.dev entry may serve this model now, /,
+	);
+	assert.equal(idleAfterWrite({ owned: WRITTEN }).decide(), undefined, "one entry: still written, Pi warms");
+	assert.equal(
+		idleAfterWrite({ owned: undefined, providers: both }).decide(),
+		undefined,
+		"Pi's own lifetime, or one the user wrote: Pi warms as without this extension",
+	);
+	assert.equal(
+		idleAfterWrite({ owned: WRITTEN, piShort: 240, providers: both }).decide(),
+		undefined,
+		"the user's value over the written one",
+	);
 });
