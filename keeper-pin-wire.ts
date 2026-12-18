@@ -64,7 +64,7 @@ export interface SummaryAttemptInput {
 }
 export interface KeeperReceiptSnapshot {
 	readonly marker: string | null;
-	/** `provimux_billing_mode` on `message_stop`; null where none was stamped (an older gateway, or not known). */
+	/** `provimux_billing_mode` on `message_stop`; null where none was stamped (a gateway that stamps none, or not known). */
 	readonly billingMode: string | null;
 	readonly stopCount: number;
 	readonly invalidated: boolean;
@@ -106,7 +106,7 @@ export interface GuardedDispatchOptions {
 export interface TrackedKeeperSend {
 	readonly outcome: () => KeeperTurnOutcome | undefined;
 	readonly outcomesSupported: boolean;
-	/** Pinned: settled by its receipt alone, never by an older gateway's leniency. */
+	/** Pinned: settled by its receipt alone, never by the leniency an unpinned send gets. */
 	readonly pinned?: boolean;
 }
 export interface GuardedDispatchHandle {

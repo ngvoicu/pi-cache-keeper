@@ -10,8 +10,7 @@
  * `PI_CACHE_RETENTION` is only read as a read-only fallback default when the folder's
  * `settings.json` does not explicitly specify `cacheKeeper.cacheRetention`.
  */
-import { cacheSites } from "./cache-sites.ts";
-import { isPlainObject, type Payload, type RetentionWire, valueAt, withRetentionSettings } from "./cached-request.ts";
+import { isPlainObject, type Payload } from "./cached-request.ts";
 import type { CacheKeeperConfig } from "./config.ts";
 import { getRuntime, type RetentionInstance, type RuntimeRetentionHook } from "./runtime.ts";
 
@@ -156,37 +155,4 @@ export function bindRuntimeRetention(
 			hooks.delete(runtime);
 		}
 	};
-}
-
-/**
- * Whether 0.14 already sent the route's long option on this request: Pi's adapter states it (in the request, or in its
- * own cache markers, as Claude's `1h` blocks), or Pi asked its own longest (`prompt_cache_retention: "24h"`), beside
- * which 0.14 wrote the option's settings. Its users keep it at upgrade.
- */
-export function alreadyLong(payload: Payload, long: RetentionWire): boolean {
-	if (withRetentionSettings(payload, long) === payload || payload.prompt_cache_retention === "24h") return true;
-	const lifetimeFields = long.settings.filter((setting) => setting.value === long.profile);
-	return cacheSites(payload).some(({ node }) =>
-		lifetimeFields.some(({ path, value }) => valueAt(node, path) === value),
-	);
-}
-
-/** Why a `long` request asks the published short option instead of the long one (`heldBack`). */
-export type HeldBackReason = "not chosen" | "gateway";
-
-/**
- * The option a request in `tier` is written with: the tier's own, except where the long one is held back (`blocked`:
- * `long` not chosen in this version, or a gateway whose keeper record would not outlive it) and 0.14 did not already
- * send it. Then the short one, or nothing where there is none: never a lifetime or a write price above what 0.14 asked.
- */
-export function wireToWrite(
-	payload: Payload,
-	tier: RetentionTier,
-	wires: { short: RetentionWire | null; long: RetentionWire | null },
-	blocked: HeldBackReason | undefined,
-): { wire: RetentionWire | null; heldBack?: HeldBackReason } {
-	if (tier === "short") return { wire: wires.short };
-	const long = wires.long;
-	if (!long || blocked === undefined || alreadyLong(payload, long)) return { wire: long };
-	return { wire: wires.short, heldBack: blocked };
 }

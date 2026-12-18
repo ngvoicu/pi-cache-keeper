@@ -17,8 +17,7 @@ import test, { mock } from "node:test";
 const dir = mkdtempSync(join(tmpdir(), "pck-matrix-"));
 process.env.PI_CODING_AGENT_DIR = dir;
 const SETTINGS = { keepWarmMinutes: 120, compactBeforeExpiry: false, minContextTokens: 100_000 };
-// `long` chosen, so a `long` row asks the published long option (config.ts's marker); `short` rows do not read it.
-writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheKeeper: SETTINGS, cacheKeeperLongChosen: true }));
+writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheKeeper: SETTINGS }));
 const tracePath = join(dir, "cache-keeper.jsonl");
 const { default: cacheKeeper } = await import("../index.ts");
 const { resetProcessModelData, OPENAI_RETENTION, store, storeForModels, writeStore } = await import(
@@ -1115,7 +1114,7 @@ function coverageDocument(): string {
 		"",
 		`Who keeps an idle cache warm, for every model in the catalog of pi-ai ${PI_VERSION} (${n(models.length)} models of ${providers.size} providers), as the sweep in \`tests/keep-warm-matrix.test.ts\` finds it: ${n(outcomes.length)} combinations of`,
 		"",
-		"- cache retention `short` and `long` (`PI_CACHE_RETENTION`, as the extension sets it), with `long` chosen (`cacheKeeperLongChosen`), so a `long` request asks the published long option;",
+		"- cache retention `short` and `long` (`PI_CACHE_RETENTION`, as the extension sets it): each request asks the tier's published option;",
 		`- model data: none from providers.dev (every lifetime unknown, whatever Pi's catalog says), or providers.dev's entry for the model with a cache lifetime for both tiers (the extension counts with providers.dev's values only; the sweep uses ${DATA.short} s and ${n(DATA.long)} s, so this shows the extension's behaviour with data, not the data);`,
 		"- thinking off, and `high` where the model has it.",
 		"",

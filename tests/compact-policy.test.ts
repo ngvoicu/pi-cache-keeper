@@ -491,6 +491,8 @@ interface Setup {
 	registered?: { api: string; streamSimple: () => undefined };
 	/** Served through a Provimux gateway: one account at the top priority, or a pool of two. */
 	gateway?: "one account" | "pool";
+	/** The formats the gateway pins (by default Claude Messages). */
+	pins?: readonly ("messages" | "responses")[];
 	/** No request captured since the answers (as after /resume): false. */
 	captured?: boolean;
 	/** keepWarmMinutes (by default 0: off). */
@@ -621,6 +623,7 @@ function connection(setup: Setup) {
 		? createFakeProvimuxBridge(events, {
 				agentDir: dir,
 				rootOrigin: "http://127.0.0.1:19002",
+				...(setup.pins ? { keeperPinFormats: setup.pins } : {}),
 				catalog: catalogOf([
 					summary(served, {
 						...MEASURED,
@@ -1422,8 +1425,12 @@ test("after /resume: answers on the branch, but no request since, so no cache of
 		const c = connection({
 			api,
 			captured: false,
+			// Claude's hour, written under long.
 			...(api === "anthropic-messages"
-				? { answers: [{ cacheRead: 0, cacheWrite: 200_000, cacheWrite1h: 200_000 }] }
+				? {
+						answers: [{ cacheRead: 0, cacheWrite: 200_000, cacheWrite1h: 200_000 }],
+						saved: { cacheRetention: "long" },
+					}
 				: {}),
 		});
 		t.after(c.cleanup);
@@ -1454,4 +1461,51 @@ test("keep-warm's setting says a refresh's billing is the last answer's and not 
 		c.menuShown().replace(/\s+/g, " "),
 		/Billing: a refresh's billing is the last answer's, as of that answer, and not guaranteed: the provider can move the account between plan allowance and usage credits while Pi is idle, and only an answer shows how a request was billed; where a change of billing shows, warming stops\./,
 	);
+});
+
+// While pi-provimux rebinds the gateway or reads no protocol 3 from it, it lists no route and pins nothing: no refresh or
+// summary of this extension goes through it, on any format, and the refusal latches nothing.
+test("through a gateway that is rebinding or without protocol 3, no refresh or summary is quoted on any format and compacting before expiry starts nothing; confirmed again, both are quoted as before", (t) => {
+	const states: [string, (c: ReturnType<typeof connection>) => void, (c: ReturnType<typeof connection>) => void][] = [
+		["rebinding", (c) => c.host!.setRebindPending(true), (c) => c.host!.setRebindPending(false)],
+		[
+			"without protocol 3",
+			(c) => c.host!.setProtocol({ supported: false, reason: "unreachable" }),
+			(c) => c.host!.setProtocol({ supported: true, version: 3 }),
+		],
+	];
+	for (const api of ["anthropic-messages", "openai-responses", "openai-completions"]) {
+		const c = connection({
+			api,
+			gateway: "one account",
+			pins: ["messages", "responses"],
+			...(api === "anthropic-messages"
+				? { answers: [{ cacheRead: 0, cacheWrite: 200_000, cacheWrite1h: 200_000 }] }
+				: {}),
+		});
+		t.after(c.cleanup);
+		const quote = (kind: "refresh" | "summary") =>
+			c.gate.preview(kind, c.ctx, { model: c.model, request: c.state.captured, size: 200_000 });
+		const confirmed = { refresh: quote("refresh"), summary: quote("summary"), status: agree(`${api}, confirmed`, c) };
+		assert.ok(confirmed.refresh.ok && confirmed.summary.ok, `${api}, confirmed: both quoted`);
+		// Pinned Claude Messages and OpenAI Responses compact before expiry; Chat Completions has no pin to rely on.
+		assert.equal(confirmed.status.kind, api === "openai-completions" ? "blocked" : "available", api);
+		for (const [label, enter, leave] of states) {
+			enter(c);
+			for (const kind of ["refresh", "summary"] as const)
+				assert.deepEqual(
+					quote(kind),
+					{ ok: false, reason: REFUSED.gatewayUnconfirmed, halt: false },
+					`${api} ${label}: ${kind}`,
+				);
+			assert.equal(agree(`${api} ${label}`, c).kind, "blocked", `${api} ${label}: nothing compacted`);
+			assert.equal(c.state.paidHalted, undefined, `${api} ${label}: nothing latched`);
+			leave(c);
+			assert.deepEqual(
+				{ refresh: quote("refresh"), summary: quote("summary"), status: agree(`${api}, confirmed again`, c) },
+				confirmed,
+				`${api} ${label}: confirmed again`,
+			);
+		}
+	}
 });

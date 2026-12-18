@@ -203,11 +203,7 @@ async function run(t: { after: (fn: () => void) => void }, s: Scenario) {
 		gateway: {
 			isProtocol3: () => true,
 			protocol,
-			// A pi-provimux before per-format pins reads keeperPinSupported (Claude Messages), one after it keeperPinFormats.
-			keeperPinSupported: () => s.formats.includes("messages"),
 			keeperPinFormats: () => s.formats,
-			// One that reports the gateway's keeper record reads it too: this gateway does not say so.
-			keeperRecord: () => undefined,
 			onChange: () => () => {},
 			sources: () => ({
 				protocol: protocol(),

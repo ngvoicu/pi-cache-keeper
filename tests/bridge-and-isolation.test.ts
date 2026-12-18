@@ -628,7 +628,6 @@ test("strict (canonicalAgentDir, instanceScope) filtering, rebindPending gating,
 		routes: { "claude-fable-5-2": route },
 		rebindPending: true,
 		authHeader: "Bearer pre-rebind-secret",
-		keeperRecord: "lifetime",
 	});
 	t.after(() => rightHost.dispose());
 	rightHost.emitReady();
@@ -638,10 +637,8 @@ test("strict (canonicalAgentDir, instanceScope) filtering, rebindPending gating,
 	assert.equal(client.getModelRoute("claude-fable-5-2"), undefined);
 	assert.equal(client.getAllModelRoutes().size, 0);
 	assert.equal(client.getAuthHeaders(), null);
-	assert.equal(client.getCapabilities()?.keeperPinSupported, false);
+	assert.deepEqual(client.getCapabilities()?.keeperPinFormats, []);
 	assert.equal(client.getCapabilities()?.sessionRouteSupported, false);
-	// pi-provimux reports no keeper record while rebinding: a new long lifetime waits for the rebind too.
-	assert.equal(client.getCapabilities()?.keeperRecord, undefined);
 
 	const seenOutcomes: string[] = [];
 	client.onConfirmedTurnOutcome((ev) => seenOutcomes.push(`${ev.kind}:${ev.operation}`));
@@ -663,8 +660,7 @@ test("strict (canonicalAgentDir, instanceScope) filtering, rebindPending gating,
 	assert.equal(client.isRebindPending(), false);
 	assert.equal(client.getModelRoute("claude-fable-5-2")?.modelId, "claude-fable-5-2");
 	assert.deepEqual(client.getAuthHeaders(), { Authorization: "Bearer rebound-key" });
-	assert.equal(client.getCapabilities()?.keeperPinSupported, true);
-	assert.equal(client.getCapabilities()?.keeperRecord, "lifetime", "the keeper record again, once rebound");
+	assert.deepEqual(client.getCapabilities()?.keeperPinFormats, ["messages"]);
 
 	rightHost.emitAttributed({
 		modelId: "claude-fable-5-2",

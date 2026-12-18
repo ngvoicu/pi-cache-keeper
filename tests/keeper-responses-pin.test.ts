@@ -97,7 +97,7 @@ const capabilities = (over: Partial<GatewayCapabilities>): GatewayCapabilities =
 	({
 		protocol: { supported: true, version: 3 },
 		rebindPending: false,
-		keeperPinSupported: true,
+		keeperPinFormats: ["messages"],
 		sessionRouteSupported: true,
 		keeperMessagesUrl: `${ORIGIN}/v1/provimux/keeper/messages`,
 		endpoints: null,
@@ -178,11 +178,15 @@ const piRequest = (body: Record<string, unknown> = {}): [string, RequestInit] =>
 	},
 ];
 
-test("which gateway pins which format: Responses only where pi-provimux lists it with its route; Claude Messages where it lists it, or, before per-format pins, by keeperPinSupported", () => {
+test("which gateway pins which format: each only where pi-provimux lists it in keeperPinFormats with its route; a host that lists none pins nothing", () => {
 	const responses = { keeperResponsesUrl: KEEPER_URL };
 	const cases: [string, Partial<GatewayCapabilities>, string | null, string | null][] = [
-		["a pi-provimux before per-format pins", {}, `${ORIGIN}/v1/provimux/keeper/messages`, null],
-		["... with no Messages pin", { keeperPinSupported: false }, null, null],
+		[
+			"a host without keeperPinFormats",
+			{ keeperPinFormats: undefined as unknown as GatewayCapabilities["keeperPinFormats"], ...responses },
+			null,
+			null,
+		],
 		[
 			"lists Claude Messages alone",
 			{ keeperPinFormats: ["messages"], ...responses },
@@ -263,12 +267,10 @@ test("a pinned Responses send: guarded_responses where the gateway lists it, unp
 	assert.ok("ok" in eligibility && eligibility.ok && eligibility.keeperUrl === KEEPER_URL);
 	assert.equal(listed.controller.pinsAtSend(MODEL), true);
 
-	for (const options of [{}, { keeperPinFormats: ["messages"] as const }]) {
-		const unlisted = connect(t, options);
-		assert.deepEqual(unlisted.controller.eligibility(MODEL), { mode: "unpinned_responses" }, JSON.stringify(options));
-		assert.equal(unlisted.controller.pinsAtSend(MODEL), false);
-		assert.equal(unlisted.controller.pinsAtSend({ provider: "provimux", api: "anthropic-messages" }), true);
-	}
+	const unlisted = connect(t, { keeperPinFormats: ["messages"] });
+	assert.deepEqual(unlisted.controller.eligibility(MODEL), { mode: "unpinned_responses" });
+	assert.equal(unlisted.controller.pinsAtSend(MODEL), false);
+	assert.equal(unlisted.controller.pinsAtSend({ provider: "provimux", api: "anthropic-messages" }), true);
 	assert.equal(listed.controller.pinsAtSend({ provider: "provimux", api: "openai-completions" }), false);
 	assert.equal(listed.controller.pinsAtSend({ provider: "openai", api: "openai-responses" }), false);
 

@@ -411,20 +411,19 @@ test("the reason for thinking names what the request carries, for any provider: 
 	assert.doesNotMatch(shown, /Claude/);
 });
 
-test("R8: the ordinary cases with Pi's real adapters and tools: Claude and Kimi K3, long and short; GPT-6.1 Sol and system-first GPT-5.6 Cyber owned at 30 min with either retention", async (t) => {
+test("R8: the ordinary cases with Pi's real adapters and tools: Claude and Kimi K3, long and short; GPT-6.1 Sol owned at 30 min under short, and it and system-first GPT-5.6 Cyber at the published 12 hours under long", async (t) => {
 	t.after(() => mock.timers.reset());
 	noNetwork(t);
-	const cases: [string, string, "long" | "short", number][] = [
+	// The refresh's time; undefined: owned, and none within the 2 hours kept warm, which the 12 hours outlast.
+	const cases: [string, string, "long" | "short", number | undefined][] = [
 		["anthropic", "claude-sonnet-4-6", "long", 3_421_000],
 		["anthropic", "claude-sonnet-4-6", "short", 276_000],
 		["moonshotai", "kimi-k3", "long", 3_421_000],
 		["moonshotai", "kimi-k3", "short", 276_000],
 		["openai", "gpt-6.1-sol", "short", 1_711_000],
-		// With Pi's tools first in the request, GPT-6.1 Sol: owned at 30 min.
-		["openai", "gpt-6.1-sol", "long", 1_711_000],
-		// System prompt first, and Pi's long tier states 30 minutes: the request keeps one lifetime and is owned at 30 min
-		// too.
-		["openai", "gpt-5.6-cyber", "long", 1_711_000],
+		// Under long, the published 12h in place of Pi's 30 minutes, with Pi's tools first or the system prompt first.
+		["openai", "gpt-6.1-sol", "long", undefined],
+		["openai", "gpt-5.6-cyber", "long", undefined],
 	];
 	for (const [provider, id, retention, at] of cases) {
 		withRetention(t, retention === "long" ? "long" : undefined);
@@ -449,5 +448,11 @@ test("R8: the ordinary cases with Pi's real adapters and tools: Claude and Kimi 
 		const label = `${id} ${retention}`;
 		if (id === "gpt-5.6-cyber") assert.deepEqual(sent.prompt_cache_options, { ttl: "30m" }, label);
 		assert.equal(await ownedRefresh(h), at, label);
+		if (provider === "openai")
+			assert.match(
+				await h.command("cache-keeper"),
+				retention === "long" ? /lifetime 12 h/ : /lifetime 30 min/,
+				label,
+			);
 	}
 });

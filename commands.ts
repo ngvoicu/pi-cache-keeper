@@ -320,6 +320,7 @@ export function registerCommands(deps: CommandDeps): void {
 					`cache retention: ${notes.retentionNote(model)}`,
 					`model data from providers.dev: ${notes.dataNote(ctx)}`,
 					`settings: ${notes.ownKeys().length > 0 ? `this session's own: ${notes.describeOwn(state.own, true)}; every other follows the defaults` : "the defaults (this session has none of its own)"} · change them with /cache-keeper-settings`,
+					...(state.ignoredSettings() ? [`settings ignored: ${state.ignoredSettings()}`] : []),
 					`log file: ${tracePathLabel(state.agentDir)}`,
 					"",
 					...log,

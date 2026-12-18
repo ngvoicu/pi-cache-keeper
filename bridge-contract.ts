@@ -53,30 +53,19 @@ export interface GatewayEndpointsView {
 	readonly responsesBaseUrl: string;
 	readonly inferenceBaseUrl: string;
 	readonly keeperMessagesUrl: string;
-	readonly keeperResponsesUrl?: string;
+	readonly keeperResponsesUrl: string;
 }
 
-/**
- * What the gateway can do for Keeper. `keeperPinFormats` and `keeperResponsesUrl` are absent from a pi-provimux that
- * predates per-format pins: it pins Claude Messages alone, as `keeperPinSupported` says.
- */
 export interface GatewayCapabilities {
 	readonly protocol: GatewayProtocolStatus;
 	readonly rebindPending: boolean;
-	/** The gateway pins Claude Messages. */
-	readonly keeperPinSupported: boolean;
-	/** Every format the gateway pins (its model list's `keeper_pin`). */
-	readonly keeperPinFormats?: readonly KeeperPinFormat[];
-	readonly keeperOutcomesSupported?: boolean;
+	/** Every format the gateway pins; empty while rebinding, without protocol 3, or when the gateway pins none. */
+	readonly keeperPinFormats: readonly KeeperPinFormat[];
+	readonly keeperOutcomesSupported: boolean;
 	readonly sessionRouteSupported: boolean;
-	/**
-	 * The gateway keeps its record of a conversation as long as the lifetime its last request stated (its model list's
-	 * `keeper_record`); absent from a gateway that keeps it for its affinity TTL alone, and while rebinding.
-	 */
-	readonly keeperRecord?: "lifetime";
 	/** The guarded endpoint of each format; whether the gateway pins it is `keeperPinFormats`. */
 	readonly keeperMessagesUrl: string | null;
-	readonly keeperResponsesUrl?: string | null;
+	readonly keeperResponsesUrl: string | null;
 	readonly endpoints: GatewayEndpointsView | null;
 	getAuthHeaders(): { readonly Authorization: string } | null;
 }

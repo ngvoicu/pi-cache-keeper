@@ -209,7 +209,7 @@ function pairedSession(opts: {
 	resetProcessModelData();
 	const fake = createFakeProvimuxBridge(events, {
 		agentDir: dir,
-		keeperPinSupported: false,
+		keeperPinFormats: [],
 		catalog: initialCatalog,
 		routes: makeRoute(opts.adds),
 	});

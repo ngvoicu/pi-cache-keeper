@@ -663,19 +663,17 @@ test("unattributed keeper_paid fails closed on every reason (refresh + summary) 
 	assert.equal(compTrace?.response?.usage?.costUnknown, true);
 });
 
-test("mixed-version legacy pi-provimux (keeperOutcomesSupported absent/false) does not falsely halt", async (t) => {
-	for (const cap of [undefined, false] as const) {
-		const res = await runResponsesKeeperScenario(t, {
-			...(cap !== undefined ? { keeperOutcomesSupported: cap } : {}),
-			untilSec: 650,
-			onRefresh: () => {},
-		});
-		assert.ok(res.sends >= 2, `cap=${String(cap)}: legacy gateway continues refreshing cleanly (got ${res.sends})`);
-		assert.equal(
-			res.traces.some((r) => r.event === "warm" && r.action === "failed"),
-			false,
-		);
-	}
+test("a gateway that reports no keeper outcomes (keeperOutcomesSupported false) does not falsely halt", async (t) => {
+	const res = await runResponsesKeeperScenario(t, {
+		keeperOutcomesSupported: false,
+		untilSec: 650,
+		onRefresh: () => {},
+	});
+	assert.ok(res.sends >= 2, `refreshes go on cleanly (got ${res.sends})`);
+	assert.equal(
+		res.traces.some((r) => r.event === "warm" && r.action === "failed"),
+		false,
+	);
 });
 
 test("session_tree clears answeredBy/paidOutcomes, and namedAnswers preserves prior write_tokens", (t) => {

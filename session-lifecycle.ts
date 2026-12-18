@@ -22,7 +22,7 @@ import {
 	traceUsage,
 	type KeeperState,
 } from "./profile-state.ts";
-import { bindRequestRetention, heldBackNotices } from "./request-retention.ts";
+import { bindRequestRetention } from "./request-retention.ts";
 import type { RouteReader } from "./route-reader.ts";
 import { savingsPrice } from "./shown.ts";
 import { routedRequestCache } from "./stated-lifetime.ts";
@@ -106,8 +106,6 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 		if (unheldProviders.length > 0) ifSessionAlive(() => catalogSync.fetchMissingProviders(ctx));
 	});
 
-	const sayHeldBack = heldBackNotices(state, routes);
-
 	pi.on("context_with_system", (event) => {
 		state.pendingTranscript = [...event.messages];
 	});
@@ -136,7 +134,6 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 				sentSeq: reqSeq,
 			};
 		}
-		sayHeldBack(ctx);
 		return undefined;
 	});
 

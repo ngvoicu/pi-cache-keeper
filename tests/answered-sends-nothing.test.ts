@@ -218,7 +218,7 @@ interface Case {
 	answer: { account: string; entry: `${string}/${string}` };
 	refreshedBy?: { account: string; entry: `${string}/${string}` };
 	refreshOperation?: "keeper_paid" | "builtin_warm";
-	keeperPinSupported?: boolean;
+	keeperPinFormats?: readonly ("messages" | "responses")[];
 	keeperOutcomesSupported?: boolean;
 	expectSingleRefresh?: boolean;
 	reload?: ModelRouteView["accounts"];
@@ -271,7 +271,7 @@ const CASES: Case[] = [
 		answer: { account: LOGIN_ACCOUNT, entry: "anthropic/claude-fable-5m" },
 		refreshedBy: { account: KEY_ACCOUNT, entry: "openrouter/anthropic/claude-fable-5.2" },
 		refreshOperation: "builtin_warm",
-		keeperPinSupported: false,
+		keeperPinFormats: [],
 		expectSingleRefresh: true,
 		minutes: 30,
 		until: 1200,
@@ -367,7 +367,7 @@ async function runCase(c: Case, bogusPiModelFigures: boolean) {
 	const bridge = createFakeProvimuxBridge(events, {
 		agentDir: dir,
 		catalog: CATALOG,
-		...(c.keeperPinSupported !== undefined ? { keeperPinSupported: c.keeperPinSupported } : {}),
+		...(c.keeperPinFormats !== undefined ? { keeperPinFormats: c.keeperPinFormats } : {}),
 		...(c.keeperOutcomesSupported !== undefined ? { keeperOutcomesSupported: c.keeperOutcomesSupported } : {}),
 		routes: {
 			[c.modelId]: {

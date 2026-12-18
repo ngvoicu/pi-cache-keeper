@@ -151,6 +151,8 @@ interface Window {
 	compactAt: number[];
 	/** The refreshes the extension has sent so far. */
 	refreshCount: () => number;
+	/** What the extension said (`ui.notify`) since the window opened or the last command. */
+	notices: () => string[];
 }
 
 interface RuntimeOptions {
@@ -281,6 +283,7 @@ export async function withSessionRuntime(
 		runtime,
 		compactAt,
 		refreshCount: () => refreshes,
+		notices: () => [...notes],
 		manager: () => runtime.session.sessionManager,
 		answer: async () => {
 			const r = runner();

@@ -1,6 +1,5 @@
 // The retention option each request states (retention.ts, request-retention.ts): the option providers.dev publishes
-// for the tier, written at Pi's model runtime over what Pi's adapter built, with `long` held back where it is not
-// chosen or the gateway's keeper record would not outlive it, and never above what 0.14 asked without a choice.
+// for the tier, written at Pi's model runtime over what Pi's adapter built, `short` by default.
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -205,10 +204,10 @@ async function through(h: ReturnType<typeof harness>, asked?: string): Promise<R
 type Case = {
 	model: Record<string, unknown> & { provider: string; id: string; api: string };
 	cacheKeeper?: Record<string, unknown>;
-	chosen?: boolean;
 	env?: string;
 	ui?: boolean;
-	gateway?: { keeperRecord?: "lifetime" };
+	/** Through the Provimux gateway; "rebinding" from before the first turn. */
+	gateway?: boolean | "rebinding";
 	more?: Record<string, unknown>[];
 };
 
@@ -217,14 +216,8 @@ async function started(t: { after: (fn: () => void) => void }, c: Case) {
 	clock();
 	fresh();
 	withRetention(t, c.env);
-	writeFileSync(
-		join(dir, "settings.json"),
-		JSON.stringify({
-			cacheKeeper: { keepWarmMinutes: 0, ...c.cacheKeeper },
-			...(c.chosen ? { cacheKeeperLongChosen: true } : {}),
-		}),
-	);
-	if (c.gateway) gateway(t, c.model.id, c.gateway.keeperRecord);
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheKeeper: { keepWarmMinutes: 0, ...c.cacheKeeper } }));
+	if (c.gateway) gateway(t, c.model.id, c.gateway === "rebinding");
 	return harness({
 		model: {
 			...c.model,
@@ -263,7 +256,7 @@ const gatewayGpt = (explicit = true) => ({
 	compat: { supportsExplicitPromptCacheMode: explicit, supportsLongCacheRetention: true },
 });
 
-function gateway(t: { after: (fn: () => void) => void }, id: string, keeperRecord?: "lifetime") {
+function gateway(t: { after: (fn: () => void) => void }, id: string, rebindPending = false) {
 	const ref = `openai/${id}`;
 	const forecast = {
 		gateway_protocol: 3 as const,
@@ -276,9 +269,8 @@ function gateway(t: { after: (fn: () => void) => void }, id: string, keeperRecor
 	};
 	useGateway(t, {
 		readings: [summary(ref, { short: 1800, long: 43_200 })],
-		keeperPinSupported: true,
 		keeperPinFormats: ["messages", "responses"],
-		...(keeperRecord ? { keeperRecord } : {}),
+		rebindPending,
 		report: {
 			provider: "provimux",
 			model: id,
@@ -297,52 +289,54 @@ function gateway(t: { after: (fn: () => void) => void }, id: string, keeperRecor
 
 const retentionLine = (shown: string) => shown.split("\n").find((line) => line.startsWith("cache retention:")) ?? "";
 
-test("upgrade: without a choice of long no lifetime or write price goes up; chosen, long asks the published long option; through a gateway only where its keeper record lasts it", async (t) => {
+test("retention: short by default asks the published short option; a saved long, or PI_CACHE_RETENTION=long with none saved, asks the published long one as it is, and a saved setting wins over PI_CACHE_RETENTION", async (t) => {
 	t.after(() => mock.timers.reset());
 	noNetwork(t);
-	// Default or saved long on GPT-6 with an API key (Pi's long tier states 30m): 30m, said once with both prices.
+	// Nothing saved and no PI_CACHE_RETENTION: short, the published 30m, with its write price.
 	{
-		const h = await started(t, { model: GPT, cacheKeeper: { cacheRetention: "long" }, ui: true });
+		const h = await started(t, { model: GPT, ui: true });
 		assert.deepEqual(lifetimes(await through(h)), { options: { ttl: "30m" }, retention: undefined });
-		const line = retentionLine(await h.command("cache-keeper"));
 		assert.match(
-			line,
-			/^cache retention: long is not chosen yet\. On openai\/gpt-6\.1-sol providers\.dev publishes 12h; cache writes cost \$\S+ per 1M tokens at 12h and \$\S+ at 30m\. This session asks 30m\. Choose long in \/cache-keeper-settings to ask 12h\.$/,
+			retentionLine(await h.command("cache-keeper")),
+			/^cache retention: short: asks the short lifetime providers\.dev publishes for the model in use\. On openai\/gpt-6\.1-sol: 30m.*; cache writes cost \$\S+ per 1M tokens at 30m\. This session asks 30m\.$/,
 		);
 		h.emit("agent_settled");
-		assert.match(h.statuses.at(-1)?.text ?? "", /^short 30m \(in use\) · long 12h \(not chosen\) · sent 30m · /);
-		h.run(true);
-		h.run(true);
-		const notices = h.said.filter(({ text }) => text.startsWith("pi-cache-keeper · cache retention:"));
-		assert.equal(notices.length, 1, "one notice per session and model");
+		assert.match(h.statuses.at(-1)?.text ?? "", /^short 30m \(in use\) · long 12h · sent 30m · /);
 	}
-	// The same, PI_CACHE_RETENTION=long without a folder setting.
+	// A saved long: 12h on the turn and on a summary that asks long itself, with its write price; nothing to confirm.
 	{
-		const h = await started(t, { model: GPT, env: "long" });
-		assert.deepEqual(lifetimes(await through(h)), { options: { ttl: "30m" }, retention: undefined });
-	}
-	// Chosen: 12h on the turn, and on a summary that asks long itself.
-	{
-		const h = await started(t, { model: GPT, env: "long", chosen: true });
+		const h = await started(t, { model: GPT, cacheKeeper: { cacheRetention: "long" }, ui: true });
 		assert.deepEqual(lifetimes(await through(h)), { options: { ttl: "12h" }, retention: undefined });
 		assert.deepEqual(lifetimes(await through(h, "long")), { options: { ttl: "12h" }, retention: undefined });
 		assert.match(
 			retentionLine(await h.command("cache-keeper")),
 			/^cache retention: long: asks the long lifetime providers\.dev publishes for the model in use\. On openai\/gpt-6\.1-sol: 12h.*; cache writes cost \$\S+ per 1M tokens at 12h\. This session asks 12h\.$/,
 		);
+		h.emit("agent_settled");
+		assert.match(h.statuses.at(-1)?.text ?? "", /^long 12h \(in use\) · short 30m · sent 12h · /);
+		assert.deepEqual(
+			h.said.filter(({ text }) => text.startsWith("pi-cache-keeper · cache retention")),
+			[],
+			"no notice: the saved setting is the choice",
+		);
 	}
-	// Saved short: the published 30m stated, the same lifetime and price as the provider's default.
+	// PI_CACHE_RETENTION decides only where nothing is saved: long there, and a saved value over it either way.
 	{
-		const h = await started(t, { model: GPT, cacheKeeper: { cacheRetention: "short" } });
-		assert.deepEqual(lifetimes(await through(h)), { options: { ttl: "30m" }, retention: undefined });
-		assert.doesNotMatch(await h.command("cache-keeper"), /not chosen/);
+		const h = await started(t, { model: GPT, env: "long" });
+		assert.deepEqual(lifetimes(await through(h)), { options: { ttl: "12h" }, retention: undefined });
 	}
-	// Where 0.14 already asked the long option, it stays without a choice: Pi asks its own 24 hours (the published 12h
-	// written in their place), Kimi K3's hour, Claude's hour in Pi's own blocks.
+	{
+		const h = await started(t, { model: GPT, env: "long", cacheKeeper: { cacheRetention: "short" }, ui: true });
+		assert.deepEqual(lifetimes(await through(h)), { options: { ttl: "30m" }, retention: undefined });
+	}
+	{
+		const h = await started(t, { model: GPT, env: "short", cacheKeeper: { cacheRetention: "long" }, ui: true });
+		assert.deepEqual(lifetimes(await through(h)), { options: { ttl: "12h" }, retention: undefined });
+	}
+	// Where Pi asks its own 24 hours, the published 12h in their place; Kimi K3's hour; Claude's hour in Pi's own blocks.
 	{
 		const h = await started(t, { model: PI_24H, env: "long" });
 		assert.deepEqual(lifetimes(await through(h)), { options: { ttl: "12h" }, retention: undefined });
-		assert.doesNotMatch(await h.command("cache-keeper"), /not chosen/);
 	}
 	{
 		const h = await started(t, { model: KIMI, env: "long" });
@@ -357,51 +351,20 @@ test("upgrade: without a choice of long no lifetime or write price goes up; chos
 		const piOwn = await adapterPayload(CLAUDE, { cacheRetention: "long" }, systemAndUser);
 		assert.deepEqual(sent, piOwn, "Claude's request is Pi's own");
 		assert.match(JSON.stringify(sent), /"ttl":"1h"/);
-		assert.doesNotMatch(await h.command("cache-keeper"), /not chosen/);
 	}
 	// Pi's own compaction asks "none": it passes untouched.
 	{
-		const h = await started(t, { model: GPT, env: "long", chosen: true });
+		const h = await started(t, { model: GPT, env: "long" });
 		const piNone = await adapterPayload(GPT, { cacheRetention: "none" }, systemAndUser);
 		assert.deepEqual(await through(h, "none"), piNone);
 	}
-	// Through a gateway: chosen, 12h only where it reports keeper_record "lifetime"; an older one gets 30m, and why.
-	{
-		const h = await started(t, { model: gatewayGpt(), env: "long", chosen: true, gateway: {}, ui: true });
-		assert.deepEqual(lifetimes(await through(h)), { options: { ttl: "30m" }, retention: undefined });
-		assert.match(
-			retentionLine(await h.command("cache-keeper")),
-			/this gateway keeps its keeper record for less than 12h/,
-		);
-		h.emit("agent_settled");
-		assert.match(h.statuses.at(-1)?.text ?? "", /short 30m \(in use\) · long 12h \(held back\) · /);
-	}
-	{
-		const h = await started(t, {
-			model: gatewayGpt(),
-			env: "long",
-			chosen: true,
-			gateway: { keeperRecord: "lifetime" },
-		});
-		assert.deepEqual(lifetimes(await through(h)), { options: { ttl: "12h" }, retention: undefined });
-	}
-	// Through an older gateway where Pi asked its own 24 hours (0.14 added 12h there): kept, not chosen or not.
-	{
-		const h = await started(t, { model: gatewayGpt(false), env: "long", gateway: {} });
-		assert.deepEqual(lifetimes(await through(h)), { options: { ttl: "12h" }, retention: undefined });
-	}
-	// Before a model's first request: why its long would be held back, with no claim of what the session asks.
-	{
-		const other = {
-			...MODELS.openai["gpt-6.1-terra"],
-			cost: { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 },
-			promptCache: GPT_DATA,
-		};
-		const h = await started(t, { model: GPT, env: "long", more: [other] });
-		h.ctx.model = other as never;
-		assert.match(
-			retentionLine(await h.command("cache-keeper")),
-			/^cache retention: long is not chosen yet\. On openai\/gpt-6\.1-terra providers\.dev publishes 12h; .* This session will ask 30m, or 12h where Pi's own request already asks it\. Choose long/,
+	// Through a gateway: the same 12h, whether Pi states its 30m or asks its own 24 hours.
+	for (const explicit of [true, false]) {
+		const h = await started(t, { model: gatewayGpt(explicit), env: "long", gateway: true });
+		assert.deepEqual(
+			lifetimes(await through(h)),
+			{ options: { ttl: "12h" }, retention: undefined },
+			String(explicit),
 		);
 	}
 });
@@ -441,7 +404,7 @@ test("a published option measured under its value is timed on what is published:
 	// The countdown and the tier at the published 25 min; the request as it states its option, no warning.
 	assert.equal(
 		footer,
-		"cache warm · 25m left · keep-warm 2h until 04:00, 0 of 8 refreshes · short 25m (in use) · long 12h (not chosen) · sent 30m · api $2/$8 per M",
+		"cache warm · 25m left · keep-warm 2h until 04:00, 0 of 8 refreshes · short 25m (in use) · long 12h · sent 30m · api $2/$8 per M",
 	);
 	assert.doesNotMatch(footer, /⚠/, "no warning: the request states the option the countdown is published for");
 	await h.idle(1_600_000);
@@ -452,4 +415,65 @@ test("a published option measured under its value is timed on what is published:
 	);
 	const [refresh] = h.warms;
 	assert.deepEqual((refresh!.payload as Record<string, unknown>).prompt_cache_options, { ttl: "30m" });
+});
+
+test("through a gateway that is rebinding or without protocol 3, a conversation keeps the option it asked: long stays 12h and short 30m", async (t) => {
+	t.after(() => mock.timers.reset());
+	noNetwork(t);
+	type Fake = { setRebindPending(on: boolean): void; setProtocol(status: unknown): void };
+	const unconfirmed: [string, (fake: Fake, on: boolean) => void][] = [
+		["rebinding", (fake, on) => fake.setRebindPending(on)],
+		[
+			"without protocol 3",
+			(fake, on) =>
+				fake.setProtocol(on ? { supported: false, reason: "unreachable" } : { supported: true, version: 3 }),
+		],
+	];
+	for (const [env, ttl] of [
+		["long", "12h"],
+		[undefined, "30m"],
+	] as const) {
+		for (const [state, set] of unconfirmed) {
+			const label = `${env ?? "short"}, ${state}`;
+			const h = await started(t, { model: gatewayGpt(), env, gateway: true });
+			const fake = (h as unknown as { gateway: Fake }).gateway;
+			const asked = async () => lifetimes(await through(h));
+			assert.deepEqual(await asked(), { options: { ttl }, retention: undefined }, `${label}: confirmed`);
+			set(fake, true);
+			assert.deepEqual(await asked(), { options: { ttl }, retention: undefined }, label);
+			assert.match(
+				retentionLine(await h.command("cache-keeper")),
+				new RegExp(`This session asks ${ttl}\\.$`),
+				label,
+			);
+			set(fake, false);
+			assert.deepEqual(await asked(), { options: { ttl }, retention: undefined }, `${label}: confirmed again`);
+		}
+	}
+});
+
+// The known gap: a gateway unconfirmed from the session's first turn never named the entry that serves the model, so no
+// option was read for it. Its requests go as Pi's adapter builds them (Pi's long tier states 30m on GPT-6, its short tier
+// nothing) until the gateway is confirmed, then with the published option, kept through a later rebind.
+test("through a gateway unconfirmed from the first turn, requests go as Pi's adapter builds them and /cache-keeper says why; once confirmed, the published option, kept through a later rebind", async (t) => {
+	t.after(() => mock.timers.reset());
+	noNetwork(t);
+	for (const [env, piOwn, ttl] of [
+		["long", { ttl: "30m" }, "12h"],
+		[undefined, undefined, "30m"],
+	] as const) {
+		const label = env ?? "short";
+		const h = await started(t, { model: gatewayGpt(), env, gateway: "rebinding" });
+		const fake = (h as unknown as { gateway: { setRebindPending(on: boolean): void } }).gateway;
+		assert.deepEqual(lifetimes(await through(h)), { options: piOwn, retention: undefined }, `${label}: unconfirmed`);
+		assert.match(
+			retentionLine(await h.command("cache-keeper")),
+			/; the Provimux gateway is rebinding or has not confirmed protocol 3, so the entry that serves provimux\/gpt-6\.3-astra is not known: until it is, its requests go as Pi's adapter builds them$/,
+			label,
+		);
+		fake.setRebindPending(false);
+		assert.deepEqual(lifetimes(await through(h)), { options: { ttl }, retention: undefined }, `${label}: confirmed`);
+		fake.setRebindPending(true);
+		assert.deepEqual(lifetimes(await through(h)), { options: { ttl }, retention: undefined }, `${label}: rebinding`);
+	}
 });

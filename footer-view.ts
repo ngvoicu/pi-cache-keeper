@@ -4,7 +4,6 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import type { CacheMarker } from "./keep-warm.ts";
 import { hourCacheMs, markerMs } from "./lifetime-evidence.ts";
 import { accessVia, type Upstream, type Via } from "./models-overrides.ts";
-import type { HeldBackReason } from "./retention.ts";
 import type { ShownBilling, TierState, TierStates } from "./shown.ts";
 import type { WarmStop } from "./trace.ts";
 
@@ -104,8 +103,6 @@ export interface LifetimesView {
 	inUse?: Tier;
 	/** Why both are unknown, where it is said: the gateway says a payload rule can change a request's cache settings. */
 	unknownWhy?: "gateway";
-	/** Why the long tier is not asked, where `long` is held back (request-retention.ts). */
-	longHeld?: HeldBackReason;
 	short: LifetimeValue;
 	long: LifetimeValue;
 }

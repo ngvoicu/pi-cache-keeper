@@ -3,6 +3,7 @@
 // back.
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
+import { REFUSED } from "../dispatch.ts";
 import type { EntryValues } from "./data-fixture.ts";
 import * as h from "./keep-warm-harness.ts";
 
@@ -128,8 +129,8 @@ test("keep-warm through a gateway that pins OpenAI Responses: a refusal (412) is
 });
 
 test("keep-warm through a gateway that does not pin OpenAI Responses at send: refreshes leave unpinned, as before", async (t) => {
-	for (const pins of [undefined, ["messages"] as const]) {
-		const label = pins ? "lists Claude Messages" : "no per-format pins";
+	for (const pins of [["messages"] as const, [] as const]) {
+		const label = pins.length > 0 ? "lists Claude Messages" : "lists nothing";
 		const sent: h.WireRequest[] = [];
 		const out = await idleHour(t, pins, false, (run) => h.pinnedAnswer(() => run.gateway, sent));
 		assert.equal(out.wire, 2, label);
@@ -254,4 +255,67 @@ test("a refresh that stops on its output limit with no receipt, on a one-account
 			);
 		}
 	}
+});
+
+test("keep-warm through a gateway that is rebinding or without protocol 3: no refresh leaves, pinned or not, and nothing latches: confirmed again before the first refresh, both leave as before", async (t) => {
+	const states: [string, (gateway: NonNullable<ReturnType<typeof h.harness>["gateway"]>, on: boolean) => void][] = [
+		["rebinding", (gateway, on) => gateway.setRebindPending(on)],
+		[
+			"without protocol 3",
+			(gateway, on) =>
+				gateway.setProtocol(on ? { supported: false, reason: "unreachable" } : { supported: true, version: 3 }),
+		],
+	];
+	const formats: (readonly ("messages" | "responses")[])[] = [["messages", "responses"], ["messages"]];
+	for (const pins of formats) {
+		for (const [state, unconfirmed] of states) {
+			const label = `${pins.includes("responses") ? "pinned" : "unpinned"}, ${state}`;
+			const through = await idleHour(t, pins, false, (run) => h.pinnedAnswer(() => run.gateway, []), {
+				asPiGoesIdle: (run) => unconfirmed(run.gateway!, true),
+			});
+			assert.equal(through.wire, 0, `${label}: nothing sent`);
+			assert.deepEqual(
+				through.traces.map((r) => [r.action, r.reason]),
+				[["skip", REFUSED.gatewayUnconfirmed]],
+				label,
+			);
+			assert.deepEqual(through.run.gateway!.registeredFetches, [], `${label}: no permit registered`);
+			// Unconfirmed as Pi goes idle, confirmed again 10 minutes later: the two refreshes of the hour, as always.
+			const again = await idleHour(t, pins, false, (run) => h.pinnedAnswer(() => run.gateway, []), {
+				asPiGoesIdle: (run) => {
+					unconfirmed(run.gateway!, true);
+					setTimeout(() => unconfirmed(run.gateway!, false), 10 * 60_000);
+				},
+			});
+			assert.equal(again.wire, 2, `${label}, confirmed again`);
+			assert.deepEqual(
+				again.traces.map((r) => [r.action, r.verdict, r.refresh]),
+				[
+					["warm", "hit", 1],
+					["warm", "hit", 2],
+				],
+				`${label}, confirmed again`,
+			);
+		}
+	}
+});
+
+test("keep-warm through a gateway still unconfirmed when the first refresh falls due: that refresh is skipped and the idle period's warming ends, Pi's own warming is told to stop, and the next turn after the gateway is confirmed warms again", async (t) => {
+	const decisions: unknown[] = [];
+	const out = await idleHour(t, ["messages", "responses"], false, (run) => h.pinnedAnswer(() => run.gateway, []), {
+		asPiGoesIdle: (run) => {
+			run.gateway!.setRebindPending(true);
+			// The first refresh falls due at 28.5 minutes; Pi's warmer asks at 29; confirmed at 29.5; a turn at 30.
+			setTimeout(() => decisions.push(run.decide()), 29 * 60_000);
+			setTimeout(() => run.gateway!.setRebindPending(false), 29.5 * 60_000);
+			setTimeout(() => run.run(true), 30 * 60_000);
+		},
+	});
+	const [skipped, warmed, ...rest] = out.traces.filter((r) => r.action !== "pi-stopped");
+	assert.deepEqual([skipped?.action, skipped?.stop, skipped?.reason], ["skip", "unable", REFUSED.gatewayUnconfirmed]);
+	// The turn's own refresh, read from the cache (this harness's turns after the first carry no gateway report, so what
+	// the period does after it is not this test's).
+	assert.deepEqual([warmed?.action, warmed?.verdict, warmed?.refresh, rest.length], ["warm", "hit", 1, 0]);
+	assert.deepEqual(decisions, [{ action: "stop" }], "nothing paid from Pi's own warmer either");
+	assert.equal(out.wire, 1, "the refresh of the turn after, alone");
 });

@@ -4,7 +4,7 @@
 
 Who keeps an idle cache warm, for every model in the catalog of pi-ai 1.9.0 (1,703 models of 43 providers), as the sweep in `tests/keep-warm-matrix.test.ts` finds it: 12,808 combinations of
 
-- cache retention `short` and `long` (`PI_CACHE_RETENTION`, as the extension sets it), with `long` chosen (`cacheKeeperLongChosen`), so a `long` request asks the published long option;
+- cache retention `short` and `long` (`PI_CACHE_RETENTION`, as the extension sets it): each request asks the tier's published option;
 - model data: none from providers.dev (every lifetime unknown, whatever Pi's catalog says), or providers.dev's entry for the model with a cache lifetime for both tiers (the extension counts with providers.dev's values only; the sweep uses 300 s and 3,600 s, so this shows the extension's behaviour with data, not the data);
 - thinking off, and `high` where the model has it.
 

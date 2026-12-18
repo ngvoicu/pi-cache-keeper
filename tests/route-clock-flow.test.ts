@@ -348,7 +348,7 @@ async function session(s: Setup) {
 		? createFakeProvimuxBridge(events, {
 				agentDir: dir,
 				providerId: s.model.provider,
-				keeperPinSupported: false,
+				keeperPinFormats: [],
 				catalog: createReadingsCatalog(
 					built.disk.meta.body,
 					Object.values(built.disk.providers).map((p) => p.body.data),

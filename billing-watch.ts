@@ -10,7 +10,7 @@
  *   record shows; a change from the billing the period rests on is noted as the receipt arrives (`noteToldBilling`),
  *   and ends the period's warming with it (stop "billing"), however the change is noticed first.
  * A Claude Messages request pinned through Provimux reports its billing beside its account on `message_stop`
- * (`provimux_billing_mode`, `billingOfMode`). None stamped (`null`, or an older gateway) is not known where the quote
+ * (`provimux_billing_mode`, `billingOfMode`). None stamped (`null`, or no field) is not known where the quote
  * stated a billing mode (an account that can move between them); an API key states none and is billed as quoted.
  */
 import type { Quote } from "./dispatch.ts";

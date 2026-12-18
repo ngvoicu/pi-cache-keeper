@@ -108,9 +108,7 @@ export function modelViewOf(
 				entry.message.provider === model.provider &&
 				entry.message.model === model.id,
 		);
-	// The tier in force: short where the latest request held `long` back (request-retention.ts).
-	const held = clock.state.heldBackOn(model);
-	const retention = held ? "short" : clock.routes.tierFor(model);
+	const retention = clock.routes.tierFor(model);
 	const addedTier = bridge || asked ? undefined : clock.routes.gatewayTier(read.route, model.api);
 	// This model's own tier: none through the bridge, the gateway's where nothing was asked of it yet, else the period's,
 	// else what its answers show.
@@ -153,7 +151,6 @@ export function modelViewOf(
 	const lifetimes = {
 		...lifetimesView(served.promptCache, { tier, seconds: inUse }, read.tiers),
 		...(addsUnknown(read.route) ? { unknownWhy: "gateway" as const } : {}),
-		...(held ? { longHeld: held.reason } : {}),
 	};
 	const wholeHour =
 		cache !== undefined &&

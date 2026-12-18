@@ -91,13 +91,13 @@ Every sent refresh appends a dim (or warning) custom entry to the session (`Cach
 
 ## Which sessions it keeps warm
 
-With `keepWarmMinutes > 0` and default settings (`cacheRetention: "long"`), every lifetime and price comes from `providers.dev` readings. Requests with mixed lifetimes, two consecutive misses (until `/cache-keeper-warm`), or prices where a refresh costs at least a miss are always left to Pi.
+With `keepWarmMinutes > 0`, under either `cacheRetention`, every lifetime and price comes from `providers.dev` readings. Requests with mixed lifetimes, two consecutive misses (until `/cache-keeper-warm`), or prices where a refresh costs at least a miss are always left to Pi.
 
 | Provider and request | Who keeps it warm |
 | --- | --- |
-| Claude on the Anthropic API (`anthropic`) | the extension, at providers.dev's lifetime for the tier asked (1h, or 5m with `"cacheRetention": "short"`); Pi when budget-based thinking is enabled |
-| Kimi K3 on Moonshot's API (`moonshotai`, `moonshotai-cn`) | the extension, at providers.dev's lifetime (1h with the long option added for Chat Completions, 5m with `"short"`) |
-| GPT on `openai` (Responses API, API key) | the extension on the lifetime providers.dev publishes for the option the request states: `prompt_cache_options.ttl: "30m"` with `"short"` (and with `"long"` not chosen), `"12h"` with `"long"` chosen, timed on the published lifetime where it is under the option's value; **Pi** where providers.dev publishes no cache-write price (`gpt-6-astra-healthcare`, `gpt-6.1-sol-healthcare`) or the request carries two lifetimes of its own; **stopped (Pi stopped too)** where providers.dev publishes the option's lifetime above the value the request states |
+| Claude on the Anthropic API (`anthropic`) | the extension, at providers.dev's lifetime for the tier asked (5m, or 1h with `"cacheRetention": "long"`); Pi when budget-based thinking is enabled |
+| Kimi K3 on Moonshot's API (`moonshotai`, `moonshotai-cn`) | the extension, at providers.dev's lifetime (5m, or 1h with `"long"`, the long option added for Chat Completions) |
+| GPT on `openai` (Responses API, API key) | the extension on the lifetime providers.dev publishes for the option the request states: `prompt_cache_options.ttl: "30m"` with `"short"`, `"12h"` with `"long"`, timed on the published lifetime where it is under the option's value; **Pi** where providers.dev publishes no cache-write price (`gpt-6-astra-healthcare`, `gpt-6.1-sol-healthcare`) or the request carries two lifetimes of its own; **stopped (Pi stopped too)** where providers.dev publishes the option's lifetime above the value the request states |
 | GPT on `openai` through Pi's ChatGPT sign-in | Pi (request carries no output limit) |
 | Provimux Claude Messages (`pi-provimux` + Provimux `>= 8.1.15-pmx.2`) | the extension via guarded `POST /v1/provimux/keeper/messages` on single-model routes with a confirmed ordinary turn (`account` + `entry`), including equal-priority login pools; **stopped (Pi stopped too)** on `adds: null` or unconfirmed/contradicted lifetimes; Pi for pooled/multi-model aliases or unattributed turns when lifetime safety holds |
 | Provimux HTTP Responses, where the gateway pins Responses (`keeperPinFormats`) | the extension via guarded `POST /v1/provimux/keeper/responses` on single-model routes with a confirmed ordinary turn (`account` + `entry`), including multi-account pools; otherwise as for other HTTP Responses APIs (below) |

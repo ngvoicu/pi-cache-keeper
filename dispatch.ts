@@ -114,6 +114,8 @@ export const REFUSED = {
 	severalEntries:
 		"more than one providers.dev entry may serve the request, so its price is not known before it leaves",
 	routeChanged: "the route changed since the answer this rests on",
+	gatewayUnconfirmed:
+		"the Provimux gateway is rebinding or has not confirmed protocol 3, so nothing paid is sent through it until it has",
 	lifetime: "providers.dev publishes no cache lifetime for this request",
 	window: "the model's context window is unknown (providers.dev publishes none for it)",
 	output: "the model's output limit is unknown (providers.dev publishes none for it)",

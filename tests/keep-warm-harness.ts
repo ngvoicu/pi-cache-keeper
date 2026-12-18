@@ -683,9 +683,10 @@ export const useGateway = (
 		readings: ReturnType<typeof summary>[];
 		routes: NonNullable<Parameters<typeof createFakeProvimuxBridge>[1]["routes"]>;
 		report: unknown;
-		keeperPinSupported?: boolean;
+		/** The formats the gateway pins; none where not given. */
 		keeperPinFormats?: readonly ("messages" | "responses")[];
-		keeperRecord?: "lifetime";
+		/** Rebinding from the start, before the first turn. */
+		rebindPending?: boolean;
 	},
 ) => {
 	const path = readingsCachePath(dir);
@@ -694,9 +695,8 @@ export const useGateway = (
 	gatewayBridgeSetup = (events) =>
 		createFakeProvimuxBridge(events, {
 			agentDir: dir,
-			keeperPinSupported: setup.keeperPinSupported ?? false,
-			...(setup.keeperPinFormats ? { keeperPinFormats: setup.keeperPinFormats } : {}),
-			...(setup.keeperRecord ? { keeperRecord: setup.keeperRecord } : {}),
+			keeperPinFormats: setup.keeperPinFormats ?? [],
+			rebindPending: setup.rebindPending,
 			catalog: createReadingsCatalog(
 				disk.meta.body,
 				Object.values(disk.providers).map((p) => p.body.data),
@@ -721,8 +721,8 @@ export const GATEWAY_ORIGIN = "http://127.0.0.1:8787";
 export const KEEPER_RESPONSES_URL = `${GATEWAY_ORIGIN}/v1/provimux/keeper/responses`;
 
 /**
- * The gateway: the formats it pins at send (none listed: a pi-provimux before per-format pins), its accounts, and the
- * billing mode it states for them (Provimux states none on Responses: `null` on the forecast and on every receipt).
+ * The gateway: the formats it pins at send (Claude Messages where none are given), its accounts, and the billing mode
+ * it states for them (Provimux states none on Responses: `null` on the forecast and on every receipt).
  */
 export const responsesGateway = (
 	t: { after: (fn: () => void) => void },
@@ -733,9 +733,7 @@ export const responsesGateway = (
 ) =>
 	useGateway(t, {
 		readings: [reading],
-		// It pins Claude Messages at send in any case.
-		keeperPinSupported: true,
-		...(pins ? { keeperPinFormats: pins } : {}),
+		keeperPinFormats: pins ?? ["messages"],
 		report: {
 			provider: "provimux",
 			model: PMX_GPT.id,

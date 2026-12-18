@@ -5,13 +5,12 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { AnswerLedger } from "./answer-ledger.ts";
 import { toGatewayRouteSnapshot, type ProvimuxBridgeClient } from "./bridge-client.ts";
-import type { Payload } from "./cached-request.ts";
+import type { Payload, RetentionWire } from "./cached-request.ts";
 import { payloadTier } from "./keep-warm.ts";
 import type { AccountRow, GatewayRouteSnapshot, Upstream } from "./models-overrides.ts";
-import { keeperRecordLasts } from "./keeper-pin-eligibility.ts";
 import { canonical, subscriptionReader, type Asked, type KeeperState } from "./profile-state.ts";
 import * as R from "./readings/index.ts";
-import type { HeldBackReason, RetentionTier } from "./retention.ts";
+import type { RetentionTier } from "./retention.ts";
 import { diskStampOf, readStandaloneLiveCatalog } from "./runtime.ts";
 import {
 	accountsRoute,
@@ -163,6 +162,7 @@ export class RouteReader {
 
 	private readonly state: KeeperState;
 	private readonly bridge: ProvimuxBridgeClient;
+	private readonly lastWires = new Map<string, RetentionWire | null>();
 
 	constructor(state: KeeperState, bridge: ProvimuxBridgeClient) {
 		this.state = state;
@@ -210,6 +210,8 @@ export class RouteReader {
 
 	/** Whether `provider` is served by the connected `provimux:bridge:v4` host. */
 	isGatewayProvider = (provider: string): boolean => this.bridge.providerId() === provider;
+	/** Whether `provider` is the gateway's while it is not confirmed (rebinding, or without protocol 3). */
+	gatewayUnconfirmed = (provider: string): boolean => this.isGatewayProvider(provider) && this.bridge.isUnconfirmed();
 
 	/** Snapshot for a single gateway model (returns `undefined` while `rebindPending` or not listed). */
 	gatewayModelRoute = (provider: string, modelId: string): GatewayRouteSnapshot | undefined => {
@@ -415,18 +417,16 @@ export class RouteReader {
 		return retention === "long" && model && !this.allowsLong(model) ? "short" : retention;
 	};
 
-	/** The retention option a request of `model` in `tier` states, as providers.dev publishes it for the route. */
-	wireFor = (model: Model<Api>, tier: RetentionTier) =>
-		retentionWire(this.catalog(), this.routeOf(model), endpointOf(model) ?? model.api, tier);
-
 	/**
-	 * Why `model`'s long option is not written where 0.14 did not already send it (retention.ts's `wireToWrite`): `long`
-	 * is not chosen in this version, or the gateway keeps its record of a conversation for less than a long lifetime.
+	 * The retention option a request of `model` in `tier` states, as providers.dev publishes it for the route; while the
+	 * gateway is not confirmed (it lists no route), the one last read for the model and tier, so its requests keep it.
 	 */
-	longHeldBack = (model: Model<Api>): HeldBackReason | undefined => {
-		if (!this.state.longChosen) return "not chosen";
-		const gateway = this.isGatewayProvider(model.provider);
-		return gateway && !keeperRecordLasts(this.bridge.getCapabilities()) ? "gateway" : undefined;
+	wireFor = (model: Model<Api>, tier: RetentionTier): RetentionWire | null => {
+		const key = `${model.provider}/${model.id} ${tier}`;
+		if (this.gatewayUnconfirmed(model.provider)) return this.lastWires.get(key) ?? null;
+		const wire = retentionWire(this.catalog(), this.routeOf(model), endpointOf(model) ?? model.api, tier);
+		this.lastWires.set(key, wire);
+		return wire;
 	};
 
 	standIn = (model: { provider: string; id: string }): string => {

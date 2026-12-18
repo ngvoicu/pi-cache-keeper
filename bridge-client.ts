@@ -233,10 +233,14 @@ export class ProvimuxBridgeClient {
 		return rebindPendingIn(this.bridge.getCapabilities());
 	}
 
-	/**
-	 * Current gateway capabilities (fail-closed with `getAuthHeaders: () => null` while `rebindPending`). `keeperRecord`
-	 * is as pi-provimux reports it, which is absent while rebinding: a new long lifetime waits for the rebind too.
-	 */
+	/** True when paired and the gateway is not confirmed: rebinding, or without protocol 3. */
+	isUnconfirmed(): boolean {
+		if (this.disposed || !this.bridge) return false;
+		const capabilities = this.bridge.getCapabilities();
+		return rebindPendingIn(capabilities) || !capabilities.protocol.supported;
+	}
+
+	/** Current gateway capabilities (fail-closed with `getAuthHeaders: () => null` while `rebindPending`). */
 	getCapabilities(): GatewayCapabilities | undefined {
 		if (this.disposed || !this.bridge) return undefined;
 		const capabilities = this.bridge.getCapabilities();
@@ -244,7 +248,6 @@ export class ProvimuxBridgeClient {
 			return Object.freeze({
 				...capabilities,
 				rebindPending: true,
-				keeperPinSupported: false,
 				keeperPinFormats: [],
 				keeperOutcomesSupported: false,
 				sessionRouteSupported: false,

@@ -14,7 +14,6 @@ import {
 	writeDiskCacheAtomic,
 } from "./cache.ts";
 import { isProviderId } from "./guards.ts";
-import { READINGS_STALE_CACHE_FILE } from "./identity.ts";
 import {
 	type HeldView,
 	httpTransport,
@@ -91,8 +90,6 @@ const isNewerSnapshot = (candidate: Snapshot, current: Snapshot | null | undefin
  */
 export class ReadingsClient {
 	readonly cachePath: string;
-	/** The v2 copy beside the cache, removed at the first read; `null` for a cache path the caller chose. */
-	private readonly staleCachePath: string | null;
 	private readonly settings: ClientSettings;
 	private readonly route: RoundRouter;
 	private readonly direct: ReadingsSource;
@@ -105,7 +102,6 @@ export class ReadingsClient {
 
 	constructor(options: ReadingsClientOptions = {}) {
 		this.cachePath = options.cachePath ?? readingsCachePath(options.agentDir);
-		this.staleCachePath = options.cachePath ? null : readingsCachePath(options.agentDir, READINGS_STALE_CACHE_FILE);
 		this.settings = {
 			baseUrl: (options.baseUrl ?? PROVIDERS_DEV_V3_API).replace(/\/+$/, ""),
 			fetch: options.fetch ?? globalThis.fetch,
@@ -141,9 +137,6 @@ export class ReadingsClient {
 	private loadOnce(): void {
 		if (this.loaded) return;
 		this.loaded = true;
-		try {
-			if (this.staleCachePath) fs.rmSync(this.staleCachePath, { force: true });
-		} catch {}
 		try {
 			const cache = parseDiskCache(JSON.parse(fs.readFileSync(this.cachePath, "utf8")));
 			if (!cache) return;

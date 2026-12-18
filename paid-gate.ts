@@ -112,11 +112,11 @@ export class PaidGate {
 	): DispatchInput | Extract<Verdict, { ok: false }> => {
 		const held = this.routes.catalog();
 		const isGateway = this.routes.isGatewayProvider(ask.model.provider);
+		if (isGateway && !forLedger && this.routes.gatewayUnconfirmed(ask.model.provider))
+			return { ok: false as const, reason: REFUSED.gatewayUnconfirmed, halt: false };
 		const elig = isGateway && !forLedger ? this.keeperPin?.eligibility(ask.model) : undefined;
-		if (isGuarded(elig) && !elig.ok) {
-			const transient = elig.reason.includes("rebind pending") || elig.reason.includes("no confirmed ordinary");
-			return { ok: false as const, reason: elig.reason, halt: !transient };
-		}
+		if (isGuarded(elig) && !elig.ok)
+			return { ok: false as const, reason: elig.reason, halt: !elig.reason.includes("no confirmed ordinary") };
 		const pinnedProven = isGuarded(elig) && elig.ok ? elig.proven : undefined;
 		if (pinnedProven && ask.served) {
 			const s = ask.served.length === 1 ? ask.served[0] : undefined;

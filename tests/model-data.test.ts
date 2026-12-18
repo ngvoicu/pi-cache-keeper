@@ -1,9 +1,9 @@
 // Unit tests for models.json override ownership (models-overrides.ts), ReadingsClient fetch & disk cache
 // (readings/cache.ts), protocol-3 bridge snapshot translation, and shown.ts route/control helpers.
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, join } from "node:path";
 import test from "node:test";
 import { toGatewayRouteSnapshot, type ModelRouteView } from "../bridge-client.ts";
 import {
@@ -177,10 +177,6 @@ test("ReadingsClient fetches /api/v3/meta and per-provider shards once without c
 			return new Response("{}", { status: 404 });
 		}) as typeof fetch;
 
-		// The previous format's cache file is removed on the first load, whatever it holds.
-		const staleFile = join(dirname(R.readingsCachePath(dir)), "cache-keeper-readings-v2.json");
-		mkdirSync(dirname(staleFile), { recursive: true });
-		writeFileSync(staleFile, "{}");
 		const now = Date.parse(AT);
 		const client = new R.ReadingsClient({ agentDir: dir, fetch: fetchImpl, now: () => now, offline: () => false });
 		const fresh = await client.ensureProviders(["acme", "nope"]);
@@ -193,7 +189,6 @@ test("ReadingsClient fetches /api/v3/meta and per-provider shards once without c
 		assert.equal(basename(cacheFile), "cache-keeper-readings.json");
 		assert.equal(statSync(cacheFile).mode & 0o777, 0o600);
 		assert.equal(JSON.parse(readFileSync(cacheFile, "utf8")).format, 2);
-		assert.equal(existsSync(staleFile), false);
 
 		const route = piRoute({ provider: "acme", id: "acme-large" }, false);
 		assert.deepEqual(

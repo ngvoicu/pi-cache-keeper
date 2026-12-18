@@ -503,7 +503,7 @@ test("a forgotten request claims no tier: GPT's 30-minute conversation with long
 	noNetwork(t);
 	withRetention(t, undefined);
 	clock();
-	fresh({ keepWarmMinutes: 0, compactBeforeExpiry: false });
+	fresh({ keepWarmMinutes: 0, compactBeforeExpiry: false, cacheRetention: "long" });
 	const real = MODELS.openai["gpt-6.1-sol"];
 	const sent = await adapterPayload(real, { maxTokens: 8192, cacheRetention: "long" }, systemAndUser);
 	const h = harness({
@@ -513,7 +513,7 @@ test("a forgotten request claims no tier: GPT's 30-minute conversation with long
 		stream: viaRealAdapter(real),
 		moreModels: [{ ...CLAUDE, cost: WITH_WRITE, contextWindow: 1_000_000, maxTokens: 64_000 }],
 	});
-	// An interactive session: the long retention setting (the default) is in force.
+	// An interactive session: the saved long retention setting is in force.
 	h.emit("session_start", { reason: "startup" });
 	assert.match(await h.command("cache-keeper"), /\ncache retention: long/);
 	h.emit("agent_settled");

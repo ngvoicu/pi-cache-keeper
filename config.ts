@@ -21,16 +21,8 @@ export interface CacheKeeperConfig {
 	modelData: boolean;
 }
 
-/**
- * Settings of earlier versions this one reads as none: `fallbackCompactionModel` (the fallback compaction model, removed
- * in 0.12) and `compactBeforeExpiryMeasured` (the measured-lifetime opt-in of 0.14, removed after it: `compactBeforeExpiry` alone
- * decides, on every format). A saved value is accepted, in the defaults and in a session's own values, and does nothing:
- * it never turns compacting before expiry on or off.
- */
-export const RETIRED_KEYS: ReadonlySet<string> = new Set(["fallbackCompactionModel", "compactBeforeExpiryMeasured"]);
-
-const DEFAULTS: CacheKeeperConfig = {
-	cacheRetention: "long",
+export const DEFAULTS: Readonly<CacheKeeperConfig> = {
+	cacheRetention: "short",
 	compactBeforeExpiry: true,
 	minContextTokens: 140_000,
 	compactAtPercent: 90,
@@ -74,30 +66,17 @@ export function hasExplicitCacheRetention(agentDir: string): boolean {
 }
 
 /**
- * The top-level key of settings.json that records `long` picked in `/cache-keeper-settings` of this version: beside
- * `cacheKeeper`, where earlier versions never read (theirs throws on an unknown key inside it). A saved or default
- * `cacheRetention: "long"` proves no choice of a longer, dearer lifetime (0.14's README sample block holds one), so
- * without this key `long` writes a long lifetime only where 0.14 already asked it (retention.ts's `wireToWrite`).
+ * The settings saved in `cacheKeeper` of `agentDir/settings.json` over the defaults, and the names of the keys there this
+ * version does not know (an earlier or later version's): those are left out, and the file keeps them. A known key with a
+ * bad value throws.
  */
-export const LONG_CHOSEN_KEY = "cacheKeeperLongChosen";
-
-/** Whether `long` was picked in `/cache-keeper-settings` of this version (`LONG_CHOSEN_KEY`). */
-export function hasChosenLong(agentDir: string): boolean {
-	try {
-		return readSettings(settingsPath(agentDir))[LONG_CHOSEN_KEY] === true;
-	} catch {
-		return false;
-	}
-}
-
-export function loadConfig(agentDir: string): CacheKeeperConfig {
+export function readConfig(agentDir: string): { config: CacheKeeperConfig; unknown: string[] } {
 	const path = settingsPath(agentDir);
 	const settings = readSettings(path);
 	const saved: unknown = settings[SETTINGS_KEY];
-	if (saved === undefined) return DEFAULTS;
+	if (saved === undefined) return { config: { ...DEFAULTS }, unknown: [] };
 	if (!isPlainObject(saved)) throw new Error(`${SETTINGS_KEY} in ${path} must be an object`);
-	const unknown = Object.keys(saved).filter((name) => !(name in DEFAULTS) && !RETIRED_KEYS.has(name));
-	if (unknown.length > 0) throw new Error(`${SETTINGS_KEY} in ${path} has unknown keys: ${unknown.join(", ")}`);
+	const unknown = Object.keys(saved).filter((name) => !Object.hasOwn(DEFAULTS, name));
 	const {
 		cacheRetention = DEFAULTS.cacheRetention,
 		compactBeforeExpiry = DEFAULTS.compactBeforeExpiry,
@@ -120,7 +99,33 @@ export function loadConfig(agentDir: string): CacheKeeperConfig {
 		const problem = valueProblem(name, values[name]);
 		if (problem) throw new Error(`${SETTINGS_KEY}.${name} in ${path} ${problem}`);
 	}
-	return values as CacheKeeperConfig;
+	return { config: values as CacheKeeperConfig, unknown };
+}
+
+export const loadConfig = (agentDir: string): CacheKeeperConfig => readConfig(agentDir).config;
+
+/**
+ * What the settings left out: keys of settings.json's `cacheKeeper` this version does not know, and keys of the
+ * session's own settings entry it ignores. Undefined where nothing was left out.
+ */
+export function ignoredSettingsText(
+	agentDir: string,
+	unknown: readonly string[],
+	ownIgnored: readonly string[],
+): string | undefined {
+	const parts = [
+		...(unknown.length > 0
+			? [
+					`${SETTINGS_KEY} in ${settingsPath(agentDir)} has keys this version does not know, ignored (the file keeps them): ${unknown.join(", ")}`,
+				]
+			: []),
+		...(ownIgnored.length > 0
+			? [
+					`this session's own settings have keys this version ignores (unknown, the same for every session, or a bad value): ${ownIgnored.join(", ")}`,
+				]
+			: []),
+	];
+	return parts.length > 0 ? parts.join("; ") : undefined;
 }
 
 const wholeNumber = (value: unknown, max = Infinity): boolean =>
@@ -173,7 +178,7 @@ export const SESSION_SETTINGS_TYPE = "cache-keeper-settings";
 
 /**
  * The session's own values from one entry's data: only keys a session may set, with valid values. Anything else (a
- * global-only key, an unknown key, a bad value: a hand-edited file or another version) is left out and named.
+ * global-only key, an unknown key, a bad value: another version's entry) is left out and named.
  */
 export function readSessionSettings(data: unknown): { settings: SessionSettings; ignored: string[] } {
 	const raw = isPlainObject(data) && isPlainObject(data.settings) ? data.settings : {};
@@ -181,8 +186,7 @@ export function readSessionSettings(data: unknown): { settings: SessionSettings;
 	const ignored: string[] = [];
 	for (const [name, value] of Object.entries(raw)) {
 		if (isSessionKey(name) && valueProblem(name, value) === undefined) settings[name] = value;
-		// A retired setting (the fallback compaction model, the measured-lifetime opt-in) is read as none, and not named.
-		else if (!RETIRED_KEYS.has(name)) ignored.push(name);
+		else ignored.push(name);
 	}
 	return { settings: settings as SessionSettings, ignored };
 }
@@ -194,13 +198,13 @@ interface BranchEntry {
 }
 
 /** The session's own values on a branch (root to leaf): those of its latest settings entry, none without one. */
-export function sessionSettingsOn(branch: readonly BranchEntry[]): SessionSettings {
+export function sessionSettingsOn(branch: readonly BranchEntry[]): { settings: SessionSettings; ignored: string[] } {
 	for (let i = branch.length - 1; i >= 0; i--) {
 		const entry = branch[i];
 		if (entry?.type === "custom" && entry.customType === SESSION_SETTINGS_TYPE)
-			return readSessionSettings(entry.data).settings;
+			return readSessionSettings(entry.data);
 	}
-	return {};
+	return { settings: {}, ignored: [] };
 }
 
 /** The settings in effect: the session's own value for each key it set, the defaults for every other. */
@@ -287,11 +291,10 @@ export function withSettingsLock<T>(path: string, fn: () => T): T {
 }
 
 /**
- * Writes the given keys into `cacheKeeper` in the global settings file, keeping every other setting, and returns the
- * new config. The file is read, merged and written under Pi's settings lock (`withSettingsLock`), and only the keys of
- * `patch` (the ones this window changed) are written over what is on disk then: a save in another window in between
- * keeps its keys. A saved `cacheRetention` is a pick of the retention row: `long` records the choice
- * (`LONG_CHOSEN_KEY`), `short` takes it out.
+ * Writes the given keys into `cacheKeeper` in the global settings file, keeping every other setting (keys this version
+ * does not know among them), and returns the new config. The file is read, merged and written under Pi's settings lock
+ * (`withSettingsLock`), and only the keys of `patch` (the ones this window changed) are written over what is on disk
+ * then: a save in another window in between keeps its keys.
  */
 export function saveConfig(patch: Partial<CacheKeeperConfig>, agentDir: string): CacheKeeperConfig {
 	const path = settingsPath(agentDir);
@@ -300,8 +303,6 @@ export function saveConfig(patch: Partial<CacheKeeperConfig>, agentDir: string):
 		const source = settings[SETTINGS_KEY];
 		const current = isPlainObject(source) ? source : {};
 		settings[SETTINGS_KEY] = { ...current, ...patch };
-		if (patch.cacheRetention === "long") settings[LONG_CHOSEN_KEY] = true;
-		else if (patch.cacheRetention === "short") delete settings[LONG_CHOSEN_KEY];
 		writeFileSync(path, `${JSON.stringify(settings, null, 2)}\n`);
 	});
 	return loadConfig(agentDir);

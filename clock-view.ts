@@ -203,7 +203,7 @@ export class ClockView {
 		const capturedHere = captured && `${captured.model.provider}/${captured.model.id}` === key;
 		const capturedTier = capturedHere ? this.routes.shownTier(captured) : undefined;
 		const asked = capturedTier ?? this.routes.gatewayTier(currentRoute, model.api);
-		const retention = this.state.heldBackOn(model) ? "short" : this.routes.tierFor(model);
+		const retention = this.routes.tierFor(model);
 		const keptPeriod =
 			clock && period?.fixed
 				? {

@@ -31,7 +31,7 @@ function unended(response: Ended, aborted: boolean): string | undefined {
 
 /**
  * The terminal `message_stop` receipt of a guarded Claude Messages stream: its account marker, and the billing mode the
- * first `message_stop` stamped (null where none was stamped: an older gateway, or an answer whose billing is not known).
+ * first `message_stop` stamped (null where none was stamped: a gateway that stamps none, or an answer whose billing is not known).
  */
 export function messageStopReceipt() {
 	const receipt = {

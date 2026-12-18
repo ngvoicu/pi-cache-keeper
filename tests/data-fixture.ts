@@ -9,6 +9,7 @@ import {
 	PROVIMUX_BRIDGE_VERSION,
 	type ConfirmedTurnOutcomeEvent,
 	type GatewayCapabilities,
+	type GatewayProtocolStatus,
 	type KeeperFetchMode,
 	type KeeperPinFormat,
 	type KeeperTurnOutcome,
@@ -554,11 +555,8 @@ export interface FakeBridgeOptions {
 	client?: R.ReadingsClient;
 	routes?: Record<string, ModelRouteView>;
 	rebindPending?: boolean;
-	keeperPinSupported?: boolean;
-	/** The formats the gateway pins, as a pi-provimux with per-format pins reports them; absent: an older one. */
+	/** The formats the gateway pins; Claude Messages where not given. */
 	keeperPinFormats?: readonly KeeperPinFormat[];
-	/** The gateway keeps its keeper record for the lifetime it serves (`keeper_record: "lifetime"`). */
-	keeperRecord?: "lifetime";
 	keeperOutcomesSupported?: boolean;
 	sessionRouteSupported?: boolean;
 	rootOrigin?: string;
@@ -578,6 +576,8 @@ export interface FakeBridgeController {
 	setCatalog(catalog: R.ReadingsCatalog): void;
 	setRoutes(routes: Record<string, ModelRouteView>): void;
 	setRebindPending(pending: boolean): void;
+	/** The gateway's protocol status, as pi-provimux reports it: without protocol 3 it lists no routes and pins nothing. */
+	setProtocol(protocol: GatewayProtocolStatus): void;
 	setAuthHeader(header: string | null): void;
 	emitReady(): void;
 	emitStartupUpdate(): void;
@@ -642,6 +642,9 @@ export function createFakeProvimuxBridge(
 	let currentCatalog: R.ReadingsCatalog = opts.catalog ?? R.createReadingsCatalog(null, [], true);
 	let routesMap = new Map<string, ModelRouteView>(Object.entries(opts.routes ?? {}));
 	let rebindPending = opts.rebindPending ?? false;
+	let protocol: GatewayProtocolStatus = { supported: true, version: 3 };
+	/** Unconfirmed: rebinding, or without protocol 3. */
+	const unconfirmed = () => rebindPending || !protocol.supported;
 	let authHeader = opts.authHeader === undefined ? "Bearer fixture-key" : opts.authHeader;
 	const rootOrigin = opts.rootOrigin ?? "http://127.0.0.1:8787";
 	const startupListeners = new Set<() => void>();
@@ -667,21 +670,12 @@ export function createFakeProvimuxBridge(
 			return currentCatalog;
 		},
 		getCapabilities: (): GatewayCapabilities => ({
-			protocol: rebindPending ? { supported: false, reason: "rebind_pending" } : { supported: true, version: 3 },
+			protocol: rebindPending ? { supported: false, reason: "rebind_pending" } : protocol,
 			rebindPending,
-			keeperPinSupported: !rebindPending && (opts.keeperPinSupported ?? true),
-			...(opts.keeperPinFormats !== undefined
-				? {
-						keeperPinFormats: rebindPending ? [] : opts.keeperPinFormats,
-						keeperResponsesUrl: rebindPending ? null : `${rootOrigin}/v1/provimux/keeper/responses`,
-					}
-				: {}),
-			// As pi-provimux reports it: absent while rebinding.
-			...(opts.keeperRecord && !rebindPending ? { keeperRecord: opts.keeperRecord } : {}),
-			...(opts.keeperOutcomesSupported !== undefined
-				? { keeperOutcomesSupported: !rebindPending && opts.keeperOutcomesSupported }
-				: {}),
-			sessionRouteSupported: !rebindPending && (opts.sessionRouteSupported ?? true),
+			keeperPinFormats: unconfirmed() ? [] : (opts.keeperPinFormats ?? ["messages"]),
+			keeperResponsesUrl: rebindPending ? null : `${rootOrigin}/v1/provimux/keeper/responses`,
+			keeperOutcomesSupported: !rebindPending && (opts.keeperOutcomesSupported ?? false),
+			sessionRouteSupported: !unconfirmed() && (opts.sessionRouteSupported ?? true),
 			keeperMessagesUrl: rebindPending ? null : `${rootOrigin}/v1/provimux/keeper/messages`,
 			endpoints: rebindPending
 				? null
@@ -691,11 +685,12 @@ export function createFakeProvimuxBridge(
 						responsesBaseUrl: `${rootOrigin}/v1`,
 						inferenceBaseUrl: `${rootOrigin}/v1`,
 						keeperMessagesUrl: `${rootOrigin}/v1/provimux/keeper/messages`,
+						keeperResponsesUrl: `${rootOrigin}/v1/provimux/keeper/responses`,
 					},
 			getAuthHeaders: () => (rebindPending || !authHeader ? null : { Authorization: authHeader }),
 		}),
-		getModelRoute: (modelId) => (rebindPending ? undefined : routesMap.get(modelId)),
-		getAllModelRoutes: () => (rebindPending ? new Map() : new Map(routesMap)),
+		getModelRoute: (modelId) => (unconfirmed() ? undefined : routesMap.get(modelId)),
+		getAllModelRoutes: () => (unconfirmed() ? new Map() : new Map(routesMap)),
 		registerKeeperFetch: (fetchFn, mode, onOutcome) => {
 			const rec = { fetchFn, mode, active: true, ...(onOutcome ? { onOutcome } : {}) };
 			registeredFetches.push(rec);
@@ -753,6 +748,9 @@ export function createFakeProvimuxBridge(
 		},
 		setRebindPending: (pending) => {
 			rebindPending = pending;
+		},
+		setProtocol: (status) => {
+			protocol = status;
 		},
 		setAuthHeader: (h) => {
 			authHeader = h;

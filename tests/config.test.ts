@@ -5,11 +5,11 @@ import { join } from "node:path";
 import test from "node:test";
 import {
 	autoCompactionEnabled as autoCompactionEnabledAt,
+	DEFAULTS,
 	fullThreshold,
-	hasChosenLong,
+	ignoredSettingsText,
 	loadConfig as loadConfigAt,
-	RETIRED_KEYS,
-	SESSION_KEYS,
+	readConfig,
 	saveConfig as saveConfigAt,
 	summaryBudget,
 	type CacheKeeperConfig,
@@ -23,7 +23,7 @@ const loadConfig = (d = currentDir()) => loadConfigAt(d);
 const saveConfig = (patch: Partial<CacheKeeperConfig>, d = currentDir()) => saveConfigAt(patch, d);
 const autoCompactionEnabled = (project: string | undefined, d = currentDir()) => autoCompactionEnabledAt(project, d);
 
-test("settings: compacting before expiry is on by default, a byte-order mark is allowed, unknown keys fail, and Pi's compaction switch is read project over global", () => {
+test("settings: compacting before expiry is on by default, a byte-order mark is allowed, unknown keys are left out, and Pi's compaction switch is read project over global", () => {
 	const dir = mkdtempSync(join(tmpdir(), "pcc-config-"));
 	const settings = join(dir, "settings.json");
 	const project = join(dir, "project");
@@ -38,7 +38,7 @@ test("settings: compacting before expiry is on by default, a byte-order mark is 
 		assert.equal(loadConfig().compactBeforeExpiry, false);
 		assert.equal(autoCompactionEnabled(undefined), false);
 		writeFileSync(settings, JSON.stringify({ cacheKeeper: { compactBeforeExpiryy: true } }));
-		assert.throws(loadConfig, /unknown keys: compactBeforeExpiryy/);
+		assert.deepEqual(readConfig(dir), { config: { ...DEFAULTS }, unknown: ["compactBeforeExpiryy"] });
 		assert.equal(autoCompactionEnabled(undefined), true);
 		mkdirSync(join(project, ".pi"), { recursive: true });
 		writeFileSync(join(project, ".pi", "settings.json"), JSON.stringify({ compaction: { enabled: false } }));
@@ -84,27 +84,6 @@ test("settings: compacting when full is on at 90% by default, takes a whole perc
 		assert.equal(saveConfig({ compactAtPercent: 0 }).compactAtPercent, 0);
 	} finally {
 		delete process.env.PI_CODING_AGENT_DIR;
-		rmSync(dir, { recursive: true });
-	}
-});
-
-test("long is recorded as chosen beside cacheKeeper: saved with long, taken out with short, kept through any other change", () => {
-	const dir = mkdtempSync(join(tmpdir(), "pcc-config-"));
-	const settings = join(dir, "settings.json");
-	const file = () => JSON.parse(readFileSync(settings, "utf8"));
-	try {
-		assert.equal(hasChosenLong(dir), false, "no settings file");
-		writeFileSync(settings, JSON.stringify({ theme: "dark", cacheKeeper: { cacheRetention: "long" } }));
-		assert.equal(hasChosenLong(dir), false, "a saved long is no choice of it");
-		saveConfigAt({ cacheRetention: "long" }, dir);
-		assert.deepEqual(file(), { theme: "dark", cacheKeeper: { cacheRetention: "long" }, cacheKeeperLongChosen: true });
-		assert.equal(hasChosenLong(dir), true);
-		saveConfigAt({ keepWarmMinutes: 60 }, dir);
-		assert.equal(hasChosenLong(dir), true, "another change keeps it");
-		saveConfigAt({ cacheRetention: "short" }, dir);
-		assert.equal(Object.hasOwn(file(), "cacheKeeperLongChosen"), false);
-		assert.equal(hasChosenLong(dir), false);
-	} finally {
 		rmSync(dir, { recursive: true });
 	}
 });
@@ -197,7 +176,7 @@ test("settings: only cacheKeeper is read; pi-cached-compaction's cachedCompactio
 		const old = { cacheRetention: "short", compactAtPercent: 70 };
 		writeFileSync(settings, JSON.stringify({ theme: "dark", cachedCompaction: old }));
 		assert.deepEqual(loadConfig(), {
-			cacheRetention: "long",
+			cacheRetention: "short",
 			compactBeforeExpiry: true,
 			minContextTokens: 140_000,
 			compactAtPercent: 90,
@@ -239,69 +218,68 @@ test("settings: model data from providers.dev is on by default, takes true or fa
 	}
 });
 
-// The measured-lifetime opt-in of 0.14 is gone: compactBeforeExpiry alone decides, on every format. A saved
-// compactBeforeExpiryMeasured (any value) is read as none, never refused, and kept in the file as it was.
-test("settings: a saved compactBeforeExpiryMeasured, the measured-lifetime opt-in of 0.14, is read as none; compactBeforeExpiry alone decides", () => {
+// Settings an earlier version saved (0.12's fallbackCompactionModel, 0.14's compactBeforeExpiryMeasured, 0.10's
+// coldCompactionModel) or a later one adds are unknown keys like any other: left out with a warning, never refused, and
+// kept in the file as they were, by loading and by saving a known setting. A known key's bad value is still refused.
+test("settings: keys this version does not know are left out and named, the file keeps them through a load and a save, and a known key's bad value is still refused", () => {
 	const dir = mkdtempSync(join(tmpdir(), "pcc-config-"));
 	const settings = join(dir, "settings.json");
-	process.env.PI_CODING_AGENT_DIR = dir;
 	try {
-		for (const on of [true, false]) {
-			for (const saved of [true, false, "yes", 1]) {
-				const label = `compactBeforeExpiry ${on}, compactBeforeExpiryMeasured ${JSON.stringify(saved)}`;
-				writeFileSync(
-					settings,
-					JSON.stringify({ cacheKeeper: { compactBeforeExpiry: on, compactBeforeExpiryMeasured: saved } }),
-				);
-				const config = loadConfig() as unknown as Record<string, unknown>;
-				assert.equal(config.compactBeforeExpiryMeasured, undefined, label);
-				assert.equal(config.compactBeforeExpiry, on, label);
-				saveConfig({ keepWarmMinutes: 60 });
-				assert.deepEqual(
-					JSON.parse(readFileSync(settings, "utf8")).cacheKeeper,
-					{ compactBeforeExpiry: on, compactBeforeExpiryMeasured: saved, keepWarmMinutes: 60 },
-					`${label}: kept as it was`,
-				);
-			}
+		const old = {
+			fallbackCompactionModel: "google/gemini-2.5-flash",
+			compactBeforeExpiry: false,
+			compactBeforeExpiryMeasured: "yes",
+			coldCompactionModel: 1,
+			somethingLater: { nested: [1, 2] },
+		};
+		// A byte-order mark and odd spacing: the bytes on disk are what is compared.
+		const text = `\ufeff{"theme":"dark",   "cacheKeeper": ${JSON.stringify(old, null, 3)}}`;
+		writeFileSync(settings, text);
+		const read = readConfig(dir);
+		assert.deepEqual(read.config, { ...DEFAULTS, compactBeforeExpiry: false });
+		assert.deepEqual(read.unknown, [
+			"fallbackCompactionModel",
+			"compactBeforeExpiryMeasured",
+			"coldCompactionModel",
+			"somethingLater",
+		]);
+		assert.equal(readFileSync(settings, "utf8"), text, "loading never writes the file");
+		assert.equal(
+			ignoredSettingsText(dir, read.unknown, []),
+			`cacheKeeper in ${settings} has keys this version does not know, ignored (the file keeps them): fallbackCompactionModel, compactBeforeExpiryMeasured, coldCompactionModel, somethingLater`,
+		);
+		assert.equal(ignoredSettingsText(dir, [], []), undefined);
+
+		assert.equal(saveConfigAt({ keepWarmMinutes: 60 }, dir).keepWarmMinutes, 60);
+		assert.deepEqual(
+			JSON.parse(readFileSync(settings, "utf8").replace(/^\ufeff/, "")),
+			{ theme: "dark", cacheKeeper: { ...old, keepWarmMinutes: 60 } },
+			"a save keeps the unknown keys",
+		);
+
+		for (const [name, bad] of [
+			["cacheRetention", "medium"],
+			["compactBeforeExpiry", "yes"],
+			["keepWarmMinutes", 1441],
+		] as const) {
+			writeFileSync(settings, JSON.stringify({ cacheKeeper: { ...old, [name]: bad } }));
+			assert.throws(() => readConfig(dir), new RegExp(`cacheKeeper\\.${name} in .* must be`), name);
 		}
-		assert.ok(RETIRED_KEYS.has("compactBeforeExpiryMeasured"));
-		assert.ok(!(SESSION_KEYS as readonly string[]).includes("compactBeforeExpiryMeasured"));
 	} finally {
-		delete process.env.PI_CODING_AGENT_DIR;
 		rmSync(dir, { recursive: true });
 	}
 });
 
-// 0.12 removed the fallback compaction model: a saved fallbackCompactionModel (any value) is read as none, never refused.
-test("settings: a saved fallbackCompactionModel, the fallback compaction model removed in 0.12, is read as none", () => {
+test("settings: cacheRetention is short by default", () => {
 	const dir = mkdtempSync(join(tmpdir(), "pcc-config-"));
-	const settings = join(dir, "settings.json");
-	process.env.PI_CODING_AGENT_DIR = dir;
 	try {
-		for (const saved of ["google/gemini-2.5-flash", "", "nope", 1]) {
-			writeFileSync(
-				settings,
-				JSON.stringify({ cacheKeeper: { fallbackCompactionModel: saved, keepWarmMinutes: 60 } }),
-			);
-			const config = loadConfig() as unknown as Record<string, unknown>;
-			assert.equal(config.fallbackCompactionModel, undefined, String(saved));
-			assert.equal(config.keepWarmMinutes, 60);
-		}
+		assert.equal(DEFAULTS.cacheRetention, "short");
+		assert.equal(loadConfigAt(dir).cacheRetention, "short", "no settings file");
+		writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheKeeper: { keepWarmMinutes: 60 } }));
+		assert.equal(loadConfigAt(dir).cacheRetention, "short", "a cacheKeeper block without it");
+		writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheKeeper: { cacheRetention: "long" } }));
+		assert.equal(loadConfigAt(dir).cacheRetention, "long", "a saved long, as it is");
 	} finally {
-		delete process.env.PI_CODING_AGENT_DIR;
-		rmSync(dir, { recursive: true });
-	}
-});
-
-test("settings: coldCompactionModel, the setting's name in 0.10.0, is an unknown key", () => {
-	const dir = mkdtempSync(join(tmpdir(), "pcc-config-"));
-	const settings = join(dir, "settings.json");
-	process.env.PI_CODING_AGENT_DIR = dir;
-	try {
-		writeFileSync(settings, JSON.stringify({ cacheKeeper: { coldCompactionModel: "google/gemini-2.5-flash" } }));
-		assert.throws(loadConfig, /cacheKeeper in .* has unknown keys: coldCompactionModel/);
-	} finally {
-		delete process.env.PI_CODING_AGENT_DIR;
 		rmSync(dir, { recursive: true });
 	}
 });

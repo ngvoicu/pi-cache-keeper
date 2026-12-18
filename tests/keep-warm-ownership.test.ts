@@ -484,17 +484,16 @@ for (const windowMinutes of [120, 1440]) {
 	});
 }
 
-test("R7c/1: with the default settings (long retention) and Pi's tools, Claude on the Anthropic API, Kimi K3 on Moonshot, GPT-6.1 Sol and system-first GPT-5.6 Cyber on OpenAI are kept warm", async (t) => {
+test("R7c/1: with long retention and Pi's tools, Claude on the Anthropic API, Kimi K3 on Moonshot, GPT-6.1 Sol and system-first GPT-5.6 Cyber on OpenAI are kept warm", async (t) => {
 	t.after(() => mock.timers.reset());
 	noNetwork(t);
 	withRetention(t, "long");
 	const cases: [string, string, unknown, string][] = [
 		["anthropic", "claude-sonnet-4-6", { action: "stop" }, "lifetime 60 min"],
 		["moonshotai", "kimi-k3", { action: "stop" }, "lifetime 60 min"],
-		// With tools first in its request: the conversation's 30 minutes only.
-		["openai", "gpt-6.1-sol", { action: "stop" }, "lifetime 30 min, published by providers.dev"],
-		// System prompt first and Pi's 30 minutes stated: one lifetime, kept warm too.
-		["openai", "gpt-5.6-cyber", { action: "stop" }, "lifetime 30 min, published by providers.dev"],
+		// Tools first or the system prompt first: the published 12h written in place of Pi's 30 minutes, one lifetime.
+		["openai", "gpt-6.1-sol", { action: "stop" }, "lifetime 12 h, published by providers.dev"],
+		["openai", "gpt-5.6-cyber", { action: "stop" }, "lifetime 12 h, published by providers.dev"],
 	];
 	for (const [provider, id, decision, source] of cases) {
 		clock();

@@ -7,9 +7,10 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { CacheView } from "./cache-clock.ts";
 import {
-	hasChosenLong,
 	hasExplicitCacheRetention,
+	ignoredSettingsText,
 	loadConfig,
+	readConfig,
 	SESSION_KEYS,
 	sessionSettingsOn,
 	settingsInEffect,
@@ -29,7 +30,6 @@ import {
 	withoutHit,
 	type CapturedRequest,
 	type DataSummary,
-	type HeldBack,
 	type WarmPeriod,
 } from "./state-types.ts";
 import { readStop, type StopRead } from "./stop-record.ts";
@@ -56,13 +56,10 @@ export class KeeperState {
 	config: CacheKeeperConfig;
 	latest: CacheKeeperConfig;
 	explicitRetention: boolean;
-	/** `long` was picked in `/cache-keeper-settings` of this version (config.ts's `LONG_CHOSEN_KEY`). */
-	longChosen: boolean;
-	/** By model: its latest request, where it was a `long` one written with the short option (request-retention.ts). */
-	readonly heldBack = new Map<string, HeldBack>();
-	/** `model`'s held-back `long`, where its latest request asked the short option instead. */
-	heldBackOn = (model: { provider: string; id: string }): HeldBack | undefined =>
-		this.heldBack.get(`${model.provider}/${model.id}`);
+	/** Keys in settings.json's `cacheKeeper` this version does not know, left out at load (the file keeps them). */
+	readonly unknownKeys: readonly string[];
+	/** Keys of the session's own settings entry left out (unknown, the same for every session, or a bad value). */
+	ownIgnored: readonly string[] = [];
 	interactive = false;
 	own: SessionSettings = {};
 	ownSaved: SessionSettings = {};
@@ -115,10 +112,11 @@ export class KeeperState {
 		this.profile = profile;
 		this.agentDir = profile.agentDir;
 		this.instanceScope = profile.instanceScope;
-		this.config = loadConfig(this.agentDir);
+		const { config, unknown } = readConfig(this.agentDir);
+		this.config = config;
+		this.unknownKeys = unknown;
 		this.latest = this.config;
 		this.explicitRetention = hasExplicitCacheRetention(this.agentDir);
-		this.longChosen = hasChosenLong(this.agentDir);
 		this.ownWriter = {
 			hasUI: false,
 			append: (line) => this.pi.appendEntry<{ level: "info" | "warning"; text: string }>(REFRESH_LINE_TYPE, line),
@@ -177,8 +175,24 @@ export class KeeperState {
 	};
 
 	readOwn = (ctx: ExtensionContext): void => {
-		this.ownSaved = sessionSettingsOn(ctx.sessionManager.getBranch());
+		const { settings, ignored } = sessionSettingsOn(ctx.sessionManager.getBranch());
+		this.ownSaved = settings;
+		this.ownIgnored = ignored;
 		this.setOwn(this.ownSaved);
+		this.warnIgnoredSettings(ctx);
+	};
+
+	/** What the settings left out (config.ts's `ignoredSettingsText`), said once per session where there is a UI. */
+	ignoredSettings = (): string | undefined => ignoredSettingsText(this.agentDir, this.unknownKeys, this.ownIgnored);
+
+	private readonly ignoredSaid = new Set<string>();
+
+	private warnIgnoredSettings = (ctx: ExtensionContext): void => {
+		const text = this.ignoredSettings();
+		const key = `${this.sessionId} ${text}`;
+		if (!text || !ctx.hasUI || this.ignoredSaid.has(key)) return;
+		this.ignoredSaid.add(key);
+		ifSessionAlive(() => ctx.ui.notify(`pi-cache-keeper · settings: ${text}`, "warning"));
 	};
 
 	stopRecord = (fresh = false): StopRead => {

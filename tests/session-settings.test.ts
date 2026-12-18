@@ -3,7 +3,7 @@
 // value. The real parts run in Pi's own session runtime, with a temporary agent directory and no network.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { test } from "node:test";
 import { getSelectListTheme } from "@earendil-works/pi-coding-agent";
 import { fileURLToPath } from "node:url";
@@ -21,6 +21,7 @@ import {
 	ownEntries,
 	ownOf,
 	saveModelData,
+	settingsFile,
 	settingsText,
 	writeDefaults,
 	type Any,
@@ -112,78 +113,57 @@ test("the global-only keys are refused per session: cacheRetention and modelData
 	assert.deepEqual(readSessionSettings({ settings: [1] }).settings, {});
 });
 
-// The measured-lifetime opt-in of 0.14 is gone: a session's own compactBeforeExpiryMeasured is read as none, and not
-// named; the session's own compactBeforeExpiry beside it still holds.
-test("a session's own compactBeforeExpiryMeasured (the opt-in of 0.14) is read as none, and not named", () => {
-	assert.ok(!(SESSION_KEYS as readonly string[]).includes("compactBeforeExpiryMeasured"));
+// An earlier version's session keys (0.14's compactBeforeExpiryMeasured, 0.12's fallbackCompactionModel, 0.10's
+// coldCompactionModel) are unknown keys like any other: left out and named, the session's other values still held.
+test("a session's own keys this version does not know are left out and named, and can't be set", () => {
+	const old = {
+		compactBeforeExpiryMeasured: "yes",
+		fallbackCompactionModel: "google/gemini-2.5-flash",
+		coldCompactionModel: "google/gemini-2.5-flash",
+	};
 	for (const on of [true, false]) {
-		for (const saved of [true, false, "yes"]) {
-			assert.deepEqual(
-				readSessionSettings({ settings: { compactBeforeExpiry: on, compactBeforeExpiryMeasured: saved } }),
-				{ settings: { compactBeforeExpiry: on }, ignored: [] },
-				`${on}, ${JSON.stringify(saved)}`,
-			);
-		}
+		assert.deepEqual(readSessionSettings({ settings: { ...old, compactBeforeExpiry: on, keepWarmMinutes: 240 } }), {
+			settings: { compactBeforeExpiry: on, keepWarmMinutes: 240 },
+			ignored: Object.keys(old),
+		});
 	}
-	assert.throws(
-		() => withSessionValue({}, "compactBeforeExpiryMeasured", true),
-		/compactBeforeExpiryMeasured is not a setting a session can set/,
-	);
-});
-
-// 0.12 removed the fallback compaction model: a session's own fallbackCompactionModel is read as none, and not named.
-test("a session's own fallbackCompactionModel (removed in 0.12) is read as none, and not named", () => {
-	assert.ok(!(SESSION_KEYS as readonly string[]).includes("fallbackCompactionModel"));
-	assert.deepEqual(
-		readSessionSettings({ settings: { fallbackCompactionModel: "google/gemini-2.5-flash", keepWarmMinutes: 240 } }),
-		{ settings: { keepWarmMinutes: 240 }, ignored: [] },
-	);
-	assert.throws(
-		() => withSessionValue({}, "fallbackCompactionModel", "google/gemini-2.5-flash"),
-		/fallbackCompactionModel is not a setting a session can set/,
-	);
-});
-
-test("a session's own coldCompactionModel (the setting's name in 0.10.0) is left out and named", () => {
-	assert.deepEqual(
-		readSessionSettings({ settings: { coldCompactionModel: "google/gemini-2.5-flash", keepWarmMinutes: 240 } }),
-		{ settings: { keepWarmMinutes: 240 }, ignored: ["coldCompactionModel"] },
-	);
-	assert.throws(
-		() => withSessionValue({}, "coldCompactionModel", "acme/tiny"),
-		/coldCompactionModel is not a setting a session can set/,
-	);
+	for (const name of Object.keys(old)) {
+		assert.ok(!(SESSION_KEYS as readonly string[]).includes(name), name);
+		assert.throws(() => withSessionValue({}, name, true), new RegExp(`${name} is not a setting a session can set`));
+	}
 });
 
 test("the latest settings entry on the branch decides; an empty one is back to the defaults; a session without one has the defaults", () => {
 	const user = { type: "message", message: { role: "user" } };
-	assert.deepEqual(sessionSettingsOn([]), {});
+	const ownOn = (branch: Parameters<typeof sessionSettingsOn>[0]) => sessionSettingsOn(branch).settings;
+	assert.deepEqual(ownOn([]), {});
 	assert.deepEqual(
-		sessionSettingsOn([user, { type: "custom", customType: "cache-keeper-refresh", data: { text: "x" } }]),
+		ownOn([user, { type: "custom", customType: "cache-keeper-refresh", data: { text: "x" } }]),
 		{},
 		"an old session: other entries only",
 	);
-	assert.deepEqual(sessionSettingsOn([user, entry({ keepWarmMinutes: 240, compactAtPercent: 80 }), user]), {
+	assert.deepEqual(ownOn([user, entry({ keepWarmMinutes: 240, compactAtPercent: 80 }), user]), {
 		keepWarmMinutes: 240,
 		compactAtPercent: 80,
 	});
 	// Each entry holds the whole set of the session's own values: the latest replaces, not adds to, an earlier one.
 	assert.deepEqual(
-		sessionSettingsOn([
-			entry({ keepWarmMinutes: 240, compactAtPercent: 80 }),
-			user,
-			entry({ compactAtTokens: 400_000 }),
-		]),
+		ownOn([entry({ keepWarmMinutes: 240, compactAtPercent: 80 }), user, entry({ compactAtTokens: 400_000 })]),
 		{ compactAtTokens: 400_000 },
 	);
-	assert.deepEqual(sessionSettingsOn([entry({ keepWarmMinutes: 240 }), entry({})]), {}, "back to the defaults");
+	assert.deepEqual(ownOn([entry({ keepWarmMinutes: 240 }), entry({})]), {}, "back to the defaults");
 	assert.deepEqual(
-		sessionSettingsOn([
+		ownOn([
 			entry({ keepWarmMinutes: 240 }),
 			{ type: "custom_message", customType: SESSION_SETTINGS_TYPE, data: { settings: { keepWarmMinutes: 1 } } },
 		]),
 		{ keepWarmMinutes: 240 },
 		"only custom entries count",
+	);
+	assert.deepEqual(
+		sessionSettingsOn([entry({ keepWarmMinutes: 240 }), entry({ keepWarmMinutes: 30, future: 1 } as never)]),
+		{ settings: { keepWarmMinutes: 30 }, ignored: ["future"] },
+		"what the latest entry left out is named",
 	);
 });
 
@@ -383,31 +363,31 @@ test("the defaults are one step away in the menu: changed there, they are saved 
 	assert.deepEqual(result.thrown, []);
 });
 
-test("long in the menu is a choice: a saved long reads as not chosen, picking long records it beside cacheKeeper, picking short takes it out", async () => {
-	writeDefaults({ cacheRetention: "long" });
+test("a saved long is long in the menu, nothing to confirm; picking a retention saves cacheRetention alone and keeps the keys this version does not know", async () => {
+	const unknown = { fallbackCompactionModel: "google/gemini-2.5-flash", somethingLater: true };
+	writeDefaults({ cacheRetention: "long", ...unknown });
+	const before = JSON.parse(settingsText());
 	const result = await inWindow(async (w) => {
 		await w.answer();
 		let menu = await w.menu();
 		menu.press("Editing");
-		assert.match(menu.text(), /\n {2}Cache retention +long \(not chosen\)\n/);
-		menu.set("Cache retention", "long");
+		assert.match(menu.text(), /\n {2}Cache retention +long\n/);
+		menu.set("Cache retention", "short");
 		assert.match(
 			menu.text(),
 			/long asks the long lifetime providers\.dev publishes for the model in use, short the short one\. On anthropic\/claude-sonnet-4-6: long 1h, cache writes \$3\.75 per 1M tokens; short 5m, \$3\.75\. Interactive sessions only\./,
 		);
 		await menu.close();
 		let saved = JSON.parse(settingsText());
-		assert.equal(saved.cacheKeeperLongChosen, true, "recorded at the top level");
-		assert.equal(saved.cacheKeeper.cacheRetention, "long");
-		assert.equal(Object.hasOwn(saved.cacheKeeper, "cacheKeeperLongChosen"), false, "never inside cacheKeeper");
+		assert.deepEqual(saved.cacheKeeper, { ...before.cacheKeeper, cacheRetention: "short" }, "the unknown keys kept");
+		assert.deepEqual(Object.keys(saved), Object.keys(before), "nothing beside cacheKeeper");
 		menu = await w.menu();
 		menu.press("Editing");
-		assert.match(menu.text(), /\n {2}Cache retention +long\n/);
-		menu.set("Cache retention", "short");
+		assert.match(menu.text(), /\n {2}Cache retention +short\n/);
+		menu.set("Cache retention", "long");
 		await menu.close();
 		saved = JSON.parse(settingsText());
-		assert.equal(Object.hasOwn(saved, "cacheKeeperLongChosen"), false);
-		assert.equal(saved.cacheKeeper.cacheRetention, "short");
+		assert.deepEqual(saved.cacheKeeper, before.cacheKeeper);
 	});
 	assert.deepEqual(result.thrown, []);
 });
@@ -924,4 +904,41 @@ test("a change of a default the session overrides does not try compacting when f
 	assert.deepEqual([seen.first, seen.unchanged, seen.changedDefault], [1, 1, 1]);
 	assert.match(seen.status, /^compact when full: at the 150k-token cap from your settings \(this session\) on /);
 	assert.equal(seen.changedOwn, 2, "the cap in effect changed: tried again");
+});
+
+// Settings files of earlier versions: 0.12's fallbackCompactionModel, 0.14's compactBeforeExpiryMeasured, and a key no
+// version knows. Pi starts with the extension, which says once what it ignores and leaves the file as it was; a known
+// key with a bad value still stops the extension.
+test("an old settings.json starts cleanly: its unknown keys are named once in a warning and in /cache-keeper, the file is left byte for byte, and a bad value of a known key is still refused", async () => {
+	const old = {
+		fallbackCompactionModel: "google/gemini-2.5-flash",
+		compactBeforeExpiryMeasured: true,
+		somethingLater: { nested: 1 },
+	};
+	writeDefaults({ keepWarmMinutes: 0, ...old });
+	const before = settingsText();
+	const ignored = `cacheKeeper in ${realpathSync(settingsFile)} has keys this version does not know, ignored (the file keeps them): fallbackCompactionModel, compactBeforeExpiryMeasured, somethingLater`;
+	const result = await inWindow(async (w) => {
+		assert.deepEqual(w.notices(), [`pi-cache-keeper · settings: ${ignored}`]);
+		await w.answer();
+		assert.equal(lineOf(await w.status(), "settings ignored:"), `settings ignored: ${ignored}`);
+		const menu = await w.menu();
+		await menu.close();
+	});
+	assert.deepEqual(result.thrown, []);
+	assert.equal(settingsText(), before, "the file is left as it was");
+
+	writeDefaults({ ...old, keepWarmMinutes: 1441 });
+	const refused = settingsText();
+	await inWindow(async (w) => {
+		// Pi does not load the extension, and says why.
+		assert.deepEqual(
+			w.runtime.services.resourceLoader.getExtensions().errors.map((e: { error: string }) => e.error),
+			[
+				`Failed to load extension: cacheKeeper.keepWarmMinutes in ${realpathSync(settingsFile)} must be a whole number of minutes from 0 (off) to 1440`,
+			],
+		);
+		assert.equal(w.runtime.session.extensionRunner.getCommand("cache-keeper"), undefined);
+	});
+	assert.equal(settingsText(), refused, "nor is this file changed");
 });
