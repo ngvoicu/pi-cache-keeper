@@ -1,7 +1,8 @@
 // The one rule of compacting before expiry (compact-policy.ts): its capability table and order of checks, the effort a
 // summary asks for, the gate's write price for a summary, and the rule as the status and the trigger read it on every
-// format: by default as before, and with compactBeforeExpiryMeasured on formats whose answers show only that the cache
-// was used. The whole path, the send included, is in compact-before-expiry-path.test.ts.
+// format: the tier rule on Claude Messages, the use rule on formats whose answers show only that the cache was used,
+// both on any published lifetime above zero whatever its source. The whole path, the send included, is in
+// compact-before-expiry-path.test.ts.
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -24,10 +25,10 @@ import {
 	QUOTA_WARNING,
 	summaryEffort,
 	unpinnedGateway,
-	USE_FORMATS,
 	type ExpiryFacts,
 } from "../compact-policy.ts";
 import { compactBeforeExpiry } from "../compact-triggers.ts";
+import { readSessionSettings } from "../config.ts";
 import { publishedLifetime } from "../expiry-facts.ts";
 import { FETCH_APIS, mayDispatch, REFUSED, type DispatchInput, type ListedAccount } from "../dispatch.ts";
 import { KeeperPinController } from "../keeper-pin.ts";
@@ -61,7 +62,7 @@ const MINUTE = 60_000;
 
 // ------------------------------------------------------------------------------------------------------ the pure rule
 
-test("the capability table: four formats; FETCH_APIS is derived from it, only the use formats take the opt-in, and only Claude Messages and OpenAI Responses have a Provimux send-time pin format", () => {
+test("the capability table: four formats; FETCH_APIS is derived from it, and only Claude Messages and OpenAI Responses have a Provimux send-time pin format", () => {
 	const use = { wire: "use", pinFormat: null } as const;
 	assert.deepEqual(ADAPTERS, {
 		"anthropic-messages": {
@@ -83,14 +84,12 @@ test("the capability table: four formats; FETCH_APIS is derived from it, only th
 	});
 	assert.ok(Object.isFrozen(ADAPTERS));
 	assert.deepEqual([...FETCH_APIS].sort(), Object.keys(ADAPTERS).sort());
-	assert.deepEqual(USE_FORMATS, ["openai-responses", "azure-openai-responses", "openai-completions"]);
 	for (const api of ["openai-codex-responses", "provimux-codex-responses", "google-generative-ai", "toString"])
 		assert.ok(!FETCH_APIS.has(api), api);
 });
 
 const FACTS: ExpiryFacts = {
 	on: true,
-	measured: true,
 	model: { key: "openai/gpt", api: "openai-responses" },
 	viaGateway: false,
 	gatewayPin: false,
@@ -106,7 +105,7 @@ test("the one rule reads its facts in order: settings, the route, lifetime and r
 		const verdict = rule(change);
 		return verdict.kind === "off" ? "off" : `${verdict.kind}: ${"reason" in verdict ? verdict.reason : verdict.rule}`;
 	};
-	assert.equal(kindOf({}), "available: measured");
+	assert.equal(kindOf({}), "available: use");
 	assert.equal(kindOf({ on: false, settingBlock: "x" }), "off");
 	assert.equal(
 		kindOf({ settingBlock: "Pi's settings could not be read", routeBlock: "y" }),
@@ -121,22 +120,37 @@ test("the one rule reads its facts in order: settings, the route, lifetime and r
 		kindOf({ routeBlock: REFUSED.pool, lifetime: { seconds: null, source: null, hitRate: null } }),
 		`blocked: ${REFUSED.pool}`,
 	);
-	// Through Provimux a format with no send-time pin is blocked before the route's own state, opted in or not; Claude
-	// Messages, pinned at send, is not, nor OpenAI Responses where the gateway pins it.
-	for (const measured of [true, false])
-		assert.equal(
-			kindOf({ measured, viaGateway: true, routeBlock: REFUSED.pool, cacheUse: "none" }),
-			`blocked: ${unpinnedGateway("openai-responses")}`,
-		);
+	// Through Provimux a format with no send-time pin is blocked before the route's own state; Claude Messages, pinned at
+	// send, is not, nor OpenAI Responses where the gateway pins it.
+	assert.equal(
+		kindOf({ viaGateway: true, routeBlock: REFUSED.pool, cacheUse: "none" }),
+		`blocked: ${unpinnedGateway("openai-responses")}`,
+	);
 	const viaClaude = { key: "provimux/claude", api: "anthropic-messages" };
 	assert.equal(kindOf({ viaGateway: true, gatewayPin: true, model: viaClaude }), "available: tier");
-	assert.equal(kindOf({ viaGateway: true, gatewayPin: true }), "available: measured");
+	assert.equal(kindOf({ viaGateway: true, gatewayPin: true }), "available: use");
 	assert.equal(kindOf({ viaGateway: true, gatewayPin: true, routeBlock: REFUSED.pool }), `blocked: ${REFUSED.pool}`);
-	// Lifetime and reuse come before what the next answer, request or context may change.
-	assert.equal(
-		kindOf({ lifetime: { seconds: 1800, source: "models.dev", hitRate: null }, cacheUse: "none", context: "small" }),
-		"blocked: the cache lifetime providers.dev publishes for this request is imported from models.dev, and only a measured one is relied on where answers do not show the lifetime",
-	);
+	// The lifetime comes before what the next answer, request or context may change: missing or zero, on either wire.
+	const NONE = "blocked: providers.dev publishes no cache lifetime for this request";
+	const ZERO = "blocked: providers.dev publishes a cache lifetime of 0 seconds for this request";
+	const claude = { model: { key: "anthropic/claude", api: "anthropic-messages" } };
+	for (const wire of [{}, claude]) {
+		const none = {
+			lifetime: { seconds: null, source: null, hitRate: null },
+			cacheUse: "none",
+			context: "small",
+		} as const;
+		assert.equal(kindOf({ ...wire, ...none, tierEvidence: "e" }), NONE);
+		assert.equal(kindOf({ ...wire, ...none, lifetime: { seconds: 0, source: "measured", hitRate: null } }), ZERO);
+	}
+	// Its source is shown, never a reason: every source arms alike, on either wire.
+	for (const source of ["measured", "providers.dev", "provider-docs", "models.dev", "pi.dev", null] as const) {
+		assert.equal(kindOf({ lifetime: { seconds: 300, source, hitRate: null } }), "available: use", String(source));
+		assert.equal(kindOf({ ...claude, lifetime: { seconds: 300, source, hitRate: null } }), "available: tier");
+	}
+	// A timed summary that read nothing from the cache blocks the use rule on its route; the tier rule never reads it.
+	assert.equal(kindOf({ missed: "m", cacheUse: "none", context: "c" }), "blocked: m");
+	assert.equal(kindOf({ ...claude, missed: "m" }), "available: tier");
 	assert.equal(
 		kindOf({ cacheUse: "none", gateRefusal: "z" }),
 		"waiting: no answer of this model since the last compaction",
@@ -152,37 +166,37 @@ test("the one rule reads its facts in order: settings, the route, lifetime and r
 		reason:
 			"keep-warm is still keeping this cache warm; compacting before expiry waits until warming ends or is stopped",
 	});
-	// The opt-in off: the use formats keep the tier rule, as before (its evidence decides, never the opt-in's absence).
-	assert.equal(
-		kindOf({ measured: false, tierEvidence: "the last answer wrote nothing" }),
-		"waiting: the last answer wrote nothing",
-	);
-	assert.equal(
-		kindOf({ measured: false, lifetime: { seconds: null, source: null, hitRate: null } }),
-		"available: tier",
-	);
-	// The tier rule ignores the opt-in and the published source.
-	const claude = { model: { key: "anthropic/claude", api: "anthropic-messages" } };
-	assert.equal(
-		kindOf({ ...claude, lifetime: { seconds: 300, source: "models.dev", hitRate: null } }),
-		"available: tier",
-	);
-	assert.equal(kindOf({ ...claude, measured: false, tierEvidence: "e" }), "waiting: e");
+	// Each wire reads its own evidence: the use rule the cache's use, the tier rule the lifetime written.
+	assert.equal(kindOf({ tierEvidence: "the last answer wrote nothing" }), "available: use");
+	assert.equal(kindOf({ ...claude, cacheUse: "none" }), "available: tier");
+	assert.equal(kindOf({ ...claude, tierEvidence: "e" }), "waiting: e");
 });
 
-test("the measured rule's caveats: the lifetime and rate it relies on, no guarantee, and a plan's quota where billing is included", () => {
+test("the use rule's caveats: the published lifetime and its source, the rate, no guarantee, and a plan's quota where billing is included", () => {
 	const caveats = (change: Partial<ExpiryFacts>) => {
 		const verdict = evaluateCompactBeforeExpiry({ ...FACTS, ...change });
 		assert.equal(verdict.kind, "available");
 		return verdict.kind === "available" ? verdict.caveats : [];
 	};
 	assert.deepEqual(caveats({}), [
-		"Compacting before expiry on this connection relies on a measured cache lifetime of 30 min. In providers.dev checks up to that age the cache was reused 83% of the time. That figure covers all ages up to 30 min, not the last seconds. Neither a published lifetime nor a 100% rate guarantees that the cache is still there when the summary is sent; if it is gone, the summary is billed as uncached input.",
+		"Compacting before expiry on this connection relies on the cache lifetime providers.dev publishes, 30 min (measured by providers.dev). In providers.dev checks up to that age the cache was reused 83% of the time. That figure covers all ages up to 30 min, not the last seconds. Neither a published lifetime nor a 100% rate guarantees that the cache is still there when the summary is sent; if it is gone, the summary is billed as uncached input, and no further summary is timed on this route in this session.",
 	]);
 	assert.match(
 		caveats({ lifetime: { seconds: 43_200, source: "measured", hitRate: null } })[0]!,
-		/a measured cache lifetime of 12 h\. providers\.dev publishes no reuse rate for this connection\./,
+		/publishes, 12 h \(measured by providers\.dev\)\. providers\.dev publishes no reuse rate for this connection\./,
 	);
+	const sourced: [ExpiryFacts["lifetime"]["source"], string][] = [
+		["providers.dev", "stated by providers.dev"],
+		["provider-docs", "from the provider's documentation"],
+		["models.dev", "imported from models.dev, not checked"],
+		["pi.dev", "imported from pi.dev, not checked"],
+		[null, "stated by providers.dev"],
+	];
+	for (const [source, words] of sourced)
+		assert.ok(
+			caveats({ lifetime: { seconds: 300, source, hitRate: null } })[0]!.includes(`publishes, 5 min (${words}).`),
+			String(source),
+		);
 	assert.deepEqual(caveats({ included: true }).at(-1), QUOTA_WARNING);
 	assert.match(QUOTA_WARNING, /^Billed on a plan as of the last answer, this spends plan quota rather than money/);
 	assert.match(QUOTA_WARNING, /not guaranteed for the summary: the provider can move the account to usage credits/);
@@ -415,8 +429,10 @@ interface Setup {
 	id?: string;
 	/** providers.dev's reading of the model (by default a measured 30 min / 12 h one); null: none. */
 	reading?: EntryValues | null;
-	/** compactBeforeExpiryMeasured. */
-	measured?: boolean;
+	/** Settings saved over these defaults (a retired one included). */
+	saved?: Record<string, unknown>;
+	/** A session's own settings, as its saved settings entry reads (a retired one included). */
+	own?: Record<string, unknown>;
 	/** The answers on the branch, oldest first (their own model's unless `by` says another). */
 	answers?: { cacheRead: number; cacheWrite: number; cacheWrite1h?: number; by?: string }[];
 	/** The captured request's payload; by default the format's own with no cache option. */
@@ -515,10 +531,10 @@ function connection(setup: Setup) {
 		JSON.stringify({
 			cacheKeeper: {
 				compactBeforeExpiry: true,
-				compactBeforeExpiryMeasured: setup.measured ?? true,
 				minContextTokens: 140_000,
 				keepWarmMinutes: setup.keepWarmMinutes ?? 0,
 				modelData: true,
+				...setup.saved,
 			},
 		}),
 	);
@@ -549,6 +565,7 @@ function connection(setup: Setup) {
 	const profile = getProfileRuntime(dir);
 	const state = new KeeperState(pi as never, profile);
 	state.interactive = true;
+	if (setup.own) state.own = readSessionSettings({ settings: setup.own }).settings;
 	const bridge = new ProvimuxBridgeClient({ pi: pi as never, profile });
 	// What the gateway serves the model as: Claude for Claude Messages, else OpenAI's.
 	const served = setup.api === "anthropic-messages" ? CLAUDE_REF : OPENAI_REF;
@@ -744,23 +761,36 @@ function agree(label: string, c: ReturnType<typeof connection>) {
 	return status;
 }
 
-test("off by default: the formats whose answers show only the cache's use keep the rule they had (the status and the trigger agree)", (t) => {
-	for (const api of USE_FORMATS) {
-		const c = connection({ api, measured: false });
-		t.after(c.cleanup);
-		const status = agree(api, c);
-		assert.deepEqual(status, {
-			kind: "waiting",
-			cause: "answer",
-			model: `openai/gpt-6.2-sol`,
-			reason: "the last answer did not report which cache it wrote",
-		});
-		assert.equal(c.state.paidHalted, undefined, `${api}: nothing latched by reading the status`);
-		assert.equal(c.state.modelDataSeenOff, false, `${api}: nor model data`);
+test("upgrading with the retired compactBeforeExpiryMeasured saved, in the defaults or a session's own: compactBeforeExpiry alone decides, on every format, and nothing is refused", (t) => {
+	const upgrades: [boolean, boolean][] = [
+		[true, true],
+		[true, false],
+		[false, true],
+		[false, false],
+	];
+	for (const scope of ["defaults", "session"] as const) {
+		for (const [on, measured] of upgrades) {
+			const saved = { compactBeforeExpiry: on, compactBeforeExpiryMeasured: measured };
+			for (const api of ["openai-responses", "anthropic-messages"]) {
+				const label = `${scope}: compactBeforeExpiry ${on}, compactBeforeExpiryMeasured ${measured}, ${api}`;
+				const c = connection({
+					api,
+					...(scope === "defaults" ? { saved } : { own: saved }),
+					...(api === "anthropic-messages"
+						? { answers: [{ cacheRead: 0, cacheWrite: 200_000, cacheWrite1h: 200_000 }] }
+						: {}),
+				});
+				t.after(c.cleanup);
+				assert.equal(agree(label, c).kind, on ? "available" : "off", label);
+				assert.ok(!("compactBeforeExpiryMeasured" in c.state.inEffect()), `${label}: read as none`);
+				assert.ok(!("compactBeforeExpiryMeasured" in c.state.own), `${label}: not a session's own`);
+				assert.doesNotMatch(c.statusLine(), /measured lifetime|compactBeforeExpiryMeasured/, label);
+			}
+		}
 	}
 });
 
-test("opted in, a measured lifetime and an answer that used the cache: OpenAI Responses (30 min and 12 h), Azure, Chat Completions and an included login", (t) => {
+test("a published lifetime and an answer that used the cache: OpenAI Responses (30 min and 12 h), Azure, Chat Completions and an included login", (t) => {
 	const ttl = (value: string) => ({
 		...responses("gpt-6.2-sol"),
 		prompt_cache_options: { mode: "implicit", ttl: value },
@@ -780,48 +810,79 @@ test("opted in, a measured lifetime and an answer that used the cache: OpenAI Re
 		const status = agree(label, c);
 		assert.equal(status.kind, "available", label);
 		if (status.kind !== "available") continue;
-		assert.equal(status.rule, "measured", label);
+		assert.equal(status.rule, "use", label);
 		assert.match(
 			status.caveats[0]!,
-			new RegExp(`a measured cache lifetime of ${seconds === 1800 ? "30 min" : "12 h"}`),
+			new RegExp(`publishes, ${seconds === 1800 ? "30 min" : "12 h"} \\(measured by providers\\.dev\\)`),
 			label,
 		);
 		assert.equal(status.caveats.includes(QUOTA_WARNING), setup.login === true, `${label}: the quota warning`);
-		// The clock arms on the measured lifetime from the answer.
+		// The clock arms on the published lifetime from the answer.
 		assert.equal(c.trigger().view.sendBy, c.answeredAt + seconds * 1000, `${label}: send by`);
-		assert.match(c.statusLine(), /armed on openai\/gpt-6\.2-sol;[^]*relies on a measured cache lifetime/, label);
+		assert.match(
+			c.statusLine(),
+			/armed on openai\/gpt-6\.2-sol;[^]*relies on the cache lifetime providers\.dev publishes/,
+			label,
+		);
 	}
 });
 
-test("opted in, a lifetime that was not measured is never relied on where answers do not show it: per use and included alike", (t) => {
+test("the lifetime's source changes nothing but its words: every source arms alike, per use and included; none or zero never does", (t) => {
 	const sources: [string, EntryValues, RegExp][] = [
+		["measured", {}, /\(measured by providers\.dev\)/],
 		[
 			"imported from models.dev",
 			{ source: { short: "models.dev", long: "models.dev" } },
-			/imported from models\.dev/,
+			/\(imported from models\.dev, not checked\)/,
 		],
-		["imported from pi.dev", { source: { short: "pi.dev", long: "pi.dev" } }, /imported from pi\.dev/],
-		["declared by providers.dev", { source: { short: "providers.dev", long: "providers.dev" } }, /is not measured/],
-		["from the provider's docs", { source: { short: "provider-docs", long: "provider-docs" } }, /is not measured/],
-		["no source", { source: undefined }, /is not measured/],
-		["no lifetime", { short: null, long: null }, /publishes no cache lifetime/],
+		[
+			"imported from pi.dev",
+			{ source: { short: "pi.dev", long: "pi.dev" } },
+			/\(imported from pi\.dev, not checked\)/,
+		],
+		[
+			"stated by providers.dev",
+			{ source: { short: "providers.dev", long: "providers.dev" } },
+			/\(stated by providers\.dev\)/,
+		],
+		[
+			"from the provider's docs",
+			{ source: { short: "provider-docs", long: "provider-docs" } },
+			/\(from the provider's documentation\)/,
+		],
 	];
-	for (const login of [false, true]) {
-		for (const [label, reading, reason] of sources) {
-			const c = connection({ api: "openai-responses", reading, login });
-			t.after(c.cleanup);
-			const status = agree(`${label}${login ? ", included" : ""}`, c);
-			assert.equal(status.kind, "blocked", label);
-			if (status.kind === "blocked") assert.match(status.reason, reason, label);
+	for (const api of ["openai-responses", "openai-completions"]) {
+		for (const login of [false, true]) {
+			for (const [label, reading, words] of sources) {
+				const name = `${api}, ${label}${login ? ", included" : ""}`;
+				const c = connection({ api, reading, login });
+				t.after(c.cleanup);
+				const status = agree(name, c);
+				assert.equal(status.kind, "available", name);
+				if (status.kind === "available") assert.match(status.caveats[0]!, words, name);
+				assert.equal(c.trigger().view.sendBy, c.answeredAt + 1800 * 1000, `${name}: send by`);
+			}
 		}
 	}
-	// Nothing measured is read for the trigger, also with no answer yet: the route's lifetime is known first.
-	const c = connection({ api: "openai-completions", reading: { source: { short: "models.dev" } }, answers: [] });
-	t.after(c.cleanup);
-	assert.equal(agree("before Turn 1", c).kind, "blocked");
+	// None or zero is read for the trigger first, also with no answer yet.
+	for (const [label, reading, reason] of [
+		["no lifetime", { short: null, long: null }, "providers.dev publishes no cache lifetime for this request"],
+		[
+			"a zero lifetime",
+			{ short: 0, long: 0 },
+			"providers.dev publishes a cache lifetime of 0 seconds for this request",
+		],
+	] as const) {
+		for (const answers of [undefined, []]) {
+			const c = connection({ api: "openai-completions", reading, ...(answers ? { answers } : {}) });
+			t.after(c.cleanup);
+			const status = agree(label, c);
+			assert.equal(status.kind === "blocked" && status.reason, reason, label);
+		}
+	}
 });
 
-test("opted in, what waits for the next answer: none yet, another model's, one that used no cache", (t) => {
+test("what waits for the next answer on a use format: none yet, another model's, one that used no cache", (t) => {
 	const cases: [string, Setup["answers"], string][] = [
 		["before Turn 1", [], "no answer of this model since the last compaction"],
 		[
@@ -860,13 +921,9 @@ test("Anthropic: an answer that only read inherits this model's earlier write on
 		model: "anthropic/claude-opus-5-5",
 		reason: "the last answer wrote nothing to the cache, so it reported no lifetime",
 	});
-	// The opt-in changes nothing on Anthropic.
-	const off = connection({ api: "anthropic-messages", answers: [hour, read], measured: false });
-	t.after(off.cleanup);
-	assert.equal(agree("opt-in off", off).kind, "available");
 });
 
-test("the status and the trigger agree on every format Pi has, opted in or not", (t) => {
+test("the status and the trigger agree on every format Pi has", (t) => {
 	const formats: [string, string, string][] = [
 		["anthropic-messages", "anthropic", "available"],
 		["openai-responses", "openai", "available"],
@@ -878,34 +935,29 @@ test("the status and the trigger agree on every format Pi has, opted in or not",
 		["mistral-conversations", "mistral", "blocked"],
 		["bedrock-converse-stream", "amazon-bedrock", "blocked"],
 	];
-	for (const [api, provider, opted] of formats) {
-		for (const measured of [true, false]) {
-			const label = `${api}${measured ? ", opted in" : ""}`;
-			const c = connection({
-				api,
-				provider,
-				measured,
-				// What each format's answers report: Anthropic's split, the others' cache use alone.
-				answers: [
-					api === "anthropic-messages"
-						? { cacheRead: 0, cacheWrite: 200_000, cacheWrite1h: 200_000 }
-						: { cacheRead: 199_000, cacheWrite: 1_000 },
-				],
-				...(api === "provimux-codex-responses" ? { registered: { api, streamSimple: () => undefined } } : {}),
-			});
-			t.after(c.cleanup);
-			const status = agree(label, c);
-			const expected = measured || api === "anthropic-messages" ? opted : opted === "available" ? "waiting" : opted;
-			assert.equal(status.kind, expected, `${label}: ${JSON.stringify(status)}`);
-		}
+	for (const [api, provider, expected] of formats) {
+		const c = connection({
+			api,
+			provider,
+			// What each format's answers report: Anthropic's split, the others' cache use alone.
+			answers: [
+				api === "anthropic-messages"
+					? { cacheRead: 0, cacheWrite: 200_000, cacheWrite1h: 200_000 }
+					: { cacheRead: 199_000, cacheWrite: 1_000 },
+			],
+			...(api === "provimux-codex-responses" ? { registered: { api, streamSimple: () => undefined } } : {}),
+		});
+		t.after(c.cleanup);
+		const status = agree(api, c);
+		assert.equal(status.kind, expected, `${api}: ${JSON.stringify(status)}`);
 	}
 });
 
-test("through Provimux, a format with no send-time pin is never compacted before expiry: one account, then a pool, then a rewrite it can't say, opted in or not; Claude Messages, pinned at send, still is", (t) => {
+test("through Provimux, a format with no send-time pin is never compacted before expiry: one account, then a pool, then a rewrite it can't say; Claude Messages, pinned at send, still is", (t) => {
 	for (const api of ["openai-responses", "openai-completions"]) {
-		for (const measured of [true, false]) {
-			const label = `${api}${measured ? ", opted in" : ""}`;
-			const c = connection({ api, gateway: "one account", measured });
+		{
+			const label = api;
+			const c = connection({ api, gateway: "one account" });
 			t.after(c.cleanup);
 			const blocked = {
 				kind: "blocked",
@@ -1073,7 +1125,7 @@ test("the status reads the gate without latching: model data off is not latched 
 	});
 });
 
-test("the measured rule holds a cache to the lifetime it was written with: one that grows after the answer (30 min to 12 h) leaves compacting to Pi", (t) => {
+test("the use rule holds a cache to the lifetime it was written with: one that grows after the answer (30 min to 12 h) leaves compacting to Pi", (t) => {
 	const changed = (model: string) => ({ kind: "waiting", cause: "answer", reason: LIFETIME_CHANGED, model });
 	// providers.dev's lifetime on disk goes from 30 min to 12 h after the answer.
 	const direct = connection({ api: "openai-responses" });
@@ -1124,7 +1176,7 @@ test("the measured rule holds a cache to the lifetime it was written with: one t
 	assert.ok(after.kind !== "waiting" || after.reason !== LIFETIME_CHANGED, JSON.stringify(after));
 });
 
-test("the rule reads the lifetime's source from the catalog on disk now, not from the one the session started with", (t) => {
+test("the rule reads the lifetime from the catalog on disk now, not from the one the session started with: a new source changes only its words, none since blocks", (t) => {
 	const c = connection({ api: "openai-responses" });
 	t.after(c.cleanup);
 	assert.equal(agree("measured", c).kind, "available");
@@ -1132,11 +1184,14 @@ test("the rule reads the lifetime's source from the catalog on disk now, not fro
 		c.dir,
 		store([summary(OPENAI_REF, { ...MEASURED, source: { short: "models.dev", long: "models.dev" } })]),
 	);
-	assert.deepEqual(agree("imported since", c), {
+	const imported = agree("imported since", c);
+	assert.equal(imported.kind, "available");
+	if (imported.kind === "available") assert.match(imported.caveats[0]!, /\(imported from models\.dev, not checked\)/);
+	writeStore(c.dir, store([summary(OPENAI_REF, { ...MEASURED, short: null, long: null })]));
+	assert.deepEqual(agree("none since", c), {
 		kind: "blocked",
 		scope: "route",
-		reason:
-			"the cache lifetime providers.dev publishes for this request is imported from models.dev, and only a measured one is relied on where answers do not show the lifetime",
+		reason: "providers.dev publishes no cache lifetime for this request",
 		model: "openai/gpt-6.2-sol",
 	});
 });
@@ -1157,21 +1212,17 @@ test("after /resume: answers on the branch, but no request since, so no cache of
 	}
 });
 
-test("the setting: 'Also on a measured lifetime' in /cache-keeper-settings, for this session or as the default", async (t) => {
-	const session = connection({ api: "openai-responses", measured: false });
-	t.after(session.cleanup);
-	assert.equal(session.status().kind, "waiting");
-	assert.match(await session.menu("Also on a measured lifetime"), /^Also on a measured lifetime\s+on · this session$/);
-	assert.equal(session.state.own.compactBeforeExpiryMeasured, true);
-	assert.equal(agree("on for this session", session).kind, "available");
-
-	const folder = connection({ api: "openai-responses", measured: false });
-	t.after(folder.cleanup);
-	assert.match(await folder.menu("Also on a measured lifetime", 1, true), /^Also on a measured lifetime\s+on$/);
-	const saved = JSON.parse(readFileSync(join(folder.dir, "settings.json"), "utf8")).cacheKeeper;
-	assert.equal(saved.compactBeforeExpiryMeasured, true);
-	assert.equal(folder.state.own.compactBeforeExpiryMeasured, undefined);
-	assert.equal(agree("on by default", folder).kind, "available");
+test("/cache-keeper-settings has no measured-lifetime row; compactBeforeExpiry's describes every format and the source as words only", async (t) => {
+	const c = connection({ api: "openai-responses" });
+	t.after(c.cleanup);
+	assert.match(
+		await c.menu("Compact before the cache expires", 0),
+		/^Compact before the cache expires\s+on · default$/,
+	);
+	const shown = c.menuShown().replace(/\s+/g, " ");
+	assert.doesNotMatch(shown, /measured lifetime/i);
+	assert.match(shown, /whatever its source \(measured, documented or imported: the source is shown, never a reason\)/);
+	assert.match(shown, /none is timed on that route again in the session/);
 });
 
 test("keep-warm's setting says a refresh's billing is the last answer's and not guaranteed", async (t) => {

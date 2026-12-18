@@ -10,6 +10,9 @@ import { EXPIRY_LEAD_MS, type KeeperState } from "./profile-state.ts";
 import type { TimerContext } from "./trace.ts";
 import type { WarmRunner } from "./warm-runner.ts";
 
+/** How long after Pi's own warmer answered that this extension times no summary. */
+export const PI_WARM_SETTLE_MS = 30_000;
+
 export function createTimerStarter(
 	state: KeeperState,
 	clock: ClockView,
@@ -91,31 +94,28 @@ export function createTimerStarter(
 				}
 			} else if (state.warming) {
 				// wait for the in-flight refresh to settle
-			} else if (!keepWarmOn || view.regime !== "period") {
-				if (remaining <= warmLead && !warmChecked) {
-					warmChecked = true;
-				} else if (
-					expiresAt !== undefined &&
-					remaining <= EXPIRY_LEAD_MS &&
-					!state.spentFor(view.answeredAt).has(expiresAt)
-				) {
-					if (state.piWarmAt !== undefined && Date.now() - state.piWarmAt < 30_000) return;
-					if (compactor.compactBeforeExpiry(ctx, remaining, expiresAt, view, skipsTraced) !== "postponed") {
-						state.spentFor(view.answeredAt).add(expiresAt);
-					}
-				}
 			} else {
-				if (remaining <= warmLead) warmRunner.keepWarm(ctx, timer);
-				if (
-					!state.warming &&
-					!out &&
+				// A summary is due in the last seconds, once per answer and expiry, and never within 30 s of Pi's own warmer
+				// answering: on either branch, keep-warm off or on.
+				const piJustWarmed = state.piWarmAt !== undefined && Date.now() - state.piWarmAt < PI_WARM_SETTLE_MS;
+				const summaryDue = () =>
 					expiresAt !== undefined &&
 					remaining <= EXPIRY_LEAD_MS &&
-					!state.spentFor(view.answeredAt).has(expiresAt)
-				) {
-					if (compactor.compactBeforeExpiry(ctx, remaining, expiresAt, view, skipsTraced, timer) !== "postponed") {
-						state.spentFor(view.answeredAt).add(expiresAt);
-					}
+					!piJustWarmed &&
+					!state.spentFor(view.answeredAt).has(expiresAt);
+				const compact = (withTimer?: TimerContext) => {
+					if (
+						compactor.compactBeforeExpiry(ctx, remaining, expiresAt!, view, skipsTraced, withTimer) !==
+						"postponed"
+					)
+						state.spentFor(view.answeredAt).add(expiresAt!);
+				};
+				if (!keepWarmOn || view.regime !== "period") {
+					if (remaining <= warmLead && !warmChecked) warmChecked = true;
+					else if (summaryDue()) compact();
+				} else {
+					if (remaining <= warmLead) warmRunner.keepWarm(ctx, timer);
+					if (!state.warming && !out && summaryDue()) compact(timer);
 				}
 			}
 		};

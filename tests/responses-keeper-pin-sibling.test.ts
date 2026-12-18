@@ -137,7 +137,6 @@ async function run(t: { after: (fn: () => void) => void }, s: Scenario) {
 				keepWarmMinutes: s.flow === "refresh" ? 120 : 0,
 				modelData: true,
 				compactBeforeExpiry: s.flow === "idle",
-				compactBeforeExpiryMeasured: s.flow === "idle",
 			},
 		}),
 	);

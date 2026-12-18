@@ -14,58 +14,24 @@ import {
 	storeForModels,
 	writeStore,
 } from "./keep-warm-harness.ts";
-import { lastFooter, refreshesOf, STATED_HOUR, withRetention } from "./keep-warm-cases.ts";
+import { lastFooter, refreshesOf, saveStamped, STATED_HOUR, withCompaction, withRetention } from "./keep-warm-cases.ts";
 
-const { REFUSED } = await import("../dispatch.ts");
+// A session on a model whose cache lifetimes providers.dev publishes from one source: measured (Tier 1), stated by
+// providers.dev or the provider's docs (Tier 2), or imported from models.dev or pi.dev (Tier 3, nobody checked it). The
+// source is shown, never a reason: the extension keeps the cache warm and compacts before expiry alike on every one.
 
-// A session on a model whose cache lifetimes providers.dev publishes from one source: imported from models.dev (Tier 3,
-// nobody checked it) or measured (Tier 1). The extension shows the lifetime and its countdown either way, keeps the cache
-// warm at a price only on the measured one, and compacts before expiry on both.
+const SOURCES = ["measured", "providers.dev", "provider-docs", "models.dev", "pi.dev"] as const;
+const IMPORTED: ReadonlySet<string> = new Set(["models.dev", "pi.dev"]);
 
-const MODEL = {
-	provider: "provimux",
-	id: "sub/claude",
-	api: "anthropic-messages",
-	contextWindow: 1_000_000,
-	maxTokens: 64_000,
-	cost: WITH_WRITE,
-};
-
-/** providers.dev's values for the model, every cache profile published with `source`. */
-function saveStamped(promptCache: { short: number; long: number }, source: string) {
-	const disk = storeForModels([{ ...MODEL, promptCache }]);
-	for (const shard of Object.values(disk.providers)) {
-		for (const reading of shard.body.data.readings) {
-			for (const profile of Object.values(reading.cache?.profiles ?? {})) {
-				Object.assign(profile, { source, date: "2026-12-08" });
-			}
-		}
-	}
-	writeStore(dir, disk);
-}
-
-test("an imported lifetime, paid per use: the footer marks it, the extension leaves keep-warm to Pi and sends no refresh; a measured one is kept warm", async (t) => {
-	const cases: Array<[string, string, (until: string) => string]> = [
-		[
-			"models.dev",
-			"imported",
-			() =>
-				"cache warm · 60m left · keep-warm: Pi's (imported lifetime) · long 1h (in use, imported) · short 5m (imported) · sent 1h (retention short) · api $3/$15 per M",
-		],
-		[
-			"measured",
-			"measured",
-			(until) =>
-				`cache warm · 60m left · keep-warm 2h until ${until}, 0 of 11 refreshes · long 1h (in use) · short 5m · sent 1h (retention short) · api $3/$15 per M`,
-		],
-	];
-	for (const [source, label, footer] of cases) {
+test("keep-warm on every lifetime source, paid per use: the footer marks an imported one, and every source is kept warm alike", async (t) => {
+	const sent: Record<string, number[]> = {};
+	for (const source of SOURCES) {
 		clock();
 		t.after(() => mock.timers.reset());
 		online(t);
 		withRetention(t, undefined);
 		fresh();
-		saveStamped({ short: 300, long: 3600 }, source);
+		saveStamped({ promptCache: { short: 300, long: 3600 } }, source);
 		const h = harness({
 			ui: true,
 			cost: WITH_WRITE,
@@ -74,75 +40,63 @@ test("an imported lifetime, paid per use: the footer marks it, the extension lea
 			answer: { cacheWrite: 1, cacheWrite1h: 1 },
 		});
 		h.emit("agent_settled");
-		assert.equal(lastFooter(h), footer(clockText(Date.now() + 2 * HOUR)), label);
+		const mark = IMPORTED.has(source) ? ", imported" : "";
+		const short = IMPORTED.has(source) ? " (imported)" : "";
+		assert.equal(
+			lastFooter(h),
+			`cache warm · 60m left · keep-warm 2h until ${clockText(Date.now() + 2 * HOUR)}, 0 of 11 refreshes · long 1h (in use${mark}) · short 5m${short} · sent 1h (retention short) · api $3/$15 per M`,
+			source,
+		);
 		const status = await h.command("cache-keeper");
-		if (source === "models.dev") {
-			assert.match(status, /cache 1 h \(imported from models\.dev, not checked\)/, label);
-			assert.ok(status.includes(REFUSED.importedLifetime), `${label}: /cache-keeper says why`);
-		} else assert.doesNotMatch(status, /imported/, label);
+		if (IMPORTED.has(source))
+			assert.match(status, new RegExp(`cache 1 h \\(imported from ${source.replace(".", "\\.")}, not checked\\)`));
+		else assert.doesNotMatch(status, /imported/, source);
+		assert.doesNotMatch(status, /imported lifetime/, `${source}: no refusal names the source`);
 		await h.idle(90 * 60_000);
-		assert.equal(refreshesOf(h).length > 0, source === "measured", `${label}: refreshes sent`);
+		sent[source] = refreshesOf(h).map((r) => r.at);
+		assert.ok(sent[source]!.length > 0, `${source}: refreshes sent`);
 		mock.timers.reset();
 	}
+	for (const source of SOURCES)
+		assert.deepEqual(sent[source], sent.measured, `${source}: the same refreshes, at the same times`);
 });
 
-// Pi's compaction stood in for, as in keep-warm-compaction.test.ts: the extension's session_before_compact handler called
-// as Pi calls it. Keep-warm is on (2 hours): the period's refresh is refused, and that refusal halts nothing.
-test("an imported lifetime with keep-warm on: no refresh is sent, and compacting before expiry still sends its cached summary", async (t) => {
+// Pi's compaction stood in for (keep-warm-cases.ts's `withCompaction`). A 5-minute lifetime from each source, keep-warm
+// off and on: the same POSTs at the same times.
+test("every lifetime source, keep-warm off and on: the same refreshes and the same cached summary before expiry, at the same times", async (t) => {
 	t.after(() => mock.timers.reset());
-	for (const source of ["models.dev", "pi.dev"]) {
-		clock();
-		fresh({ keepWarmMinutes: 120, minContextTokens: 100_000 });
-		saveStamped({ short: 300, long: 300 }, source);
-		const summaries: number[] = [];
-		let compaction: Promise<unknown> | undefined;
-		const h = harness({
-			ui: true,
-			lifetime: 300,
-			cost: WITH_WRITE,
-			answer: FIVE_MINUTE_SLICE,
-			stream: (o) => ({
-				result: async () => {
-					const summary = (o as { maxTokens?: number }).maxTokens !== 1;
-					await (o as { onPayload: (p: unknown) => unknown }).onPayload({
-						...h.sent,
-						messages: [...h.sent.messages, { role: "user", content: "Summarize." }],
-					});
-					if (summary) summaries.push(Date.now());
-					return {
-						stopReason: "stop",
-						content: [{ type: "text", text: summary ? "The summary." : "" }],
-						usage: h.usage(),
-					};
-				},
-			}),
-		});
-		h.ctx.compact = () => {
-			h.state.compacts++;
-			compaction = h.emit("session_before_compact", {
-				reason: "manual",
-				branchEntries: [...h.branch],
-				signal: new AbortController().signal,
-				preparation: {
-					tokensBefore: 600_000,
-					firstKeptEntryId: "u",
-					messagesToSummarize: [],
-					turnPrefixMessages: [],
-					isSplitTurn: false,
-					fileOps: { read: new Set(), written: new Set(), edited: new Set() },
-					settings: { reserveTokens: 16_384, keepRecentTokens: 20_000 },
-				},
-			}) as Promise<unknown>;
-		};
-		h.emit("agent_settled");
-		assert.match(lastFooter(h) ?? "", /^cache warm · 5m left · keep-warm: Pi's \(imported lifetime\) · /, source);
-		await h.idle(HOUR);
-		assert.equal(refreshesOf(h).length, 0, `${source}: no refresh sent`);
-		assert.equal(h.state.compacts, 1, `${source}: compaction before expiry started`);
-		await compaction;
-		assert.deepEqual(summaries, [281_000], `${source}: the summary left while the cache was warm`);
-		const record = allTraces().find((r) => r.event === "compact");
-		assert.equal(record.outcome, "cached", source);
-		mock.timers.reset();
+	const runs: Record<string, { refreshes: number[]; summaries: number[]; outcome: string | undefined }> = {};
+	for (const keepWarmMinutes of [0, 10]) {
+		for (const source of SOURCES) {
+			clock();
+			fresh({ keepWarmMinutes, minContextTokens: 100_000 });
+			saveStamped({ promptCache: { short: 300, long: 300 } }, source);
+			const { h, summaries, compaction } = withCompaction({
+				ui: true,
+				lifetime: 300,
+				cost: WITH_WRITE,
+				answer: FIVE_MINUTE_SLICE,
+			});
+			h.emit("agent_settled");
+			await h.idle(HOUR);
+			await compaction();
+			const record = allTraces().find((r) => r.event === "compact");
+			runs[`${keepWarmMinutes}/${source}`] = {
+				refreshes: refreshesOf(h).map((r) => r.at),
+				summaries: summaries.map((one) => one.at),
+				outcome: record?.outcome,
+			};
+			mock.timers.reset();
+		}
+	}
+	// Keep-warm off: the summary leaves 19 s before the 5 minutes end, from the still-warm cache.
+	assert.deepEqual(runs["0/measured"], { refreshes: [], summaries: [281_000], outcome: "cached" });
+	// Keep-warm on for 10 minutes: a refresh 24 s before each expiry within the period, then the summary 19 s before the
+	// last refresh's cache expires.
+	const on = { refreshes: [276_000, 551_000], summaries: [831_000], outcome: "cached" };
+	assert.deepEqual(runs["10/measured"], on);
+	for (const source of SOURCES) {
+		assert.deepEqual(runs[`0/${source}`], runs["0/measured"], `${source}, keep-warm off`);
+		assert.deepEqual(runs[`10/${source}`], on, `${source}, keep-warm on`);
 	}
 });

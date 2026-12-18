@@ -3,9 +3,10 @@
  * context is full (`compactWhenFull`). Each takes a summary quote from the paid gate and asks Pi to compact; the
  * summary itself is written by `Compactor.handleBeforeCompact` in compact.ts.
  */
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { Api, Model } from "@earendil-works/pi-ai";
+import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { CacheView } from "./cache-clock.ts";
-import { unsentApi, whyNot } from "./compact-policy.ts";
+import { EXPIRED, unsentApi, whyNot } from "./compact-policy.ts";
 import { autoCompactionEnabled, fullThreshold } from "./config.ts";
 import { FETCH_APIS } from "./dispatch.ts";
 import { expiryVerdict, type CompactorParts } from "./expiry-facts.ts";
@@ -31,6 +32,33 @@ function autoCompactionOff(state: KeeperState, ctx: ExtensionContext): string | 
 /** The one rule's verdict as the trigger and the send read it, before the gate's own quote (Pi's settings worded for the log). */
 export const triggerVerdict = (parts: CompactorParts, ctx: ExtensionContext, view: CacheView | undefined) =>
 	expiryVerdict(parts, ctx, view, autoCompactionOff(parts.state, ctx), "quote");
+
+/**
+ * Why a summary this extension timed may no longer leave, read again live up to its send (the trigger's rule, the
+ * status's too, and the clock's view of the cache), or undefined where it may.
+ */
+export function expiredAtSend(
+	parts: CompactorParts,
+	ctx: ExtensionContext,
+	model: Model<Api>,
+	compacted: SessionEntry[],
+): string | undefined {
+	let view: CacheView | undefined;
+	try {
+		const live = parts.clock.look(ctx, { model, entries: ctx.sessionManager.getBranch() });
+		view = live.regime === "period" ? live : parts.clock.look(ctx, { model, entries: compacted });
+	} catch {
+		view = undefined;
+	}
+	const ruled = triggerVerdict(parts, ctx, view);
+	const against = whyNot(ruled);
+	if (!against && view?.sendBy !== undefined && Date.now() < view.sendBy) return undefined;
+	const byView = ruled.kind === "waiting" && ruled.cause === "request" && (view?.unknown || against === EXPIRED);
+	if (against && !byView) return `${against}, read again before the summary request left: compacting is left to Pi`;
+	if (view?.unknown)
+		return `the prompt cache's expiry became unknown before the summary request left: ${view.unknown}`;
+	return "the prompt cache expired before the summary request left";
+}
 
 export function compactBeforeExpiry(
 	compactor: CompactorParts,

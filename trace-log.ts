@@ -1,7 +1,17 @@
 // The `/cache-keeper` log: one line per trace record, the details under a compaction, and its comparison with Pi's.
 import { formatDuration, formatTokens, formatWindow } from "./format.ts";
 import { formatUsd } from "./keep-warm.ts";
-import type { ColdTrace, CompactTrace, TraceBilling, TraceRecord, TraceUsage, Trigger, WarmTrace } from "./trace.ts";
+import {
+	cachedPathOutcome,
+	wroteOnCachedPath,
+	type ColdTrace,
+	type CompactTrace,
+	type TraceBilling,
+	type TraceRecord,
+	type TraceUsage,
+	type Trigger,
+	type WarmTrace,
+} from "./trace.ts";
 import { amountsText, costBeside, spentText as billedText, stopLabel } from "./warm-notice.ts";
 
 const TRIGGER_LABELS: Record<Trigger, string> = {
@@ -55,13 +65,13 @@ function deltaText(ratio: number): string {
 }
 
 /**
- * The line under a cached compaction: against Pi's compaction. In money only where the route bills per use; on a plan,
- * or where the billing is not known, in the tokens not read from the cache, saying which. A summary the fallback model
- * wrote has none: its own cost is on its line.
+ * The line under a summary the cached path wrote, whatever it read from the cache: against Pi's compaction. In money
+ * only where the route bills per use; on a plan, or where the billing is not known, in the tokens not read from the
+ * cache, saying which. A summary the fallback model wrote has none: its own cost is on its line.
  */
 export function comparison(record: CompactTrace): { text: string; ratio: number } | undefined {
 	const { piEstimate, response, billing } = record;
-	if (record.outcome !== "cached" || !piEstimate || !response) return undefined;
+	if (!wroteOnCachedPath(record.outcome) || !piEstimate || !response) return undefined;
 	const { usage } = response;
 	const priced = billing === "per_use" && piEstimate.cost > 0 && !usage.costUnknown;
 	const ratio = priced ? usage.cost / piEstimate.cost : (usage.input + usage.cacheWrite) / piEstimate.input;
@@ -83,9 +93,16 @@ export function describeTrace(record: TraceRecord): string {
 	switch (record.event) {
 		case "compact": {
 			const what = TRIGGER_LABELS[record.trigger];
-			if (record.outcome === "cached" && record.response) {
+			if (wroteOnCachedPath(record.outcome) && record.response) {
 				const { usage, seconds, summaryChars } = record.response;
-				return `${time} ${what}: cached, ${cacheShare(usage)}, ${seconds.toFixed(1)}s, summary ${summaryChars} chars`;
+				const took = `${seconds.toFixed(1)}s, summary ${summaryChars} chars`;
+				// By the answer's usage, so that a record written before the outcomes were told apart reads as it was.
+				const outcome = cachedPathOutcome(usage);
+				if (outcome === "cached") return `${time} ${what}: cached, ${cacheShare(usage)}, ${took}`;
+				if (outcome === "unreported")
+					return `${time} ${what}: sent on the cached request, but its answer reported no usage, so whether it read from the cache is not known, ${took}`;
+				const prompt = formatTokens(usage.input + usage.cacheWrite);
+				return `${time} ${what}: sent on the cached request, but it read nothing from the cache (${prompt} in, ${formatTokens(usage.output)} out, ${spentText(usage, record.billing)}), ${took}`;
 			}
 			const cold = record.cold;
 			if (record.outcome === "cold" && cold?.response) {

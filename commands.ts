@@ -295,7 +295,6 @@ export function registerCommands(deps: CommandDeps): void {
 					`keep warm while you are away${notes.ownMark("keepWarmMinutes")}: ${notes.keepWarmNote(model)}`,
 					...(stopped ? [`stopped: ${stopped}`] : []),
 					`compact before expiry: ${notes.expiryNote(ctx, view, true, piBlocked)}`,
-					`compact before expiry on a measured lifetime${notes.ownMark("compactBeforeExpiryMeasured")}: ${notes.measuredNote()}`,
 					`cache retention: ${notes.retentionNote(model)}`,
 					`model data from providers.dev: ${notes.dataNote(ctx)}`,
 					`settings: ${notes.ownKeys().length > 0 ? `this session's own: ${notes.describeOwn(state.own, true)}; every other follows the defaults` : "the defaults (this session has none of its own)"} · change them with /cache-keeper-settings`,

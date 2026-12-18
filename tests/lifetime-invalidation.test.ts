@@ -1465,15 +1465,12 @@ test("PaidGate.quoteFor refuses refreshes when live disk catalog drops, zeroes, 
 	assert.equal(zeroVerdict.ok, false);
 	if (!zeroVerdict.ok) assert.equal(zeroVerdict.reason, REFUSED.lifetimeZero);
 
-	// Live imported lifetime (models.dev, per_use) refuses refresh directly without halting paid actions
+	// A live imported lifetime (models.dev, per_use) is quoted as a measured one: its source is shown, never a reason
 	state.paidHalted = undefined;
 	live = makeCatalog({ short: 300, source: "models.dev" });
 	const importedVerdict = gate.quoteFor("refresh", undefined, ask);
-	assert.equal(importedVerdict.ok, false);
-	if (!importedVerdict.ok) {
-		assert.equal(importedVerdict.reason, REFUSED.importedLifetime);
-		assert.equal(importedVerdict.halt, false);
-	}
+	assert.ok(importedVerdict.ok, importedVerdict.ok ? "" : importedVerdict.reason);
+	assert.equal(state.paidHalted, undefined);
 
 	// Live entry removed refuses refresh directly
 	state.paidHalted = undefined;

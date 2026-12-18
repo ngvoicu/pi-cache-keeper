@@ -76,6 +76,8 @@ export class KeeperState {
 	lastLeft?: string;
 	modelDataSeenOff = false;
 	paidHalted?: string;
+	/** Routes whose timed summary read nothing from the cache in this session (expiry-miss.ts). */
+	readonly expiryMisses = new Set<string>();
 	lastBooked?: number | null;
 	dataRefresh?: Promise<DataSummary>;
 	dataAbort?: AbortController;

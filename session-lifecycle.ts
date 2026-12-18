@@ -197,6 +197,7 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 		if (state.sessionId !== undefined && state.sessionId !== nextSessionId) {
 			routes.answers.provenAnswers.clear();
 			routes.answers.paidOutcomes.clear();
+			state.expiryMisses.clear();
 			turnSentSeq.clear();
 			unattrSeq.clear();
 			unattributedEnds.clear();

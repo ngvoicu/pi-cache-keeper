@@ -21,6 +21,7 @@ import {
 	type ExpiryVerdict,
 } from "./compact-policy.ts";
 import { REFUSED } from "./dispatch.ts";
+import { expiryMissOf } from "./expiry-miss.ts";
 import { formatTokens } from "./format.ts";
 import type { PaidGate } from "./paid-gate.ts";
 import { EXPIRY_UNKNOWN, type CapturedRequest, type KeeperState } from "./profile-state.ts";
@@ -47,8 +48,7 @@ function requestProblem(captured: boolean, view: CacheView | undefined): string 
 }
 
 /**
- * The lifetime providers.dev publishes for `request` now, from the live catalog: what the measured rule holds a cache
- * to. Kept on the request when its answer settles (`CapturedRequest.settledLifetime`), so a lifetime that changes later
+ * The lifetime providers.dev publishes for `request` now, from the live catalog: what the use rule holds a cache to. Kept on the request when its answer settles (`CapturedRequest.settledLifetime`), so a lifetime that changes later
  * (30 min to 12 h, say) cannot time a cache written under the old one.
  */
 export const publishedLifetime = (routes: RouteReader, model: Model<Api>, request: CapturedRequest): number | null =>
@@ -70,7 +70,7 @@ export function expiryFacts(
 	piBlocked: string | undefined,
 	gateFacts: GateFacts = "preview",
 ): ExpiryFacts {
-	const { compactBeforeExpiry, compactBeforeExpiryMeasured, minContextTokens } = state.inEffect();
+	const { compactBeforeExpiry, minContextTokens } = state.inEffect();
 	const previewed = gateFacts === "preview";
 	const dataOn = state.dataOnNow();
 	const dataOff =
@@ -82,7 +82,6 @@ export function expiryFacts(
 	const tokens = ctx.getContextUsage?.()?.tokens ?? undefined;
 	const facts: ExpiryFacts = {
 		on: compactBeforeExpiry,
-		measured: compactBeforeExpiryMeasured,
 		settingBlock: piBlocked ?? dataOff,
 		viaGateway: false,
 		gatewayPin: false,
@@ -116,16 +115,16 @@ export function expiryFacts(
 		undefined,
 		routes.liveCatalog(),
 	);
-	// The measured rule holds the cache to the request whose answer used it (`answerRequest`, kept as it settles), not to
-	// a later one that failed or was aborted before using it: that request's lifetime (another retention, say) and the
-	// one published now must both be the lifetime the cache was written with. With no such answer since the model or
-	// branch changed, which cache is alive is not known.
+	// The use rule holds the cache to the request whose answer used it (`answerRequest`, kept as it settles), not to a
+	// later one that failed or was aborted before using it: that request's lifetime (another retention, say) and the one
+	// published now must both be the lifetime the cache was written with. With no such answer since the model or branch
+	// changed, which cache is alive is not known.
 	const answered = state.answerRequest;
 	const written = answered?.model.provider === model.provider && answered.model.id === model.id ? answered : undefined;
 	const settled = written?.settledLifetime;
 	const heldTo = (asked: CapturedRequest) => publishedLifetime(routes, model, asked) === settled;
 	const cacheUnknown =
-		adapter.wire !== "use" || !compactBeforeExpiryMeasured || request === undefined
+		adapter.wire !== "use" || request === undefined
 			? undefined
 			: written === undefined || settled === undefined
 				? NO_CACHED_ANSWER
@@ -151,6 +150,7 @@ export function expiryFacts(
 		tierEvidence: clock.expiryAgainst(model, branch, view),
 		cacheUse: cacheUse(branch, model),
 		...(cacheUnknown ? { cacheUnknown } : {}),
+		missed: expiryMissOf(state.expiryMisses, model),
 		gateRefusal:
 			refusal !== undefined && !FOR_GOOD.has(refusal) && refusal !== REFUSED.summaryTier ? refusal : undefined,
 		request: requestProblem(request !== undefined, view),

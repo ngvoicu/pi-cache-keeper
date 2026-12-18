@@ -6,7 +6,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { REFRESH_BILLING_CAVEAT } from "./billing-watch.ts";
 import type { CacheView } from "./cache-clock.ts";
 import type { ClockView } from "./clock-view.ts";
-import { EXPIRED, NO_ANSWER, NO_REQUEST, USE_FORMATS, type ExpiryVerdict } from "./compact-policy.ts";
+import { EXPIRED, NO_ANSWER, NO_REQUEST, type ExpiryVerdict } from "./compact-policy.ts";
 import {
 	autoCompactionEnabled,
 	fullThreshold,
@@ -49,12 +49,11 @@ export type SessionValue = number | boolean | string;
 const EXPIRY_OFF = "this extension does not compact an idle session before its cache expires";
 const EXPIRY_SEND_CHECKS = "context size, price gate and expiry are checked at send";
 const EXPIRY_STOP_TAIL =
-	"where it is on and the model's answers confirm the cache's lifetime (compactBeforeExpiry); it starts no warming again.";
+	"where it is on and the last answer confirms the cache (compactBeforeExpiry); it starts no warming again.";
 
 /** Waiting reasons that say no cache of this model is known yet: "nothing is compacted before it expires" adds nothing. */
 const NO_CACHE_YET: ReadonlySet<string> = new Set([NO_ANSWER, NO_REQUEST, EXPIRED]);
-const USE_FORMAT_NAMES = USE_FORMATS.join(", ").replace(/, ([^,]*)$/, " and $1");
-/** An armed verdict's caveats (the measured lifetime's limits, a subscription's quota), after a sentence ends. */
+/** An armed verdict's caveats (the published lifetime's limits, a subscription's quota), after a sentence ends. */
 const caveatText = (verdict: ExpiryVerdict) =>
 	verdict.kind === "available" && verdict.caveats.length > 0 ? `. ${verdict.caveats.join(" ")}` : "";
 
@@ -64,7 +63,7 @@ export const capLabel = (tokens: number) => (tokens === 0 ? "off" : `${formatTok
 export const valueLabel = (name: SessionKey, value: SessionValue): string => {
 	if (name === "compactAtPercent") return percentLabel(value as number);
 	if (name === "compactAtTokens") return capLabel(value as number);
-	if (name === "compactBeforeExpiry" || name === "compactBeforeExpiryMeasured") return value ? "on" : "off";
+	if (name === "compactBeforeExpiry") return value ? "on" : "off";
 	if (name === "minContextTokens") return formatTokens(value as number);
 	return keepWarmLabel(value as number);
 };
@@ -162,15 +161,6 @@ export class StatusNotes {
 			view,
 			piBlocked,
 		);
-
-	/** The measured-lifetime opt-in, as the listing reads it. */
-	measuredNote = (): string => {
-		const { compactBeforeExpiry, compactBeforeExpiryMeasured } = this.state.inEffect();
-		if (!compactBeforeExpiryMeasured)
-			return `off: on ${USE_FORMAT_NAMES}, whose answers show only that the cache was used, this extension does not compact before the cache expires`;
-		const effective = compactBeforeExpiry ? "" : ", but compactBeforeExpiry is off, so it does nothing";
-		return `on: on ${USE_FORMAT_NAMES}, compacting before expiry relies on a cache lifetime providers.dev measured${effective}`;
-	};
 
 	expiryNow = (ctx: ExtensionContext, view?: CacheView): string => {
 		const current = this.expiryState(ctx, view);
@@ -387,7 +377,6 @@ export class StatusNotes {
 			`pi-cache-keeper settings: the defaults for all sessions (${SETTINGS_KEY} in ~/.pi/agent/settings.json), and over them this session's own values (saved in the session); /cache-keeper-settings in the TUI changes either`,
 			`compactAtPercent: ${layer("compactAtPercent")} · compactAtTokens: ${layer("compactAtTokens")} (${this.fullNote(ctx.model)})`,
 			`compactBeforeExpiry: ${layer("compactBeforeExpiry")} · minContextTokens: ${layer("minContextTokens")} (${this.expirySummary(ctx)})`,
-			`compactBeforeExpiryMeasured: ${layer("compactBeforeExpiryMeasured")} (${this.measuredNote()})`,
 			`keepWarmMinutes: ${layer("keepWarmMinutes")} (${this.keepWarmNote(ctx.model)})`,
 			`cacheRetention: ${this.state.config.cacheRetention} (all sessions)`,
 			`modelData: ${this.state.config.modelData} (all sessions) (${this.state.config.modelData ? `from providers.dev: ${this.dataNote(ctx)}` : "off"})`,

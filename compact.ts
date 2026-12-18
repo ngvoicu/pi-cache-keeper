@@ -29,10 +29,11 @@ import {
 	type PrefixMismatch,
 } from "./cached-request.ts";
 import type { ClockView } from "./clock-view.ts";
-import { adapterOf, effortAfterPrefix, EXPIRED, summaryEffort, unsentApi, whyNot } from "./compact-policy.ts";
+import { adapterOf, effortAfterPrefix, summaryEffort, unsentApi } from "./compact-policy.ts";
 import * as triggers from "./compact-triggers.ts";
 import { MIN_SUMMARY_TOKENS, summaryBudget } from "./config.ts";
 import { FETCH_APIS, type Quote, type Verdict } from "./dispatch.ts";
+import { noteExpiryAnswer } from "./expiry-miss.ts";
 import { formatTokens } from "./format.ts";
 import type { KeeperTurnOutcome } from "./bridge-client.ts";
 import {
@@ -58,7 +59,7 @@ import {
 import { streamRetentionOverride } from "./retention.ts";
 import type { RouteReader } from "./route-reader.ts";
 import { piEstimateOf } from "./shown.ts";
-import type { CompactTrace, TimerContext, Trigger } from "./trace.ts";
+import { cachedPathOutcome, type CompactTrace, type TimerContext, type Trigger } from "./trace.ts";
 
 export class Compactor {
 	private readonly state: KeeperState;
@@ -181,27 +182,8 @@ export class Compactor {
 		let expiredAtGate: string | undefined;
 		const throwIfExpired = () => {
 			if (!fromExpiry) return;
-			let view: CacheView | undefined;
-			try {
-				const live = this.clock.look(ctx, { model: request.model, entries: ctx.sessionManager.getBranch() });
-				view =
-					live.regime === "period"
-						? live
-						: this.clock.look(ctx, { model: request.model, entries: event.branchEntries });
-			} catch {
-				view = undefined;
-			}
-			// The trigger's rule (the status's too), read again live up to the send.
-			const ruled = triggers.triggerVerdict(this.parts, ctx, view);
-			const against = whyNot(ruled);
-			if (!against && view?.sendBy !== undefined && Date.now() < view.sendBy) return;
-			const byView = ruled.kind === "waiting" && ruled.cause === "request" && (view?.unknown || against === EXPIRED);
-			if (against && !byView)
-				expiredAtGate = `${against}, read again before the summary request left: compacting is left to Pi`;
-			else if (view?.unknown)
-				expiredAtGate = `the prompt cache's expiry became unknown before the summary request left: ${view.unknown}`;
-			else expiredAtGate = "the prompt cache expired before the summary request left";
-			throw new Error(expiredAtGate);
+			expiredAtGate = triggers.expiredAtSend(this.parts, ctx, request.model, event.branchEntries);
+			if (expiredAtGate) throw new Error(expiredAtGate);
 		};
 		const adapter = adapterOf(request.model.api);
 		const cap = fromExpiry ? adapter?.effortCap : undefined;
@@ -398,6 +380,8 @@ export class Compactor {
 			summaryChars: summary.length,
 			error: mismatch ? undefined : response.errorMessage,
 		};
+		// A timed summary on a "use" format that read nothing from the cache: none is timed on this route again this session.
+		if (fromExpiry && sameSession) noteExpiryAnswer(this.state.expiryMisses, request.model, response.usage);
 
 		if (expiredAtGate) return fallBack(expiredAtGate);
 		if (response.stopReason === "aborted") {
@@ -432,8 +416,7 @@ export class Compactor {
 			});
 			record.piEstimate = piEstimateOf(read.values, read.model, response.usage, piInput);
 		}
-		this.state.decision = this.state.trace(ctx, record);
-
+		this.state.decision = this.state.trace(ctx, { ...record, outcome: cachedPathOutcome(response.usage) });
 		return {
 			compaction: {
 				summary: checkpoint.summary,

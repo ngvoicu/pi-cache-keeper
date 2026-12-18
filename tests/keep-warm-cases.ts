@@ -1,6 +1,21 @@
 import assert from "node:assert/strict";
 import { mock } from "node:test";
-import { HOUR, cacheKeeper, dir, flush, getProfileRuntime, harness, traces, viaCaller } from "./keep-warm-harness.ts";
+import {
+	HOUR,
+	cacheKeeper,
+	dir,
+	flush,
+	getProfileRuntime,
+	harness,
+	sendThrough,
+	traces,
+	viaCaller,
+	storeForModels,
+	WITH_WRITE,
+	writeStore,
+	type Fields,
+	type Options,
+} from "./keep-warm-harness.ts";
 
 // pi 1.5.2's own adapters, driven for each API the extension re-sends: the captured request is what the adapter built
 // for an answer of up to 8,192 tokens; the refresh goes through the extension and the same adapter, which calls the
@@ -256,4 +271,123 @@ export function reloadStopped(h: ReturnType<typeof harness>, t: { after: (fn: ()
 	} as never);
 	h.emit("session_start", { reason: "reload" });
 	t.after(() => h.emit("session_shutdown"));
+}
+
+const LIMIT_KEYS = ["max_tokens", "max_output_tokens", "max_completion_tokens"];
+
+/**
+ * Pi's compaction stood in for: `h.ctx.compact` calls the extension's session_before_compact handler as Pi calls it, and
+ * the model's stream builds what Pi's adapter builds (a refresh with its one-token answer in the request's own limit key;
+ * a summary with its instruction after the request's own message array) and sends it through the extension's checked
+ * transport. `lookupMs`: a credential lookup the summary waits for before its payload is built; `summaryUsage`: what
+ * the summary's answer reports over the cached prompt read back; `held`: the summary answers only once it settles (Pi
+ * compacting meanwhile); `land`: a summary that comes back is put on the branch and announced as Pi does.
+ */
+export function withCompaction(
+	options: Options,
+	standIn: { lookupMs?: number; summaryUsage?: Fields; held?: Promise<unknown>; land?: boolean } = {},
+) {
+	const summaries: { at: number; payload: unknown }[] = [];
+	let compaction: Promise<unknown> | undefined;
+	const h = harness({
+		...options,
+		stream: (o) => ({
+			result: async () => {
+				const summary = (o as { maxTokens?: number }).maxTokens !== 1;
+				if (summary && standIn.lookupMs) mock.timers.tick(standIn.lookupMs);
+				const key = Array.isArray(h.sent.input) ? "input" : "messages";
+				const limitKey = LIMIT_KEYS.find((one) => one in h.sent);
+				let payload: unknown;
+				try {
+					payload = await o.onPayload(
+						summary
+							? { ...h.sent, [key]: [...(h.sent[key] as unknown[]), { role: "user", content: "Summarize." }] }
+							: { ...h.sent, ...(limitKey ? { [limitKey]: 1 } : {}) },
+					);
+					await sendThrough(o as never);
+				} catch (error) {
+					return {
+						stopReason: "error",
+						errorMessage: (error as Error).message,
+						content: [],
+						usage: h.usage({ input: 0, output: 0, cacheRead: 0 }),
+					};
+				}
+				if (summary) summaries.push({ at: Date.now(), payload });
+				if (summary && standIn.held) await standIn.held;
+				return {
+					stopReason: "stop",
+					content: [{ type: "text", text: summary ? "The summary." : "" }],
+					usage: h.usage(summary ? standIn.summaryUsage : undefined),
+				};
+			},
+		}),
+	});
+	const landed = (result: unknown) => {
+		const entry = (result as { compaction?: { summary: string; tokensBefore: number } } | undefined)?.compaction;
+		if (!standIn.land || !entry) return result;
+		const id = `k${h.state.compacts}`;
+		const at = new Date().toISOString();
+		h.branch.push({
+			type: "compaction",
+			id,
+			parentId: null,
+			timestamp: at,
+			firstKeptEntryId: "u",
+			...entry,
+		} as never);
+		h.emit("session_compact", { compactionEntry: { id, ...entry }, fromExtension: true, reason: "manual" });
+		return result;
+	};
+	// As Pi's ctx.compact: the compaction runs, then onComplete (or onError where it threw).
+	h.ctx.compact = (callbacks?: { onComplete?: (result: unknown) => void; onError?: (error: Error) => void }) => {
+		h.state.compacts++;
+		compaction = (
+			h.emit("session_before_compact", {
+				reason: "manual",
+				branchEntries: [...h.branch],
+				signal: new AbortController().signal,
+				preparation: {
+					tokensBefore: 600_000,
+					firstKeptEntryId: "u",
+					messagesToSummarize: [],
+					turnPrefixMessages: [],
+					isSplitTurn: false,
+					fileOps: { read: new Set(), written: new Set(), edited: new Set() },
+					settings: { reserveTokens: 16_384, keepRecentTokens: 20_000 },
+				},
+			}) as Promise<unknown>
+		)
+			.then(landed)
+			.then(
+				(result) => (callbacks?.onComplete?.(result), result),
+				(error: Error) => (callbacks?.onError?.(error), undefined),
+			);
+	};
+	return { h, summaries, compaction: () => compaction };
+}
+
+/**
+ * providers.dev's values for the harness's model (provimux/sub/claude, Claude Messages unless `change` says otherwise)
+ * saved before the harness starts, every cache profile published with `source`.
+ */
+export function saveStamped(change: Record<string, unknown>, source: string | null = "measured") {
+	const model = {
+		provider: "provimux",
+		id: "sub/claude",
+		api: "anthropic-messages",
+		contextWindow: 1_000_000,
+		maxTokens: 64_000,
+		cost: WITH_WRITE,
+		...change,
+	};
+	const disk = storeForModels([model] as never);
+	for (const shard of Object.values(disk.providers)) {
+		for (const reading of shard.body.data.readings) {
+			for (const profile of Object.values(reading.cache?.profiles ?? {})) {
+				Object.assign(profile, { source, date: "2026-12-08" });
+			}
+		}
+	}
+	writeStore(dir, disk);
 }

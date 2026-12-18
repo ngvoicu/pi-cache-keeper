@@ -5,12 +5,11 @@ import { isPlainObject } from "./cached-request.ts";
 
 export interface CacheKeeperConfig {
 	cacheRetention: "short" | "long";
-	compactBeforeExpiry: boolean;
 	/**
-	 * Also compact before expiry where answers show only that the cache was used (compact-policy.ts's "use" formats),
-	 * relying on a lifetime providers.dev measured; effective only while compactBeforeExpiry is on.
+	 * Compact before the cache expires wherever the request has a published lifetime above zero, whatever its source, and
+	 * the last answer confirms the cache (compact-policy.ts).
 	 */
-	compactBeforeExpiryMeasured: boolean;
+	compactBeforeExpiry: boolean;
 	minContextTokens: number;
 	/** Compact once the context fills this share of the model's window, 0 = off. */
 	compactAtPercent: number;
@@ -24,14 +23,15 @@ export interface CacheKeeperConfig {
 
 /**
  * Settings of earlier versions this one reads as none: `fallbackCompactionModel` (the fallback compaction model, removed
- * in 0.12). A saved value is accepted, in the defaults and in a session's own values, and does nothing.
+ * in 0.12) and `compactBeforeExpiryMeasured` (the measured-lifetime opt-in of 0.14, removed after it: `compactBeforeExpiry` alone
+ * decides, on every format). A saved value is accepted, in the defaults and in a session's own values, and does nothing:
+ * it never turns compacting before expiry on or off.
  */
-export const RETIRED_KEYS: ReadonlySet<string> = new Set(["fallbackCompactionModel"]);
+export const RETIRED_KEYS: ReadonlySet<string> = new Set(["fallbackCompactionModel", "compactBeforeExpiryMeasured"]);
 
 const DEFAULTS: CacheKeeperConfig = {
 	cacheRetention: "long",
 	compactBeforeExpiry: true,
-	compactBeforeExpiryMeasured: false,
 	minContextTokens: 140_000,
 	compactAtPercent: 90,
 	compactAtTokens: 0,
@@ -84,7 +84,6 @@ export function loadConfig(agentDir: string): CacheKeeperConfig {
 	const {
 		cacheRetention = DEFAULTS.cacheRetention,
 		compactBeforeExpiry = DEFAULTS.compactBeforeExpiry,
-		compactBeforeExpiryMeasured = DEFAULTS.compactBeforeExpiryMeasured,
 		minContextTokens = DEFAULTS.minContextTokens,
 		compactAtPercent = DEFAULTS.compactAtPercent,
 		compactAtTokens = DEFAULTS.compactAtTokens,
@@ -94,7 +93,6 @@ export function loadConfig(agentDir: string): CacheKeeperConfig {
 	const values = {
 		cacheRetention,
 		compactBeforeExpiry,
-		compactBeforeExpiryMeasured,
 		minContextTokens,
 		compactAtPercent,
 		compactAtTokens,
@@ -117,7 +115,6 @@ function valueProblem(name: keyof CacheKeeperConfig, value: unknown): string | u
 		case "cacheRetention":
 			return value === "short" || value === "long" ? undefined : 'must be "short" or "long"';
 		case "compactBeforeExpiry":
-		case "compactBeforeExpiryMeasured":
 		case "modelData":
 			return typeof value === "boolean" ? undefined : "must be true or false";
 		case "minContextTokens":
@@ -141,7 +138,6 @@ export const SESSION_KEYS = [
 	"compactAtPercent",
 	"compactAtTokens",
 	"compactBeforeExpiry",
-	"compactBeforeExpiryMeasured",
 	"minContextTokens",
 	"keepWarmMinutes",
 ] as const;
@@ -168,7 +164,7 @@ export function readSessionSettings(data: unknown): { settings: SessionSettings;
 	const ignored: string[] = [];
 	for (const [name, value] of Object.entries(raw)) {
 		if (isSessionKey(name) && valueProblem(name, value) === undefined) settings[name] = value;
-		// A retired setting (the fallback compaction model) is read as none, and not named.
+		// A retired setting (the fallback compaction model, the measured-lifetime opt-in) is read as none, and not named.
 		else if (!RETIRED_KEYS.has(name)) ignored.push(name);
 	}
 	return { settings: settings as SessionSettings, ignored };

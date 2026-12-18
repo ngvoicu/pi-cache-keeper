@@ -47,12 +47,33 @@ export interface ColdTrace {
 /** A route's billing as a record keeps it: per use, included in a plan, or not known. */
 export type TraceBilling = "per_use" | "included" | null;
 
+/** What a summary the cached path wrote shows of the cache. */
+export type CachedPathOutcome = "cached" | "uncached" | "unreported";
+
+/**
+ * Read from the cache (some of its prompt read from it), read nothing (its prompt reported, none from the cache), or not
+ * reported (no prompt tokens reported: whether it read from the cache is not known).
+ */
+export function cachedPathOutcome(usage: { input: number; cacheRead: number; cacheWrite: number }): CachedPathOutcome {
+	if (usage.cacheRead > 0) return "cached";
+	return usage.input + usage.cacheWrite > 0 ? "uncached" : "unreported";
+}
+
+/** Whether the cached path wrote a record's summary, whatever its answer showed of the cache. */
+export const wroteOnCachedPath = (outcome: CompactTrace["outcome"]): outcome is CachedPathOutcome =>
+	outcome === "cached" || outcome === "uncached" || outcome === "unreported";
+
 export interface CompactTrace {
 	event: "compact";
 	trigger: Trigger;
 	model: string;
-	/** "cached": the cached path wrote the summary; "cold": the fallback compaction model did; "fallback": Pi's own compaction ran. */
-	outcome: "cached" | "cold" | "fallback" | "cancelled";
+	/**
+	 * The cached path wrote the summary: "cached", its answer read from the cache; "uncached", its answer read nothing from
+	 * it; "unreported", its answer reported no usage (`cachedPathOutcome`; records of 0.14 and earlier say "cached" for all three).
+	 * "fallback": Pi's own compaction ran; "cancelled": none ran. "cold": the fallback compaction model wrote it (records
+	 * before 0.12).
+	 */
+	outcome: CachedPathOutcome | "cold" | "fallback" | "cancelled";
 	reason?: string;
 	mismatch?: { captured?: string; rebuilt?: string };
 	tokensBefore: number;

@@ -239,8 +239,6 @@ export class PaidGate {
 		if (unknown) return { ok: false, reason: REFUSED.hourOption, halt: true };
 		if (values.lifetime_s === null) return { ok: false, reason: REFUSED.lifetime, halt: true };
 		if (!(values.lifetime_s > 0)) return { ok: false, reason: REFUSED.lifetimeZero, halt: true };
-		if (values.raw_billing !== "included" && R.isImportedSource(values.rely_on_source))
-			return { ok: false, reason: REFUSED.importedLifetime, halt: false };
 		return undefined;
 	};
 

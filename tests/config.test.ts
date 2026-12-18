@@ -7,6 +7,8 @@ import {
 	autoCompactionEnabled as autoCompactionEnabledAt,
 	fullThreshold,
 	loadConfig as loadConfigAt,
+	RETIRED_KEYS,
+	SESSION_KEYS,
 	saveConfig as saveConfigAt,
 	summaryBudget,
 	type CacheKeeperConfig,
@@ -67,7 +69,6 @@ test("settings: compacting when full is on at 90% by default, takes a whole perc
 		assert.deepEqual(saved, {
 			cacheRetention: "short",
 			compactBeforeExpiry: true,
-			compactBeforeExpiryMeasured: false,
 			minContextTokens: 200_000,
 			compactAtPercent: 80,
 			compactAtTokens: 0,
@@ -176,7 +177,6 @@ test("settings: only cacheKeeper is read; pi-cached-compaction's cachedCompactio
 		assert.deepEqual(loadConfig(), {
 			cacheRetention: "long",
 			compactBeforeExpiry: true,
-			compactBeforeExpiryMeasured: false,
 			minContextTokens: 140_000,
 			compactAtPercent: 90,
 			compactAtTokens: 0,
@@ -211,6 +211,39 @@ test("settings: model data from providers.dev is on by default, takes true or fa
 			compactAtPercent: 70,
 			modelData: false,
 		});
+	} finally {
+		delete process.env.PI_CODING_AGENT_DIR;
+		rmSync(dir, { recursive: true });
+	}
+});
+
+// The measured-lifetime opt-in of 0.14 is gone: compactBeforeExpiry alone decides, on every format. A saved
+// compactBeforeExpiryMeasured (any value) is read as none, never refused, and kept in the file as it was.
+test("settings: a saved compactBeforeExpiryMeasured, the measured-lifetime opt-in of 0.14, is read as none; compactBeforeExpiry alone decides", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pcc-config-"));
+	const settings = join(dir, "settings.json");
+	process.env.PI_CODING_AGENT_DIR = dir;
+	try {
+		for (const on of [true, false]) {
+			for (const saved of [true, false, "yes", 1]) {
+				const label = `compactBeforeExpiry ${on}, compactBeforeExpiryMeasured ${JSON.stringify(saved)}`;
+				writeFileSync(
+					settings,
+					JSON.stringify({ cacheKeeper: { compactBeforeExpiry: on, compactBeforeExpiryMeasured: saved } }),
+				);
+				const config = loadConfig() as unknown as Record<string, unknown>;
+				assert.equal(config.compactBeforeExpiryMeasured, undefined, label);
+				assert.equal(config.compactBeforeExpiry, on, label);
+				saveConfig({ keepWarmMinutes: 60 });
+				assert.deepEqual(
+					JSON.parse(readFileSync(settings, "utf8")).cacheKeeper,
+					{ compactBeforeExpiry: on, compactBeforeExpiryMeasured: saved, keepWarmMinutes: 60 },
+					`${label}: kept as it was`,
+				);
+			}
+		}
+		assert.ok(RETIRED_KEYS.has("compactBeforeExpiryMeasured"));
+		assert.ok(!(SESSION_KEYS as readonly string[]).includes("compactBeforeExpiryMeasured"));
 	} finally {
 		delete process.env.PI_CODING_AGENT_DIR;
 		rmSync(dir, { recursive: true });

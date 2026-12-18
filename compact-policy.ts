@@ -66,9 +66,6 @@ export const ADAPTERS: Readonly<Record<string, AdapterCapability>> = Object.free
 export const adapterOf = (api: string): AdapterCapability | undefined =>
 	Object.hasOwn(ADAPTERS, api) ? ADAPTERS[api] : undefined;
 
-/** The formats whose answers prove only that the cache was used: the opt-in's. */
-export const USE_FORMATS = Object.keys(ADAPTERS).filter((api) => ADAPTERS[api]?.wire === "use");
-
 const NO_PREFIX = "carry no message array a summary could repeat exactly as it was sent";
 /** Why a format without a capability row gets no summary of this extension's: what its requests do instead. */
 const UNSENT: Readonly<Record<string, string>> = Object.freeze({
@@ -172,8 +169,6 @@ export interface PublishedLifetime {
 export interface ExpiryFacts {
 	/** `compactBeforeExpiry` in effect. */
 	readonly on: boolean;
-	/** `compactBeforeExpiryMeasured` in effect: rely on a measured lifetime where answers show only the cache's use. */
-	readonly measured: boolean;
 	/** A setting keeps it off: Pi's automatic compaction, or model data. */
 	readonly settingBlock?: string;
 	/** The model in use, as `provider/id`, and its Pi format. */
@@ -190,13 +185,18 @@ export interface ExpiryFacts {
 	readonly lifetime: PublishedLifetime;
 	/** The tier rule: why the latest answer does not confirm the lifetime (cache-state.ts's `expiryEvidence`). */
 	readonly tierEvidence?: string;
-	/** The measured rule ("use" formats, opted in): what the latest answer shows of the cache. */
+	/** The use rule ("use" formats): what the latest answer shows of the cache. */
 	readonly cacheUse: CacheUse;
 	/**
-	 * The measured rule: why the cache is not known to last the lifetime it was written with: no answer that used it since
-	 * the model or branch changed, or a lifetime published, or asked by a later request, that differs from it.
+	 * The use rule: why the cache is not known to last the lifetime it was written with: no answer that used it since the
+	 * model or branch changed, or a lifetime published, or asked by a later request, that differs from it.
 	 */
 	readonly cacheUnknown?: string;
+	/**
+	 * The use rule: a summary this extension timed on this route earlier in the session read nothing from the cache, so the
+	 * published lifetime did not hold here (expiry-miss.ts); none is timed there again in this session.
+	 */
+	readonly missed?: string;
 	/** Any other refusal the gate gives a summary on this route now (one entry, its price, its limits). */
 	readonly gateRefusal?: string;
 	/** Why the cached request cannot be repeated now: none captured, not cached, expiry unknown or passed. */
@@ -223,41 +223,50 @@ export type ExpiryVerdict =
 	| {
 			readonly kind: "available";
 			readonly model: string;
-			readonly rule: "tier" | "measured";
+			readonly rule: "tier" | "use";
 			readonly caveats: readonly string[];
 	  };
 
-/** Why a published lifetime is not one a "use" format may rely on, or undefined where it is. */
-function unmeasured({ seconds, source }: PublishedLifetime): string | undefined {
+/** Why there is no published lifetime to time a summary by (none, or 0 seconds), or undefined where there is one. */
+function noLifetime({ seconds }: PublishedLifetime): string | undefined {
 	if (seconds === null) return "providers.dev publishes no cache lifetime for this request";
 	if (!(seconds > 0)) return "providers.dev publishes a cache lifetime of 0 seconds for this request";
-	if (source === "measured") return undefined;
-	const from = isImportedSource(source) ? `imported from ${source}` : "not measured";
-	return `the cache lifetime providers.dev publishes for this request is ${from}, and only a measured one is relied on where answers do not show the lifetime`;
+	return undefined;
+}
+
+/** Where a published lifetime comes from, as a caveat says it: informative only, never a reason to allow or refuse. */
+function sourceWords(source: ProfileSource | null): string {
+	if (source === "measured") return "measured by providers.dev";
+	if (source === "provider-docs") return "from the provider's documentation";
+	if (isImportedSource(source)) return `imported from ${source}, not checked`;
+	return "stated by providers.dev";
 }
 
 const spanText = (seconds: number) =>
 	seconds % 3600 === 0 ? `${seconds / 3600} h` : seconds % 60 === 0 ? `${seconds / 60} min` : `${seconds} s`;
 
-/** The caveat of a lifetime a "use" format relies on: neither it nor the pooled reuse rate is a guarantee. */
-export function measuredCaveat(seconds: number, hitRate: number | null): string {
+/**
+ * The caveat of a lifetime a "use" format relies on: the published lifetime and where it comes from; neither it nor the
+ * pooled reuse rate is a guarantee.
+ */
+export function lifetimeCaveat(seconds: number, source: ProfileSource | null, hitRate: number | null): string {
 	const span = spanText(seconds);
 	const rate =
 		hitRate === null
 			? "providers.dev publishes no reuse rate for this connection."
 			: `In providers.dev checks up to that age the cache was reused ${Math.round(hitRate * 100)}% of the time. That figure covers all ages up to ${span}, not the last seconds.`;
-	return `Compacting before expiry on this connection relies on a measured cache lifetime of ${span}. ${rate} Neither a published lifetime nor a 100% rate guarantees that the cache is still there when the summary is sent; if it is gone, the summary is billed as uncached input.`;
+	return `Compacting before expiry on this connection relies on the cache lifetime providers.dev publishes, ${span} (${sourceWords(source)}). ${rate} Neither a published lifetime nor a 100% rate guarantees that the cache is still there when the summary is sent; if it is gone, the summary is billed as uncached input, and no further summary is timed on this route in this session.`;
 }
 
 export const QUOTA_WARNING =
 	"Billed on a plan as of the last answer, this spends plan quota rather than money, and saves no money: one summary request about the size of your context each time the session sits idle to the edge of the cache lifetime, including sessions you never come back to. That billing is not guaranteed for the summary: the provider can move the account to usage credits while Pi is idle, and only an answer shows how a request was billed.";
 
-/** What to say beside a route's status: the measured lifetime's caveat on "use" formats, the quota on a plan. */
-export function caveatsOf(facts: Pick<ExpiryFacts, "model" | "measured" | "lifetime" | "included">): string[] {
+/** What to say beside a route's status: the published lifetime's caveat on "use" formats, the quota on a plan. */
+export function caveatsOf(facts: Pick<ExpiryFacts, "model" | "lifetime" | "included">): string[] {
 	const caveats: string[] = [];
-	const { seconds, hitRate } = facts.lifetime;
-	if (facts.measured && facts.model && adapterOf(facts.model.api)?.wire === "use" && !unmeasured(facts.lifetime))
-		caveats.push(measuredCaveat(seconds as number, hitRate));
+	const { seconds, source, hitRate } = facts.lifetime;
+	if (facts.model && adapterOf(facts.model.api)?.wire === "use" && !noLifetime(facts.lifetime))
+		caveats.push(lifetimeCaveat(seconds as number, source, hitRate));
 	if (facts.included) caveats.push(QUOTA_WARNING);
 	return caveats;
 }
@@ -267,10 +276,11 @@ export function caveatsOf(facts: Pick<ExpiryFacts, "model" | "measured" | "lifet
  * (settings, then the route) come before what waits on the next answer, the request, the context or keep-warm:
  * 1. a send-time gate (a capability row, no registered handler; through Provimux, a send-time pin for the format) and
  *    the route's binding (no pool, known rewrites);
- * 2. the lifetime and the evidence of reuse: the answer confirms the lifetime written (the "tier" rule, as before, on
- *    every format); with the opt-in, on "use" formats instead a measured lifetime above zero and an answer that used
- *    the cache, with the lifetime its cache was written with. No reuse rate is a floor: a pooled rate is not the
- *    chance of reuse at the edge;
+ * 2. a published lifetime above zero for the request, whatever its source (measured, documented or imported: the source
+ *    is said, never a reason), then the evidence of reuse: the answer confirms the lifetime written (the "tier" rule);
+ *    on "use" formats, whose answers show only the cache's use, an answer that used the cache with the lifetime it was
+ *    written with, and no summary timed earlier in the session on this route that read nothing from the cache (the
+ *    "use" rule). No reuse rate is a floor: a pooled rate is not the chance of reuse at the edge;
  * 3. the gate's other checks and the cached request (captured, cached, expiry known and ahead);
  * 4. the context's size and price tiers, then keep-warm, which holds the timing while it warms.
  * The billing mode is never read to allow or refuse.
@@ -291,10 +301,12 @@ export function evaluateCompactBeforeExpiry(facts: ExpiryFacts): ExpiryVerdict {
 	if (!adapter) return blocked(unsentApi(api).replace(/, so this extension .*$/, ""));
 	if (facts.viaGateway && !facts.gatewayPin) return blocked(unpinnedGateway(api));
 	if (facts.routeBlock) return blocked(facts.routeBlock);
-	const measuredRule = adapter.wire === "use" && facts.measured;
-	if (measuredRule) {
-		const notMeasured = unmeasured(facts.lifetime);
-		if (notMeasured) return blocked(notMeasured);
+	// Missing or zero never times a summary, on either wire.
+	const none = noLifetime(facts.lifetime);
+	if (none) return blocked(none);
+	const useRule = adapter.wire === "use";
+	if (useRule) {
+		if (facts.missed) return blocked(facts.missed);
 		const unused = USE_REASONS[facts.cacheUse] ?? facts.cacheUnknown;
 		if (unused) return waiting("answer", unused);
 	} else if (facts.tierEvidence) return waiting("answer", facts.tierEvidence);
@@ -303,7 +315,7 @@ export function evaluateCompactBeforeExpiry(facts: ExpiryFacts): ExpiryVerdict {
 	if (facts.context) return waiting("context", facts.context);
 	if (facts.tierSpan) return waiting("context", facts.tierSpan);
 	if (facts.keepWarm) return { kind: "waiting", cause: "keep-warm", reason: KEEP_WARM, model };
-	return { kind: "available", model, rule: measuredRule ? "measured" : "tier", caveats: caveatsOf(facts) };
+	return { kind: "available", model, rule: useRule ? "use" : "tier", caveats: caveatsOf(facts) };
 }
 
 /** Why a verdict stops the trigger and the send, or undefined where they go on: keep-warm's wait is the timer's. */

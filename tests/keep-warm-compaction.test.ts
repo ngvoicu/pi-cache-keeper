@@ -18,67 +18,16 @@ import {
 	traces,
 } from "./keep-warm-harness.ts";
 import type { Options } from "./keep-warm-harness.ts";
-import { STATED_HOUR, plainMarker } from "./keep-warm-cases.ts";
+import { STATED_HOUR, plainMarker, withCompaction } from "./keep-warm-cases.ts";
 
-// Compacting before expiry has a last gate. Pi's compaction is stood in for: the extension's session_before_compact
-// handler is called as Pi calls it, and the summary's transport looks the credentials up (taking `lookupMs`) before it
-// builds the payload.
-const withCompaction = (lookupMs: number, options: Options) => {
-	const summaries: { at: number; payload: unknown }[] = [];
-	let compaction: Promise<unknown> | undefined;
-	const h = harness({
-		...options,
-		stream: (o) => ({
-			result: async () => {
-				const summary = (o as { maxTokens?: number }).maxTokens !== 1;
-				if (summary && lookupMs) mock.timers.tick(lookupMs);
-				let payload: unknown;
-				try {
-					payload = await (o as { onPayload: (p: unknown) => unknown }).onPayload({
-						...h.sent,
-						messages: [...h.sent.messages, { role: "user", content: "Summarize." }],
-					});
-				} catch (error) {
-					return {
-						stopReason: "error",
-						errorMessage: (error as Error).message,
-						content: [],
-						usage: h.usage({ input: 0, output: 0, cacheRead: 0 }),
-					};
-				}
-				if (summary) summaries.push({ at: Date.now(), payload });
-				return {
-					stopReason: "stop",
-					content: [{ type: "text", text: summary ? "The summary." : "" }],
-					usage: h.usage(),
-				};
-			},
-		}),
-	});
-	h.ctx.compact = () => {
-		h.state.compacts++;
-		compaction = h.emit("session_before_compact", {
-			reason: "manual",
-			branchEntries: [...h.branch],
-			signal: new AbortController().signal,
-			preparation: {
-				tokensBefore: 600_000,
-				firstKeptEntryId: "u",
-				messagesToSummarize: [],
-				turnPrefixMessages: [],
-				isSplitTurn: false,
-				fileOps: { read: new Set(), written: new Set(), edited: new Set() },
-				settings: { reserveTokens: 16_384, keepRecentTokens: 20_000 },
-			},
-		}) as Promise<unknown>;
-	};
-	return { h, summaries, compaction: () => compaction };
-};
+// Compacting before expiry has a last gate. Pi's compaction is stood in for (keep-warm-cases.ts's `withCompaction`), and
+// the summary's transport looks the credentials up (taking `lookupMs`) before it builds the payload.
+const withLookup = (lookupMs: number, options: Options) => withCompaction(options, { lookupMs });
 
 const checkGate = async (
 	label: string,
 	lookupMs: number,
-	run: ReturnType<typeof withCompaction>,
+	run: ReturnType<typeof withLookup>,
 	expect: { startedAt: number },
 ) => {
 	assert.equal(run.h.state.compacts, 1, `${label}: compaction before expiry started`);
@@ -110,7 +59,7 @@ test("compaction before expiry, keep-warm off: a credential lookup that outlasts
 	for (const lookupMs of [21_000, 0]) {
 		clock();
 		fresh({ keepWarmMinutes: 0, minContextTokens: 100_000 });
-		const run = withCompaction(lookupMs, { lifetime: 300, cost: WITH_WRITE, answer: FIVE_MINUTE_SLICE });
+		const run = withLookup(lookupMs, { lifetime: 300, cost: WITH_WRITE, answer: FIVE_MINUTE_SLICE });
 		run.h.emit("agent_settled");
 		await run.h.idle(HOUR);
 		await checkGate(`lookup ${lookupMs / 1000} s`, lookupMs, run, { startedAt: 281_000 });
@@ -173,8 +122,9 @@ test("compaction before expiry, the launch reviews' cases: it dispatches only wh
 				},
 				answer: { cacheRead: 600_000, cacheWrite: 0 },
 			},
-			undefined,
-			"the last answer wrote nothing to the cache, so it reported no lifetime: compacting is left to Pi",
+			// OpenAI's answers show only the cache's use: GPT's own read confirms its cache, timed by the 30 min published
+			// for it, never by Claude's earlier write.
+			1780,
 		],
 		[
 			"an omitted split (Pi's 0: not told) on a route declaring an hour for the tier asked (review T-1098)",
@@ -192,7 +142,7 @@ test("compaction before expiry, the launch reviews' cases: it dispatches only wh
 	for (const [label, options, dispatchAt, reason] of cases) {
 		clock();
 		fresh({ keepWarmMinutes: 0, compactBeforeExpiry: true, minContextTokens: 140_000 });
-		const run = withCompaction(0, { ui: true, cost: WITH_WRITE, ...options });
+		const run = withLookup(0, { ui: true, cost: WITH_WRITE, ...options });
 		run.h.emit("agent_settled");
 		await run.h.idle(7_250_000);
 		if (dispatchAt !== undefined) {
@@ -221,7 +171,7 @@ test("compaction before expiry: a write split between the 5-minute and 1-hour ca
 	t.after(() => mock.timers.reset());
 	clock();
 	fresh({ keepWarmMinutes: 0, compactBeforeExpiry: true, minContextTokens: 140_000 });
-	const run = withCompaction(0, {
+	const run = withLookup(0, {
 		ui: true,
 		cost: WITH_WRITE,
 		model: { promptCache: { short: 300, long: 3600 } },
@@ -251,7 +201,7 @@ test("compaction before expiry, keep-warm on: the gateway shows the 5-minute rou
 		clock();
 		fresh({ minContextTokens: 100_000 });
 		const keyRoute = gateway(t, 300);
-		const run = withCompaction(lookupMs, {
+		const run = withLookup(lookupMs, {
 			lifetime: 3600,
 			cost: WITH_WRITE,
 			sent: plainMarker,

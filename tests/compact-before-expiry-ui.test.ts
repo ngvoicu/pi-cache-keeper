@@ -493,7 +493,7 @@ test("all 5 UI surfaces separate saved preference from live route status cleanly
 		const f = createFixture({ stopped: true });
 		t.after(f.cleanup);
 		const menu = await f.readSettingsDescription();
-		assert.match(menu, /today Anthropic's 5-minute and 1-hour caches/);
+		assert.match(menu, /on Anthropic Messages it wrote its whole cache in that lifetime/);
 		assert.match(
 			menu,
 			/Now on anthropic\/claude-opus-5-5: armed from 140k tokens \(context size, price gate and expiry are checked at send\)\./,
@@ -507,7 +507,7 @@ test("all 5 UI surfaces separate saved preference from live route status cleanly
 		const stopReply = await f.runCommand("cache-keeper-stop");
 		assert.match(
 			stopReply,
-			/\nCompacting before the cache expires still runs where it is on and the model's answers confirm the cache's lifetime \(compactBeforeExpiry\); it starts no warming again\.$/,
+			/\nCompacting before the cache expires still runs where it is on and the last answer confirms the cache \(compactBeforeExpiry\); it starts no warming again\.$/,
 		);
 		assert.match(
 			f.notes.settingsListing(f.ctx),
@@ -629,7 +629,7 @@ test("all 5 UI surfaces separate saved preference from live route status cleanly
 		assert.match(
 			stopReply,
 			new RegExp(
-				`Compacting before the cache expires still runs in other windows where it is on and the model's answers confirm the cache's lifetime \\(compactBeforeExpiry\\); it starts no warming again\\. Not in this window \\(${key}\\): ${escaped(route.blocker)}\\.$`,
+				`Compacting before the cache expires still runs in other windows where it is on and the last answer confirms the cache \\(compactBeforeExpiry\\); it starts no warming again\\. Not in this window \\(${key}\\): ${escaped(route.blocker)}\\.$`,
 			),
 		);
 		assert.match(
@@ -640,7 +640,7 @@ test("all 5 UI surfaces separate saved preference from live route status cleanly
 		);
 	}
 
-	// 4. OpenAI Responses after answer: waiting with exact expiryEvidence reason; stopped line omits "still runs"
+	// 4. OpenAI Responses after an answer whose request is not known: the use rule waits; stopped line omits "still runs"
 	{
 		const f = createFixture({
 			model: {
@@ -656,19 +656,19 @@ test("all 5 UI surfaces separate saved preference from live route status cleanly
 		const menu = await f.readSettingsDescription();
 		assert.match(
 			menu,
-			/Now on openai\/gpt-6\.2-sol: waiting — the last answer did not report which cache it wrote\./,
+			/Now on openai\/gpt-6\.2-sol: waiting — no answer of this model used the prompt cache since the session started or compacted, or since the model or branch changed, so which cache is alive is not known\./,
 		);
 		const status = await f.runCommand("cache-keeper");
 		assert.match(
 			status,
-			/\ncompact before expiry: on, from 140k tokens of context; waiting on openai\/gpt-6\.2-sol: the last answer did not report which cache it wrote — nothing is compacted before this cache expires\n/,
+			/\ncompact before expiry: on, from 140k tokens of context; waiting on openai\/gpt-6\.2-sol: no answer of this model used the prompt cache since the session started or compacted, or since the model or branch changed, so which cache is alive is not known — nothing is compacted before this cache expires\n/,
 		);
 		const stoppedLine = status.split("\n").find((l) => l.startsWith("stopped:"))!;
 		assert.doesNotMatch(stoppedLine, /compacting before expiry still runs/);
 		const stopReply = await f.runCommand("cache-keeper-stop");
 		assert.match(
 			stopReply,
-			/Not on this window's current cache \(openai\/gpt-6\.2-sol\): the last answer did not report which cache it wrote\.$/,
+			/Not on this window's current cache \(openai\/gpt-6\.2-sol\): no answer of this model used the prompt cache since the session started or compacted, or since the model or branch changed, so which cache is alive is not known\.$/,
 		);
 	}
 

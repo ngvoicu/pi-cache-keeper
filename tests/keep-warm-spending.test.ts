@@ -56,7 +56,7 @@ for (const [label, cost, allowed] of [["a cache-write price", WITH_WRITE, 11]] a
 	for (const lifetime of [150, 300, 1800, 3600]) {
 		// Compacting before expiry takes over only on the 5-minute route, whose answer reported its whole write in the
 		// 5-minute cache; on routes whose answers report no breakdown it is left to Pi.
-		test(`R3: with ${label}, a ${lifetime} s cache is refreshed ${allowed} times, then the budget ends it and compacting before expiry takes over where the answer's write agrees`, async (t) => {
+		test(`R3: with ${label}, a ${lifetime} s cache is refreshed ${allowed} times, then the budget ends it and compacting before expiry takes over, the last answer confirming the cache (its write on Claude Messages, its use on Chat Completions)`, async (t) => {
 			clock();
 			t.after(() => mock.timers.reset());
 			fresh({ keepWarmMinutes: 1440 });
@@ -68,7 +68,7 @@ for (const [label, cost, allowed] of [["a cache-write price", WITH_WRITE, 11]] a
 			emit("agent_settled");
 			await idle(24 * HOUR);
 			assert.equal(warms.length, allowed);
-			assert.equal(state.compacts, lifetime === 300 ? 1 : 0);
+			assert.equal(state.compacts, 1);
 			const records = traces();
 			const stops = records.filter((r) => r.stop);
 			assert.equal(stops.length, 1, "said once");

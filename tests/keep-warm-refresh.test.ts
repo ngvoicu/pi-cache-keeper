@@ -5,7 +5,7 @@ import { countOf } from "./keep-warm-cases.ts";
 
 // ---------------------------------------------------------------------------------------------------------------- R2
 
-test("R2: a 1-hour cache is refreshed twice inside a 2-hour idle window; the time limit is said with the refresh that reaches it; then compacting before expiry is left to Pi (its answers report no write breakdown)", async (t) => {
+test("R2: a 1-hour cache is refreshed twice inside a 2-hour idle window; the time limit is said with the refresh that reaches it; then compacting before expiry takes over on the published hour (its answers show only the cache's use)", async (t) => {
 	clock();
 	t.after(() => mock.timers.reset());
 	fresh();
@@ -33,21 +33,18 @@ test("R2: a 1-hour cache is refreshed twice inside a 2-hour idle window; the tim
 	assert.equal(warms.length, 2);
 	await flush();
 
-	// That one carries it to ~174 min, past the window: no third refresh. 20 s before expiry nothing is compacted: the
-	// answer reported no write breakdown, so its lifetime is not evidenced, and compacting is Pi's.
+	// That one carries it to ~174 min, past the window: no third refresh. 20 s before expiry the summary is timed: the
+	// answer read the cache, and Chat Completions shows only that, so the hour providers.dev publishes times it.
 	mock.timers.tick(HOUR - 21_000);
 	assert.equal(warms.length, 2);
 	mock.timers.tick(2_000);
-	assert.equal(state.compacts, 0);
+	assert.equal(state.compacts, 1);
 	const records = traces();
 	assert.deepEqual(
 		records.map((r) => `${r.event}:${r.action}${r.stop ? `:${r.stop}` : ""}`),
-		["warm:warm", "warm:warm:limit", "expiry:skip"],
+		["warm:warm", "warm:warm:limit", "expiry:compact"],
 	);
-	assert.equal(
-		records[2].reason,
-		"the last answer wrote nothing to the cache, so it reported no lifetime: compacting is left to Pi",
-	);
+	assert.equal(records[2].secondsLeft, 19, "on the first tick inside the last 20 s");
 	assert.equal(records[1].reason, "the cache lasts to the end of the 2 h limit after Pi went idle");
 	assert.equal(records[1].budget.unit, "count", "counted in refreshes, at the period's start quote");
 	for (const record of records) {

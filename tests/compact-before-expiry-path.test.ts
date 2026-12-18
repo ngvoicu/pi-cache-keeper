@@ -27,10 +27,9 @@ const noWritePrice = (reading: FixtureReading): FixtureReading => {
 	return one;
 };
 
-const OPTED_IN = {
+const SETTINGS = {
 	keepWarmMinutes: 0,
 	compactBeforeExpiry: true,
-	compactBeforeExpiryMeasured: true,
 	minContextTokens: 140_000,
 };
 const SYSTEM_AND_USER = [
@@ -77,7 +76,7 @@ interface PathCase {
 /** One answer, then the session idles for an hour (or is compacted by hand): what left, and what the log says. */
 async function compactPath(c: PathCase) {
 	h.clock();
-	const config = { ...OPTED_IN, ...c.config };
+	const config = { ...SETTINGS, ...c.config };
 	h.fresh(config);
 	h.writeStore(h.dir, h.store([c.reading, ...(c.others ?? [])]));
 	c.gateway?.();
@@ -169,7 +168,7 @@ async function compactPath(c: PathCase) {
 	return { run, result, started: started && Date.parse(started.at), record, summaries, wire, traces, status };
 }
 
-test("on OpenAI Responses, opted in: the summary leaves 20 s before the measured 30 min, its effort capped only after the prefix and only before expiry", async () => {
+test("on OpenAI Responses: the summary leaves 20 s before the measured 30 min, its effort capped only after the prefix and only before expiry", async () => {
 	for (const trailingEffort of [false, true]) {
 		const label = trailingEffort ? "the effort after the prefix" : "the effort in the prefix";
 		const out = await compactPath({
@@ -205,13 +204,13 @@ test("on OpenAI Responses, opted in: the summary leaves 20 s before the measured
 	assert.equal(manual.summaries[0]!.options.reasoning, "high", "/compact: the session's effort");
 });
 
-test("the rule is read again up to the moment the summary leaves: the opt-in turned off before the payload hook, or after it and before the fetch, sends nothing", async () => {
+test("the rule is read again up to the moment the summary leaves: compactBeforeExpiry turned off before the payload hook, or after it and before the fetch, sends nothing", async () => {
 	for (const at of ["payload", "fetch"] as const) {
 		const out = await compactPath({
 			model: GPT,
 			reading: h.summary(`openai/${GPT.id}`, MEASURED),
 			sent: responsesSent(),
-			drift: { at, settings: { compactBeforeExpiryMeasured: false } },
+			drift: { at, settings: { compactBeforeExpiry: false } },
 		});
 		assert.equal(out.started, STARTED, `${at}: the trigger started it`);
 		assert.deepEqual(out.summaries, [], `${at}: no summary`);
@@ -221,7 +220,7 @@ test("the rule is read again up to the moment the summary leaves: the opt-in tur
 			[out.record.outcome, out.record.reason],
 			[
 				"cancelled",
-				"the last answer wrote nothing to the cache, so it reported no lifetime, read again before the summary request left: compacting is left to Pi",
+				"compactBeforeExpiry is off, read again before the summary request left: compacting is left to Pi",
 			],
 			at,
 		);
@@ -293,7 +292,7 @@ test("a lifetime that grows after the answer (30 min to 12 h on disk) leaves the
 	});
 	assert.equal(out.record.outcome, "cached", "the control: a /compact right after the answer");
 	h.clock();
-	h.fresh(OPTED_IN);
+	h.fresh(SETTINGS);
 	h.writeStore(h.dir, h.store([h.summary(`openai/${GPT.id}`, MEASURED)]));
 	const run = h.harness({ model: GPT, sent: responsesSent(), answer: { cacheRead: 600_000, cacheWrite: 0 } });
 	let compacted = 0;
@@ -322,16 +321,15 @@ const answered =
 		h.pinnedAnswer(() => run.gateway, sent, receipt);
 const refusedPin = (sent: h.WireRequest[]) => () => h.pinRefused(sent);
 
-test("through a Provimux gateway that does not pin OpenAI Responses at send (it predates per-format pins, or lists Claude Messages alone): never compacted before expiry, opted in or not, while /compact still sends its cached summary unpinned", async (t) => {
+test("through a Provimux gateway that does not pin OpenAI Responses at send (it predates per-format pins, or lists Claude Messages alone): never compacted before expiry, while /compact still sends its cached summary unpinned", async (t) => {
 	for (const pins of [undefined, ["messages"] as const]) {
 		const gateway = pmxGateway(t, pins);
-		for (const measured of [true, false]) {
-			const label = `${pins ? "lists Claude Messages" : "no per-format pins"}, ${measured ? "opted in" : "opt-in off"}`;
+		{
+			const label = pins ? "lists Claude Messages" : "no per-format pins";
 			const out = await compactPath({
 				model: PMX,
 				reading: PMX_READING,
 				sent: responsesSent(),
-				config: { compactBeforeExpiryMeasured: measured },
 				gateway,
 			});
 			assert.equal(out.started, undefined, `${label}: no compaction started`);

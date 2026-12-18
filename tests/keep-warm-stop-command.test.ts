@@ -37,7 +37,7 @@ const THEN = [
 ];
 
 const EXPIRY_LINE =
-	"Compacting before the cache expires still runs where it is on and the model's answers confirm the cache's lifetime (compactBeforeExpiry); it starts no warming again.";
+	"Compacting before the cache expires still runs where it is on and the last answer confirms the cache (compactBeforeExpiry); it starts no warming again.";
 
 test("stop, the command: the record on disk, the same effects at once, the second line by the window's state, the last line only with compactBeforeExpiry on", async (t) => {
 	const canonDir = canonicalDir(dir);

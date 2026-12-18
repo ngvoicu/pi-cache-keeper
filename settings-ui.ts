@@ -93,7 +93,7 @@ export async function openSettingsMenu(ctx: ExtensionCommandContext, deps: Setti
 			name: "compactBeforeExpiry",
 			label: "Compact before the cache expires",
 			describe: () =>
-				`In the last 20 s before the prompt cache expires, when Pi is idle and its automatic compaction is on, compact from the still-warm cache instead of paying to write the whole session again with your next message. It runs only where the last answer wrote its whole cache in the lifetime providers.dev publishes for the request (today Anthropic's 5-minute and 1-hour caches), and with "Also on a measured lifetime" on, where answers show only that the cache was used and providers.dev measured its lifetime; elsewhere compaction is left to Pi. ${sentence(notes.expiryNow(ctx))}`,
+				`In the last 20 s before the prompt cache expires, when Pi is idle and its automatic compaction is on, compact from the still-warm cache instead of paying to write the whole session again with your next message. It runs where providers.dev publishes a cache lifetime above zero for the request, whatever its source (measured, documented or imported: the source is shown, never a reason), and the last answer confirms the cache: on Anthropic Messages it wrote its whole cache in that lifetime; where answers show only that the cache was used (OpenAI Responses, Chat Completions and the like), it read or wrote the cache. There a lifetime is no guarantee: a timed summary that reads nothing from the cache is billed as uncached input, and none is timed on that route again in the session. Elsewhere compaction is left to Pi. ${sentence(notes.expiryNow(ctx))}`,
 		},
 		{
 			name: "keepWarmMinutes",
@@ -106,12 +106,6 @@ export async function openSettingsMenu(ctx: ExtensionCommandContext, deps: Setti
 			label: "Before expiry, only from",
 			describe: () =>
 				"The smallest context compacted before the cache expires; smaller sessions are cheap to write again, so they are left to cool. Keeping the cache warm doesn't use it: its budget grows and shrinks with the context.",
-		},
-		{
-			name: "compactBeforeExpiryMeasured",
-			label: "Also on a measured lifetime",
-			describe: () =>
-				`Compact before the cache expires also where answers show only that the cache was used, not the lifetime it was written with, relying on the lifetime providers.dev measured for the connection; a lifetime imported from elsewhere or only declared is never relied on. A measured lifetime is no guarantee: if the cache is gone when the summary is sent, the summary is billed as uncached input. Billed on a plan as of the last answer, a summary spends plan quota rather than money; that is not guaranteed, since the provider can move the account to usage credits while Pi is idle. Effective only while compacting before expiry is on. Now ${notes.measuredNote()}.`,
 		},
 	];
 	const retentionText =

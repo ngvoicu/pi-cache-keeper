@@ -356,14 +356,14 @@ test("a period left to Pi reads its cache as with keep-warm off: GPT-6.1 Sol ask
 			[0, 0, on.shown],
 			`${label}: the same as with keep-warm off`,
 		);
-		// To the end of the 12 hours: OpenAI's answers report no write breakdown, so no lifetime is evidenced and compacting
-		// before expiry is Pi's, the same with keep-warm off.
+		// To the end of the 12 hours: OpenAI's answers show only that the cache was used, so compacting before expiry times
+		// its summary by the 12 hours providers.dev publishes, 20 s before they end, the same with keep-warm off.
 		const onLong = await runOnce(120, 12 * HOUR);
 		const offLong = await runOnce(0, 12 * HOUR);
-		assert.equal(onLong.compacts, 0, label);
+		assert.deepEqual([onLong.compacts, onLong.compactedAt], [1, 1_000 + 12 * HOUR - 20_000], label);
 		assert.deepEqual(
-			[onLong.compacts, onLong.attempts],
-			[offLong.compacts, offLong.attempts],
+			[onLong.compacts, onLong.compactedAt, onLong.attempts],
+			[offLong.compacts, offLong.compactedAt, offLong.attempts],
 			`${label}: as with keep-warm off`,
 		);
 		mock.timers.reset();

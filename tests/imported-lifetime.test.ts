@@ -1,7 +1,7 @@
 // The trust tier of a cache lifetime (the source its profile's `stamp` names): a lifetime imported from models.dev or
-// pi.dev, which nobody checked, is marked "(imported)" in the footer and `/cache-keeper`, and the gate refuses to pay to
-// keep it warm. A summary (cached compaction) and the countdown stay. Measured (Tier 1), providers.dev and the provider's
-// docs (Tier 2), and an unknown source stay as before.
+// pi.dev, which nobody checked, is marked "(imported)" in the footer and `/cache-keeper`. The mark is shown, never a
+// reason: the gate quotes a refresh and a summary on it as on a measured lifetime (Tier 1), providers.dev's or the
+// provider's docs' (Tier 2), or an unknown source. Only models.json keeps it out (pi-warm-fit.test.ts).
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mayDispatch, REFUSED, type DispatchInput, type ListedAccount } from "../dispatch.ts";
@@ -69,7 +69,13 @@ const neonInput = (source: unknown, change: Partial<DispatchInput> = {}): Dispat
 const neonView = (data: R.ReadingsCatalog, inUse: { tier?: "short" | "long"; seconds?: number }): FooterView => ({
 	lifetimes: lifetimesView({ short: 300 }, inUse, tierStates(data, NEON_ROUTE, AT)),
 });
-const REFUSED_IMPORTED = { ok: false, reason: REFUSED.importedLifetime, halt: false };
+/** The gate quotes `input` on a lifetime of `seconds`, whatever its source. */
+function quoted(input: DispatchInput, seconds: number, label = "") {
+	const verdict = mayDispatch(input);
+	assert.ok(verdict.ok, `${label}: ${verdict.ok ? "" : verdict.reason}`);
+	if (verdict.ok) assert.equal(verdict.quote.lifetime.seconds, seconds, label);
+	return verdict.ok ? verdict.quote : undefined;
+}
 
 const IMPORTED = ["models.dev", "pi.dev"] as const;
 const VERIFIED = ["measured", "providers.dev", "provider-docs"] as const;
@@ -98,14 +104,15 @@ test("the neon shape (5m from models.dev, per use): imported in the tier state, 
 	assert.match(describeValues(values), /, cache 5 min \(imported from models\.dev, not checked\), /);
 });
 
-test("the neon shape, paid per use: the gate refuses a refresh (without halting) and allows a summary", () => {
+test("the neon shape, paid per use: the gate quotes a refresh and a summary on an imported lifetime as on a measured one", () => {
+	const measured = quoted(neonInput("measured"), 300, "measured");
 	for (const source of IMPORTED) {
-		assert.deepEqual(mayDispatch(neonInput(source)), REFUSED_IMPORTED, source);
-		const summaryVerdict = mayDispatch(neonInput(source, { kind: "summary" }));
-		assert.ok(summaryVerdict.ok, `${source}: a cached compaction spends no refresh on the lifetime`);
-		assert.deepEqual(summaryVerdict.quote.lifetime, { value: null, seconds: 300 }, source);
+		const refresh = quoted(neonInput(source), 300, source);
+		assert.deepEqual([refresh?.lifetime, refresh?.price], [measured?.lifetime, measured?.price], source);
+		const summaryQuote = quoted(neonInput(source, { kind: "summary" }), 300, source);
+		assert.deepEqual(summaryQuote?.lifetime, { value: null, seconds: 300 }, source);
 	}
-	assert.match(REFUSED.importedLifetime, /models\.dev or pi\.dev/);
+	assert.ok(!("importedLifetime" in REFUSED), "no refusal names the source");
 });
 
 test("Tier 1 and Tier 2 lifetimes, and a lifetime with no readable source: no mark, and a paid refresh is quoted", () => {
@@ -216,15 +223,15 @@ test("a subscription (included) with a models.dev lifetime: marked imported; its
 	assert.ok(mayDispatch(neonInput("models.dev", { data, route, kind: "summary" })).ok);
 });
 
-test("billing not established counts as paid: a refresh on an imported lifetime is refused, on a measured one quoted", () => {
+test("billing not established: a refresh on an imported lifetime is quoted as on a measured one", () => {
 	const data = neonData("models.dev", { billing: "unknown" });
 	const values = shownValues(data, NEON_ROUTE, AT_REST);
 	assert.deepEqual([values.raw_billing, values.billing], [null, null]);
-	assert.deepEqual(mayDispatch(neonInput("models.dev", { data })), REFUSED_IMPORTED);
-	assert.ok(mayDispatch(neonInput("measured", { data: neonData("measured", { billing: "unknown" }) })).ok);
+	quoted(neonInput("models.dev", { data }), 300, "imported");
+	quoted(neonInput("measured", { data: neonData("measured", { billing: "unknown" }) }), 300, "measured");
 });
 
-test("the request asks for the hour: no long lifetime published is refused; an imported long lifetime is refused", () => {
+test("the request asks for the hour: no long lifetime published is refused; an imported long lifetime is quoted", () => {
 	const route = piRoute({ provider: "acme", id: "model" }, false);
 	const hourData = (long: number | null, source: Record<string, string>) =>
 		catalogOf([summary("acme/model", { window: 200_000, maxOutput: 64_000, short: 300, long, cost: COST, source })]);
@@ -238,15 +245,9 @@ test("the request asks for the hour: no long lifetime published is refused; an i
 	);
 	assert.deepEqual(noLong, { ok: false, reason: REFUSED.lifetime, halt: true });
 	const importedHour = hourData(3600, { short: "measured", long: "pi.dev" });
-	assert.deepEqual(
-		mayDispatch(neonInput("models.dev", { data: importedHour, route, carried: "1h", evidence: "hour" })),
-		REFUSED_IMPORTED,
-	);
-	assert.deepEqual(
-		mayDispatch(neonInput("models.dev", { data: importedHour, route, carried: "1h" })),
-		REFUSED_IMPORTED,
-	);
-	assert.ok(mayDispatch(neonInput("models.dev", { data: importedHour, route, carried: "5m" })).ok);
+	quoted(neonInput("models.dev", { data: importedHour, route, carried: "1h", evidence: "hour" }), 3600, "hour asked");
+	quoted(neonInput("models.dev", { data: importedHour, route, carried: "1h" }), 3600, "1h carried");
+	quoted(neonInput("models.dev", { data: importedHour, route, carried: "5m" }), 300, "5m carried");
 });
 
 test("accounts measured and from models.dev: the combined lifetime is imported; the gate goes by the account that answers", () => {
@@ -295,9 +296,9 @@ test("accounts measured and from models.dev: the combined lifetime is imported; 
 			gateway: { model: "model", rows, answer: { marker: top, entry } },
 		};
 	};
-	assert.ok(mayDispatch(answeredBy("a.a")).ok, "the measured account answered");
-	assert.deepEqual(mayDispatch(answeredBy("a.b")), REFUSED_IMPORTED, "the imported account answered");
-	assert.ok(mayDispatch({ ...answeredBy("a.b"), kind: "summary" }).ok);
+	quoted(answeredBy("a.a"), 300, "the measured account answered");
+	quoted(answeredBy("a.b"), 600, "the imported account answered");
+	quoted({ ...answeredBy("a.b"), kind: "summary" }, 600, "a summary");
 });
 
 // The review's route: one model through two accounts, one reaching an entry measured at 1,500 s with 81.82% of its checks
@@ -347,7 +348,7 @@ test("regression: a measured best-effort account beside an imported one never pu
 	assert.equal(formatFooter(view), "short 5m (in use, imported) · long unknown");
 	assert.equal(formatFooter(view, 8), "short 5m");
 	for (const width of [Number.POSITIVE_INFINITY, 40, 20, 8]) assert.doesNotMatch(formatFooter(view, width) ?? "", /~/);
-	// The paid refresh, quoted by the account that answered at the top priority: refused on the imported entry.
+	// The paid refresh, quoted by the account that answered at the top priority: on the imported entry as on any.
 	const rows: ListedAccount[] = [
 		{
 			account: "or",
@@ -372,8 +373,8 @@ test("regression: a measured best-effort account beside an imported one never pu
 		route,
 		gateway: { model: "kimi-k3.1-pro", rows, answer: { marker: "ms", entry: "moonshotai/kimi-k3.1-pro" } },
 	};
-	assert.deepEqual(mayDispatch(input), REFUSED_IMPORTED);
-	assert.ok(mayDispatch({ ...input, kind: "summary" }).ok);
+	quoted(input, 300, "refresh");
+	quoted({ ...input, kind: "summary" }, 300, "summary");
 });
 
 test("a gateway's own measured figure (through) rests on a measurement, whatever the profile's stamp", () => {
