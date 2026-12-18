@@ -1255,18 +1255,15 @@ test("the table of who keeps a session warm (docs/keep-warm.md) holds for the mo
 		assert.equal(o.owned, withData(o), o.key);
 		if (o.owned) assert.equal(o.lifetime, tierLifetime(o), o.key);
 	}
-	// GPT-5.6 and later on OpenAI's own API: with data, the short tier's lifetime; with the longer cache, Pi where the
-	// request carries two lifetimes (the shared prefix), or where the conversation's stated lifetime is not the data's
-	// (also where Pi asks for 24 hours with prompt_cache_retention, a field the data's control does not read: the
-	// healthcare models without OpenAI's cache options in Pi's catalog, never kept warm at the short tier's lifetime).
-	// Without data, Pi: no lifetime is assumed for OpenAI.
-	const twoLifetimes = /^(gpt-5\.6-cyber|gpt-6-cyber|gpt-6\.2-(astra|sol)-healthcare|gpt-daybreak-)/;
+	// GPT-5.6 and later on OpenAI's own API: with data, the short tier's lifetime; with the longer cache, Pi, as the
+	// conversation's stated lifetime (Pi's 30 minutes) is not the sweep's 5 (also where Pi asks for 24 hours with
+	// prompt_cache_retention, a field the data's control does not read). System-first requests among them carry no
+	// second lifetime: the 12-hour shared prefix is not added beside a stated one (cached-request.ts). Without data, Pi:
+	// no lifetime is assumed for OpenAI.
 	for (const o of where(
 		(x) => x.provider === "openai" && x.api === "openai-responses" && /^gpt-(5\.([6-9])|[6-9]|daybreak)/.test(x.id),
 	)) {
 		if (!withData(o)) assert.equal(o.reason, "the cache lifetime is unknown", o.key);
-		else if (o.retention === "long" && twoLifetimes.test(o.id))
-			assert.match(o.reason ?? "", /more than one cache lifetime/, o.key);
 		else if (o.retention === "long") assert.match(o.reason ?? "", /does not match the model data/, o.key);
 		else assert.ok(o.owned, o.key);
 	}

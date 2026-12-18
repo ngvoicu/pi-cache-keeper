@@ -28,7 +28,6 @@ import {
 	unpinnedGateway,
 	type ExpiryFacts,
 } from "../compact-policy.ts";
-import { withSharedPrefixCache } from "../cached-request.ts";
 import { compactBeforeExpiry } from "../compact-triggers.ts";
 import { readSessionSettings } from "../config.ts";
 import { publishedLifetime } from "../expiry-facts.ts";
@@ -1264,15 +1263,30 @@ test("the use rule refuses a request that states a lifetime other than the publi
 		settledLifetime: undefined,
 	};
 	assert.deepEqual(agree("the answered request stated 30 min, a failed one since none", later), differs(OPENAI_REF));
-	// Pi's 30 minutes beside the 12-hour shared prefix (cached-request.ts): two lifetimes, which the price gate refuses
-	// as before; this rule names no one of them.
-	const withShared = withSharedPrefixCache(
-		{ ...stated30m, input: [{ role: "developer", content: "s" }, ...stated30m.input.slice(1)] },
-		"pi-shared",
-		"12h",
-	);
-	assert.notEqual(withShared.input, stated30m.input, "the shared prefix applies");
-	const twoLifetimes = connection({ api: "openai-responses", payload: withShared });
+	// The answered request stated nothing (the published 40 minutes held); one since states 30 minutes: refused too.
+	const since = connection({ api: "openai-responses", reading: { short: 2400 } });
+	t.after(since.cleanup);
+	since.state.captured = {
+		...since.state.captured!,
+		at: Date.now(),
+		payload: stated30m,
+		cache: requestCache(stated30m, "12h"),
+		answeredAt: undefined,
+		settledLifetime: undefined,
+	};
+	assert.deepEqual(agree("an unstated answer, a request since that states 30 min", since), differs(OPENAI_REF));
+	// A request that carries two lifetimes of its own (a 12-hour breakpoint beside the 30 minutes): the price gate refuses
+	// it as before; this rule names no one of them.
+	const [, ...turns] = stated30m.input;
+	const breakpoint = { mode: "explicit", ttl: "12h" };
+	const developer = {
+		role: "developer",
+		content: [{ type: "input_text", text: "s", prompt_cache_breakpoint: breakpoint }],
+	};
+	const twoLifetimes = connection({
+		api: "openai-responses",
+		payload: { ...stated30m, input: [developer, ...turns] },
+	});
 	t.after(twoLifetimes.cleanup);
 	assert.deepEqual(agree("30 min and the 12 h shared prefix", twoLifetimes), {
 		kind: "blocked",

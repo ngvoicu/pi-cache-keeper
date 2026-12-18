@@ -5,7 +5,7 @@
 // - zero legacy model-upstreams: protocol strings or /api/v1/ providers.dev references
 // - at most one Symbol.for runtime host key (pi-cache-keeper.runtime.v3)
 // - zero writes or deletions of process.env.PI_CACHE_RETENTION (or RETENTION_MARKER)
-// - zero reads of Pi's built-in model catalog (`providers/all`, `getBuiltinModel`, `builtinProviders`)
+// - zero reads of Pi's built-in model catalog (`providers/all`, `pi-ai/models`, `getBuiltinModel`, `getModel(`, …)
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, posix, resolve } from "node:path";
@@ -114,8 +114,10 @@ test("zero legacy model-upstreams:, /api/v1/, or PI_CACHE_RETENTION mutation in 
 });
 
 test("zero production .ts files read Pi's built-in catalog: providers.dev's readings are the only model data", () => {
-	// pi-provimux's own guard names the same modules and lookups (its test/request-facts.test.ts, test 1).
-	const catalogUse = /providers\/(all|anthropic|openai)|getBuiltinModel|builtinProviders/;
+	// pi-provimux's own guard, the same pattern (its test/request-facts.test.ts `CATALOG_READ`): Pi's catalog modules and
+	// `models` entry, and its lookups, including the `getModel`, `getModels` and `getProviders` of pi-ai's `compat` entry.
+	const catalogUse =
+		/providers\/(all|anthropic|openai)|pi-ai\/models|getBuiltinModel|builtinProviders|\bget(Model|Models|Providers)\(/;
 	const hits = listProdFiles().flatMap((rel) =>
 		readProd(rel)
 			.split("\n")

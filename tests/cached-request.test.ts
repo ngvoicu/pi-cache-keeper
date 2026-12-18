@@ -137,7 +137,8 @@ test("fields an earlier extension added to the agent's request are sent with the
 });
 
 test("a GPT summary request gets the project's 12-hour prefix before it is compared with the agent's request", () => {
-	const options = { ttl: "30m" };
+	// A request in explicit mode that states no lifetime of its own (Pi's shape under "none").
+	const options = { mode: "explicit" };
 	const turn = { role: "user", content: [{ type: "input_text", text: "fix the bug" }] };
 	const summarize = { role: "user", content: [{ type: "input_text", text: "summarize" }] };
 	const developer = {
@@ -164,6 +165,31 @@ test("a GPT summary request gets the project's 12-hour prefix before it is compa
 	assert.equal(reason(summaryPayload(rebuilt, prefix, undefined, none)), 'request field "prompt_cache_key" differs');
 	const edited = { ...rebuilt, input: [{ role: "developer", content: "You are Pi, edited." }, turn, summarize] };
 	assert.equal(summaryPayload(edited, prefix, { key: "pi-project", ttl: "12h" }, none).sharedPrefix, true);
+});
+
+test("a GPT request that states Pi's 30 minutes gets no 12-hour prefix, the agent's turn and its summary alike, so they still match", () => {
+	const options = { ttl: "30m" };
+	const turn = { role: "user", content: [{ type: "input_text", text: "fix the bug" }] };
+	const summarize = { role: "user", content: [{ type: "input_text", text: "summarize" }] };
+	const developer = { role: "developer", content: "You are Pi." };
+	const request = { model: "gpt-6.3-astra", prompt_cache_key: "session-1", prompt_cache_options: options };
+	const shared = { key: "pi-project", ttl: "12h" };
+	// The turn as session-lifecycle.ts captures it, and the summary as compact.ts builds it: both through the same rule.
+	const captured = withSharedPrefixCache({ ...request, input: [developer, turn] }, shared.key, shared.ttl);
+	assert.deepEqual(
+		captured,
+		{ ...request, input: [developer, turn] },
+		"one lifetime: the session's key, no breakpoint",
+	);
+	assert.deepEqual(
+		summaryPayload(
+			{ ...request, input: [developer, turn, summarize] },
+			{ payload: captured, key: "input" },
+			shared,
+			none,
+		),
+		{ payload: { ...request, input: [developer, turn, summarize] }, sharedPrefix: false },
+	);
 });
 
 test("the kept start is the first kept message the request carries, with tool calls quoted and repeats counted from the end", () => {
@@ -266,9 +292,9 @@ test("a compaction entry the captured request already summarizes does not end th
 	});
 });
 
-test("GPT long retention caches the system prompt for the long option's lifetime (12 hours on OpenAI's Responses API, providers.dev's) under the project's key", () => {
+test("GPT long retention caches the system prompt for the long option's lifetime (12 hours on OpenAI's Responses API, providers.dev's) under the project's key, where the request states no other lifetime", () => {
 	const turn = { role: "user", content: [{ type: "input_text", text: "fix the bug" }] };
-	const options = { ttl: "30m" };
+	const options = { mode: "explicit" };
 	const request = {
 		model: "gpt-6-luna",
 		prompt_cache_key: "session-1",
@@ -293,6 +319,15 @@ test("GPT long retention caches the system prompt for the long option's lifetime
 	assert.equal(withSharedPrefixCache(uncached, "pi-project", "12h"), uncached);
 	const noOptions = { model: "gpt-6-luna", prompt_cache_key: "session-1", input: request.input };
 	assert.equal(withSharedPrefixCache(noOptions, "pi-project", "12h"), noOptions);
+	// The same lifetime stated: still one lifetime, so the prefix is added.
+	const same = { ...request, prompt_cache_options: { ttl: "12h" } };
+	assert.equal(withSharedPrefixCache(same, "pi-project", "12h").prompt_cache_key, "pi-project");
+	// Another lifetime stated (Pi's long tier in explicit mode, `ttl: "30m"`): a 12-hour breakpoint beside it would give
+	// the request two, which every feature refuses, so the request is left as Pi built it.
+	for (const ttl of ["30m", "1h"]) {
+		const stated = { ...request, prompt_cache_options: { ttl } };
+		assert.equal(withSharedPrefixCache(stated, "pi-project", "12h"), stated, ttl);
+	}
 });
 
 test("a request gets the long option's settings, as providers.dev states them, only when Pi asked for its longer cache and the request sets none of those fields", () => {

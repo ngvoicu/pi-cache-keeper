@@ -70,8 +70,8 @@ function statedLifetimes(routes: RouteReader, request: CapturedRequest): number[
  * request and for the current one must both be the lifetime the cache was written with (`settled`), and the lifetime
  * either request states itself must be that one too, both ways, as keep-warm's start requires (lifetime-evidence.ts's
  * `agrees`): a cache asked for 30 minutes is not timed on a published 40, nor on 25. A request that states several
- * (Pi's 30 minutes beside the 12-hour shared prefix) is the price gate's to refuse, as carrying more than one. With no
- * such answer since the model or branch changed, which cache is alive is not known.
+ * (a 12-hour breakpoint beside a 30-minute ttl) is the price gate's to refuse, as carrying more than one. With no such
+ * answer since the model or branch changed, which cache is alive is not known.
  */
 function useRuleDoubt(
 	routes: RouteReader,

@@ -61,7 +61,7 @@ When switching from `pi-cached-compaction`, move settings from `cachedCompaction
 | Provimux Claude Messages (`keeper-pin`) | Yes (guarded) | Answering entry | Yes (guarded, matching split) | Gateway `adds` (e.g. 1h cloaked); when the gateway reports `adds: null`, there is no countdown and no paid action |
 | Provimux HTTP Responses, gateway pins Responses (`keeper-pin`) | Yes (guarded) | Answering entry | Yes, published lifetime (guarded) | Gateway / provider default |
 | Provimux HTTP Responses, gateway does not pin Responses | Yes (`unpinned_responses`) | Answering entry | No (no send-time pin) | Gateway / provider default |
-| GPT-5.6+, GPT-6, Daybreak (`openai`) | Yes | 30m conversation | Yes, published lifetime | 12h shared prefix when system-first |
+| GPT-5.6+, GPT-6, Daybreak (`openai`) | Yes | 30m conversation | Yes, published lifetime | `30m` stated; 12h shared prefix only where a request states `12h` or no lifetime |
 | GPT-5.6 / GPT-6 Luna (`opencode-go`) | Yes | After `compat` flag | Yes, published lifetime | After `compat` flag |
 | Kimi K3 (`moonshotai`, `moonshotai-cn`) | Yes | 5m or 1h | Yes, published lifetime | 1h via `prompt_cache_options` |
 | `pi-claude-bridge` | No (no send gate) | 1h | No | Claude Code decides |

@@ -160,16 +160,17 @@ function isTrailingEffort(item: unknown): boolean {
  * The shared prefix: on a Responses request in OpenAI's explicit cache mode (it carries `prompt_cache_options` and a
  * `prompt_cache_key`), the developer message becomes a breakpoint cached for `ttl`, under a key shared by the project's
  * sessions. `ttl` is the value of the long option providers.dev publishes for the route and this request's endpoint
- * (row 15); index.ts applies it only where there is one.
+ * (row 15); session-lifecycle.ts and the summary (`summaryPayload`) apply it only where there is one.
+ *
+ * Not where the request already states another lifetime for its cache (`prompt_cache_options.ttl`, Pi's `30m` in its
+ * long tier): the breakpoint would give the request two lifetimes, which keep-warm, cached compaction and compacting
+ * before expiry all refuse. The request is then left as Pi built it, under the session's own key.
  */
 export function withSharedPrefixCache(payload: Payload, cacheKey: string, ttl: string): Payload {
 	const input = payload.input;
-	if (
-		typeof payload.prompt_cache_key !== "string" ||
-		!isPlainObject(payload.prompt_cache_options) ||
-		!Array.isArray(input)
-	)
-		return payload;
+	const options = payload.prompt_cache_options;
+	if (typeof payload.prompt_cache_key !== "string" || !isPlainObject(options) || !Array.isArray(input)) return payload;
+	if (typeof options.ttl === "string" && options.ttl !== ttl) return payload;
 	const [first, ...rest] = input;
 	if (!isPlainObject(first) || first.role !== "developer" || typeof first.content !== "string") return payload;
 	const content = [{ type: "input_text", text: first.content, prompt_cache_breakpoint: { mode: "explicit", ttl } }];

@@ -375,6 +375,13 @@ test("R4: each end reason is recorded once, with the amounts, in the log, the fo
 	});
 	assert.deepEqual([r.stop.action, r.stop.stop, r.h.warms.length], ["missed", "missed", 1]);
 	assert.equal(r.stop.reason, "the refresh read only 49% from the cache, so it wrote the context again");
+	// A read under one percent is not "0%": it read something.
+	const nearlyNone = await ended({
+		lifetime: 300,
+		cost: WITH_WRITE,
+		respond: () => ({ usage: { cacheRead: 1_000, cacheWrite: 599_000 } }),
+	});
+	assert.equal(nearlyNone.stop.reason, "the refresh read only <1% from the cache, so it wrote the context again");
 	// Something gone wrong is marked, right after the countdown. Only a hit moves the period's expiry, so the countdown
 	// still counts from the answer (the miss wrote the cache again; the earlier time is the safe side).
 	assert.equal(

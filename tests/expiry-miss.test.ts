@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
 import { EXPIRY_MISSED } from "../expiry-miss.ts";
-import { cachedShare } from "../format.ts";
+import { cachedPercent } from "../format.ts";
 import { comparison, describeTrace } from "../trace-log.ts";
 import type { CompactTrace, TraceRecord, WarmTrace } from "../trace.ts";
 import { noticeOf } from "../warm-notice.ts";
@@ -41,7 +41,12 @@ const NOT_REPORTED = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, cost: 0
 
 test("a read too small to reach one percent says <1%, never 0%: a summary and a refresh that read from the cache", () => {
 	assert.deepEqual(
-		[cachedShare(2, 100_000), cachedShare(999, 100_000), cachedShare(1_000, 100_000), cachedShare(0, 100_000)],
+		[
+			cachedPercent(2, 100_000),
+			cachedPercent(999, 100_000),
+			cachedPercent(1_000, 100_000),
+			cachedPercent(0, 100_000),
+		],
 		["<1%", "<1%", "1%", "0%"],
 	);
 	const line = (record: Logged) => describeTrace(record).replace(/^\S+ /, "");

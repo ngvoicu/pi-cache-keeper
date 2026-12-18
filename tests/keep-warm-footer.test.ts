@@ -114,7 +114,7 @@ test("footer: a GPT request counts the conversation's lifetime it asked for, Ope
 			"cache warm · 30m left · keep-warm 2h until UNTIL, 0 of 11 refreshes · short 30m (in use) · long 12h · sent 30m (retention long) · api $3/$15 per M",
 		],
 		[
-			"on OpenAI's API with the shared 12-hour prefix: the conversation's 30 minutes",
+			"on OpenAI's API with a 12-hour breakpoint beside the conversation's 30 minutes (two lifetimes, not this extension's)",
 			{ provider: "openai", id: "gpt-6-cyber", api: "openai-responses" },
 			{
 				model: "gpt-6-cyber",

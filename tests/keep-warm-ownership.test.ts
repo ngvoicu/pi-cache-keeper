@@ -424,19 +424,28 @@ test("R1: an answer that used the cache, then a successful one that used none: t
 // --------------------------------------------- R7, third look: narrower, never more (one lifetime; one setting)
 
 for (const windowMinutes of [120, 1440]) {
-	test(`R7c/1: GPT Responses with long retention and the shared 12-hour prefix (two lifetimes) is Pi's, with a ${windowMinutes / 60} h window`, async (t) => {
+	test(`R7c/1: a GPT Responses request that carries two lifetimes of its own (a 12-hour breakpoint beside Pi's 30 minutes) is Pi's, with a ${windowMinutes / 60} h window`, async (t) => {
 		t.after(() => mock.timers.reset());
 		noNetwork(t);
 		withRetention(t, "long");
-		// With Pi's tools only a model whose request starts with the system prompt gets the shared prefix: gpt-5.6-cyber.
+		// Pi's request on a model that starts with the system prompt, gpt-5.6-cyber; this extension adds no 12-hour prefix
+		// beside Pi's 30 minutes (cached-request.ts), so the breakpoint here is one the request already carries.
 		const real = MODELS.openai["gpt-5.6-cyber"];
-		const sent = await adapterPayload(real, { maxTokens: 8192, cacheRetention: "long" }, systemAndUser);
-		assert.deepEqual(sent.prompt_cache_options, { ttl: "30m" }, "the conversation: 30 minutes");
-		assert.equal(
-			(sent.input as { role?: string }[])[0].role,
-			"developer",
-			"the request starts with the system prompt",
-		);
+		const piSent = await adapterPayload(real, { maxTokens: 8192, cacheRetention: "long" }, systemAndUser);
+		assert.deepEqual(piSent.prompt_cache_options, { ttl: "30m" }, "the conversation: 30 minutes");
+		const [system, ...turns] = piSent.input as { role?: string; content?: unknown }[];
+		assert.equal(system!.role, "developer", "the request starts with the system prompt");
+		const breakpoint = { mode: "explicit", ttl: "12h" };
+		const sent = {
+			...piSent,
+			input: [
+				{
+					...system,
+					content: [{ type: "input_text", text: system!.content, prompt_cache_breakpoint: breakpoint }],
+				},
+				...turns,
+			],
+		};
 		const runOnce = async (keepWarmMinutes: number) => {
 			clock();
 			fresh({ keepWarmMinutes, compactBeforeExpiry: false });
@@ -475,17 +484,17 @@ for (const windowMinutes of [120, 1440]) {
 	});
 }
 
-test("R7c/1: with the default settings (long retention) and Pi's tools, Claude on the Anthropic API, Kimi K3 on Moonshot and GPT-6.1 Sol on OpenAI are kept warm; GPT with the shared prefix (gpt-5.6-cyber) is left to Pi", async (t) => {
+test("R7c/1: with the default settings (long retention) and Pi's tools, Claude on the Anthropic API, Kimi K3 on Moonshot, GPT-6.1 Sol and system-first GPT-5.6 Cyber on OpenAI are kept warm", async (t) => {
 	t.after(() => mock.timers.reset());
 	noNetwork(t);
 	withRetention(t, "long");
-	const cases: [string, string, unknown, string | undefined][] = [
+	const cases: [string, string, unknown, string][] = [
 		["anthropic", "claude-sonnet-4-6", { action: "stop" }, "lifetime 60 min"],
 		["moonshotai", "kimi-k3", { action: "stop" }, "lifetime 60 min"],
 		// With tools first in its request, no shared prefix: the conversation's 30 minutes only.
 		["openai", "gpt-6.1-sol", { action: "stop" }, "lifetime 30 min, providers.dev"],
-		// Left to Pi, whose warming times by the long tier's 12 hours while the conversation's cache is the 30-minute one.
-		["openai", "gpt-5.6-cyber", { action: "stop" }, undefined],
+		// System prompt first and Pi's 30 minutes stated: no 12-hour prefix beside them, one lifetime, kept warm too.
+		["openai", "gpt-5.6-cyber", { action: "stop" }, "lifetime 30 min, providers.dev"],
 	];
 	for (const [provider, id, decision, source] of cases) {
 		clock();
@@ -510,11 +519,8 @@ test("R7c/1: with the default settings (long retention) and Pi's tools, Claude o
 		h.emit("agent_settled");
 		assert.deepEqual(h.decide(), decision, id);
 		const shown = await h.command("cache-keeper");
-		if (source) assert.match(shown, new RegExp(source), id);
-		else {
-			assert.match(shown, /left to Pi's own warming: the request carries more than one cache lifetime/, id);
-			assert.match(shown, GPT_MISTIMED, id);
-		}
+		assert.match(shown, new RegExp(source), id);
+		assert.doesNotMatch(shown, /left to Pi's own warming/, id);
 	}
 });
 

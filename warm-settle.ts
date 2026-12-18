@@ -10,7 +10,7 @@ import type { CacheView } from "./cache-clock.ts";
 import type { Payload } from "./cached-request.ts";
 import type { ClockView } from "./clock-view.ts";
 import type { Quote } from "./dispatch.ts";
-import { formatTokens } from "./format.ts";
+import { cachedPercent, formatTokens } from "./format.ts";
 import { budgetReached, MIN_WARM_CACHED_SHARE, refreshOutputOverrun, wantsWarm } from "./keep-warm.ts";
 import { describeGuardedFailure, type GuardedDispatchHandle, type KeeperPinController } from "./keeper-pin.ts";
 import { written } from "./lifetime-evidence.ts";
@@ -228,7 +228,9 @@ export function settleRefresh(
 		attempt.out && reportedUsage && reportedPrompt > 0 ? reportedUsage.cacheRead / reportedPrompt : undefined;
 	let verdict: "hit" | "miss" | undefined;
 	if (!unconfirmed && cachedShare !== undefined) verdict = cachedShare < MIN_WARM_CACHED_SHARE ? "miss" : "hit";
-	const missReason = `the refresh read only ${Math.floor(100 * (cachedShare ?? 0))}% from the cache, so it wrote the context again`;
+	const readPercent =
+		reportedUsage && reportedPrompt > 0 ? cachedPercent(reportedUsage.cacheRead, reportedPrompt) : "0%";
+	const missReason = `the refresh read only ${readPercent} from the cache, so it wrote the context again`;
 	const unreported = attempt.out && verdict === undefined && !aborted && !failed;
 	let leftToPi = false;
 	if (verdict) leftToPi = runner.state.recordRefresh(period.fixed.model, verdict, started);
