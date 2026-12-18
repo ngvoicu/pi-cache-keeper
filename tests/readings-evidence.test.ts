@@ -663,8 +663,8 @@ describe("profile sources in the published examples", () => {
 			"lifetime: measured": 55,
 			"lifetime: providers.dev": 14,
 			"lifetime: provider-docs": 8,
-			"lifetime: models.dev": 142,
-			"no lifetime: null": 16,
+			"lifetime: models.dev": 144,
+			"no lifetime: null": 12,
 		});
 	});
 });

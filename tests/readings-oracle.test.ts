@@ -12,6 +12,7 @@ import {
 	combineRoute,
 	compareCodePoints,
 	createReadingsCatalog,
+	decodeReading,
 	evaluateReading,
 	FACT_KEYS,
 	forecastClaudeBlock,
@@ -41,8 +42,8 @@ import {
 
 process.env.PI_CODING_AGENT_DIR ??= "/nonexistent-pi-cache-keeper-tests";
 
-const EXPECTED_SHA256 = "ec44ac1e9249369a85469e61e207cf39bf7c8035a2b34157ece66ec9b022b1a7";
-const EXPECTED_BYTES = 1_843_039;
+const EXPECTED_SHA256 = "aa1989a86ca7386d060d45adc20e1f0d5c4f463b2a321ab5da8fa9cf7559866a";
+const EXPECTED_BYTES = 1_920_851;
 const FIXTURE_PATH = join(import.meta.dirname, "fixtures", "examples.json");
 
 type ExampleCase = {
@@ -119,6 +120,23 @@ function rawReading(provider: string, model: string): ReadingJSON {
 	return reading;
 }
 
+/**
+ * A case's expected value as the reader holds it. The site states a registration's request facts as the block it
+ * publishes; the reader keeps them decoded (`RequestFacts`), so the expected block is decoded by the reader itself.
+ */
+function asRead(vector: ExampleCase, key: string, expected: unknown): unknown {
+	if (key !== "registration" || expected === null || typeof expected !== "object" || !("request" in expected)) {
+		return expected;
+	}
+	const block = (expected as { request: unknown }).request;
+	if (block === null) return expected;
+	const api = String(vector.facts.api);
+	const { provider, model } = vector.route;
+	const base = rawReading(provider, model);
+	const request = decodeReading(provider, { ...base, request: { [api]: block as Record<string, unknown> } }).request;
+	return { ...expected, request: request?.[api] };
+}
+
 const ALL_EXPECT_KEYS = new Set([
 	"access",
 	"billing",
@@ -183,7 +201,7 @@ function resolveCaseReading(vector: ExampleCase): { generatedAt: string; reading
 }
 
 describe("v3 offline oracle conformance (examples.json)", () => {
-	it("verifies raw fixture SHA-256, metadata, provider shards, cohorts, and exact 213-case / 543-field inventory", () => {
+	it("verifies raw fixture SHA-256, metadata, provider shards, cohorts, and exact 217-case / 546-field inventory", () => {
 		assert.equal(rawSha256, EXPECTED_SHA256);
 		assert.equal(rawBytes.byteLength, EXPECTED_BYTES);
 		assert.equal(rootMeta.contract_version, 3);
@@ -192,9 +210,9 @@ describe("v3 offline oracle conformance (examples.json)", () => {
 			fixture.directory.providers,
 		);
 		assert.equal(parsedProviders.length, 40);
-		assert.equal(byId.size, 213);
-		assert.equal(fixture.cases.length, 213);
-		assert.equal(fixture.cases.filter((c) => c.snapshot !== undefined).length, 5);
+		assert.equal(byId.size, 217);
+		assert.equal(fixture.cases.length, 217);
+		assert.equal(fixture.cases.filter((c) => c.snapshot !== undefined).length, 6);
 		assert.equal(fixture.cases.filter((c) => c.snapshot_case !== undefined).length, 10);
 		const forecastCases = fixture.cases.filter((c) => c.forecast !== undefined);
 		assert.equal(forecastCases.length, 8);
@@ -202,7 +220,8 @@ describe("v3 offline oracle conformance (examples.json)", () => {
 		assert.equal(fixture.cases.filter((c) => c.observation !== undefined).length, 6);
 		assert.equal(fixture.cases.filter((c) => c.id.startsWith("included-")).length, 53);
 		assert.equal(fixture.cases.filter((c) => c.id.startsWith("google-ai-ultra-")).length, 4);
-		assert.equal(fixture.cases.filter((c) => c.id.startsWith("gemini-2027-partial-")).length, 11);
+		assert.equal(fixture.cases.filter((c) => c.id.startsWith("gemini-2027-partial-")).length, 10);
+		assert.equal(fixture.cases.filter((c) => c.id.startsWith("v3-request-")).length, 5);
 
 		const vercelHistogram = new Map<string, number>();
 		let vercelCount = 0;
@@ -223,10 +242,10 @@ describe("v3 offline oracle conformance (examples.json)", () => {
 		assert.equal(vercelCount, 36);
 		assert.deepEqual(Object.fromEntries(vercelHistogram), { "3600": 1, "300": 28, null: 7 });
 		assert.deepEqual(seenExpectKeys, ALL_EXPECT_KEYS);
-		assert.equal(totalExpectedFields, 543);
+		assert.equal(totalExpectedFields, 546);
 	});
 
-	it("evaluates ALL 213 cases and asserts ALL 543 expected fields with zero skips", () => {
+	it("evaluates ALL 217 cases and asserts ALL 546 expected fields with zero skips", () => {
 		let evaluatedCases = 0;
 		let assertedFields = 0;
 		for (const vector of fixture.cases) {
@@ -284,13 +303,13 @@ describe("v3 offline oracle conformance (examples.json)", () => {
 			};
 			for (const [key, expected] of Object.entries(vector.expect)) {
 				assert.equal(EVAL_KEYS.has(key), true, `${vector.id}: unsupported eval key ${key}`);
-				assertMatchesObject(actual, { [key]: expected }, `${vector.id}.${key}`);
+				assertMatchesObject(actual, { [key]: asRead(vector, key, expected) }, `${vector.id}.${key}`);
 				assertedFields++;
 			}
 			evaluatedCases++;
 		}
-		assert.equal(evaluatedCases, 213);
-		assert.equal(assertedFields, 543);
+		assert.equal(evaluatedCases, 217);
+		assert.equal(assertedFields, 546);
 	});
 
 	it("preserves Astra UltraFast snapshot rebuild invariants and Claude wire-order marker capture", () => {
@@ -686,7 +705,7 @@ describe("v3 decoding of the pinned readings", () => {
 		const omittedDefault = rawRows.filter(
 			({ reading }) => reading.cache?.retention !== undefined && !Object.hasOwn(reading.cache.retention, "default"),
 		);
-		assert.equal(omittedDefault.length, 75);
+		assert.equal(omittedDefault.length, 74);
 		for (const { ref } of omittedDefault) {
 			const { cache } = decoded(ref);
 			assert.equal(cache.retention.default, cache.short_profile, ref);
@@ -696,7 +715,7 @@ describe("v3 decoding of the pinned readings", () => {
 
 	it('decodes cache: { support: "no" } as no cache: 0 s short and long profiles, no regime, retention unsupported', () => {
 		const noCache = rawRows.filter(({ reading }) => reading.cache?.support === "no");
-		assert.equal(noCache.length, 52);
+		assert.equal(noCache.length, 54);
 		for (const { ref, reading } of noCache) {
 			assert.deepEqual(reading.cache, { support: "no" }, ref);
 			const { cache } = decoded(ref);
@@ -715,7 +734,7 @@ describe("v3 decoding of the pinned readings", () => {
 		const bareYes = rawRows.filter(
 			({ reading }) => reading.cache?.support === "yes" && reading.cache.profiles === undefined,
 		);
-		assert.equal(bareYes.length, 440);
+		assert.equal(bareYes.length, 450);
 		for (const { ref, reading } of bareYes) {
 			assert.deepEqual(reading.cache, { support: "yes" }, ref);
 			const { cache } = decoded(ref);
