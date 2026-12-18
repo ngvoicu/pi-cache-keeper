@@ -383,6 +383,35 @@ test("the defaults are one step away in the menu: changed there, they are saved 
 	assert.deepEqual(result.thrown, []);
 });
 
+test("long in the menu is a choice: a saved long reads as not chosen, picking long records it beside cacheKeeper, picking short takes it out", async () => {
+	writeDefaults({ cacheRetention: "long" });
+	const result = await inWindow(async (w) => {
+		await w.answer();
+		let menu = await w.menu();
+		menu.press("Editing");
+		assert.match(menu.text(), /\n {2}Cache retention +long \(not chosen\)\n/);
+		menu.set("Cache retention", "long");
+		assert.match(
+			menu.text(),
+			/long asks the long lifetime providers\.dev publishes for the model in use, short the short one\. On anthropic\/claude-sonnet-4-6: long 1h, cache writes \$3\.75 per 1M tokens; short 5m, \$3\.75\. Interactive sessions only\./,
+		);
+		await menu.close();
+		let saved = JSON.parse(settingsText());
+		assert.equal(saved.cacheKeeperLongChosen, true, "recorded at the top level");
+		assert.equal(saved.cacheKeeper.cacheRetention, "long");
+		assert.equal(Object.hasOwn(saved.cacheKeeper, "cacheKeeperLongChosen"), false, "never inside cacheKeeper");
+		menu = await w.menu();
+		menu.press("Editing");
+		assert.match(menu.text(), /\n {2}Cache retention +long\n/);
+		menu.set("Cache retention", "short");
+		await menu.close();
+		saved = JSON.parse(settingsText());
+		assert.equal(Object.hasOwn(saved, "cacheKeeperLongChosen"), false);
+		assert.equal(saved.cacheKeeper.cacheRetention, "short");
+	});
+	assert.deepEqual(result.thrown, []);
+});
+
 test("an old session without the entry has the defaults; an entry holding global-only keys is read without them", async () => {
 	writeDefaults({ keepWarmMinutes: 0 });
 	const result = await inWindow(

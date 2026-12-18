@@ -113,8 +113,7 @@ for (const api of [
 		}
 
 		// A summary: the conversation and one more user message, at the summary's own limit.
-		const summaryFields = (payload: Payload) =>
-			summaryPayload(payload, { payload: captured, key: key! }, undefined, new Set());
+		const summaryFields = (payload: Payload) => summaryPayload(payload, { payload: captured, key: key! }, new Set());
 		const summaryTurn = { ...turn, messages: [...turn.messages, user("Summarize.", 4)] };
 		let built: ReturnType<typeof summaryPayload> | undefined;
 		await send(summaryTurn, 16_000, (params) => {

@@ -39,6 +39,7 @@ import { PaidGate } from "../paid-gate.ts";
 import { KeeperState } from "../profile-state.ts";
 import type * as R from "../readings/index.ts";
 import { RouteReader } from "../route-reader.ts";
+import { routedRequestCache } from "../stated-lifetime.ts";
 import { getProfileRuntime, resetProfileRuntime } from "../runtime.ts";
 import { openSettingsMenu } from "../settings-ui.ts";
 import { piRoute } from "../shown.ts";
@@ -714,7 +715,7 @@ function connection(setup: Setup) {
 	if (answers.length > 0 && setup.captured !== false) {
 		const payload = setup.payload ?? payloadOf(setup.api, id);
 		state.lastCtx = ctx as never;
-		const cache = requestCache(payload, routes.longFor(model)?.value);
+		const cache = routedRequestCache(routes, model, payload);
 		state.captured = { model, at: answeredAt, tier: cache.tier, cache, transcript: [user as never], payload };
 		// As the answer settles (session-lifecycle.ts's message_end).
 		state.captured.settledLifetime = publishedLifetime(routes, model, state.captured);
@@ -1201,7 +1202,7 @@ test("the use rule holds a cache to the lifetime it was written with: one that g
 		at: Date.now(),
 		payload: asked12h,
 		tier: "long",
-		cache: requestCache(asked12h, "12h"),
+		cache: routedRequestCache(longer.routes, longer.model, asked12h),
 		answeredAt: undefined,
 		settledLifetime: undefined,
 	};
@@ -1226,21 +1227,34 @@ test("the use rule holds a cache to the lifetime it was written with: one that g
 	assert.ok(after.kind !== "waiting" || after.reason !== LIFETIME_CHANGED, JSON.stringify(after));
 });
 
-test("the use rule refuses a request that states a lifetime other than the published one, longer or shorter, with keep-warm off", (t) => {
-	// The request asks `prompt_cache_options.ttl: "30m"`: its cache lasts 30 minutes, whatever is published. Timed on a
-	// published 40 minutes, the summary would leave after that cache expired; on 25, it is still a timed send on a
-	// contradiction. Keep-warm refuses both at its start (lifetime-evidence.ts's `agrees`); so does this rule.
-	const stated30m = { ...responses("gpt-6.2-sol"), prompt_cache_options: { ttl: "30m" } };
+test("the use rule times a request stating its route's published option on that option's published lifetime where no longer, and refuses any other stated lifetime, longer or shorter, with keep-warm off", (t) => {
+	// The request asks `prompt_cache_options.ttl: "30m"`, the short option providers.dev publishes for the route, which
+	// the extension writes (stated-lifetime.ts). Published at 25 min (measured under the 30 it states), it is timed on
+	// the 25: the cache is that option's, and the option lasts what is published for it.
+	const stated = (ttl: string) => ({ ...responses("gpt-6.2-sol"), prompt_cache_options: { ttl } });
+	const stated30m = stated("30m");
 	const differs = (model: string) => ({ kind: "waiting", cause: "answer", reason: STATED_LIFETIME_DIFFERS, model });
-	for (const [label, published] of [
-		["published 40 min > stated 30 min", 2400],
-		["published 25 min < stated 30 min", 1500],
-	] as const) {
-		const c = connection({ api: "openai-responses", payload: stated30m, reading: { short: published } });
+	const under = connection({ api: "openai-responses", payload: stated30m, reading: { short: 1500 } });
+	t.after(under.cleanup);
+	assert.equal(under.state.answerRequest?.settledLifetime, 1500, "the option's published 25 min, as settled");
+	assert.equal(agree("published 25 min < the stated option's 30 min", under).kind, "available");
+	// Published above the value stated (40 min for 30): a cache asked for 30 minutes is not timed on 40.
+	const over = connection({ api: "openai-responses", payload: stated30m, reading: { short: 2400 } });
+	t.after(over.cleanup);
+	assert.equal(over.state.answerRequest?.settledLifetime, 2400, "the published lifetime, as settled");
+	assert.deepEqual(agree("published 40 min > stated 30 min", over), differs(OPENAI_REF));
+	assert.equal(over.trigger().compacts, 0, "published 40 min > stated 30 min: nothing timed");
+	// A lifetime no option of the route publishes, longer or shorter than the published 30 min: providers.dev publishes
+	// no lifetime for such a request, so the gate refuses it before this rule reads it; nothing is timed on it.
+	for (const ttl of ["60m", "20m"]) {
+		const c = connection({ api: "openai-responses", payload: stated(ttl) });
 		t.after(c.cleanup);
-		assert.equal(c.state.answerRequest?.settledLifetime, published, `${label}: the published lifetime, as settled`);
-		assert.deepEqual(agree(label, c), differs("openai/gpt-6.2-sol"), label);
-		assert.equal(c.trigger().compacts, 0, `${label}: nothing timed`);
+		assert.deepEqual(
+			agree(`stated ${ttl}, no option of the route`, c),
+			{ kind: "blocked", scope: "route", reason: REFUSED.lifetime, model: OPENAI_REF },
+			ttl,
+		);
+		assert.equal(c.trigger().compacts, 0, `stated ${ttl}: nothing timed`);
 	}
 	// The controls: the request states the published lifetime, or states none (the published one then holds).
 	const same = connection({ api: "openai-responses", payload: stated30m });
@@ -1258,23 +1272,56 @@ test("the use rule refuses a request that states a lifetime other than the publi
 		...later.state.captured!,
 		at: Date.now(),
 		payload: unstatedSince,
-		cache: requestCache(unstatedSince, "12h"),
+		cache: routedRequestCache(later.routes, later.model, unstatedSince),
 		answeredAt: undefined,
 		settledLifetime: undefined,
 	};
 	assert.deepEqual(agree("the answered request stated 30 min, a failed one since none", later), differs(OPENAI_REF));
-	// The answered request stated nothing (the published 40 minutes held); one since states 30 minutes: refused too.
-	const since = connection({ api: "openai-responses", reading: { short: 2400 } });
-	t.after(since.cleanup);
-	since.state.captured = {
-		...since.state.captured!,
-		at: Date.now(),
-		payload: stated30m,
-		cache: requestCache(stated30m, "12h"),
-		answeredAt: undefined,
-		settledLifetime: undefined,
-	};
-	assert.deepEqual(agree("an unstated answer, a request since that states 30 min", since), differs(OPENAI_REF));
+	// The answered request stated nothing (the published lifetime held); one since states the 30-minute option: refused
+	// where 40 minutes are published for it, timed on its 25 where 25 are.
+	for (const [published, expected] of [
+		[2400, differs(OPENAI_REF)],
+		[1500, undefined],
+	] as const) {
+		const since = connection({ api: "openai-responses", reading: { short: published } });
+		t.after(since.cleanup);
+		since.state.captured = {
+			...since.state.captured!,
+			at: Date.now(),
+			payload: stated30m,
+			cache: routedRequestCache(since.routes, since.model, stated30m),
+			answeredAt: undefined,
+			settledLifetime: undefined,
+		};
+		const label = `an unstated answer, a request since that states the 30-minute option, published ${published} s`;
+		if (expected) assert.deepEqual(agree(label, since), expected);
+		else assert.equal(agree(label, since).kind, "available", label);
+	}
+	// Another published option than the one the cache was written with, both ways: written at 30 minutes, a request since
+	// states the 12-hour option; written at 12 hours, one since states the 30-minute option. The lifetime published for
+	// the later request is not the cache's, which this rule finds first: left to Pi until the next answer.
+	const changed = { kind: "waiting", cause: "answer", reason: LIFETIME_CHANGED, model: OPENAI_REF };
+	for (const [was, since] of [
+		["30m", "12h"],
+		["12h", "30m"],
+	] as const) {
+		const c = connection({ api: "openai-responses", payload: stated(was), reading: { short: 1500 } });
+		t.after(c.cleanup);
+		const payload = stated(since);
+		const cache = routedRequestCache(c.routes, c.model, payload);
+		c.state.captured = {
+			...c.state.captured!,
+			at: Date.now(),
+			payload,
+			tier: cache.tier,
+			cache,
+			answeredAt: undefined,
+			settledLifetime: undefined,
+		};
+		const label = `answered on the ${was} option, a request since that states the ${since} one`;
+		assert.deepEqual(agree(label, c), changed, label);
+		assert.equal(c.trigger().compacts, 0, `${label}: nothing timed`);
+	}
 	// A request that carries two lifetimes of its own (a 12-hour breakpoint beside the 30 minutes): the price gate refuses
 	// it as before; this rule names no one of them.
 	const [, ...turns] = stated30m.input;
@@ -1288,12 +1335,66 @@ test("the use rule refuses a request that states a lifetime other than the publi
 		payload: { ...stated30m, input: [developer, ...turns] },
 	});
 	t.after(twoLifetimes.cleanup);
-	assert.deepEqual(agree("30 min and the 12 h shared prefix", twoLifetimes), {
+	assert.deepEqual(agree("30 min beside a 12 h breakpoint", twoLifetimes), {
 		kind: "blocked",
 		scope: "route",
 		reason: "the request carries more than one cache lifetime",
 		model: OPENAI_REF,
 	});
+});
+
+test("an entry without cache data is refused as that, not as a request with two lifetimes; a request with two is still refused as before", (t) => {
+	const one = { ...responses("gpt-6.2-sol"), prompt_cache_options: { ttl: "30m" } };
+	const [, ...turns] = one.input;
+	const developer = {
+		role: "developer",
+		content: [{ type: "input_text", text: "s", prompt_cache_breakpoint: { mode: "explicit", ttl: "12h" } }],
+	};
+	const two = { ...one, input: [developer, ...turns] };
+	const reasonOf = (label: string, setup: Setup) => {
+		const c = connection(setup);
+		t.after(c.cleanup);
+		return (["summary", "refresh"] as const).map((kind) => {
+			const verdict = c.gate.preview(kind, c.ctx, { model: c.model, request: c.state.captured, size: 200_000 });
+			assert.equal(verdict.ok, false, `${label}, ${kind}: refused`);
+			return verdict.ok ? undefined : verdict.reason;
+		});
+	};
+	const gateway = { api: "openai-responses", gateway: "one account" } as const;
+	// The gateway names an entry whose reading is listing-only: one stated lifetime, and no cache data to read it by.
+	assert.deepEqual(reasonOf("listing-only, one lifetime", { ...gateway, payload: one, reading: { entry: false } }), [
+		REFUSED.noCacheData,
+		REFUSED.noCacheData,
+	]);
+	// The same entry with two lifetimes stated: still no cache data to tell them by.
+	assert.deepEqual(reasonOf("listing-only, two lifetimes", { ...gateway, payload: two, reading: { entry: false } }), [
+		REFUSED.noCacheData,
+		REFUSED.noCacheData,
+	]);
+	// The census case: a Claude id whose entry is listing-only, its request with one cache_control lifetime.
+	const claude = { api: "anthropic-messages", gateway: "one account", reading: { entry: false } } as const;
+	assert.deepEqual(reasonOf("listing-only Claude entry, one lifetime", claude), [
+		REFUSED.noCacheData,
+		REFUSED.noCacheData,
+	]);
+	// An entry with cache data: two stated lifetimes are refused in the same words as before, on both routes.
+	const several = "the request carries more than one cache lifetime";
+	assert.deepEqual(reasonOf("gateway entry, two lifetimes", { ...gateway, payload: two }), [several, several]);
+	assert.deepEqual(reasonOf("direct entry, two lifetimes", { api: "openai-responses", payload: two }), [
+		several,
+		several,
+	]);
+	assert.equal(REFUSED.severalLifetimes, several);
+	// Control: the entry with cache data and one stated lifetime is quoted.
+	const quoted = connection({ ...gateway, payload: one });
+	t.after(quoted.cleanup);
+	for (const kind of ["summary", "refresh"] as const)
+		assert.equal(
+			quoted.gate.preview(kind, quoted.ctx, { model: quoted.model, request: quoted.state.captured, size: 200_000 })
+				.ok,
+			true,
+			`control, ${kind}`,
+		);
 });
 
 test("the rule reads the lifetime from the catalog on disk now, not from the one the session started with: a new source changes only its words, none since blocks", (t) => {

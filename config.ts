@@ -73,6 +73,23 @@ export function hasExplicitCacheRetention(agentDir: string): boolean {
 	}
 }
 
+/**
+ * The top-level key of settings.json that records `long` picked in `/cache-keeper-settings` of this version: beside
+ * `cacheKeeper`, where earlier versions never read (theirs throws on an unknown key inside it). A saved or default
+ * `cacheRetention: "long"` proves no choice of a longer, dearer lifetime (0.14's README sample block holds one), so
+ * without this key `long` writes a long lifetime only where 0.14 already asked it (retention.ts's `wireToWrite`).
+ */
+export const LONG_CHOSEN_KEY = "cacheKeeperLongChosen";
+
+/** Whether `long` was picked in `/cache-keeper-settings` of this version (`LONG_CHOSEN_KEY`). */
+export function hasChosenLong(agentDir: string): boolean {
+	try {
+		return readSettings(settingsPath(agentDir))[LONG_CHOSEN_KEY] === true;
+	} catch {
+		return false;
+	}
+}
+
 export function loadConfig(agentDir: string): CacheKeeperConfig {
 	const path = settingsPath(agentDir);
 	const settings = readSettings(path);
@@ -273,7 +290,8 @@ export function withSettingsLock<T>(path: string, fn: () => T): T {
  * Writes the given keys into `cacheKeeper` in the global settings file, keeping every other setting, and returns the
  * new config. The file is read, merged and written under Pi's settings lock (`withSettingsLock`), and only the keys of
  * `patch` (the ones this window changed) are written over what is on disk then: a save in another window in between
- * keeps its keys.
+ * keeps its keys. A saved `cacheRetention` is a pick of the retention row: `long` records the choice
+ * (`LONG_CHOSEN_KEY`), `short` takes it out.
  */
 export function saveConfig(patch: Partial<CacheKeeperConfig>, agentDir: string): CacheKeeperConfig {
 	const path = settingsPath(agentDir);
@@ -282,6 +300,8 @@ export function saveConfig(patch: Partial<CacheKeeperConfig>, agentDir: string):
 		const source = settings[SETTINGS_KEY];
 		const current = isPlainObject(source) ? source : {};
 		settings[SETTINGS_KEY] = { ...current, ...patch };
+		if (patch.cacheRetention === "long") settings[LONG_CHOSEN_KEY] = true;
+		else if (patch.cacheRetention === "short") delete settings[LONG_CHOSEN_KEY];
 		writeFileSync(path, `${JSON.stringify(settings, null, 2)}\n`);
 	});
 	return loadConfig(agentDir);

@@ -10,6 +10,7 @@ import type { ClockView } from "./clock-view.ts";
 import {
 	COMPACT_AT_PERCENTS,
 	COMPACT_AT_TOKEN_CHOICES,
+	hasChosenLong,
 	KEEP_WARM_CHOICES,
 	MIN_CONTEXT_CHOICES,
 	sameSessionSettings,
@@ -108,17 +109,24 @@ export async function openSettingsMenu(ctx: ExtensionCommandContext, deps: Setti
 				"The smallest context compacted before the cache expires; smaller sessions are cheap to write again, so they are left to cool. Keeping the cache warm doesn't use it: its budget grows and shrinks with the context.",
 		},
 	];
-	const retentionText =
-		"long asks for the longer cache in interactive sessions (writing it can cost more: providers.dev publishes the price of each lifetime); short keeps Pi's default. Applies from the next request.";
+	const retentionText = [
+		"long asks the long lifetime providers.dev publishes for the model in use, short the short one.",
+		notes.retentionChoice(ctx.model),
+		"Interactive sessions only. Applies from the next request.",
+	]
+		.filter(Boolean)
+		.join(" ");
 	const dataText = `Read each model's input window, output limit, cache lifetimes and prices from the copy this Pi process started with. Once a day, fetch a new copy for the next start from ${DATA_SOURCE} (a public API: no key, and nothing about your sessions is sent). The footer, keep-warm and compaction use these values and no other, and what is published is put into ~/.pi/agent/models.json in place of Pi's own; a value providers.dev does not publish is unknown. Values you set in models.json yourself are never touched. off: model data is off, so pi-cache-keeper knows no lifetimes or prices; compaction and warming are left to Pi. Nothing is fetched; the values this extension wrote into models.json are taken out again, and nothing more is written.`;
 	const ALL_SESSIONS =
 		"The same for every session in this agent folder (a session can't set its own): a change here changes the folder default.";
+	// `long` saved or by default, but never picked here: shown as such, and the first press picks it.
+	const longUnchosen = () => state.config.cacheRetention === "long" && !state.longChosen;
 	const globalItems = (marked: boolean): SettingItem[] => [
 		{
 			id: "cacheRetention",
 			label: marked ? "Cache retention · all sessions" : "Cache retention",
-			currentValue: state.config.cacheRetention,
-			values: ["short", "long"],
+			currentValue: longUnchosen() ? "long (not chosen)" : state.config.cacheRetention,
+			values: longUnchosen() ? ["long", "short"] : ["short", "long"],
 			description: `${retentionText} ${ALL_SESSIONS} Applied per folder/session via request cache-retention options without mutating process-wide PI_CACHE_RETENTION (an external PI_CACHE_RETENTION is used only as a read-only fallback when unset here).`,
 		},
 		{
@@ -261,6 +269,8 @@ export async function openSettingsMenu(ctx: ExtensionCommandContext, deps: Setti
 			}
 			if (id === "cacheRetention") {
 				state.explicitRetention = true;
+				state.longChosen = hasChosenLong(state.agentDir);
+				state.heldBack.clear();
 				clock.showData(ctx);
 			}
 			if (id === "modelData") {

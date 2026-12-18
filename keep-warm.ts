@@ -115,6 +115,8 @@ export interface CacheMarker {
 	tier?: "short" | "long";
 	/** The lifetime it states, in milliseconds. */
 	ms?: number;
+	/** Where it states a published option of the route (stated-lifetime.ts): the option's published lifetime, in ms. */
+	published?: number;
 	/**
 	 * True when the marker states no lifetime (Anthropic's `cache_control` without `ttl`): it carries none, so the route's
 	 * default holds (providers.dev's row 16, read where the route is known). The footer shows the tier for it. The

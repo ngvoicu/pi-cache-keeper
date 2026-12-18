@@ -46,7 +46,7 @@ const { normalizeContext } = (await import("@earendil-works/pi-ai/utils/transcri
 	normalizeContext: (context: unknown) => { messages: unknown[] };
 };
 
-const piContext = (messages: unknown[] = [adapterUser], tools: unknown[] = piTools) => {
+export const piContext = (messages: unknown[] = [adapterUser], tools: unknown[] = piTools) => {
 	const [first, ...rest] = messages as { role: string; content: unknown }[];
 	const system = first?.role === "system" && typeof first.content === "string" ? first.content : undefined;
 	return {
@@ -160,7 +160,7 @@ export const GPT_DATA = { short: 1800, long: 43_200 };
 
 // What /cache-keeper says of Pi's warming on GPT_DATA with PI_CACHE_RETENTION=long and a 30-minute conversation cache.
 export const GPT_MISTIMED =
-	/Pi's own warming is told to stop when it asks: Pi times its refreshes by the long tier, 720 min \(PI_CACHE_RETENTION is "long"\), but this session's cache is the short tier, 30 min: Pi's refresh would come after the cache expired, so it would write the cache again/;
+	/Pi's own warming is told to stop when it asks: Pi times its refreshes by the long tier, 12 h \(PI_CACHE_RETENTION is "long"\), but this session's cache is the short tier, 30 min: Pi's refresh would come after the cache expired, so it would write the cache again/;
 
 export const systemAndUser = [{ role: "system", content: "You are pi.", timestamp: 0 }, adapterUser];
 
@@ -275,7 +275,8 @@ export function reloadStopped(h: ReturnType<typeof harness>, t: { after: (fn: ()
 }
 
 /** What the format's adapter builds from the captured request: a summary after its own message array, or a refresh. */
-function rebuilt(api: string, sent: Record<string, unknown>, summary: boolean): Record<string, unknown> {
+/** The request Pi's adapter builds again from `sent`: a refresh, or a summary with its instruction after the messages. */
+export function rebuilt(api: string, sent: Record<string, unknown>, summary: boolean): Record<string, unknown> {
 	const row = adapterOf(api)!;
 	const key = row.prefixKey;
 	if (summary) {

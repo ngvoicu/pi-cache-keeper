@@ -489,7 +489,7 @@ test("what was sent: what the request's cache markers state, against the lifetim
 	// Asked for 1 hour, the provider wrote 5 minutes: the countdown runs on another lifetime than the request asked for.
 	assert.equal(sent(anthropic("1h"), { tier: "short", ms: 5 * MIN }), "<warning>⚠ sent 1h</>");
 	// GPT on OpenAI with two lifetimes of its own: a 12-hour breakpoint and the 30-minute conversation (a request this
-	// extension does not build: it adds no 12-hour prefix beside a stated lifetime).
+	// extension does not build: it adds no breakpoint of its own).
 	const gpt = {
 		input: [
 			{

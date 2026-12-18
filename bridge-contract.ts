@@ -69,6 +69,11 @@ export interface GatewayCapabilities {
 	readonly keeperPinFormats?: readonly KeeperPinFormat[];
 	readonly keeperOutcomesSupported?: boolean;
 	readonly sessionRouteSupported: boolean;
+	/**
+	 * The gateway keeps its record of a conversation as long as the lifetime its last request stated (its model list's
+	 * `keeper_record`); absent from a gateway that keeps it for its affinity TTL alone, and while rebinding.
+	 */
+	readonly keeperRecord?: "lifetime";
 	/** The guarded endpoint of each format; whether the gateway pins it is `keeperPinFormats`. */
 	readonly keeperMessagesUrl: string | null;
 	readonly keeperResponsesUrl?: string | null;

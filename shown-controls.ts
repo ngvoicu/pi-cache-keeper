@@ -1,8 +1,9 @@
 /**
- * Pure cache-retention control inspection (`askedLifetimeFor`, `carriedLifetime`, `longOption`,
+ * Pure cache-retention control inspection (`askedLifetimeFor`, `carriedLifetime`, `retentionWire`, `longOption`,
  * `profileOf`, `defaultLifetimeMs`) over a `providers.dev` `ReadingsCatalog`.
  */
 import { cacheSites } from "./cache-sites.ts";
+import { type RetentionWire, valueAt } from "./cached-request.ts";
 import * as R from "./readings/index.ts";
 import {
 	CLIENT_PATH,
@@ -137,19 +138,15 @@ export function defaultLifetimeMs(
 	return Math.min(...all.map((one) => one.retention_s as number)) * 1000;
 }
 
-function atPointer(val: unknown, pointer: string): unknown {
-	let cur = val;
-	for (const seg of pointer.split("/").slice(1)) {
-		const key = seg.replaceAll("~1", "/").replaceAll("~0", "~");
-		if (!R.isObj(cur) || !Object.hasOwn(cur, key)) return undefined;
-		cur = cur[key];
-	}
-	return cur;
-}
-
 /**
  * The `cache.retention` value carried by a request payload at its reading's cache instruction sites:
  * single string value, `null` when none carried, `undefined` when multiple conflicting values or no reading.
+ *
+ * Where the reading publishes options for the API, each lifetime field of an option is read: a setting whose value is
+ * the option's own profile (`/prompt_cache_options/ttl`, `/prompt_cache_retention`, Claude's `/cache_control/ttl`,
+ * Vercel's `/cache_ttl`), in the request or in its cache blocks by the setting's scope. A setting beside it that only
+ * switches the cache on (`mode: "implicit"`, `type: "ephemeral"`, `caching: "auto"`) states no lifetime. So a request
+ * written with an option's settings (cached-request.ts's `withRetentionSettings`) reads back as that option's profile.
  */
 export function carriedLifetime(
 	catalog: R.ReadingsCatalog,
@@ -162,41 +159,23 @@ export function carriedLifetime(
 	if (readings.length === 0) return undefined;
 	const resolvedApi = defaultApiFor(readings, api);
 	const found = new Set<string>();
+	const add = (value: unknown) => typeof value === "string" && found.add(value);
 	for (const reading of readings) {
-		const bindings = matchingOptions(reading, resolvedApi).flatMap((o) =>
-			o.settings.filter((s) => s.location === "body"),
+		const lifetimeFields = matchingOptions(reading, resolvedApi).flatMap((option) =>
+			option.settings.filter((s) => s.location === "body" && s.value === option.profile),
 		);
-		if (bindings.length === 0 && reading.provider === "openai" && resolvedApi === "responses") {
-			const reqTtl = atPointer(payload, "/prompt_cache_options/ttl");
-			if (typeof reqTtl === "string") found.add(reqTtl);
-			for (const { node } of cacheSites(payload)) {
-				const blkTtl = atPointer(node, "/prompt_cache_breakpoint/ttl");
-				if (typeof blkTtl === "string") found.add(blkTtl);
-			}
-			continue;
-		}
+		const openaiResponses = reading.provider === "openai" && resolvedApi === "responses";
+		if (lifetimeFields.length === 0 && openaiResponses) add(valueAt(payload, "/prompt_cache_options/ttl"));
 		const seenPaths = new Set<string>();
-		for (const s of bindings) {
-			if (s.path.endsWith("/type") || s.path.endsWith("/mode")) continue;
+		for (const s of lifetimeFields) {
 			const key = `${s.scope}:${s.path}`;
 			if (seenPaths.has(key)) continue;
 			seenPaths.add(key);
-			if (s.scope === "request") {
-				const v = atPointer(payload, s.path);
-				if (typeof v === "string") found.add(v);
-			} else {
-				for (const { node } of cacheSites(payload)) {
-					const v = atPointer(node, s.path);
-					if (typeof v === "string") found.add(v);
-				}
-			}
+			if (s.scope === "request") add(valueAt(payload, s.path));
+			else for (const { node } of cacheSites(payload)) add(valueAt(node, s.path));
 		}
-		if (reading.provider === "openai" && resolvedApi === "responses") {
-			for (const { node } of cacheSites(payload)) {
-				const blkTtl = atPointer(node, "/prompt_cache_breakpoint/ttl");
-				if (typeof blkTtl === "string") found.add(blkTtl);
-			}
-		}
+		if (openaiResponses)
+			for (const { node } of cacheSites(payload)) add(valueAt(node, "/prompt_cache_breakpoint/ttl"));
 	}
 	if (found.size > 1) return undefined;
 	return found.size === 1 ? ([...found][0] as string) : null;
@@ -211,6 +190,45 @@ const profileRelyOnSeconds = (reading: R.Reading, profileId: string | null, thro
 	return through ? through.rely_on_s : (prof.rely_on_s ?? null);
 };
 
+/** The request lifetime fields Pi's adapters write (its long tier's `24h`, its explicit mode's `ttl`), whatever an entry publishes. */
+const PI_LIFETIME_PATHS = ["/prompt_cache_retention", "/prompt_cache_options/ttl"];
+
+const bodySettings = (option: R.RetentionOption) =>
+	option.settings.filter((s) => s.location === "body").map((s) => ({ path: s.path, scope: s.scope, value: s.value }));
+
+/**
+ * The retention option a request in `tier` states on the route for `apiOrEndpoint`: on every reading the route
+ * reaches, the option of the tier's profile (`short_profile` or `long_profile`) published for the API, with its body
+ * settings and the request lifetime fields it clears (the entry's other options' and Pi's, less its own). Null where a
+ * reading publishes no such option, or the readings disagree. Nothing in it reads a model id or Pi's catalog.
+ */
+export function retentionWire(
+	catalog: R.ReadingsCatalog,
+	route: Route,
+	apiOrEndpoint: string | undefined,
+	tier: "short" | "long",
+): RetentionWire | null {
+	const readings = reached(catalog, route);
+	if (readings.length === 0) return null;
+	const api = piApiToReadingsApi(apiOrEndpoint);
+	const norm = R.normalizeFacts(api ? { api } : {});
+	const wires = readings.map((reading) => {
+		const retention = reading.cache.retention;
+		const profile = tier === "long" ? reading.cache.long_profile : reading.cache.short_profile;
+		if (retention.support !== "supported" || !profile) return null;
+		const options = retention.options.filter((o) => R.match(o.when, norm) === true);
+		const option = options.find((o) => o.profile === profile);
+		if (!option) return null;
+		const settings = bodySettings(option);
+		const own = new Set(settings.map((s) => s.path));
+		const others = options.flatMap(bodySettings).flatMap((s) => (s.scope === "request" ? [s.path] : []));
+		const clears = [...new Set([...others, ...PI_LIFETIME_PATHS])].filter((path) => !own.has(path));
+		return { profile, settings, clears };
+	});
+	const [first] = wires;
+	return first && wires.every((one) => R.structuralKey(one) === R.structuralKey(first)) ? first : null;
+}
+
 /** The long `cache.retention` option supported across every reading the route reaches for `apiOrEndpoint`, when `long > short`. */
 export function longOption(
 	catalog: R.ReadingsCatalog,
@@ -218,28 +236,15 @@ export function longOption(
 	apiOrEndpoint?: string,
 ): LongRetentionOption | null {
 	const readings = reached(catalog, route);
-	if (readings.length === 0) return null;
-	const api = piApiToReadingsApi(apiOrEndpoint);
-	const norm = api ? R.normalizeFacts({ api }) : R.normalizeFacts({});
 	const throughProxy = route.kind === "provimux";
-	const options = readings.map((reading) => {
-		const retention = reading.cache.retention;
-		const longProfile = reading.cache.long_profile;
-		if (retention.support !== "supported" || !longProfile) return null;
+	const gains = (reading: R.Reading) => {
 		const shortS = profileRelyOnSeconds(reading, reading.cache.short_profile, throughProxy);
-		const longS = profileRelyOnSeconds(reading, longProfile, throughProxy);
-		if (shortS === null || longS === null || !(longS > shortS)) return null;
-		const hit = retention.options.find((o) => o.profile === longProfile && R.match(o.when, norm) === true);
-		if (!hit) return null;
-		return {
-			value: hit.profile,
-			settings: hit.settings
-				.filter((s) => s.location === "body")
-				.map((s) => ({ path: s.path, scope: s.scope, value: s.value })),
-		};
-	});
-	const [first] = options;
-	return first && options.every((one) => R.structuralKey(one) === R.structuralKey(first)) ? first : null;
+		const longS = profileRelyOnSeconds(reading, reading.cache.long_profile, throughProxy);
+		return shortS !== null && longS !== null && longS > shortS;
+	};
+	const wire =
+		readings.length > 0 && readings.every(gains) ? retentionWire(catalog, route, apiOrEndpoint, "long") : null;
+	return wire && { value: wire.profile, settings: [...wire.settings] };
 }
 
 /**

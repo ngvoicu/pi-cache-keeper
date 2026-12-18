@@ -428,8 +428,8 @@ for (const windowMinutes of [120, 1440]) {
 		t.after(() => mock.timers.reset());
 		noNetwork(t);
 		withRetention(t, "long");
-		// Pi's request on a model that starts with the system prompt, gpt-5.6-cyber; this extension adds no 12-hour prefix
-		// beside Pi's 30 minutes (cached-request.ts), so the breakpoint here is one the request already carries.
+		// Pi's request on a model that starts with the system prompt, gpt-5.6-cyber; this extension adds no breakpoint of
+		// its own, so the breakpoint here is one the request already carries.
 		const real = MODELS.openai["gpt-5.6-cyber"];
 		const piSent = await adapterPayload(real, { maxTokens: 8192, cacheRetention: "long" }, systemAndUser);
 		assert.deepEqual(piSent.prompt_cache_options, { ttl: "30m" }, "the conversation: 30 minutes");
@@ -491,10 +491,10 @@ test("R7c/1: with the default settings (long retention) and Pi's tools, Claude o
 	const cases: [string, string, unknown, string][] = [
 		["anthropic", "claude-sonnet-4-6", { action: "stop" }, "lifetime 60 min"],
 		["moonshotai", "kimi-k3", { action: "stop" }, "lifetime 60 min"],
-		// With tools first in its request, no shared prefix: the conversation's 30 minutes only.
-		["openai", "gpt-6.1-sol", { action: "stop" }, "lifetime 30 min, providers.dev"],
-		// System prompt first and Pi's 30 minutes stated: no 12-hour prefix beside them, one lifetime, kept warm too.
-		["openai", "gpt-5.6-cyber", { action: "stop" }, "lifetime 30 min, providers.dev"],
+		// With tools first in its request: the conversation's 30 minutes only.
+		["openai", "gpt-6.1-sol", { action: "stop" }, "lifetime 30 min, published by providers.dev"],
+		// System prompt first and Pi's 30 minutes stated: one lifetime, kept warm too.
+		["openai", "gpt-5.6-cyber", { action: "stop" }, "lifetime 30 min, published by providers.dev"],
 	];
 	for (const [provider, id, decision, source] of cases) {
 		clock();
@@ -515,6 +515,7 @@ test("R7c/1: with the default settings (long retention) and Pi's tools, Claude o
 				? { answer: { cacheRead: 480_000, cacheWrite: 120_000, cacheWrite1h: 120_000 } }
 				: {}),
 			stream: viaRealAdapter(real),
+			started: true,
 		});
 		h.emit("agent_settled");
 		assert.deepEqual(h.decide(), decision, id);
@@ -533,7 +534,7 @@ test("R7c/1: GPT Responses with short retention states no lifetime: owned at 30 
 	const real = MODELS.openai["gpt-6.1-sol"];
 	const sent = await adapterPayload(real, { maxTokens: 8192, cacheRetention: "short" }, systemAndUser);
 	assert.equal(sent.prompt_cache_options, undefined, "the payload states no lifetime");
-	assert.ok(!JSON.stringify(sent).includes("prompt_cache_breakpoint"), "and has no shared prefix");
+	assert.ok(!JSON.stringify(sent).includes("prompt_cache_breakpoint"), "and has no breakpoint");
 	clock();
 	fresh({ compactBeforeExpiry: false });
 	const h = harness({

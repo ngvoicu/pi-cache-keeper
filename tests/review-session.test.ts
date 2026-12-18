@@ -2273,7 +2273,9 @@ test("Fable 5.2 on the Claude login through Provimux (106's list, adds 1h): the 
 				assert.match(status, new RegExp(`^cache warm · ${minutes}m left · `), `${label}: ${status}`);
 				assert.match(
 					shown,
-					new RegExp(`cache: ${minutes}m left \\(lifetime ${minutes} min, providers\\.dev\\)`),
+					new RegExp(
+						`cache: ${minutes}m left \\(lifetime ${minutes} min, published by providers\\.dev: measured by providers\\.dev\\)`,
+					),
 					label,
 				);
 				assert.match(

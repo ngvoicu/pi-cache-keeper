@@ -31,7 +31,7 @@ import { written } from "./lifetime-evidence.ts";
 import type { KeeperState, QuoteAsk } from "./profile-state.ts";
 import * as R from "./readings/index.ts";
 import type { RouteReader } from "./route-reader.ts";
-import { carriedLifetime, claudeBlockFromPayload, regionFromPayload, shownValues } from "./shown.ts";
+import { carriedLifetime, claudeBlockFromPayload, reached, regionFromPayload, shownValues } from "./shown.ts";
 
 /** The ONLY `registry.streamSimple` call site in `pi-cache-keeper` (requires an `Approved` quote). */
 export const dispatchStream = (
@@ -163,7 +163,9 @@ export class PaidGate {
 			: undefined;
 		const payload = ask.request?.payload;
 		const read = payload ? carriedLifetime(held, route, payload, ask.model.api) : null;
-		const several =
+		// No one lifetime can be read on a route that shows an entry: the request states several, or the route reaches
+		// no reading with cache data (a listing-only entry, or one not held). Refused alike, each for its own reason.
+		const unread =
 			read === undefined &&
 			shownValues(held, route, {
 				input_tokens: 0,
@@ -172,8 +174,10 @@ export class PaidGate {
 				at: this.state.profile.start.at,
 				api: ask.model.api,
 			}).entries.length > 0;
-		if (several)
-			return { ok: false as const, reason: "the request carries more than one cache lifetime", halt: true };
+		if (unread) {
+			const reason = reached(held, route).length === 0 ? REFUSED.noCacheData : REFUSED.severalLifetimes;
+			return { ok: false as const, reason, halt: true };
+		}
 		const carried = read ?? null;
 		const claudeBlock = claudeBlockFromPayload(ask.model.api, payload);
 		const payloadRegion = regionFromPayload(payload);

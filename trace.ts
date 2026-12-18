@@ -81,7 +81,7 @@ export interface CompactTrace {
 	sessionFile?: string;
 	lastRequest?: { secondsAgo: number; messages: number; promptTokens?: number; newMessages: number };
 	cache?: { lifetimeSeconds?: number; source?: string; expiresInSeconds?: number };
-	request?: { thinking: string; bridgeFork: boolean; toolChoiceNone: boolean; sharedPrefix: boolean };
+	request?: { thinking: string; bridgeFork: boolean; toolChoiceNone: boolean };
 	response?: { stopReason: string; seconds: number; usage: TraceUsage; summaryChars: number; error?: string };
 	/** Pi's own compaction: its input tokens and its cost at the savings card. */
 	piEstimate?: { input: number; cost: number };

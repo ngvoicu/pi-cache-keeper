@@ -237,7 +237,14 @@ function lifetimeParts(view: LifetimesView): Part[] {
 			const text = !known ? unknownText : value.seconds === 0 ? "no safe lifetime" : lifetimeValueText(value);
 			const base: Tone | undefined = inUse ? undefined : "dim";
 			const form: Form = [segment(`${tier} `, base), segment(text, known ? base : "dim")];
-			const notes = narrow ? [] : [...(inUse ? ["in use"] : []), ...(importedValue(value) ? ["imported"] : [])];
+			const held = tier === "long" && !inUse && view.longHeld;
+			const notes = narrow
+				? []
+				: [
+						...(inUse ? ["in use"] : []),
+						...(importedValue(value) ? ["imported"] : []),
+						...(held ? [held === "not chosen" ? "not chosen" : "held back"] : []),
+					];
 			if (notes.length > 0) form.push(segment(` (${notes.join(", ")})`, "dim"));
 			return form;
 		});

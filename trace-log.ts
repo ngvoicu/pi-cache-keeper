@@ -1,4 +1,5 @@
 // The `/cache-keeper` log: one line per trace record, the details under a compaction, and its comparison with Pi's.
+import { lifetimeSourceText } from "./cache-state.ts";
 import { cachedPercent, formatDuration, formatTokens, formatWindow } from "./format.ts";
 import { formatUsd } from "./keep-warm.ts";
 import {
@@ -191,7 +192,7 @@ export function traceDetails(record: CompactTrace): string[] {
 		const lifetime =
 			cache.lifetimeSeconds === undefined
 				? "lifetime unknown"
-				: `lifetime ${formatDuration(cache.lifetimeSeconds * 1000)} (${cache.source})`;
+				: `lifetime ${formatDuration(cache.lifetimeSeconds * 1000)} (${lifetimeSourceText(cache.source ?? "")})`;
 		const left =
 			cache.expiresInSeconds === undefined ? "" : `, ${formatDuration(cache.expiresInSeconds * 1000)} left`;
 		lines.push(`cache: ${lifetime}${left}`);
@@ -204,7 +205,6 @@ export function traceDetails(record: CompactTrace): string[] {
 	}
 	if (request) {
 		const extras = [
-			request.sharedPrefix ? "shared 12h prefix" : "",
 			request.toolChoiceNone ? "tool_choice none" : "",
 			request.bridgeFork ? "Claude Code fork" : "",
 		].filter(Boolean);

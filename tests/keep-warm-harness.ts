@@ -38,6 +38,8 @@ export const writeStop = (at: number, target = dir) => writeStopAt(at, target);
 
 export const { getProfileRuntime, resetProfileRuntime } = await import("../runtime.ts");
 
+const { sentByRuntime } = await import("./runtime-seam.ts");
+
 export const { canonicalDir, createReadingsCatalog, readingsCachePath } = await import("../readings/index.ts");
 
 export const {
@@ -125,6 +127,11 @@ export interface Options {
 	session?: string;
 	/** Pi is signed in to the model's provider with a subscription login (its `-login` reading: billed on the plan). */
 	login?: boolean;
+	/**
+	 * Pi starts the session (`session_start`) before the first message, as it always does: the extension then writes
+	 * every request Pi's runtime sends (retention.ts), this first turn included. Without, the turn is the one given.
+	 */
+	started?: boolean;
 }
 
 // The store the harnesses saved for their models (each model's own values, the last harness's for a model it shares),
@@ -270,6 +277,64 @@ export function harness(options: Options = {}) {
 		attempts: 0,
 		beforePayload: undefined as (() => void) | undefined,
 	};
+	// Pi's model runtime: the fake transport each call reaches, through retention.ts's wrapper once a session binds it.
+	const runtime: Record<string, unknown> = {
+		streamSimple: (
+			_model: unknown,
+			_context: unknown,
+			options2: Record<string, unknown> & { onPayload: (p: unknown) => unknown; signal: AbortSignal },
+		) => {
+			state.attempts++;
+			state.beforePayload?.();
+			if (options.stream) {
+				return options.stream({
+					...options2,
+					onPayload: async (params: unknown) => {
+						const out = await options2.onPayload(params);
+						warms.push({ payload: out, options: options2, at: Date.now(), attempt: state.attempts });
+						return out;
+					},
+				});
+			}
+			let payload: unknown;
+			let thrown: unknown;
+			try {
+				payload = options2.onPayload(options.params ?? { model: "rebuilt", max_tokens: 1, messages: [] });
+			} catch (error) {
+				thrown = error;
+			}
+			if (thrown) return { result: () => Promise.reject(thrown) };
+			// The adapter's send: through the extension's transport, checked there.
+			let refusedAtSend: unknown;
+			const sentThrough = sendThrough(options2 as never).catch((error) => (refusedAtSend = error));
+			warms.push({ payload, options: options2, at: Date.now(), attempt: state.attempts });
+			const n = warms.length;
+			const answer = respond?.(n) ?? {};
+			const usage = refreshUsage(answer.usage);
+			const response = { stopReason: answer.stopReason ?? "stop", errorMessage: answer.errorMessage, usage };
+			return {
+				result: () =>
+					sentThrough.then(() => {
+						if (refusedAtSend) throw refusedAtSend;
+						return options.hold?.(n)
+							? new Promise((resolve) => {
+									pending = () => resolve(response);
+									// A transport that does not pass the cancellation on keeps the request open.
+									if (!state.ignoresAbort)
+										options2.signal.addEventListener("abort", () =>
+											resolve({
+												stopReason: "aborted",
+												usage: state.abortReports
+													? usage
+													: refreshUsage({ input: 0, output: 0, cacheRead: 0 }),
+											}),
+										);
+								})
+							: response;
+					}),
+			};
+		},
+	};
 	const statuses: { at: number; text: string | undefined }[] = [];
 	const notes: string[] = [];
 	// Every notice with its level, also those a command's output clears from `notes`.
@@ -317,61 +382,9 @@ export function harness(options: Options = {}) {
 			isUsingOAuth: () => options.login === true,
 			getProvider: () => (options.login ? { auth: { oauth: { isSubscription: true } } } : undefined),
 			getAvailable: () => [ctx.model],
-			streamSimple: (
-				_model: unknown,
-				_context: unknown,
-				options2: Record<string, unknown> & { onPayload: (p: unknown) => unknown; signal: AbortSignal },
-			) => {
-				state.attempts++;
-				state.beforePayload?.();
-				if (options.stream) {
-					return options.stream({
-						...options2,
-						onPayload: async (params: unknown) => {
-							const out = await options2.onPayload(params);
-							warms.push({ payload: out, options: options2, at: Date.now(), attempt: state.attempts });
-							return out;
-						},
-					});
-				}
-				let payload: unknown;
-				let thrown: unknown;
-				try {
-					payload = options2.onPayload(options.params ?? { model: "rebuilt", max_tokens: 1, messages: [] });
-				} catch (error) {
-					thrown = error;
-				}
-				if (thrown) return { result: () => Promise.reject(thrown) };
-				// The adapter's send: through the extension's transport, checked there.
-				let refusedAtSend: unknown;
-				const sentThrough = sendThrough(options2 as never).catch((error) => (refusedAtSend = error));
-				warms.push({ payload, options: options2, at: Date.now(), attempt: state.attempts });
-				const n = warms.length;
-				const answer = respond?.(n) ?? {};
-				const usage = refreshUsage(answer.usage);
-				const response = { stopReason: answer.stopReason ?? "stop", errorMessage: answer.errorMessage, usage };
-				return {
-					result: () =>
-						sentThrough.then(() => {
-							if (refusedAtSend) throw refusedAtSend;
-							return options.hold?.(n)
-								? new Promise((resolve) => {
-										pending = () => resolve(response);
-										// A transport that does not pass the cancellation on keeps the request open.
-										if (!state.ignoresAbort)
-											options2.signal.addEventListener("abort", () =>
-												resolve({
-													stopReason: "aborted",
-													usage: state.abortReports
-														? usage
-														: refreshUsage({ input: 0, output: 0, cacheRead: 0 }),
-												}),
-											);
-									})
-								: response;
-						}),
-				};
-			},
+			runtime,
+			// Pi's registry hands every call to its runtime (model-registry.js), where retention.ts writes the request.
+			streamSimple: (...args: unknown[]) => (runtime.streamSimple as (...a: unknown[]) => unknown)(...args),
 		},
 		compact: () => {
 			state.compacts++;
@@ -379,17 +392,25 @@ export function harness(options: Options = {}) {
 		},
 	};
 	const emit = (event: string, payload: unknown = {}) => handlers.get(event)?.(payload, ctx);
+	// Pi's turn passes the runtime too: the request as the bound instance writes it is the one sent.
+	const asSent = (payload: unknown) => sentByRuntime(runtime, ctx.model as never, payload);
 	// One real request: Pi builds the context, sends the payload (the bridge sends none), the answer lands.
 	const request = (messages: unknown[], payload: unknown, answer: unknown) => {
 		emit("context_with_system", { messages });
 		if (options.bridge) emit("message_start", { message: answer });
-		else emit("before_provider_request", { payload });
+		else emit("before_provider_request", { payload: asSent(payload) });
 		const report = options.report ?? gatewayReport;
 		if (first && report) deliverGatewayReport(bridge, report);
 		first = false;
 		emit("message_end", { message: answer });
 	};
 	let first = true;
+	if (options.started) {
+		const turn = branch.splice(-2);
+		emit("session_start", { type: "session_start", reason: "startup" });
+		emit("agent_start");
+		branch.push(...turn);
+	}
 	request([user], sent, reply);
 	// A run after the first: false is cancelled before any request goes out; true sends one whose answer reads the
 	// cache; "aborted" sends one that is aborted after reading the cache; "error" sends one that fails before using it;
@@ -664,6 +685,7 @@ export const useGateway = (
 		report: unknown;
 		keeperPinSupported?: boolean;
 		keeperPinFormats?: readonly ("messages" | "responses")[];
+		keeperRecord?: "lifetime";
 	},
 ) => {
 	const path = readingsCachePath(dir);
@@ -674,6 +696,7 @@ export const useGateway = (
 			agentDir: dir,
 			keeperPinSupported: setup.keeperPinSupported ?? false,
 			...(setup.keeperPinFormats ? { keeperPinFormats: setup.keeperPinFormats } : {}),
+			...(setup.keeperRecord ? { keeperRecord: setup.keeperRecord } : {}),
 			catalog: createReadingsCatalog(
 				disk.meta.body,
 				Object.values(disk.providers).map((p) => p.body.data),
@@ -786,12 +809,12 @@ export const pinnedAnswer =
 	(
 		bridge: () => ReturnType<typeof createFakeProvimuxBridge> | undefined,
 		sent: WireRequest[],
-		receipt: { account?: string; entry?: string; billingMode?: string | null } = {},
+		receipt: { model?: string; account?: string; entry?: string; billingMode?: string | null } = {},
 	) =>
 	(request: WireRequest) => {
 		sent.push(request);
 		bridge()!.emitKeeperOutcome({
-			modelId: PMX_GPT.id,
+			modelId: receipt.model ?? PMX_GPT.id,
 			account: receipt.account ?? PMX_ACCOUNT,
 			entry: (receipt.entry ?? PMX_GPT_REF) as never,
 			billingMode: receipt.billingMode === undefined ? "per_use" : receipt.billingMode,

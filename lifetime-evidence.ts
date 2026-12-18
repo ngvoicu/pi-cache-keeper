@@ -27,6 +27,10 @@
  * disagreement ends warming permanently for the period (`warmer === "nobody"`, keeping Pi's warmer stopped).
  */
 
+/** The lifetime a cache marker is timed on: the published one of an option it states (stated-lifetime.ts), else its own. */
+export const markerMs = (marker: { ms?: number; published?: number }): number | undefined =>
+	marker.published ?? marker.ms;
+
 /** The lifetimes of the two caches an answer can report writing to (Anthropic, Bedrock). */
 export const FIVE_MINUTES_MS = 300_000;
 export const ONE_HOUR_MS = 3_600_000;

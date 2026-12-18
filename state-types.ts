@@ -1,7 +1,6 @@
 /**
  * Shared state interfaces, text constants, and pure helper utilities for `pi-cache-keeper`.
  */
-import { createHash } from "node:crypto";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { Api, Model, Usage } from "@earendil-works/pi-ai";
 import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
@@ -12,7 +11,7 @@ import { REFUSED, type DispatchInput, type Quote } from "./dispatch.ts";
 import { warmLeadMs, type requestCache, type WarmBudget, type WarmSpending } from "./keep-warm.ts";
 import type { Upstream } from "./models-overrides.ts";
 import type * as R from "./readings/index.ts";
-import type { RetentionTier } from "./retention.ts";
+import type { HeldBackReason } from "./retention.ts";
 import type { WithoutHit } from "./runtime.ts";
 import type { TimerContext, TraceUsage, WarmStop } from "./trace.ts";
 import type { WarmPhase } from "./warm-period.ts";
@@ -25,12 +24,23 @@ export interface CapturedRequest {
 	answeredAt?: number;
 	tier: "short" | "long";
 	cache?: ReturnType<typeof requestCache>;
-	sharedPrefix?: boolean;
 	sentSeq?: number;
 	answeredSeq?: number;
 	resent?: boolean;
 	/** The lifetime providers.dev published when its answer settled (expiry-facts.ts's `publishedLifetime`). */
 	settledLifetime?: number | null;
+}
+
+/** A `long` request written with the published short option (request-retention.ts): which model, why, the two profiles. */
+export interface HeldBack {
+	model: string;
+	reason: HeldBackReason;
+	/** The long profile held back. */
+	long: string;
+	/** The short profile asked instead; null where none is published to write (the request goes as Pi built it). */
+	used: string | null;
+	/** Said before the model's first request: what the session asks is not known yet. */
+	ahead?: true;
 }
 
 export interface RouteReport {
@@ -199,11 +209,6 @@ export function ifSessionAlive(action: () => void): void {
 	try {
 		action();
 	} catch {}
-}
-
-/** The key a project's sessions share their prefix under when effective retention is `"long"`. */
-export function sharedPrefixKey(cwd: string, retention: RetentionTier): string | undefined {
-	return retention === "long" ? `pi-${createHash("sha256").update(cwd).digest("hex").slice(0, 40)}` : undefined;
 }
 
 export function traceUsage(usage: Usage, cost: number | null): TraceUsage {

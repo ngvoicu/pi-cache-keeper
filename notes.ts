@@ -28,9 +28,11 @@ import {
 	hhmm,
 	inputTokensOf,
 	MODEL_DATA_OFF_WARM,
+	type HeldBack,
 	type KeeperState,
 } from "./profile-state.ts";
 import { piWarmMisfit } from "./pi-warm-fit.ts";
+import { heldBackSentence, profileFacts, writePrices } from "./request-retention.ts";
 import type { RouteReader } from "./route-reader.ts";
 import {
 	addsUnknown,
@@ -226,24 +228,63 @@ export class StatusNotes {
 		return `on${m("compactBeforeExpiry")}, from ${formatTokens(minContextTokens)} tokens of context${m("minContextTokens")} (armed on ${current.model}; ${EXPIRY_SEND_CHECKS}): in the last ${EXPIRY_LEAD_MS / 1000} s before the cache expires, while Pi is idle with no message queued and the cache can be read, it starts a compaction from the still-warm cache; when that succeeds, your next message writes a summary and the recent messages again, not the whole session${caveatText(current)}`;
 	};
 
+	/**
+	 * The retention setting, what it asks of the model in use (providers.dev's option for the tier, where its lifetime is
+	 * from, what writing it costs) and what this session asks; where `long` is held back, why.
+	 */
 	retentionNote = (model: Model<Api> | undefined): string => {
 		if (model?.api === BRIDGE_API) return "set by Claude Code";
 		const retention = this.state.rawRetention();
-		const here = model ? `${model.provider}/${model.id}` : undefined;
-		if (retention === "long") {
-			const long = model ? this.routes.longFor(model) : null;
-			const option = !here
-				? ""
-				: long
-					? `; for ${here} providers.dev publishes the long option ${long.value}`
-					: `; for ${here} providers.dev publishes no long option for this request's endpoint, so none is asked for beyond what Pi's adapter sends`;
-			return `long: Pi asks for the longer cache where its adapter for the provider can (writing it can cost more)${option}`;
-		}
-		if (retention === "short") {
-			const ms = model ? this.routes.defaultMsOf(model) : undefined;
-			return `short: Pi asks for its default cache${here ? ` (for ${here} providers.dev publishes ${ms === undefined ? "no default lifetime" : `a default of ${formatDuration(ms)}`})` : ""}`;
-		}
-		return retention;
+		if (retention !== "long" && retention !== "short") return retention;
+		const what = `${retention}: asks the ${retention} lifetime providers.dev publishes for the model in use`;
+		if (!model) return what;
+		const here = `${model.provider}/${model.id}`;
+		const held = retention === "long" ? (this.state.heldBackOn(model) ?? this.heldBackAhead(model)) : undefined;
+		if (held) return heldBackSentence(this.routes, model, held);
+		const wire = this.routes.wireFor(model, retention);
+		if (!wire)
+			return `${what}; on ${here} providers.dev publishes no ${retention} option for this request's endpoint, so none is asked beyond what Pi's adapter sends`;
+		const { source } = profileFacts(this.routes, model, wire.profile);
+		const asked = this.routes.wireFor(model, this.routes.tierFor(model))?.profile;
+		return `${what}. On ${here}: ${wire.profile}${source ? ` (${source})` : ""}; ${writePrices(this.routes, model, [wire.profile])}.${asked ? ` This session asks ${asked}.` : ""}`;
+	};
+
+	/**
+	 * Before `model`'s first request is written, why its `long` would be held back (route-reader.ts's `longHeldBack`),
+	 * with no claim of what it asks: a request Pi builds as 0.14 sent it keeps the long option.
+	 */
+	private heldBackAhead = (model: Model<Api>): HeldBack | undefined => {
+		const reason = this.routes.requestOf(model) ? undefined : this.routes.longHeldBack(model);
+		const long = reason && this.routes.wireFor(model, "long");
+		if (!reason || !long) return undefined;
+		const key = `${model.provider}/${model.id}`;
+		return {
+			model: key,
+			reason,
+			long: long.profile,
+			used: this.routes.wireFor(model, "short")?.profile ?? null,
+			ahead: true,
+		};
+	};
+
+	/** Both published options of `model` and their write prices: "On m: long 12h, cache writes $20.00 per 1M tokens; short 30m, $10.00." */
+	retentionChoice = (model: Model<Api> | undefined): string => {
+		if (!model || model.api === BRIDGE_API) return "";
+		const here = `${model.provider}/${model.id}`;
+		const options = (["long", "short"] as const).flatMap((tier) => {
+			const wire = this.routes.wireFor(model, tier);
+			return wire
+				? [{ tier, profile: wire.profile, write: profileFacts(this.routes, model, wire.profile).write }]
+				: [];
+		});
+		if (options.length === 0)
+			return `On ${here} providers.dev publishes no retention option for this request's endpoint.`;
+		const unitAt = options.findIndex((option) => option.write !== null);
+		const priced = options.map(({ tier, profile, write }, index) => {
+			if (write === null) return `${tier} ${profile}, no published write price`;
+			return `${tier} ${profile}, ${index === 0 ? "cache writes " : ""}${write}${index === unitAt ? " per 1M tokens" : ""}`;
+		});
+		return `On ${here}: ${priced.join("; ")}.`;
 	};
 
 	/** Where Pi's own warming does not fit the cache in use (pi-warm-fit.ts): that it is told to stop, and why. */

@@ -194,6 +194,8 @@ async function runPairedIncompleteScenario(
 			// A pi-provimux before per-format pins reads keeperPinSupported, one after it keeperPinFormats: neither pins.
 			keeperPinSupported: () => false,
 			keeperPinFormats: () => [],
+			// One that reports the gateway's keeper record reads it too: this gateway does not say so.
+			keeperRecord: () => undefined,
 			onChange: () => () => {},
 			sources: () => ({
 				protocol: proto(),

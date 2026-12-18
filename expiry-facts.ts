@@ -24,10 +24,11 @@ import {
 import { REFUSED } from "./dispatch.ts";
 import { expiryMissOf } from "./expiry-miss.ts";
 import { formatTokens } from "./format.ts";
-import { requestCache } from "./keep-warm.ts";
+import { markerMs } from "./lifetime-evidence.ts";
 import type { PaidGate } from "./paid-gate.ts";
 import { EXPIRY_UNKNOWN, type CapturedRequest, type KeeperState } from "./profile-state.ts";
 import type { RouteReader } from "./route-reader.ts";
+import { routedRequestCache } from "./stated-lifetime.ts";
 
 /** What the triggers and the status read: the keeper's state, its routes, the paid gate and the clock. */
 export interface CompactorParts {
@@ -56,12 +57,16 @@ function requestProblem(captured: boolean, view: CacheView | undefined): string 
 export const publishedLifetime = (routes: RouteReader, model: Model<Api>, request: CapturedRequest): number | null =>
 	routes.readFor(model, undefined, { request }, undefined, routes.liveCatalog()).values.lifetime_s;
 
-/** The lifetimes, in ms, a request's own cache markers state (OpenAI's and Kimi's `ttl`); none for an implied one. */
+/**
+ * The lifetimes, in ms, a request's own cache markers state (OpenAI's and Kimi's `ttl`), each as it is timed: a published
+ * option of the route on its published lifetime (stated-lifetime.ts); none for an implied one.
+ */
 function statedLifetimes(routes: RouteReader, request: CapturedRequest): number[] {
 	const cache =
-		request.cache ??
-		(request.payload ? requestCache(request.payload, routes.longFor(request.model)?.value) : undefined);
-	return cache?.markers.flatMap((marker) => (marker.ms !== undefined && !marker.implied ? [marker.ms] : [])) ?? [];
+		request.cache ?? (request.payload ? routedRequestCache(routes, request.model, request.payload) : undefined);
+	return (
+		cache?.markers.flatMap((marker) => (marker.ms !== undefined && !marker.implied ? [markerMs(marker)!] : [])) ?? []
+	);
 }
 
 /**

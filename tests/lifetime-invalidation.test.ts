@@ -1399,6 +1399,7 @@ test("valid controls: direct 1h, Provimux adds:1h (incl. Fable 3300s), direct 5m
 		model: kimi,
 		sent: await adapterPayload(kimi, { maxTokens: 8192, cacheRetention: "long" }, systemAndUser),
 		stream: viaRealAdapter(kimi),
+		started: true,
 	});
 	assert.equal(await ownedRefresh(kimiH, HOUR), 3_421_000, "Kimi openai-completions 1h refreshes");
 });

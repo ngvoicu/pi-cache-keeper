@@ -29,6 +29,10 @@ const REPORTED_TIER_SECONDS = { short: 300, long: 3600 } as const;
 /** Where a lifetime the model data gives comes from, as the footer and the log say it. */
 export const DATA_LIFETIME = "providers.dev";
 
+/** Where a lifetime is from, as `/cache-keeper` and the log say it: the model data's is the one providers.dev publishes. */
+export const lifetimeSourceText = (source: string, detail?: string): string =>
+	source === DATA_LIFETIME ? `published by providers.dev${detail ? `: ${detail}` : ""}` : source;
+
 export interface CacheState {
 	lifetime?: { ms: number; source: string };
 	cached: boolean;

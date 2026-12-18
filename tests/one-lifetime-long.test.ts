@@ -1,17 +1,38 @@
-// A 30-minute conversation that starts with the system prompt, under the default `cacheRetention: "long"`: Pi's long
-// tier states `prompt_cache_options.ttl: "30m"` and the 12-hour shared prefix is not added beside it
-// (cached-request.ts `withSharedPrefixCache`), so the request keeps one lifetime and keep-warm, cached compaction and
-// compacting before expiry all stay with this extension. Through the real extension and Pi's real Responses adapter,
-// on providers.dev's published values for each id: the two healthcare ids on OpenAI's API, whose switches D6 writes
-// (published-override.ts), and GPT-6.3 Astra through Provimux, where pi-provimux turns
+// A conversation that starts with the system prompt, under `cacheRetention: "long"`: the request states one lifetime,
+// Pi's 30 minutes or, with long chosen, the 12 hours providers.dev publishes written in their place (request-retention.ts),
+// so keep-warm, cached compaction and compacting before expiry all stay with this extension. Through the real extension
+// and Pi's real Responses adapter, on providers.dev's published values for each id: the two healthcare ids on OpenAI's
+// API, whose switches published-override.ts writes, and GPT-6.3 Astra through Provimux, where pi-provimux turns
 // `supportsMidConvoSystemMessages` off (the dataset does not state `system_updates` for it).
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
 import { publishedOverride } from "../published-override.ts";
 import { piRoute } from "../shown.ts";
 import { catalogOf, type FixtureReading, OPENAI_RETENTION, store, summary, writeStore } from "./data-fixture.ts";
-import { MODELS, adapterPayload, noNetwork, systemAndUser, viaRealAdapter, withRetention } from "./keep-warm-cases.ts";
-import { HOUR, PMX_ACCOUNT, clock, dir, fresh, harness, useGateway } from "./keep-warm-harness.ts";
+import {
+	MODELS,
+	adapterPayload,
+	noNetwork,
+	systemAndUser,
+	viaRealAdapter,
+	rebuilt,
+	withRetention,
+} from "./keep-warm-cases.ts";
+import {
+	HOUR,
+	PMX_ACCOUNT,
+	clock,
+	dir,
+	fresh,
+	harness,
+	pinnedAnswer,
+	readSettings,
+	sendResponses,
+	useGateway,
+	type WireRequest,
+} from "./keep-warm-harness.ts";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 type Rates = { above?: number; input: number; output: number; read: number; write?: { "30m": number; "12h": number } };
 
@@ -28,6 +49,64 @@ const published = (ref: string, rates: Rates[]): FixtureReading =>
 			value: { input, output, cache_read: read, ...(write ? { cache_write: write } : {}) },
 		})),
 	});
+
+const ASTRA_ID = "gpt-6.3-astra";
+/** GPT-6.3 Astra as pi-provimux registers it: with its tools-first switch, but no developer messages after the first turn. */
+const ASTRA = {
+	provider: "provimux",
+	id: ASTRA_ID,
+	api: "openai-responses",
+	baseUrl: "http://127.0.0.1:19002/v1",
+	reasoning: true,
+	input: ["text"],
+	contextWindow: 922_000,
+	maxTokens: 128_000,
+	cost: { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 },
+	compat: {
+		supportsAdditionalTools: true,
+		supportsMidConvoSystemMessages: false,
+		supportsExplicitPromptCacheMode: true,
+		supportsLongCacheRetention: true,
+	},
+};
+
+/** A Provimux gateway serving it from OpenAI's API with one account, its 30-minute and 12-hour write prices published. */
+function astraThroughProvimux(t: { after: (fn: () => void) => void }, keeperRecord?: "lifetime") {
+	const ref = `openai/${ASTRA_ID}`;
+	const forecast = {
+		gateway_protocol: 3 as const,
+		account: PMX_ACCOUNT,
+		model: ASTRA_ID,
+		answered: [ref as never],
+		expected: ref as never,
+		adds: {},
+		billing_mode: "per_use",
+	};
+	useGateway(t, {
+		readings: [
+			published(ref, [
+				{ above: 272_000, input: 16, output: 60, read: 0.8, write: { "30m": 20, "12h": 40 } },
+				{ input: 8, output: 40, read: 0.4, write: { "30m": 10, "12h": 20 } },
+			]),
+		],
+		keeperPinSupported: true,
+		keeperPinFormats: ["messages", "responses"],
+		...(keeperRecord ? { keeperRecord } : {}),
+		report: {
+			provider: "provimux",
+			model: ASTRA_ID,
+			upstreams: [{ account: PMX_ACCOUNT, entry: ref, billingMode: "per_use" }],
+		},
+		routes: {
+			[ASTRA_ID]: {
+				modelId: ASTRA_ID,
+				ownedBy: "openai",
+				registeredApi: "openai-responses",
+				accounts: [{ provider: "openai", kind: "apikey" as const, priority: 10, host: null, forecast }],
+			},
+		},
+	});
+}
 
 /** Pi's long-tier request: the conversation's 30 minutes stated, the system prompt first. */
 async function longTurn(model: { api: string }) {
@@ -49,7 +128,7 @@ async function idlePeriod(h: ReturnType<typeof harness>) {
 
 const NOT_MIXED = /more than one cache lifetime|several cache lifetimes|sent 30m \+ 12h/;
 
-test("a 30-minute system-first turn on a healthcare id whose switches D6 writes keeps one lifetime: cached compaction and compacting before expiry stay with this extension, and keep-warm is Pi's only for want of a write price", async (t) => {
+test("a 30-minute system-first turn on a healthcare id whose published switches models.json gets keeps one lifetime: cached compaction and compacting before expiry stay with this extension, and keep-warm is Pi's only for want of a write price", async (t) => {
 	t.after(() => mock.timers.reset());
 	noNetwork(t);
 	withRetention(t, "long");
@@ -95,61 +174,11 @@ test("a 30-minute system-first turn on Provimux GPT-6.3 Astra (supportsMidConvoS
 	t.after(() => mock.timers.reset());
 	noNetwork(t);
 	withRetention(t, "long");
-	const id = "gpt-6.3-astra";
-	const ref = `openai/${id}`;
-	// As pi-provimux registers it: with its tools-first switch, but no developer messages after the first turn.
-	const model = {
-		provider: "provimux",
-		id,
-		api: "openai-responses",
-		baseUrl: "http://127.0.0.1:19002/v1",
-		reasoning: true,
-		input: ["text"],
-		contextWindow: 922_000,
-		maxTokens: 128_000,
-		cost: { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 },
-		compat: {
-			supportsAdditionalTools: true,
-			supportsMidConvoSystemMessages: false,
-			supportsExplicitPromptCacheMode: true,
-			supportsLongCacheRetention: true,
-		},
-	};
+	const model = ASTRA;
 	const sent = await longTurn(model);
 	clock();
 	fresh({ keepWarmMinutes: 120, compactBeforeExpiry: true, minContextTokens: 100_000 });
-	const forecast = {
-		gateway_protocol: 3 as const,
-		account: PMX_ACCOUNT,
-		model: id,
-		answered: [ref as never],
-		expected: ref as never,
-		adds: {},
-		billing_mode: "per_use",
-	};
-	useGateway(t, {
-		readings: [
-			published(ref, [
-				{ above: 272_000, input: 16, output: 60, read: 0.8, write: { "30m": 20, "12h": 40 } },
-				{ input: 8, output: 40, read: 0.4, write: { "30m": 10, "12h": 20 } },
-			]),
-		],
-		keeperPinSupported: true,
-		keeperPinFormats: ["messages", "responses"],
-		report: {
-			provider: "provimux",
-			model: id,
-			upstreams: [{ account: PMX_ACCOUNT, entry: ref, billingMode: "per_use" }],
-		},
-		routes: {
-			[id]: {
-				modelId: id,
-				ownedBy: "openai",
-				registeredApi: "openai-responses",
-				accounts: [{ provider: "openai", kind: "apikey" as const, priority: 10, host: null, forecast }],
-			},
-		},
-	});
+	astraThroughProvimux(t);
 	const h = harness({ model, sent, stream: viaRealAdapter(model) });
 	const { decided, shown, refreshes, compacts } = await idlePeriod(h);
 	assert.doesNotMatch(shown, NOT_MIXED);
@@ -167,4 +196,110 @@ test("a 30-minute system-first turn on Provimux GPT-6.3 Astra (supportsMidConvoS
 	assert.ok(!JSON.stringify(refresh).includes("prompt_cache_breakpoint"));
 	// The refresh fails here (nothing is sent), which ends warming; compacting before expiry then runs.
 	assert.equal(compacts, 1, "compacted 20 s before the 30 minutes ran out");
+});
+
+test("a 12-hour system-first turn on Provimux GPT-6.3 Astra, long chosen and the gateway's keeper record lasting it: the turn, its refresh and its summary state 12 hours alone and go out pinned at 12h, the refresh 36 minutes before the 12 hours end", async (t) => {
+	t.after(() => mock.timers.reset());
+	noNetwork(t);
+	withRetention(t, "long");
+	const sent = await longTurn(ASTRA);
+	clock();
+	fresh({ keepWarmMinutes: 1440, compactBeforeExpiry: false, minContextTokens: 100_000 });
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({ ...readSettings(), cacheKeeperLongChosen: true }));
+	astraThroughProvimux(t, "lifetime");
+	// The gateway answers each pinned send and reports its receipt; what reached it is kept.
+	const wire: WireRequest[] = [];
+	const h = harness({
+		model: ASTRA,
+		sent,
+		started: true,
+		answer: { cacheRead: 600_000, cacheWrite: 0 },
+		stream: (o) => ({
+			result: async () => {
+				const summary = o.maxTokens !== 1;
+				const payload = await o.onPayload(rebuilt(ASTRA.api, sent, summary));
+				const answer = pinnedAnswer(() => h.gateway, wire, { model: ASTRA_ID, entry: `openai/${ASTRA_ID}` });
+				const response = await sendResponses(o.fetch as typeof fetch, payload, String(o.sessionId), answer);
+				if (!response.ok)
+					return {
+						stopReason: "error",
+						errorMessage: `${response.status} ${await response.text()}`,
+						content: [],
+						usage: h.usage({ input: 0, output: 0, cacheRead: 0 }),
+					};
+				return {
+					stopReason: "stop",
+					content: [{ type: "text", text: summary ? "The summary." : "" }],
+					usage: h.usage(),
+				};
+			},
+		}),
+	});
+	h.emit("agent_settled");
+	assert.deepEqual(h.decide(), { action: "stop" }, "Pi's warming is stopped: this extension keeps the cache warm");
+	const shown = await h.command("cache-keeper");
+	assert.doesNotMatch(shown, NOT_MIXED);
+	assert.match(shown, /\ncache: 12h left \(lifetime 12 h, published by providers\.dev, asked by the request\)/);
+	assert.match(shown, /This session asks 12h\./);
+	// The turn went out at 1 s: one refresh 41,040 s after it, 36 minutes before the 12 hours end.
+	await h.idle(41_042_000);
+	assert.deepEqual(
+		h.warms.map(({ at }) => at),
+		[41_041_000],
+	);
+	const [refresh] = wire;
+	assert.equal(wire.length, 1, "the refresh reached the gateway");
+	assert.equal(
+		refresh!.headers.get("x-provimux-keeper-pin"),
+		`${PMX_ACCOUNT}; entry="openai/${ASTRA_ID}"; cache="12h"`,
+	);
+	assert.deepEqual(refresh!.body.prompt_cache_options, { ttl: "12h" });
+	assert.equal(refresh!.body.prompt_cache_retention, undefined);
+	assert.equal(refresh!.body.prompt_cache_key, "s1", "the session's key");
+	assert.ok(!JSON.stringify(refresh!.body).includes("prompt_cache_breakpoint"), "no breakpoint");
+	// Pi's /compact: the summary this extension sends states the same 12 hours, pinned at them.
+	const result = await h.emit("session_before_compact", {
+		reason: "manual",
+		signal: new AbortController().signal,
+		branchEntries: [...h.branch],
+		preparation: {
+			tokensBefore: 600_000,
+			firstKeptEntryId: "u",
+			messagesToSummarize: [],
+			turnPrefixMessages: [],
+			isSplitTurn: false,
+			fileOps: { read: new Set(), written: new Set(), edited: new Set() },
+			settings: { reserveTokens: 16_384, keepRecentTokens: 20_000 },
+		},
+	});
+	assert.ok((result as { compaction?: unknown } | undefined)?.compaction, "this extension wrote the summary");
+	const summary = wire[1];
+	assert.ok(summary, "the summary reached the gateway");
+	assert.equal(
+		summary.headers.get("x-provimux-keeper-pin"),
+		`${PMX_ACCOUNT}; entry="openai/${ASTRA_ID}"; cache="12h"`,
+	);
+	assert.deepEqual(summary.body.prompt_cache_options, { ttl: "12h" });
+});
+
+test("long chosen on Provimux GPT-6.3 Astra through a gateway that reports no keeper record: 30 minutes asked, and the notice says why with both published write prices", async (t) => {
+	t.after(() => mock.timers.reset());
+	noNetwork(t);
+	withRetention(t, "long");
+	const sent = await longTurn(ASTRA);
+	clock();
+	fresh({ keepWarmMinutes: 120, compactBeforeExpiry: false, minContextTokens: 100_000 });
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({ ...readSettings(), cacheKeeperLongChosen: true }));
+	astraThroughProvimux(t);
+	const h = harness({ model: ASTRA, sent, stream: viaRealAdapter(ASTRA), started: true, ui: true });
+	const reason =
+		'long is held back on provimux/gpt-6.3-astra: this gateway keeps its keeper record for less than 12h, so a refresh or summary late in it would be refused; cache writes cost $20.00 per 1M tokens at 12h and $10.00 at 30m. This session asks 30m. A gateway whose model list reports keeper_record "lifetime" is asked 12h.';
+	assert.deepEqual(
+		h.said.filter(({ text }) => text.startsWith("pi-cache-keeper · cache retention:")).map(({ text }) => text),
+		[`pi-cache-keeper · cache retention: ${reason}`],
+	);
+	h.emit("agent_settled");
+	const shown = await h.command("cache-keeper");
+	assert.match(shown, new RegExp(`\\ncache retention: ${reason.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\n`));
+	assert.match(shown, /\ncache: 30m left \(lifetime 30 min, published by providers\.dev, asked by the request\)/);
 });

@@ -36,7 +36,9 @@ export function formatWindow(tokens: number): string {
 	return tokens >= 1_000_000 ? `${Number((tokens / 1_000_000).toPrecision(3))}M` : formatTokens(tokens);
 }
 
-/** A duration: "45 s", "3 min". */
+/** A duration: "45 s", "3 min", "12 h" (whole hours from two hours, as the cache's time left reads them). */
 export function formatDuration(ms: number): string {
-	return ms >= 120_000 ? `${Math.round(ms / 60_000)} min` : `${Math.round(ms / 1000)} s`;
+	const minutes = Math.round(ms / 60_000);
+	if (ms >= 2 * 3_600_000 && minutes % 60 === 0) return `${minutes / 60} h`;
+	return ms >= 120_000 ? `${minutes} min` : `${Math.round(ms / 1000)} s`;
 }

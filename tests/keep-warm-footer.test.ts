@@ -110,7 +110,7 @@ test("footer: a GPT request counts the conversation's lifetime it asked for, Ope
 				store: false,
 				stream: true,
 			},
-			// Kept warm by the extension (no shared prefix in this request), at the 30 minutes.
+			// Kept warm by the extension (one lifetime in this request), at the 30 minutes.
 			"cache warm · 30m left · keep-warm 2h until UNTIL, 0 of 11 refreshes · short 30m (in use) · long 12h · sent 30m (retention long) · api $3/$15 per M",
 		],
 		[

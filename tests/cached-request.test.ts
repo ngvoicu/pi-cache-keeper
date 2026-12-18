@@ -7,8 +7,8 @@ import {
 	keptStart,
 	summaryPayload,
 	trailingMessages,
-	withLongSettings,
-	withSharedPrefixCache,
+	type RetentionWire,
+	withRetentionSettings,
 } from "../cached-request.ts";
 
 const user = (text: string, timestamp: number) => ({ role: "user", content: text, timestamp }) as AgentMessage;
@@ -36,9 +36,8 @@ test("a summary request that only appends turns and moves the cache breakpoint i
 			{ role: "user", content: [{ type: "text", text: "summarize", cache_control: { type: "ephemeral" } }] },
 		],
 	};
-	assert.deepEqual(summaryPayload(rebuilt, { payload: captured, key: "messages" }, undefined, none), {
+	assert.deepEqual(summaryPayload(rebuilt, { payload: captured, key: "messages" }, none), {
 		payload: rebuilt,
-		sharedPrefix: false,
 	});
 });
 
@@ -54,28 +53,24 @@ test("a changed message or request field is reported with the text around the ch
 				],
 			},
 			prefix,
-			undefined,
 			none,
 		),
 		{
 			reason: "message 0 differs",
 			captured: '{"role":"user","content":"hi"}',
 			rebuilt: '{"role":"user","content":"edited"}',
-			sharedPrefix: false,
 		},
 	);
 	assert.deepEqual(
 		summaryPayload(
 			{ model: "other", messages: [...prefix.payload.messages, { role: "user", content: "x" }] },
 			prefix,
-			undefined,
 			none,
 		),
-		{ reason: 'request field "model" differs', captured: '"m"', rebuilt: '"other"', sharedPrefix: false },
+		{ reason: 'request field "model" differs', captured: '"m"', rebuilt: '"other"' },
 	);
-	assert.deepEqual(summaryPayload("not a payload", prefix, undefined, none), {
+	assert.deepEqual(summaryPayload("not a payload", prefix, none), {
 		reason: "the provider payload is not an object",
-		sharedPrefix: false,
 	});
 });
 
@@ -130,65 +125,30 @@ test("extension messages after the captured request are trailing, and one that e
 test("fields an earlier extension added to the agent's request are sent with the summary request", () => {
 	const captured = { model: "gpt", service_tier: "priority", input: [{ role: "user", content: "hi" }] };
 	const input = [...captured.input, { role: "user", content: "summarize" }];
-	assert.deepEqual(summaryPayload({ model: "gpt", input }, { payload: captured, key: "input" }, undefined, none), {
+	assert.deepEqual(summaryPayload({ model: "gpt", input }, { payload: captured, key: "input" }, none), {
 		payload: { model: "gpt", service_tier: "priority", input },
-		sharedPrefix: false,
 	});
 });
 
-test("a GPT summary request gets the project's 12-hour prefix before it is compared with the agent's request", () => {
-	// A request in explicit mode that states no lifetime of its own (Pi's shape under "none").
-	const options = { mode: "explicit" };
-	const turn = { role: "user", content: [{ type: "input_text", text: "fix the bug" }] };
-	const summarize = { role: "user", content: [{ type: "input_text", text: "summarize" }] };
-	const developer = {
-		role: "developer",
-		content: [{ type: "input_text", text: "You are Pi.", prompt_cache_breakpoint: { mode: "explicit", ttl: "12h" } }],
-	};
-	const captured = {
-		model: "gpt-6-luna",
-		prompt_cache_key: "pi-project",
-		prompt_cache_options: options,
-		input: [developer, turn],
-	};
-	const rebuilt = {
-		model: "gpt-6-luna",
-		prompt_cache_key: "session-1",
-		prompt_cache_options: options,
-		input: [{ role: "developer", content: "You are Pi." }, turn, summarize],
-	};
-	const prefix = { payload: captured, key: "input" };
-	assert.deepEqual(summaryPayload(rebuilt, prefix, { key: "pi-project", ttl: "12h" }, none), {
-		payload: { ...captured, input: [developer, turn, summarize] },
-		sharedPrefix: true,
-	});
-	assert.equal(reason(summaryPayload(rebuilt, prefix, undefined, none)), 'request field "prompt_cache_key" differs');
-	const edited = { ...rebuilt, input: [{ role: "developer", content: "You are Pi, edited." }, turn, summarize] };
-	assert.equal(summaryPayload(edited, prefix, { key: "pi-project", ttl: "12h" }, none).sharedPrefix, true);
-});
-
-test("a GPT request that states Pi's 30 minutes gets no 12-hour prefix, the agent's turn and its summary alike, so they still match", () => {
-	const options = { ttl: "30m" };
+test("a GPT summary request states the turn's published lifetime, as the turn does, so the two still match", () => {
+	const long: RetentionWire = { profile: "12h", settings: [ttl("12h")], clears: ["/prompt_cache_retention"] };
 	const turn = { role: "user", content: [{ type: "input_text", text: "fix the bug" }] };
 	const summarize = { role: "user", content: [{ type: "input_text", text: "summarize" }] };
 	const developer = { role: "developer", content: "You are Pi." };
-	const request = { model: "gpt-6.3-astra", prompt_cache_key: "session-1", prompt_cache_options: options };
-	const shared = { key: "pi-project", ttl: "12h" };
-	// The turn as session-lifecycle.ts captures it, and the summary as compact.ts builds it: both through the same rule.
-	const captured = withSharedPrefixCache({ ...request, input: [developer, turn] }, shared.key, shared.ttl);
-	assert.deepEqual(
-		captured,
-		{ ...request, input: [developer, turn] },
-		"one lifetime: the session's key, no breakpoint",
-	);
-	assert.deepEqual(
-		summaryPayload(
-			{ ...request, input: [developer, turn, summarize] },
-			{ payload: captured, key: "input" },
-			shared,
-			none,
+	// Both as Pi's adapter builds them under its long tier in explicit mode, then written as retention.ts writes them.
+	const request = { model: "gpt-6.3-astra", prompt_cache_key: "session-1", prompt_cache_options: { ttl: "30m" } };
+	const captured = withRetentionSettings({ ...request, input: [developer, turn] }, long);
+	assert.deepEqual(captured, { ...request, prompt_cache_options: { ttl: "12h" }, input: [developer, turn] });
+	const summary = withRetentionSettings({ ...request, input: [developer, turn, summarize] }, long);
+	assert.deepEqual(summaryPayload(summary, { payload: captured, key: "input" }, none), {
+		payload: { ...request, prompt_cache_options: { ttl: "12h" }, input: [developer, turn, summarize] },
+	});
+	// A summary left as Pi built it states another lifetime than the turn: it is not sent.
+	assert.equal(
+		reason(
+			summaryPayload({ ...request, input: [developer, turn, summarize] }, { payload: captured, key: "input" }, none),
 		),
-		{ payload: { ...request, input: [developer, turn, summarize] }, sharedPrefix: false },
+		'request field "prompt_cache_options" differs',
 	);
 });
 
@@ -241,20 +201,18 @@ test("a field the provider keeps out of the cached prefix may differ only when n
 	};
 	const toolChoice = new Set(["tool_choice"]);
 	assert.equal(
-		reason(summaryPayload(rebuilt, { payload: captured, key: "input" }, undefined, none)),
+		reason(summaryPayload(rebuilt, { payload: captured, key: "input" }, none)),
 		'request field "tool_choice" differs',
 	);
-	assert.deepEqual(summaryPayload(rebuilt, { payload: captured, key: "input" }, undefined, toolChoice), {
+	assert.deepEqual(summaryPayload(rebuilt, { payload: captured, key: "input" }, toolChoice), {
 		payload: rebuilt,
-		sharedPrefix: false,
 	});
 	const withEffort = {
 		...captured,
 		input: [...captured.input, { type: "configuration_update", reasoning: { effort: "high" } }],
 	};
-	assert.deepEqual(summaryPayload(rebuilt, { payload: withEffort, key: "input" }, undefined, toolChoice), {
+	assert.deepEqual(summaryPayload(rebuilt, { payload: withEffort, key: "input" }, toolChoice), {
 		payload: rebuilt,
-		sharedPrefix: false,
 	});
 });
 
@@ -292,73 +250,87 @@ test("a compaction entry the captured request already summarizes does not end th
 	});
 });
 
-test("GPT long retention caches the system prompt for the long option's lifetime (12 hours on OpenAI's Responses API, providers.dev's) under the project's key, where the request states no other lifetime", () => {
-	const turn = { role: "user", content: [{ type: "input_text", text: "fix the bug" }] };
-	const options = { mode: "explicit" };
-	const request = {
-		model: "gpt-6-luna",
-		prompt_cache_key: "session-1",
-		prompt_cache_options: options,
-		input: [{ role: "developer", content: "You are Pi." }, turn],
-	};
-	assert.deepEqual(withSharedPrefixCache(request, "pi-project", "12h"), {
-		model: "gpt-6-luna",
-		prompt_cache_key: "pi-project",
-		prompt_cache_options: options,
-		input: [
-			{
-				role: "developer",
-				content: [
-					{ type: "input_text", text: "You are Pi.", prompt_cache_breakpoint: { mode: "explicit", ttl: "12h" } },
-				],
-			},
-			turn,
-		],
-	});
-	const uncached = { model: "gpt-6-luna", input: request.input };
-	assert.equal(withSharedPrefixCache(uncached, "pi-project", "12h"), uncached);
-	const noOptions = { model: "gpt-6-luna", prompt_cache_key: "session-1", input: request.input };
-	assert.equal(withSharedPrefixCache(noOptions, "pi-project", "12h"), noOptions);
-	// The same lifetime stated: still one lifetime, so the prefix is added.
-	const same = { ...request, prompt_cache_options: { ttl: "12h" } };
-	assert.equal(withSharedPrefixCache(same, "pi-project", "12h").prompt_cache_key, "pi-project");
-	// Another lifetime stated (Pi's long tier in explicit mode, `ttl: "30m"`): a 12-hour breakpoint beside it would give
-	// the request two, which every feature refuses, so the request is left as Pi built it.
-	for (const ttl of ["30m", "1h"]) {
-		const stated = { ...request, prompt_cache_options: { ttl } };
-		assert.equal(withSharedPrefixCache(stated, "pi-project", "12h"), stated, ttl);
+const ttl = (value: string) => ({ path: "/prompt_cache_options/ttl", scope: "request", value });
+const retention = (value: string) => ({ path: "/prompt_cache_retention", scope: "request", value });
+const mode = { path: "/prompt_cache_options/mode", scope: "request", value: "implicit" };
+/** A wire as shown.ts's `retentionWire` builds it: the option's settings, the other options' paths and Pi's two to clear. */
+const wireOf = (
+	profile: string,
+	settings: RetentionWire["settings"],
+	others: RetentionWire["settings"],
+): RetentionWire => {
+	const own = new Set(settings.map(({ path }) => path));
+	const paths = [...others.map(({ path }) => path), "/prompt_cache_retention", "/prompt_cache_options/ttl"];
+	return { profile, settings, clears: [...new Set(paths)].filter((path) => !own.has(path)) };
+};
+const gpt = { short: wireOf("30m", [ttl("30m")], [ttl("12h")]), long: wireOf("12h", [ttl("12h")], [ttl("30m")]) };
+const meta = {
+	short: wireOf("in_memory", [retention("in_memory")], [retention("24h")]),
+	long: wireOf("24h", [retention("24h")], [retention("in_memory")]),
+};
+const qwen = {
+	short: wireOf("5m", [mode, ttl("5m")], [mode, ttl("1h")]),
+	long: wireOf("1h", [mode, ttl("1h")], [mode, ttl("5m")]),
+};
+const claudeLong = wireOf(
+	"1h",
+	[
+		{ path: "/cache_control/type", scope: "content_block", value: "ephemeral" },
+		{ path: "/cache_control/ttl", scope: "content_block", value: "1h" },
+	],
+	[],
+);
+
+test("a request states exactly the published option of its tier, whatever Pi's adapter built: one lifetime, written once", () => {
+	const key = "0199-session";
+	// Requests as Pi's Responses adapter builds them: its long tier in explicit mode, its long tier without it, its short.
+	const piLongExplicit = { model: "m", prompt_cache_key: key, prompt_cache_options: { ttl: "30m" }, input: [] };
+	const piLongRetention = { model: "m", prompt_cache_key: key, prompt_cache_retention: "24h", input: [] };
+	const piShort = { model: "m", prompt_cache_key: key, input: [] };
+	const cases: [string, Record<string, unknown>, RetentionWire, Record<string, unknown> | "same"][] = [
+		["GPT-6 long, Pi in explicit mode", piLongExplicit, gpt.long, { prompt_cache_options: { ttl: "12h" } }],
+		["GPT-6 long, Pi's 24h", piLongRetention, gpt.long, { prompt_cache_options: { ttl: "12h" } }],
+		["GPT-6 long, Pi's short (tier lowered)", piShort, gpt.long, { prompt_cache_options: { ttl: "12h" } }],
+		["GPT-6 short, Pi's short", piShort, gpt.short, { prompt_cache_options: { ttl: "30m" } }],
+		["GPT-6 short, Pi in explicit mode", piLongExplicit, gpt.short, "same"],
+		["Meta long, Pi's 24h", piLongRetention, meta.long, "same"],
+		["Meta short, Pi's short", piShort, meta.short, { prompt_cache_retention: "in_memory" }],
+		["Meta short, Pi in explicit mode", piLongExplicit, meta.short, { prompt_cache_retention: "in_memory" }],
+		["Qwen long, Pi's 24h", piLongRetention, qwen.long, { prompt_cache_options: { mode: "implicit", ttl: "1h" } }],
+		["Qwen short, Pi's short", piShort, qwen.short, { prompt_cache_options: { mode: "implicit", ttl: "5m" } }],
+		["Claude long: content blocks, Pi's own", piShort, claudeLong, "same"],
+		["no settings (Bedrock-style)", piLongExplicit, wireOf("1h", [], []), "same"],
+	];
+	for (const [label, before, wire, cache] of cases) {
+		const after = withRetentionSettings(before, wire);
+		if (cache === "same") assert.equal(after, before, `${label}: the same object`);
+		else {
+			const { prompt_cache_options: _o, prompt_cache_retention: _r, ...rest } = before;
+			assert.deepEqual(after, { ...rest, ...cache }, label);
+		}
+		assert.equal(withRetentionSettings(after, wire), after, `${label}: written again, nothing changes`);
 	}
 });
 
-test("a request gets the long option's settings, as providers.dev states them, only when Pi asked for its longer cache and the request sets none of those fields", () => {
-	const messages = [{ role: "user", content: "hi" }];
-	// Moonshot's 1-hour option on Chat Completions (providers.dev's row 15): two fields of the whole request.
-	const kimi = [
-		{ path: "/prompt_cache_options/mode", scope: "request", value: "implicit" },
-		{ path: "/prompt_cache_options/ttl", scope: "request", value: "1h" },
-	];
-	assert.deepEqual(withLongSettings({ model: "kimi-k3", messages, prompt_cache_retention: "24h" }, kimi), {
-		model: "kimi-k3",
-		messages,
+test("only the lifetime fields go: a request's other prompt_cache_options stay, and nothing else of the request changes", () => {
+	const turn = { role: "user", content: [{ type: "input_text", text: "fix the bug" }] };
+	const request = {
+		model: "gpt-6.3-astra",
+		prompt_cache_key: "session-1",
+		prompt_cache_options: { ttl: "30m", note: "kept" },
 		prompt_cache_retention: "24h",
-		prompt_cache_options: { mode: "implicit", ttl: "1h" },
-	});
-	const short = { model: "kimi-k3", messages };
-	assert.equal(withLongSettings(short, kimi), short, "Pi did not ask for its longer cache");
-	const set = {
-		model: "kimi-k3",
-		messages,
-		prompt_cache_retention: "24h",
-		prompt_cache_options: { mode: "explicit" },
+		input: [turn],
 	};
-	assert.equal(withLongSettings(set, kimi), set, "a field the request already sets");
-	const long = { model: "kimi-k3", messages, prompt_cache_retention: "24h" };
-	assert.equal(withLongSettings(long, []), long, "no settings published");
-	assert.equal(
-		withLongSettings(long, [{ path: "/cache_control/ttl", scope: "content_block", value: "1h" }]),
-		long,
-		"only settings of the whole request",
-	);
+	const after = withRetentionSettings(request, meta.long);
+	assert.deepEqual(after, {
+		model: "gpt-6.3-astra",
+		prompt_cache_key: "session-1",
+		prompt_cache_options: { note: "kept" },
+		prompt_cache_retention: "24h",
+		input: [turn],
+	});
+	assert.equal(after.input, request.input, "the input is not copied");
+	assert.deepEqual(request.prompt_cache_options, { ttl: "30m", note: "kept" }, "the request Pi built is not changed");
 });
 
 test("the summary ends with one set of file lists, merged with the previous compaction's, even when the model copied the old ones", () => {

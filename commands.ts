@@ -2,11 +2,15 @@
  * Pi slash commands (`/cache-keeper`, `/cache-keeper-settings`, `/cache-keeper-refresh`,
  * `/cache-keeper-stop`, `/cache-keeper-warm`) and session entry renderers.
  */
+import type { Api, Model } from "@earendil-works/pi-ai";
 import { keyHint, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import type { ProvimuxBridgeClient } from "./bridge-client.ts";
 import type { CatalogSync } from "./catalog-sync.ts";
 import type { ClockView } from "./clock-view.ts";
+import { DATA_LIFETIME, lifetimeSourceText } from "./cache-state.ts";
+import { markerMs } from "./lifetime-evidence.ts";
+import { sourceWords } from "./compact-policy.ts";
 import { readSessionSettings, SESSION_SETTINGS_TYPE } from "./config.ts";
 import { unsentApi } from "./adapters.ts";
 import { FETCH_APIS, REFUSED } from "./dispatch.ts";
@@ -31,6 +35,24 @@ export interface CommandDeps {
 	readonly clock: ClockView;
 	readonly gate: PaidGate;
 	readonly startTimer: (ctx: ExtensionContext, triedFor?: number) => void;
+}
+
+/**
+ * Where the countdown's lifetime is from, as `/cache-keeper` says it: a lifetime of the model data is the one
+ * providers.dev publishes, with where its value is from, and the request's own where the request states it.
+ */
+function lifetimeSourceOf(
+	routes: RouteReader,
+	ctx: ExtensionContext,
+	model: Model<Api>,
+	lifetime: { ms: number; source: string },
+) {
+	if (lifetime.source !== DATA_LIFETIME) return lifetime.source;
+	const request = routes.requestOf(model);
+	const source = routes.readFor(model, routes.answers.lastServed(ctx, model), { request }).values.rely_on_source;
+	const stated = request?.cache?.markers.some((marker) => !marker.implied && markerMs(marker) === lifetime.ms);
+	const published = lifetimeSourceText(lifetime.source, source === null ? undefined : sourceWords(source));
+	return `${published}${stated ? ", asked by the request" : ""}`;
 }
 
 export function registerCommands(deps: CommandDeps): void {
@@ -215,7 +237,7 @@ export function registerCommands(deps: CommandDeps): void {
 					? state.period.notOwned
 					: undefined;
 			let cache = `lifetime unknown${ruled ? ` (${REFUSED.addsUnknown})` : safetyWhy ? ` (${safetyWhy})` : ""}, so no countdown; this extension neither compacts before expiry nor keeps it warm`;
-			if (view?.lifetime) {
+			if (model && view?.lifetime) {
 				let left = view.replied
 					? "the last request did not use the prompt cache"
 					: "no request since the session started or compacted";
@@ -248,7 +270,7 @@ export function registerCommands(deps: CommandDeps): void {
 					!piKeeps && !view.unknown && view.sendBy !== undefined && view.sendBy <= now
 						? "; your next message pays full price to write it again"
 						: "";
-				cache = `${left} (lifetime ${formatDuration(view.lifetime.ms)}, ${view.lifetime.source})${why}${cost}`;
+				cache = `${left} (lifetime ${formatDuration(view.lifetime.ms)}, ${lifetimeSourceOf(routes, ctx, model, view.lifetime)})${why}${cost}`;
 			}
 			const found = clock.checkCachedPath(ctx, entries, model);
 			const check =

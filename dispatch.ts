@@ -108,6 +108,8 @@ export const REFUSED = {
 	modelDataOff:
 		"model data from providers.dev is off (or was turned off in this session), so this extension takes no paid action; it is left to Pi",
 	noEntry: "no providers.dev entry serves the request",
+	noCacheData: "providers.dev publishes no cache data for the entry that serves the request",
+	severalLifetimes: "the request carries more than one cache lifetime",
 	severalAccounts: "more than one account can serve the request, so its price is not known before it leaves",
 	severalEntries:
 		"more than one providers.dev entry may serve the request, so its price is not known before it leaves",

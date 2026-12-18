@@ -159,7 +159,7 @@ function noLifetime({ seconds }: PublishedLifetime): string | undefined {
 }
 
 /** Where a published lifetime comes from, as a caveat says it: informative only, never a reason to allow or refuse. */
-function sourceWords(source: ProfileSource | null): string {
+export function sourceWords(source: ProfileSource | null): string {
 	if (source === "measured") return "measured by providers.dev";
 	if (source === "provider-docs") return "from the provider's documentation";
 	if (isImportedSource(source)) return `imported from ${source}, not checked`;

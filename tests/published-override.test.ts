@@ -36,6 +36,11 @@ const RETENTION_24H: Retention = {
 		ttlOption("24h", "/prompt_cache_retention", "24h"),
 	],
 };
+/** An entry that publishes both settings Pi's adapter can send for its long tier, in either order. */
+const BOTH_30M_FIRST: Retention = {
+	options: [ttlOption("30m", "/prompt_cache_options/ttl", "30m"), ttlOption("24h", "/prompt_cache_retention", "24h")],
+};
+const BOTH_24H_FIRST: Retention = { options: [...BOTH_30M_FIRST.options].reverse() };
 const FIVE_MINUTES_ONLY: Retention = { options: [ANTHROPIC_RETENTION.options[0]!] };
 
 const entry = (ref: string, retention: Retention | null, more = {}) =>
@@ -43,6 +48,8 @@ const entry = (ref: string, retention: Retention | null, more = {}) =>
 const data = catalogOf([
 	entry("openai/gpt-6-astra-healthcare", EXPLICIT_RETENTION),
 	entry("openai/gpt-6-retained", RETENTION_24H),
+	entry("openai/gpt-6-both", BOTH_30M_FIRST),
+	entry("openai/gpt-6-both-reversed", BOTH_24H_FIRST),
 	entry("openai/gpt-6-other", { options: [ttlOption("1h", "/prompt_cache_options/ttl", "1h")] }),
 	entry("openai/gpt-6-unstated", null),
 	entry("anthropic/claude-hour", ANTHROPIC_RETENTION),
@@ -68,6 +75,25 @@ test("Responses: the explicit mode where the entry publishes ttl 30m, else 24h r
 		{ supportsExplicitPromptCacheMode: false, supportsLongCacheRetention: false },
 		"a retention control that publishes neither setting Pi's adapter sends: Pi asks no long cache",
 	);
+});
+
+test("Responses: an entry that publishes both ttl 30m and 24h retention gets the explicit mode, so Pi asks 30m and never 24h", async (t) => {
+	noNetwork(t);
+	const dir = mkdtempSync(join(tmpdir(), "pck-switches-both-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const pi = await piModel(join(dir, "models.json"), "openai", "gpt-6-astra-healthcare");
+	for (const id of ["gpt-6-both", "gpt-6-both-reversed"]) {
+		const switches = switchesOf("openai", id, "openai-responses");
+		assert.deepEqual(
+			switches,
+			{ supportsExplicitPromptCacheMode: true, supportsLongCacheRetention: true },
+			`${id}: the explicit mode is tried first, whichever option the entry lists first`,
+		);
+		const model = { ...pi, compat: { ...pi.compat, ...switches } };
+		const sent = await adapterPayload(model, { cacheRetention: "long" });
+		assert.deepEqual(sent.prompt_cache_options, { ttl: "30m" }, `${id}: Pi's long tier states 30m`);
+		assert.equal(sent.prompt_cache_retention, undefined, `${id}: and no 24h beside it`);
+	}
 });
 
 test("Messages: long retention only where the entry publishes ttl 1h; the explicit mode is not Messages' switch", () => {

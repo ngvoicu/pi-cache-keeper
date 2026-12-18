@@ -17,7 +17,7 @@ import {
 	type PriceView,
 	type Tier,
 } from "./footer-view.ts";
-import { keepWarmLabel, requestCache, type WarmBudget } from "./keep-warm.ts";
+import { keepWarmLabel, type WarmBudget } from "./keep-warm.ts";
 import { viaOf } from "./models-overrides.ts";
 import {
 	BRIDGE_API,
@@ -29,6 +29,7 @@ import {
 } from "./profile-state.ts";
 import type { RouteReader } from "./route-reader.ts";
 import { addsUnknown, priceSizes, savingsPrice } from "./shown.ts";
+import { routedRequestCache } from "./stated-lifetime.ts";
 import { spendingText } from "./warm-notice.ts";
 
 /** A period the extension keeps warm: its budget, the model and tier fixed at its start, and its clock. */
@@ -107,8 +108,9 @@ export function modelViewOf(
 				entry.message.provider === model.provider &&
 				entry.message.model === model.id,
 		);
-	const rawRetention = clock.state.effectiveRetention();
-	const retention = rawRetention === "long" && !clock.routes.allowsLong(model) ? "short" : rawRetention;
+	// The tier in force: short where the latest request held `long` back (request-retention.ts).
+	const held = clock.state.heldBackOn(model);
+	const retention = held ? "short" : clock.routes.tierFor(model);
 	const addedTier = bridge || asked ? undefined : clock.routes.gatewayTier(read.route, model.api);
 	// This model's own tier: none through the bridge, the gateway's where nothing was asked of it yet, else the period's,
 	// else what its answers show.
@@ -120,7 +122,7 @@ export function modelViewOf(
 	const counted = view.lifetime;
 	const cache =
 		request?.payload && MARKERS_READ.has(model.api)
-			? (request.cache ?? requestCache(request.payload, clock.routes.longFor(model)?.value))
+			? (request.cache ?? routedRequestCache(clock.routes, model, request.payload))
 			: undefined;
 	const countdownMs = counted?.ms;
 	const askedTier = cache ? (clock.routes.shownTier(request) ?? cache.tier) : fixed?.requested;
@@ -151,6 +153,7 @@ export function modelViewOf(
 	const lifetimes = {
 		...lifetimesView(served.promptCache, { tier, seconds: inUse }, read.tiers),
 		...(addsUnknown(read.route) ? { unknownWhy: "gateway" as const } : {}),
+		...(held ? { longHeld: held.reason } : {}),
 	};
 	const wholeHour =
 		cache !== undefined &&

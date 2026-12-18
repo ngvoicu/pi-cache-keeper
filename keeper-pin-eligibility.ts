@@ -38,6 +38,14 @@ export const isGuarded = (
 export const pinFormatOf = (api: string): KeeperPinFormat | undefined => adapterOf(api)?.pinFormat ?? undefined;
 
 /**
+ * Whether the gateway keeps its record of a conversation as long as the lifetime its last request stated (its model
+ * list's `keeper_record: "lifetime"`), so a keeper request at the end of a long lifetime is still admitted. A gateway
+ * without it drops the record after its affinity TTL (an hour by default) and refuses that request.
+ */
+export const keeperRecordLasts = (capabilities: GatewayCapabilities | undefined): boolean =>
+	capabilities?.keeperRecord === "lifetime";
+
+/**
  * The guarded endpoint of `format` where the gateway pins it, else null. A pi-provimux without `keeperPinFormats`
  * predates per-format pins: it pins Claude Messages alone, by `keeperPinSupported`.
  */

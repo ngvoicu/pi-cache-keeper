@@ -8,8 +8,10 @@ import { toGatewayRouteSnapshot, type ProvimuxBridgeClient } from "./bridge-clie
 import type { Payload } from "./cached-request.ts";
 import { payloadTier } from "./keep-warm.ts";
 import type { AccountRow, GatewayRouteSnapshot, Upstream } from "./models-overrides.ts";
-import { canonical, sharedPrefixKey, subscriptionReader, type Asked, type KeeperState } from "./profile-state.ts";
+import { keeperRecordLasts } from "./keeper-pin-eligibility.ts";
+import { canonical, subscriptionReader, type Asked, type KeeperState } from "./profile-state.ts";
 import * as R from "./readings/index.ts";
+import type { HeldBackReason, RetentionTier } from "./retention.ts";
 import { diskStampOf, readStandaloneLiveCatalog } from "./runtime.ts";
 import {
 	accountsRoute,
@@ -31,6 +33,7 @@ import {
 	reached,
 	regionFromPayload,
 	relyOnEvidence,
+	retentionWire,
 	routeAdds,
 	shownValues,
 	tierLifetimes,
@@ -406,18 +409,24 @@ export class RouteReader {
 
 	longFor = (model: Model<Api>) => longOption(this.catalog(), this.routeOf(model), endpointOf(model) ?? model.api);
 
-	sharedFor = (
-		model: Model<Api>,
-		cwd: string,
-		retention = this.state.effectiveRetention(),
-	): { key: string; ttl: string } | undefined => {
-		if (!model.baseUrl) return undefined;
-		const key = sharedPrefixKey(cwd, retention);
-		if (!key) return undefined;
-		const longRetention = this.longFor(model);
-		if (!longRetention) return undefined;
-		const setsTtl = longRetention.settings.some((setting) => setting.path === "/prompt_cache_options/ttl");
-		return setsTtl ? { key, ttl: longRetention.value } : undefined;
+	/** The tier a request of `model` is sent in: the effective retention, lowered to `short` where `long` gains nothing. */
+	tierFor = (model: Model<Api> | undefined): RetentionTier => {
+		const retention = this.state.effectiveRetention(this.state.interactive);
+		return retention === "long" && model && !this.allowsLong(model) ? "short" : retention;
+	};
+
+	/** The retention option a request of `model` in `tier` states, as providers.dev publishes it for the route. */
+	wireFor = (model: Model<Api>, tier: RetentionTier) =>
+		retentionWire(this.catalog(), this.routeOf(model), endpointOf(model) ?? model.api, tier);
+
+	/**
+	 * Why `model`'s long option is not written where 0.14 did not already send it (retention.ts's `wireToWrite`): `long`
+	 * is not chosen in this version, or the gateway keeps its record of a conversation for less than a long lifetime.
+	 */
+	longHeldBack = (model: Model<Api>): HeldBackReason | undefined => {
+		if (!this.state.longChosen) return "not chosen";
+		const gateway = this.isGatewayProvider(model.provider);
+		return gateway && !keeperRecordLasts(this.bridge.getCapabilities()) ? "gateway" : undefined;
 	};
 
 	standIn = (model: { provider: string; id: string }): string => {

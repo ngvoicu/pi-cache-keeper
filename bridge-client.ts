@@ -233,7 +233,10 @@ export class ProvimuxBridgeClient {
 		return rebindPendingIn(this.bridge.getCapabilities());
 	}
 
-	/** Current gateway capabilities (fail-closed with `getAuthHeaders: () => null` while `rebindPending`). */
+	/**
+	 * Current gateway capabilities (fail-closed with `getAuthHeaders: () => null` while `rebindPending`). `keeperRecord`
+	 * is as pi-provimux reports it, which is absent while rebinding: a new long lifetime waits for the rebind too.
+	 */
 	getCapabilities(): GatewayCapabilities | undefined {
 		if (this.disposed || !this.bridge) return undefined;
 		const capabilities = this.bridge.getCapabilities();

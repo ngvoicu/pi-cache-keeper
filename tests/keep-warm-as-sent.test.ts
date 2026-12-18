@@ -344,11 +344,11 @@ test("a period left to Pi reads its cache as with keep-warm off: GPT-6.1 Sol ask
 		const label = tools.length ? "with tools" : "as the reviewer built it, without tools";
 		const on = await runOnce(120, 35 * 60_000);
 		const off = await runOnce(0, 35 * 60_000);
-		// Without tools the shared prefix gives the request two lifetimes: Pi's. With tools it carries 12h alone, which
-		// providers.dev's control names as the long option: the extension takes the period on its 12 hours (it sends
-		// nothing: the cache outlasts the 2-hour window).
-		assert.deepEqual(on.decided, tools.length ? { action: "stop" } : undefined, label);
-		assert.match(on.shown ?? "", /lifetime 720 min/, `${label}: the countdown follows 12 hours`);
+		// With or without tools the request carries 12h alone (nothing is added beside it), which providers.dev's control
+		// names as the long option: the extension takes the period on its 12 hours (it sends nothing: the cache outlasts
+		// the 2-hour window).
+		assert.deepEqual(on.decided, { action: "stop" }, label);
+		assert.match(on.shown ?? "", /lifetime 12 h/, `${label}: the countdown follows 12 hours`);
 		assert.deepEqual([on.compacts, on.attempts], [0, 0], `${label}: no summary at 29m40s, nothing sent`);
 		assert.deepEqual(
 			[off.compacts, off.attempts, off.shown],
@@ -420,10 +420,10 @@ test("R8: the ordinary cases with Pi's real adapters and tools: Claude and Kimi 
 		["moonshotai", "kimi-k3", "long", 3_421_000],
 		["moonshotai", "kimi-k3", "short", 276_000],
 		["openai", "gpt-6.1-sol", "short", 1_711_000],
-		// With Pi's tools first in the request, GPT-6.1 Sol gets no shared prefix: owned at 30 min (without tools: Pi's).
+		// With Pi's tools first in the request, GPT-6.1 Sol: owned at 30 min.
 		["openai", "gpt-6.1-sol", "long", 1_711_000],
-		// System prompt first, and Pi's long tier states 30 minutes: no 12-hour shared prefix is added beside it, so the
-		// request keeps one lifetime and is owned at 30 min too.
+		// System prompt first, and Pi's long tier states 30 minutes: the request keeps one lifetime and is owned at 30 min
+		// too.
 		["openai", "gpt-5.6-cyber", "long", 1_711_000],
 	];
 	for (const [provider, id, retention, at] of cases) {
@@ -444,6 +444,7 @@ test("R8: the ordinary cases with Pi's real adapters and tools: Claude and Kimi 
 			sent,
 			...(provider === "anthropic" && retention === "long" ? { answer: CONFIRMING_HOUR } : {}),
 			stream: viaRealAdapter(model),
+			started: true,
 		});
 		const label = `${id} ${retention}`;
 		if (id === "gpt-5.6-cyber") assert.deepEqual(sent.prompt_cache_options, { ttl: "30m" }, label);

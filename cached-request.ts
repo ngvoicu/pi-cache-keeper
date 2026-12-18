@@ -156,71 +156,85 @@ function isTrailingEffort(item: unknown): boolean {
 	return isPlainObject(item) && (item.role === "system" || item.type === "configuration_update");
 }
 
-/**
- * The shared prefix: on a Responses request in OpenAI's explicit cache mode (it carries `prompt_cache_options` and a
- * `prompt_cache_key`), the developer message becomes a breakpoint cached for `ttl`, under a key shared by the project's
- * sessions. `ttl` is the value of the long option providers.dev publishes for the route and this request's endpoint
- * (row 15); session-lifecycle.ts and the summary (`summaryPayload`) apply it only where there is one.
- *
- * Not where the request already states another lifetime for its cache (`prompt_cache_options.ttl`, Pi's `30m` in its
- * long tier): the breakpoint would give the request two lifetimes, which keep-warm, cached compaction and compacting
- * before expiry all refuse. The request is then left as Pi built it, under the session's own key.
- */
-export function withSharedPrefixCache(payload: Payload, cacheKey: string, ttl: string): Payload {
-	const input = payload.input;
-	const options = payload.prompt_cache_options;
-	if (typeof payload.prompt_cache_key !== "string" || !isPlainObject(options) || !Array.isArray(input)) return payload;
-	if (typeof options.ttl === "string" && options.ttl !== ttl) return payload;
-	const [first, ...rest] = input;
-	if (!isPlainObject(first) || first.role !== "developer" || typeof first.content !== "string") return payload;
-	const content = [{ type: "input_text", text: first.content, prompt_cache_breakpoint: { mode: "explicit", ttl } }];
-	return { ...payload, prompt_cache_key: cacheKey, input: [{ ...first, content }, ...rest] };
+/** A published retention option as a request states it (`withRetentionSettings`; shown.ts's `retentionWire` builds it). */
+export interface RetentionWire {
+	/** The profile the option asks for (`"30m"`, `"12h"`, `"in_memory"` …). */
+	readonly profile: string;
+	/** Its settings in the request body. */
+	readonly settings: ReadonlyArray<{ path: string; scope: string; value: unknown }>;
+	/** The request lifetime fields it does not set: the entry's other options' and the two Pi's adapters write. */
+	readonly clears: readonly string[];
 }
 
+const keysOf = (path: string): string[] =>
+	path
+		.split("/")
+		.slice(1)
+		.map((key) => key.replaceAll("~1", "/").replaceAll("~0", "~"));
+
+/** The value at JSON pointer `path` in `node` (`"/prompt_cache_options/ttl"`), or undefined where there is none. */
+export function valueAt(node: unknown, path: string): unknown {
+	let at = node;
+	for (const key of keysOf(path)) {
+		if (!isPlainObject(at) || !Object.hasOwn(at, key)) return undefined;
+		at = at[key];
+	}
+	return at;
+}
+
+/** `payload` with `value` at `keys`, objects made on the way; the same object where it already holds it. */
+function withValue(payload: Payload, keys: readonly string[], value: unknown): Payload {
+	const [head, ...rest] = keys as [string, ...string[]];
+	if (rest.length === 0) return payload[head] === value ? payload : { ...payload, [head]: value };
+	const child = isPlainObject(payload[head]) ? payload[head] : {};
+	const next = withValue(child, rest, value);
+	return next === payload[head] ? payload : { ...payload, [head]: next };
+}
+
+/** `payload` without the field at `keys`, and without an object it leaves empty; the same object where it has none. */
+function without(payload: Payload, keys: readonly string[]): Payload {
+	const [head, ...rest] = keys as [string, ...string[]];
+	if (!Object.hasOwn(payload, head)) return payload;
+	if (rest.length > 0) {
+		const child = payload[head];
+		if (!isPlainObject(child)) return payload;
+		const next = without(child, rest);
+		if (next === child) return payload;
+		if (Object.keys(next).length > 0) return { ...payload, [head]: next };
+	}
+	const { [head]: _gone, ...kept } = payload;
+	return kept;
+}
+
+/** Whether an option sets something, all of it on the whole request: the options `withRetentionSettings` writes. */
+export const setsRequest = (wire: RetentionWire): boolean =>
+	wire.settings.length > 0 && wire.settings.every((one) => one.scope === "request");
+
 /**
- * Pi asked for its long retention in the Chat Completions format (`prompt_cache_retention: "24h"`), and the route's long
- * option, for this request's endpoint, is set by fields of the request Pi does not send (`settings`, as providers.dev
- * states them, row 15): those fields added as stated. Only settings of the whole request, and only where the request
- * carries none of the fields they set; otherwise it is left as it is.
+ * The request with exactly the settings of the retention option providers.dev publishes for the tier in force: every
+ * field the option sets, set; every other request lifetime field (`wire.clears`), removed. So a request states one
+ * lifetime, the published one, whatever Pi's adapter built (its explicit mode's `ttl: "30m"`, its `24h`, or nothing).
+ * The same object where nothing changes, and left as it is where the option sets nothing of the whole request (no
+ * setting, or one on content blocks: Claude's `cache_control`, which Pi's adapter states itself).
  */
-export function withLongSettings(
-	payload: Payload,
-	settings: ReadonlyArray<{ path: string; scope: string; value: unknown }>,
-): Payload {
-	if (
-		payload.prompt_cache_retention !== "24h" ||
-		settings.length === 0 ||
-		settings.some((one) => one.scope !== "request")
-	)
-		return payload;
-	const paths = settings.map((one) => one.path.split("/").slice(1));
-	if (paths.some((path) => path.length === 0 || path[0] in payload)) return payload;
-	const out: Payload = { ...payload };
-	settings.forEach((one, i) => {
-		const path = paths[i] as string[];
-		let node: Record<string, unknown> = out;
-		for (const key of path.slice(0, -1)) {
-			if (!isPlainObject(node[key])) node[key] = {};
-			node = node[key] as Record<string, unknown>;
-		}
-		node[path[path.length - 1] as string] = one.value;
-	});
+export function withRetentionSettings(payload: Payload, wire: RetentionWire): Payload {
+	if (!setsRequest(wire)) return payload;
+	let out = payload;
+	for (const path of wire.clears) out = without(out, keysOf(path));
+	for (const one of wire.settings) out = withValue(out, keysOf(one.path), one.value);
 	return out;
 }
 
+/** The summary request: Pi's for the summary, with the fields of the cached request it lacks, checked against it. */
 export function summaryPayload(
 	params: unknown,
 	prefix: CachedPrefix,
-	shared: { key: string; ttl: string } | undefined,
 	cacheNeutral: ReadonlySet<string>,
-): { sharedPrefix: boolean } & ({ payload: Payload } | PrefixMismatch) {
-	if (!isPlainObject(params)) return { reason: "the provider payload is not an object", sharedPrefix: false };
-	const withShared = shared ? withSharedPrefixCache(params, shared.key, shared.ttl) : params;
-	const sharedPrefix = withShared !== params;
-	const missing = Object.keys(prefix.payload).filter((field) => !(field in withShared));
-	const payload = { ...withShared, ...Object.fromEntries(missing.map((field) => [field, prefix.payload[field]])) };
-	const mismatch = prefixMismatch(prefix.payload, payload, prefix.key, cacheNeutral);
-	return mismatch ? { ...mismatch, sharedPrefix } : { payload, sharedPrefix };
+): { payload: Payload } | PrefixMismatch {
+	if (!isPlainObject(params)) return { reason: "the provider payload is not an object" };
+	const missing = Object.keys(prefix.payload).filter((field) => !(field in params));
+	const payload = { ...params, ...Object.fromEntries(missing.map((field) => [field, prefix.payload[field]])) };
+	return prefixMismatch(prefix.payload, payload, prefix.key, cacheNeutral) ?? { payload };
 }
 
 function messagePreview(message: Message): string | undefined {

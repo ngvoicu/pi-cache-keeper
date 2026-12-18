@@ -16,6 +16,7 @@ import type { CacheMarker } from "./keep-warm.ts";
 import {
 	agrees,
 	hourCacheMs,
+	markerMs,
 	periodLifetime,
 	requestLifetime,
 	sameAdds,
@@ -256,12 +257,8 @@ export class PeriodClock {
 	}): { clock: PeriodClock } | { declined: { reason: string; label: string } } {
 		if (o.adds === null) return { declined: addsDrifted(null) };
 		const implied = o.cache.markers.find((m) => m.implied);
-		const asked = requestLifetime(
-			o.api,
-			o.cache.markers.find((m) => m.ms !== undefined && !m.implied)?.ms,
-			o.baseMs,
-			implied !== undefined,
-		);
+		const stated = o.cache.markers.find((m) => m.ms !== undefined && !m.implied);
+		const asked = requestLifetime(o.api, stated && markerMs(stated), o.baseMs, implied !== undefined);
 		const hourMs = hourCacheMs(o.longMs);
 		const lifetime = periodLifetime(asked, o.dataMs);
 		if (!lifetime || lifetime.ms <= 0)

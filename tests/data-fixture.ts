@@ -557,6 +557,8 @@ export interface FakeBridgeOptions {
 	keeperPinSupported?: boolean;
 	/** The formats the gateway pins, as a pi-provimux with per-format pins reports them; absent: an older one. */
 	keeperPinFormats?: readonly KeeperPinFormat[];
+	/** The gateway keeps its keeper record for the lifetime it serves (`keeper_record: "lifetime"`). */
+	keeperRecord?: "lifetime";
 	keeperOutcomesSupported?: boolean;
 	sessionRouteSupported?: boolean;
 	rootOrigin?: string;
@@ -674,6 +676,8 @@ export function createFakeProvimuxBridge(
 						keeperResponsesUrl: rebindPending ? null : `${rootOrigin}/v1/provimux/keeper/responses`,
 					}
 				: {}),
+			// As pi-provimux reports it: absent while rebinding.
+			...(opts.keeperRecord && !rebindPending ? { keeperRecord: opts.keeperRecord } : {}),
 			...(opts.keeperOutcomesSupported !== undefined
 				? { keeperOutcomesSupported: !rebindPending && opts.keeperOutcomesSupported }
 				: {}),

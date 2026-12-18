@@ -813,16 +813,14 @@ test("foreign payload.model is untouched, keepWarmMinutes 0 stays inactive, and 
 	assert.equal(foreignOut, undefined);
 	assert.equal(foreignPayload.prompt_cache_options, undefined);
 
-	// Subsequent matching request still receives long retention injection.
+	// The session's own request is captured as it came: it was written at Pi's runtime (retention.ts), before any hook.
 	const ownPayload: Record<string, unknown> = {
 		model: "gpt-5",
 		prompt_cache_retention: "24h",
 		input: [{ role: "user", content: "hi" }],
 	};
-	const ownOut = handlers.get("before_provider_request")!({ payload: ownPayload }, ctx) as
-		| { prompt_cache_options?: { ttl?: string } }
-		| undefined;
-	assert.equal(ownOut?.prompt_cache_options?.ttl, "12h");
+	assert.equal(handlers.get("before_provider_request")!({ payload: ownPayload }, ctx), undefined);
+	assert.equal(ownPayload.prompt_cache_options, undefined);
 
 	// After a cached answer produces a warm countdown, a startup update introducing adds: null clears countdown.
 	const reply = {

@@ -70,16 +70,22 @@ export interface StartState {
 	writtenAtLoad?: Record<string, Record<string, { promptCache?: { short?: number; long?: number } }>>;
 }
 
+/** One extension instance bound to a runtime (retention.ts's `bindRuntimeRetention`). */
+export interface RetentionInstance {
+	readonly getSessionId: () => string | undefined;
+	readonly getRetention: (model?: unknown) => "short" | "long" | undefined;
+	/** The request a call in `tier` sends, from the one Pi built (absent from an instance that writes nothing). */
+	readonly rewrite?: (
+		model: unknown,
+		tier: "short" | "long",
+		payload: Record<string, unknown>,
+	) => Record<string, unknown>;
+}
+
 /** Wrapped `ModelRuntime.streamSimple` hook stored in a `WeakMap` keyed by `ModelRuntime` object. */
 export interface RuntimeRetentionHook {
 	readonly original: (...args: unknown[]) => unknown;
-	readonly instances: Map<
-		string,
-		{
-			readonly getSessionId: () => string | undefined;
-			readonly getRetention: (model?: unknown) => "short" | "long" | undefined;
-		}
-	>;
+	readonly instances: Map<string, RetentionInstance>;
 }
 
 /** All cross-reload state belonging strictly to one `(canonicalAgentDir, instanceScope)`. */

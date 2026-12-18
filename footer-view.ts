@@ -2,8 +2,9 @@
 // the price. Their wording is footer.ts's.
 import { visibleWidth } from "@earendil-works/pi-tui";
 import type { CacheMarker } from "./keep-warm.ts";
-import { hourCacheMs } from "./lifetime-evidence.ts";
+import { hourCacheMs, markerMs } from "./lifetime-evidence.ts";
 import { accessVia, type Upstream, type Via } from "./models-overrides.ts";
+import type { HeldBackReason } from "./retention.ts";
 import type { ShownBilling, TierState, TierStates } from "./shown.ts";
 import type { WarmStop } from "./trace.ts";
 
@@ -103,6 +104,8 @@ export interface LifetimesView {
 	inUse?: Tier;
 	/** Why both are unknown, where it is said: the gateway says a payload rule can change a request's cache settings. */
 	unknownWhy?: "gateway";
+	/** Why the long tier is not asked, where `long` is held back (request-retention.ts). */
+	longHeld?: HeldBackReason;
 	short: LifetimeValue;
 	long: LifetimeValue;
 }
@@ -278,10 +281,12 @@ export function sentView(
 		statedMs(marker) === undefined && marker.tier && !stated.has(marker.tier) ? [marker.tier] : [];
 	const tiers = [...new Set(cache.markers.flatMap(unstatedTier))].sort().reverse() as Tier[];
 	const what: SentView["what"] = cache.markers.length === 0 ? "none" : { lifetimes, tiers };
-	// The lifetime asked for: the one stated, else this route's for the tier asked.
+	// The lifetime asked for: the one stated, as it is timed (a published option's published lifetime,
+	// stated-lifetime.ts), else this route's for the tier asked.
 	const seconds = declared?.[cache.tier];
 	const routeMs = seconds === undefined ? undefined : seconds * 1000;
-	const ms = cache.mixed ? undefined : (lifetimes[0] ?? routeMs);
+	const firstStated = cache.markers.find((marker) => statedMs(marker) !== undefined);
+	const ms = cache.mixed ? undefined : ((firstStated && markerMs(firstStated)) ?? routeMs);
 	// A request that states no lifetime, whose last answer wrote all of it as 1-hour writes, counted as the hour: the route
 	// served it for an hour (Provimux on a Claude login), which is no mistake of the request. Counted as that cache's
 	// lifetime on this route: the data's for the long tier where it is one of that cache (3,300 s for Fable 5.2), else the hour.

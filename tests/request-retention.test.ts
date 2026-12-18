@@ -1,0 +1,455 @@
+// The retention option each request states (retention.ts, request-retention.ts): the option providers.dev publishes
+// for the tier, written at Pi's model runtime over what Pi's adapter built, with `long` held back where it is not
+// chosen or the gateway's keeper record would not outlive it, and never above what 0.14 asked without a choice.
+import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import test, { mock } from "node:test";
+import {
+	adapterPayload,
+	GPT_DATA,
+	MODELS,
+	noNetwork,
+	piContext,
+	systemAndUser,
+	viaRealAdapter,
+	withRetention,
+} from "./keep-warm-cases.ts";
+import { clock, dir, fresh, harness, PMX_ACCOUNT, useGateway } from "./keep-warm-harness.ts";
+import { store, summary, writeStore } from "./data-fixture.ts";
+import { publishedOverride } from "../published-override.ts";
+import * as R from "../readings/index.ts";
+import { type RetentionWire, withRetentionSettings } from "../cached-request.ts";
+import { withOneLifetime } from "../request-retention.ts";
+import { gatewayRoute, piRoute, retentionWire, shownValues } from "../shown.ts";
+
+/** The pinned v3 examples (tests/fixtures/examples.json) as a catalog. */
+function examples(): {
+	catalog: R.ReadingsCatalog;
+	raw: {
+		providers: R.ProviderReadings[];
+		directory: { pi_routes: { pi_provider: string; login: string[] | null }[] };
+	};
+} {
+	const raw = JSON.parse(readFileSync(new URL("./fixtures/examples.json", import.meta.url), "utf8"));
+	const meta = {
+		contract_version: raw.contract_version,
+		dataset_version: raw.dataset_version,
+		generated_at: raw.generated_at,
+		directory: raw.directory,
+	};
+	return { catalog: R.createReadingsCatalog(meta, raw.providers, true), raw };
+}
+
+const ttl = (value: string) => ({ path: "/prompt_cache_options/ttl", scope: "request", value });
+
+test("the option a tier states, as providers.dev publishes it: GPT-6, Meta, Qwen and Kimi by their own fields, Bedrock without settings, nothing on a sign-in or a route whose entries disagree", () => {
+	const { catalog, raw } = examples();
+	const wire = (route: ReturnType<typeof piRoute>, api: string, tier: "short" | "long") =>
+		retentionWire(catalog, route, api, tier);
+	const gpt = piRoute({ provider: "openai", id: "gpt-6.3-astra" }, false);
+	assert.deepEqual(wire(gpt, "openai-responses", "long"), {
+		profile: "12h",
+		settings: [ttl("12h")],
+		clears: ["/prompt_cache_retention"],
+	});
+	assert.deepEqual(wire(gpt, "openai-responses", "short"), {
+		profile: "30m",
+		settings: [ttl("30m")],
+		clears: ["/prompt_cache_retention"],
+	});
+	assert.equal(wire(gpt, "openai-completions", "long"), null, "GPT-6 publishes its options for Responses only");
+
+	const meta = piRoute({ provider: "meta", id: "muse-ember-1.0" }, false);
+	assert.deepEqual(wire(meta, "openai-responses", "long"), {
+		profile: "24h",
+		settings: [{ path: "/prompt_cache_retention", scope: "request", value: "24h" }],
+		clears: ["/prompt_cache_options/ttl"],
+	});
+	assert.equal(wire(meta, "openai-responses", "short")?.profile, "in_memory");
+
+	// Qwen through a gateway account that names its entry (no Pi provider reaches alibaba); Kimi on Pi's moonshotai.
+	const mode = { path: "/prompt_cache_options/mode", scope: "request", value: "implicit" };
+	for (const route of [
+		gatewayRoute({ id: "qwen4-max" }, [
+			{ provider: "alibaba", entry: "alibaba/qwen4-max", subscription: false, account: "a" },
+		]),
+		piRoute({ provider: "moonshotai", id: "kimi-k3" }, false),
+	]) {
+		const label = JSON.stringify(route).slice(0, 60);
+		const long = wire(route, "openai-completions", "long");
+		assert.deepEqual(long?.settings, [mode, ttl("1h")], label);
+		assert.deepEqual(long?.clears, ["/prompt_cache_retention"], label);
+		assert.deepEqual(wire(route, "openai-completions", "short")?.settings, [mode, ttl("5m")], label);
+		// On Messages, a request-level cache_control.
+		assert.deepEqual(
+			wire(route, "anthropic-messages", "long")?.settings,
+			[
+				{ path: "/cache_control/type", scope: "request", value: "ephemeral" },
+				{ path: "/cache_control/ttl", scope: "request", value: "1h" },
+			],
+			label,
+		);
+	}
+
+	// Bedrock publishes 5m and 1h with no body setting: a wire without settings, so nothing is written.
+	const bedrock = wire(
+		piRoute({ provider: "amazon-bedrock", id: "anthropic.claude-fable-5-2" }, false),
+		"anthropic-messages",
+		"long",
+	);
+	assert.equal(bedrock?.profile, "1h");
+	assert.deepEqual(bedrock?.settings, []);
+	const request = { model: "m", prompt_cache_retention: "24h", messages: [] };
+	assert.equal(withRetentionSettings(request, bedrock!), request, "nothing written, nothing cleared");
+
+	// ChatGPT sign-in: every openai-codex entry publishes no option, and both routes Pi signs in on reach them (the
+	// directory's listing), so no option is stated on either, also where the openai entry beside it publishes two.
+	const login = raw.providers.find((p) => p.provider === "openai-codex");
+	assert.ok(login && login.readings.length > 0);
+	const listing = raw.directory.pi_routes;
+	assert.deepEqual(listing.find((row) => row.pi_provider === "openai-codex")?.login, ["openai-codex"]);
+	assert.ok(listing.find((row) => row.pi_provider === "openai")?.login?.includes("openai-codex"));
+	for (const reading of login.readings) {
+		const decoded = R.decodeReading("openai-codex", reading);
+		assert.equal(decoded.cache?.retention?.options.length ?? 0, 0, reading.model);
+		for (const provider of ["openai", "openai-codex"])
+			for (const api of ["openai-responses", "openai-codex-responses"])
+				for (const tier of ["short", "long"] as const)
+					assert.equal(
+						wire(piRoute({ provider, id: reading.model }, true), api, tier),
+						null,
+						`${provider} sign-in ${reading.model} ${api} ${tier}`,
+					);
+	}
+	// The openai sign-in route on gpt-6.3-astra reaches the codex entry and the API's: they disagree, so none.
+	assert.equal(wire(piRoute({ provider: "openai", id: "gpt-6.3-astra" }, true), "openai-responses", "long"), null);
+});
+
+test("what Pi's models.json gets as the write price is the short profile's: Pi prices a 12h write at the 30m rate; this extension's own quotes use the lifetime the request carries", () => {
+	const { catalog } = examples();
+	const route = piRoute({ provider: "openai", id: "gpt-6.3-astra" }, false);
+	const at = new Date().toISOString();
+	const written = publishedOverride(catalog, route, at, "openai-responses");
+	const write = (lifetime: string | null) =>
+		shownValues(catalog, route, { input_tokens: 1000, lifetime, service_tier: null, at, api: "openai-responses" })
+			.price.cache_write;
+	assert.equal(written.cost?.cacheWrite, write(null), "models.json: the price of a request that asks no lifetime");
+	assert.equal(write(null), write("30m"), "which is the short profile's");
+	assert.ok((write("12h") as number) > (write("30m") as number), "below the 12h write price");
+});
+
+test("a request-level option is written only where the request keeps one lifetime: beside Pi's hour in its blocks, a five-minute request option leaves Pi's request as it was", () => {
+	const option = (ttl: string): RetentionWire => ({
+		profile: ttl,
+		settings: [
+			{ path: "/cache_control/type", scope: "request", value: "ephemeral" },
+			{ path: "/cache_control/ttl", scope: "request", value: ttl },
+		],
+		clears: ["/prompt_cache_retention"],
+	});
+	const marked = (ttl?: string) => ({
+		model: "kimi-k3",
+		system: [{ type: "text", text: "s", cache_control: { type: "ephemeral", ...(ttl ? { ttl } : {}) } }],
+		messages: [{ role: "user", content: "hi" }],
+	});
+	const hourBlocks = marked("1h");
+	assert.equal(withOneLifetime(hourBlocks, option("5m")), hourBlocks, "an hour and five minutes: Pi's request");
+	assert.deepEqual(withOneLifetime(hourBlocks, option("1h")).cache_control, { type: "ephemeral", ttl: "1h" });
+	assert.deepEqual(withOneLifetime(marked(), option("5m")).cache_control, { type: "ephemeral", ttl: "5m" });
+	// A request that already carries two keeps them: the option is not what made it so.
+	const two = {
+		...marked("1h"),
+		messages: [{ role: "user", content: [{ type: "text", text: "hi", cache_control: { type: "ephemeral" } }] }],
+	};
+	assert.deepEqual(withOneLifetime(two, option("5m")).cache_control, { type: "ephemeral", ttl: "5m" });
+	assert.equal(withOneLifetime(hourBlocks, null), hourBlocks);
+});
+
+// ------------------------------------------------------------------- through the runtime a started session binds
+
+/** Pi's real adapter for `model`, building with the options the runtime passes it (its tier included); nothing sent. */
+const realStream =
+	(model: { api: string }) => (options: Record<string, unknown> & { onPayload: (p: unknown) => unknown }) => ({
+		result: async () => {
+			const { streamSimple } = await import(`@earendil-works/pi-ai/api/${model.api}`);
+			return streamSimple(model, piContext(systemAndUser), {
+				...options,
+				apiKey: "sk-fixture",
+				maxRetries: 0,
+				onPayload: async (params: unknown) => {
+					await options.onPayload(params);
+					throw new Error("captured without transport");
+				},
+			}).result();
+		},
+	});
+
+/** What one call through the session's runtime sends: Pi's turn (no tier asked), or a call that asks `asked`. */
+async function through(h: ReturnType<typeof harness>, asked?: string): Promise<Record<string, unknown>> {
+	let sent: Record<string, unknown> | undefined;
+	const registry = h.ctx.modelRegistry as { streamSimple: (...args: unknown[]) => unknown };
+	const call = registry.streamSimple(h.ctx.model, piContext(systemAndUser), {
+		sessionId: "s1",
+		...(asked ? { cacheRetention: asked } : {}),
+		onPayload: (payload: Record<string, unknown>) => {
+			sent = payload;
+			return undefined;
+		},
+	}) as { result: () => Promise<unknown> };
+	await call.result().catch(() => undefined);
+	assert.ok(sent, "the adapter built the request");
+	return sent;
+}
+
+type Case = {
+	model: Record<string, unknown> & { provider: string; id: string; api: string };
+	cacheKeeper?: Record<string, unknown>;
+	chosen?: boolean;
+	env?: string;
+	ui?: boolean;
+	gateway?: { keeperRecord?: "lifetime" };
+	more?: Record<string, unknown>[];
+};
+
+/** A session started on `c.model` with these settings, through Pi's real adapter. */
+async function started(t: { after: (fn: () => void) => void }, c: Case) {
+	clock();
+	fresh();
+	withRetention(t, c.env);
+	writeFileSync(
+		join(dir, "settings.json"),
+		JSON.stringify({
+			cacheKeeper: { keepWarmMinutes: 0, ...c.cacheKeeper },
+			...(c.chosen ? { cacheKeeperLongChosen: true } : {}),
+		}),
+	);
+	if (c.gateway) gateway(t, c.model.id, c.gateway.keeperRecord);
+	return harness({
+		model: {
+			...c.model,
+			cost: { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 },
+			// The lifetimes providers.dev publishes: OpenAI's 30 minutes and 12 hours, five minutes and the hour elsewhere.
+			promptCache: c.model.provider === "openai" ? GPT_DATA : { short: 300, long: 3600 },
+		},
+		sent: await adapterPayload(c.model, { cacheRetention: "short" }, systemAndUser),
+		stream: realStream(c.model),
+		started: true,
+		...(c.ui ? { ui: true } : {}),
+		...(c.more ? { moreModels: c.more } : {}),
+	});
+}
+
+const lifetimes = (payload: Record<string, unknown>) => ({
+	options: payload.prompt_cache_options,
+	retention: payload.prompt_cache_retention,
+});
+
+const GPT = MODELS.openai["gpt-6.1-sol"];
+const PI_24H = MODELS.openai["gpt-6-astra-healthcare"];
+const CLAUDE = MODELS.anthropic["claude-sonnet-4-6"];
+const KIMI = MODELS.moonshotai["kimi-k3"];
+/** GPT-6.3 Astra as pi-provimux registers it; `explicit` false: Pi's long tier asks its own 24 hours there. */
+const gatewayGpt = (explicit = true) => ({
+	provider: "provimux",
+	id: "gpt-6.3-astra",
+	api: "openai-responses",
+	baseUrl: "http://127.0.0.1:19002/v1",
+	reasoning: true,
+	input: ["text"],
+	contextWindow: 922_000,
+	maxTokens: 128_000,
+	cost: { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 },
+	compat: { supportsExplicitPromptCacheMode: explicit, supportsLongCacheRetention: true },
+});
+
+function gateway(t: { after: (fn: () => void) => void }, id: string, keeperRecord?: "lifetime") {
+	const ref = `openai/${id}`;
+	const forecast = {
+		gateway_protocol: 3 as const,
+		account: PMX_ACCOUNT,
+		model: id,
+		answered: [ref as never],
+		expected: ref as never,
+		adds: {},
+		billing_mode: "per_use",
+	};
+	useGateway(t, {
+		readings: [summary(ref, { short: 1800, long: 43_200 })],
+		keeperPinSupported: true,
+		keeperPinFormats: ["messages", "responses"],
+		...(keeperRecord ? { keeperRecord } : {}),
+		report: {
+			provider: "provimux",
+			model: id,
+			upstreams: [{ account: PMX_ACCOUNT, entry: ref, billingMode: "per_use" }],
+		},
+		routes: {
+			[id]: {
+				modelId: id,
+				ownedBy: "openai",
+				registeredApi: "openai-responses",
+				accounts: [{ provider: "openai", kind: "apikey" as const, priority: 10, host: null, forecast }],
+			},
+		},
+	});
+}
+
+const retentionLine = (shown: string) => shown.split("\n").find((line) => line.startsWith("cache retention:")) ?? "";
+
+test("upgrade: without a choice of long no lifetime or write price goes up; chosen, long asks the published long option; through a gateway only where its keeper record lasts it", async (t) => {
+	t.after(() => mock.timers.reset());
+	noNetwork(t);
+	// Default or saved long on GPT-6 with an API key (Pi's long tier states 30m): 30m, said once with both prices.
+	{
+		const h = await started(t, { model: GPT, cacheKeeper: { cacheRetention: "long" }, ui: true });
+		assert.deepEqual(lifetimes(await through(h)), { options: { ttl: "30m" }, retention: undefined });
+		const line = retentionLine(await h.command("cache-keeper"));
+		assert.match(
+			line,
+			/^cache retention: long is not chosen yet\. On openai\/gpt-6\.1-sol providers\.dev publishes 12h; cache writes cost \$\S+ per 1M tokens at 12h and \$\S+ at 30m\. This session asks 30m\. Choose long in \/cache-keeper-settings to ask 12h\.$/,
+		);
+		h.emit("agent_settled");
+		assert.match(h.statuses.at(-1)?.text ?? "", /^short 30m \(in use\) · long 12h \(not chosen\) · sent 30m · /);
+		h.run(true);
+		h.run(true);
+		const notices = h.said.filter(({ text }) => text.startsWith("pi-cache-keeper · cache retention:"));
+		assert.equal(notices.length, 1, "one notice per session and model");
+	}
+	// The same, PI_CACHE_RETENTION=long without a folder setting.
+	{
+		const h = await started(t, { model: GPT, env: "long" });
+		assert.deepEqual(lifetimes(await through(h)), { options: { ttl: "30m" }, retention: undefined });
+	}
+	// Chosen: 12h on the turn, and on a summary that asks long itself.
+	{
+		const h = await started(t, { model: GPT, env: "long", chosen: true });
+		assert.deepEqual(lifetimes(await through(h)), { options: { ttl: "12h" }, retention: undefined });
+		assert.deepEqual(lifetimes(await through(h, "long")), { options: { ttl: "12h" }, retention: undefined });
+		assert.match(
+			retentionLine(await h.command("cache-keeper")),
+			/^cache retention: long: asks the long lifetime providers\.dev publishes for the model in use\. On openai\/gpt-6\.1-sol: 12h.*; cache writes cost \$\S+ per 1M tokens at 12h\. This session asks 12h\.$/,
+		);
+	}
+	// Saved short: the published 30m stated, the same lifetime and price as the provider's default.
+	{
+		const h = await started(t, { model: GPT, cacheKeeper: { cacheRetention: "short" } });
+		assert.deepEqual(lifetimes(await through(h)), { options: { ttl: "30m" }, retention: undefined });
+		assert.doesNotMatch(await h.command("cache-keeper"), /not chosen/);
+	}
+	// Where 0.14 already asked the long option, it stays without a choice: Pi asks its own 24 hours (the published 12h
+	// written in their place), Kimi K3's hour, Claude's hour in Pi's own blocks.
+	{
+		const h = await started(t, { model: PI_24H, env: "long" });
+		assert.deepEqual(lifetimes(await through(h)), { options: { ttl: "12h" }, retention: undefined });
+		assert.doesNotMatch(await h.command("cache-keeper"), /not chosen/);
+	}
+	{
+		const h = await started(t, { model: KIMI, env: "long" });
+		assert.deepEqual(lifetimes(await through(h)), {
+			options: { mode: "implicit", ttl: "1h" },
+			retention: undefined,
+		});
+	}
+	{
+		const h = await started(t, { model: CLAUDE, env: "long" });
+		const sent = await through(h);
+		const piOwn = await adapterPayload(CLAUDE, { cacheRetention: "long" }, systemAndUser);
+		assert.deepEqual(sent, piOwn, "Claude's request is Pi's own");
+		assert.match(JSON.stringify(sent), /"ttl":"1h"/);
+		assert.doesNotMatch(await h.command("cache-keeper"), /not chosen/);
+	}
+	// Pi's own compaction asks "none": it passes untouched.
+	{
+		const h = await started(t, { model: GPT, env: "long", chosen: true });
+		const piNone = await adapterPayload(GPT, { cacheRetention: "none" }, systemAndUser);
+		assert.deepEqual(await through(h, "none"), piNone);
+	}
+	// Through a gateway: chosen, 12h only where it reports keeper_record "lifetime"; an older one gets 30m, and why.
+	{
+		const h = await started(t, { model: gatewayGpt(), env: "long", chosen: true, gateway: {}, ui: true });
+		assert.deepEqual(lifetimes(await through(h)), { options: { ttl: "30m" }, retention: undefined });
+		assert.match(
+			retentionLine(await h.command("cache-keeper")),
+			/this gateway keeps its keeper record for less than 12h/,
+		);
+		h.emit("agent_settled");
+		assert.match(h.statuses.at(-1)?.text ?? "", /short 30m \(in use\) · long 12h \(held back\) · /);
+	}
+	{
+		const h = await started(t, {
+			model: gatewayGpt(),
+			env: "long",
+			chosen: true,
+			gateway: { keeperRecord: "lifetime" },
+		});
+		assert.deepEqual(lifetimes(await through(h)), { options: { ttl: "12h" }, retention: undefined });
+	}
+	// Through an older gateway where Pi asked its own 24 hours (0.14 added 12h there): kept, not chosen or not.
+	{
+		const h = await started(t, { model: gatewayGpt(false), env: "long", gateway: {} });
+		assert.deepEqual(lifetimes(await through(h)), { options: { ttl: "12h" }, retention: undefined });
+	}
+	// Before a model's first request: why its long would be held back, with no claim of what the session asks.
+	{
+		const other = {
+			...MODELS.openai["gpt-6.1-terra"],
+			cost: { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 },
+			promptCache: GPT_DATA,
+		};
+		const h = await started(t, { model: GPT, env: "long", more: [other] });
+		h.ctx.model = other as never;
+		assert.match(
+			retentionLine(await h.command("cache-keeper")),
+			/^cache retention: long is not chosen yet\. On openai\/gpt-6\.1-terra providers\.dev publishes 12h; .* This session will ask 30m, or 12h where Pi's own request already asks it\. Choose long/,
+		);
+	}
+});
+
+test("a published option measured under its value is timed on what is published: OpenRouter's GPT-6.2 Astra states its 30m option and counts down its 25 min, kept warm on them", async (t) => {
+	t.after(() => mock.timers.reset());
+	noNetwork(t);
+	withRetention(t, undefined);
+	const id = "openai/gpt-6.2-astra";
+	const cost = { input: 2, output: 8, cacheRead: 0.2, cacheWrite: 2 };
+	// A window the harness's 600k context stays under 90% of, so the session goes idle rather than compacting.
+	const model = { ...MODELS.openrouter[id], contextWindow: 1_000_000, cost };
+	const sent = await adapterPayload(model, { cacheRetention: "short" }, systemAndUser);
+	assert.equal(sent.prompt_cache_options, undefined, "Pi's own request states no lifetime");
+	clock();
+	fresh({ keepWarmMinutes: 120, compactBeforeExpiry: false, minContextTokens: 100_000 });
+	// As providers.dev publishes it: the 30m option measured at 25 min, the 12h one at 12 h.
+	const option = (value: string) => ({
+		profile: value,
+		when: { api: "chat-completions" },
+		settings: [{ location: "body", path: "/prompt_cache_options/ttl", scope: "request", value }],
+	});
+	const reading = summary(`openrouter/${id}`, {
+		window: 1_000_000,
+		maxOutput: 128_000,
+		short: 1500,
+		long: 43_200,
+		cost,
+		retention: { options: [option("30m"), option("12h")] } as never,
+	});
+	writeStore(dir, store([reading], { piProviders: { openrouter: { apiKey: ["openrouter"], login: null } } }));
+	const h = harness({ model, sent, stream: viaRealAdapter(model), started: true, ui: true });
+	h.emit("agent_settled");
+	const shown = await h.command("cache-keeper");
+	assert.match(shown, /\ncache: 25m left \(lifetime 25 min, published by providers\.dev, asked by the request\)\n/);
+	const footer = h.statuses.at(-1)?.text ?? "";
+	// The countdown and the tier at the published 25 min; the request as it states its option, no warning.
+	assert.equal(
+		footer,
+		"cache warm · 25m left · keep-warm 2h until 04:00, 0 of 8 refreshes · short 25m (in use) · long 12h (not chosen) · sent 30m · api $2/$8 per M",
+	);
+	assert.doesNotMatch(footer, /⚠/, "no warning: the request states the option the countdown is published for");
+	await h.idle(1_600_000);
+	assert.deepEqual(
+		h.warms.map(({ at }) => at),
+		[1_426_000],
+		"one refresh before the published 25 min end, not the 30 stated",
+	);
+	const [refresh] = h.warms;
+	assert.deepEqual((refresh!.payload as Record<string, unknown>).prompt_cache_options, { ttl: "30m" });
+});

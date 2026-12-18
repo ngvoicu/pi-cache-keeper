@@ -6,6 +6,7 @@ import test from "node:test";
 import {
 	autoCompactionEnabled as autoCompactionEnabledAt,
 	fullThreshold,
+	hasChosenLong,
 	loadConfig as loadConfigAt,
 	RETIRED_KEYS,
 	SESSION_KEYS,
@@ -83,6 +84,27 @@ test("settings: compacting when full is on at 90% by default, takes a whole perc
 		assert.equal(saveConfig({ compactAtPercent: 0 }).compactAtPercent, 0);
 	} finally {
 		delete process.env.PI_CODING_AGENT_DIR;
+		rmSync(dir, { recursive: true });
+	}
+});
+
+test("long is recorded as chosen beside cacheKeeper: saved with long, taken out with short, kept through any other change", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pcc-config-"));
+	const settings = join(dir, "settings.json");
+	const file = () => JSON.parse(readFileSync(settings, "utf8"));
+	try {
+		assert.equal(hasChosenLong(dir), false, "no settings file");
+		writeFileSync(settings, JSON.stringify({ theme: "dark", cacheKeeper: { cacheRetention: "long" } }));
+		assert.equal(hasChosenLong(dir), false, "a saved long is no choice of it");
+		saveConfigAt({ cacheRetention: "long" }, dir);
+		assert.deepEqual(file(), { theme: "dark", cacheKeeper: { cacheRetention: "long" }, cacheKeeperLongChosen: true });
+		assert.equal(hasChosenLong(dir), true);
+		saveConfigAt({ keepWarmMinutes: 60 }, dir);
+		assert.equal(hasChosenLong(dir), true, "another change keeps it");
+		saveConfigAt({ cacheRetention: "short" }, dir);
+		assert.equal(Object.hasOwn(file(), "cacheKeeperLongChosen"), false);
+		assert.equal(hasChosenLong(dir), false);
+	} finally {
 		rmSync(dir, { recursive: true });
 	}
 });

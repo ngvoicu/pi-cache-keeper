@@ -1079,7 +1079,7 @@ test("another route with the same hour announced at 100 s, the first again at 13
 	);
 	assert.match(
 		await s.command(),
-		/\ncache: expiry not known \(lifetime 60 min, providers.dev\): the route changed \(the proxy's report of what answered differs from its report for the answer that wrote this cache, so the next request may not read this cache\); this extension counts it as expired and sends no refresh or summary on it\n/,
+		/\ncache: expiry not known \(lifetime 60 min, published by providers.dev\): the route changed \(the proxy's report of what answered differs from its report for the answer that wrote this cache, so the next request may not read this cache\); this extension counts it as expired and sends no refresh or summary on it\n/,
 	);
 });
 
@@ -1381,7 +1381,7 @@ test("a model switch away and back keeps the route's report: 58 min on return; P
 	const atHour = await s.command();
 	assert.match(
 		atHour,
-		/\ncache: expired \(lifetime 60 min, providers\.dev\); your next message pays full price to write it again\n/,
+		/\ncache: expired \(lifetime 60 min, published by providers\.dev\); your next message pays full price to write it again\n/,
 	);
 	assert.match(atHour, PI_MISTIMED);
 	assert.match(

@@ -193,12 +193,10 @@ export class Compactor {
 		const disableTools = adapter?.toolChoiceNone === true;
 		const cacheNeutral = new Set(disableTools ? ["tool_choice"] : []);
 		const retention = this.state.effectiveRetention();
-		const shared = this.routes.sharedFor(request.model, ctx.cwd, retention);
 		const requestInfo = {
 			thinking: level ?? "off",
 			bridgeFork: false,
 			toolChoiceNone: disableTools,
-			sharedPrefix: false,
 		};
 		record.request = requestInfo;
 		const summarySize = sizeOf(estimateTokens(instruction));
@@ -309,8 +307,7 @@ export class Compactor {
 						if (guarded && leftThroughSend)
 							throw new KeeperPinError("permit_reused", "guarded keeper summary already sent");
 						throwIfExpired();
-						const built = summaryPayload(params, prefix, shared, cacheNeutral);
-						requestInfo.sharedPrefix = built.sharedPrefix;
+						const built = summaryPayload(params, prefix, cacheNeutral);
 						if ("reason" in built) {
 							mismatch = built;
 							throw new Error(PREFIX_MISMATCH);

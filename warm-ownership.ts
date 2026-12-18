@@ -30,7 +30,7 @@ import {
 	type Quote,
 } from "./dispatch.ts";
 import { formatDuration } from "./format.ts";
-import { outputLimitPath, requestCache, whyNotReplayable, type WarmBudget } from "./keep-warm.ts";
+import { outputLimitPath, whyNotReplayable, type WarmBudget } from "./keep-warm.ts";
 import type { Upstream } from "./models-overrides.ts";
 import type { PaidGate } from "./paid-gate.ts";
 import {
@@ -45,6 +45,7 @@ import {
 } from "./profile-state.ts";
 import type { RouteReader } from "./route-reader.ts";
 import { addsUnknown, reached } from "./shown.ts";
+import { routedRequestCache } from "./stated-lifetime.ts";
 import { seenFor } from "./stop-record.ts";
 import { WAITING } from "./warm-period.ts";
 
@@ -114,7 +115,7 @@ export function evaluatePeriodOwnership(
 	// supported and providers.dev publishes an entry for this route.
 	const cache =
 		request?.payload && !request.resent
-			? (request.cache ?? requestCache(request.payload, routes.longFor(request.model)?.value))
+			? (request.cache ?? routedRequestCache(routes, request.model, request.payload))
 			: undefined;
 	let live: ReturnType<RouteReader["livePeriodData"]> | undefined;
 	let started: ReturnType<typeof PeriodClock.start> | undefined;
@@ -153,7 +154,7 @@ export function evaluatePeriodOwnership(
 		}
 		return undefined;
 	};
-	if (supportedApi && knownEntry && request && cache && !cache.unreadable && !request.sharedPrefix && !cache.mixed) {
+	if (supportedApi && knownEntry && request && cache && !cache.unreadable && !cache.mixed) {
 		const unsafe = checkLifetimeSafety();
 		if (unsafe) return unsafe;
 	}
@@ -199,8 +200,8 @@ export function evaluatePeriodOwnership(
 			`the request carries a cache marker the extension does not read (${cache!.unreadable})`,
 		);
 	}
-	if (request.sharedPrefix || cache!.mixed) {
-		return no("several cache lifetimes", "the request carries more than one cache lifetime");
+	if (cache!.mixed) {
+		return no("several cache lifetimes", REFUSED.severalLifetimes);
 	}
 	if (route.changed === "while out") {
 		return no(

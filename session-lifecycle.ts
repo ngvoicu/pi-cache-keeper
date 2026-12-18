@@ -5,12 +5,11 @@ import { randomUUID } from "node:crypto";
 import { calculateCost, type Api, type Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { ProvimuxBridgeClient } from "./bridge-client.ts";
-import { isPlainObject, withLongSettings, withSharedPrefixCache } from "./cached-request.ts";
+import { isPlainObject } from "./cached-request.ts";
 import type { CatalogSync } from "./catalog-sync.ts";
 import type { ClockView } from "./clock-view.ts";
 import type { Compactor } from "./compact.ts";
 import { publishedLifetime } from "./expiry-facts.ts";
-import { requestCache } from "./keep-warm.ts";
 import type { KeeperPinController } from "./keeper-pin.ts";
 import { piWarmMisfit } from "./pi-warm-fit.ts";
 import {
@@ -23,9 +22,10 @@ import {
 	traceUsage,
 	type KeeperState,
 } from "./profile-state.ts";
-import { bindRuntimeRetention } from "./retention.ts";
+import { bindRequestRetention, heldBackNotices } from "./request-retention.ts";
 import type { RouteReader } from "./route-reader.ts";
 import { savingsPrice } from "./shown.ts";
+import { routedRequestCache } from "./stated-lifetime.ts";
 import { noteMessage } from "./stop-record.ts";
 import { answerToPi } from "./warm-period.ts";
 import type { WarmRunner } from "./warm-runner.ts";
@@ -106,6 +106,8 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 		if (unheldProviders.length > 0) ifSessionAlive(() => catalogSync.fetchMissingProviders(ctx));
 	});
 
+	const sayHeldBack = heldBackNotices(state, routes);
+
 	pi.on("context_with_system", (event) => {
 		state.pendingTranscript = [...event.messages];
 	});
@@ -120,26 +122,22 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 		turnSentSeq.set(`${ctx.model.provider}/${ctx.model.id}`, reqSeq);
 		const transcript = state.pendingTranscript;
 		state.pendingTranscript = undefined;
-		const retention = state.effectiveRetention();
-		const shared = routes.sharedFor(ctx.model, ctx.cwd, retention);
-		let payload = shared ? withSharedPrefixCache(event.payload, shared.key, shared.ttl) : event.payload;
-		const sharedPrefix = payload !== event.payload;
-		const long = retention === "long" ? routes.longFor(ctx.model) : null;
-		if (long) payload = withLongSettings(payload, long.settings);
+		// The request as it is sent: retention.ts's wrapper of Pi's runtime wrote its retention option before this hook.
+		const payload = event.payload;
 		if (transcript) {
-			const tier = routes.shownTier({ model: ctx.model, payload }) ?? retention;
+			const tier = routes.shownTier({ model: ctx.model, payload }) ?? state.effectiveRetention();
 			state.captured = {
 				transcript,
 				payload,
 				model: ctx.model,
 				at: Date.now(),
 				tier,
-				cache: requestCache(payload, routes.longFor(ctx.model)?.value),
-				sharedPrefix,
+				cache: routedRequestCache(routes, ctx.model, payload),
 				sentSeq: reqSeq,
 			};
 		}
-		return payload === event.payload ? undefined : payload;
+		sayHeldBack(ctx);
+		return undefined;
 	});
 
 	pi.on("message_start", (event, ctx) => {
@@ -207,20 +205,7 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 		state.ownWriter.hasUI = ctx.hasUI;
 		state.lineWriters.set(state.sessionId, state.ownWriter);
 		unbindRetention?.();
-		unbindRetention = bindRuntimeRetention(
-			ctx.modelRegistry,
-			instanceId,
-			() => state.sessionId,
-			(model) => {
-				const eff = state.effectiveRetention(state.interactive);
-				if (eff !== "long") return eff;
-				const m =
-					isPlainObject(model) && typeof model.provider === "string" && typeof model.id === "string"
-						? (model as unknown as Model<Api>)
-						: ctx.model;
-				return m && !routes.allowsLong(m) ? "short" : eff;
-			},
-		);
+		unbindRetention = bindRequestRetention(ctx, instanceId, state, routes);
 		warmRunner.goIdle(ctx, true);
 		clock.obeyStop(ctx, true);
 		clock.noteLeft(ctx);

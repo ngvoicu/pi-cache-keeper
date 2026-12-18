@@ -7,6 +7,7 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { CacheView } from "./cache-clock.ts";
 import {
+	hasChosenLong,
 	hasExplicitCacheRetention,
 	loadConfig,
 	SESSION_KEYS,
@@ -28,6 +29,7 @@ import {
 	withoutHit,
 	type CapturedRequest,
 	type DataSummary,
+	type HeldBack,
 	type WarmPeriod,
 } from "./state-types.ts";
 import { readStop, type StopRead } from "./stop-record.ts";
@@ -54,6 +56,13 @@ export class KeeperState {
 	config: CacheKeeperConfig;
 	latest: CacheKeeperConfig;
 	explicitRetention: boolean;
+	/** `long` was picked in `/cache-keeper-settings` of this version (config.ts's `LONG_CHOSEN_KEY`). */
+	longChosen: boolean;
+	/** By model: its latest request, where it was a `long` one written with the short option (request-retention.ts). */
+	readonly heldBack = new Map<string, HeldBack>();
+	/** `model`'s held-back `long`, where its latest request asked the short option instead. */
+	heldBackOn = (model: { provider: string; id: string }): HeldBack | undefined =>
+		this.heldBack.get(`${model.provider}/${model.id}`);
 	interactive = false;
 	own: SessionSettings = {};
 	ownSaved: SessionSettings = {};
@@ -109,6 +118,7 @@ export class KeeperState {
 		this.config = loadConfig(this.agentDir);
 		this.latest = this.config;
 		this.explicitRetention = hasExplicitCacheRetention(this.agentDir);
+		this.longChosen = hasChosenLong(this.agentDir);
 		this.ownWriter = {
 			hasUI: false,
 			append: (line) => this.pi.appendEntry<{ level: "info" | "warning"; text: string }>(REFRESH_LINE_TYPE, line),

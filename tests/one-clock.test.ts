@@ -79,7 +79,14 @@ test("only the clock asks the evidence: no other source file calls agrees or sho
 });
 
 test("extension modules take from cache-state.ts only what is not the cache's reading", () => {
-	const allowed = new Set(["DATA_LIFETIME", "cacheTier", "expiryEvidence", "latestWrite", "lifetimeFor"]);
+	const allowed = new Set([
+		"DATA_LIFETIME",
+		"cacheTier",
+		"expiryEvidence",
+		"latestWrite",
+		"lifetimeFor",
+		"lifetimeSourceText",
+	]);
 	for (const name of sources.filter((n) => n !== "cache-clock.ts" && n !== "cache-state.ts")) {
 		const names = imports(source(name))
 			.filter((i) => i.from === "./cache-state.ts")

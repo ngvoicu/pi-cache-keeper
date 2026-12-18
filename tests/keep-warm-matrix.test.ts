@@ -17,12 +17,14 @@ import test, { mock } from "node:test";
 const dir = mkdtempSync(join(tmpdir(), "pck-matrix-"));
 process.env.PI_CODING_AGENT_DIR = dir;
 const SETTINGS = { keepWarmMinutes: 120, compactBeforeExpiry: false, minContextTokens: 100_000 };
-writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheKeeper: SETTINGS }));
+// `long` chosen, so a `long` row asks the published long option (config.ts's marker); `short` rows do not read it.
+writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheKeeper: SETTINGS, cacheKeeperLongChosen: true }));
 const tracePath = join(dir, "cache-keeper.jsonl");
 const { default: cacheKeeper } = await import("../index.ts");
 const { resetProcessModelData, OPENAI_RETENTION, store, storeForModels, writeStore } = await import(
 	"./data-fixture.ts"
 );
+const { sentByRuntime } = await import("./runtime-seam.ts");
 
 // No request ever leaves this process.
 globalThis.fetch = (async () => {
@@ -365,6 +367,28 @@ async function runCombo(combo: Combo, variant: Variant = {}): Promise<Outcome> {
 	const state = { attempts: 0 };
 	const refreshes: { at: number; payload: unknown }[] = [];
 	let inflight: Promise<unknown> | undefined;
+	// Pi's model runtime: the extension's refresh goes through pi's real adapter for the model's API, its payload hook
+	// the last thing before the transport, which is stopped there. Once the session starts, retention.ts wraps it.
+	const runtime: Record<string, unknown> = {
+		streamSimple: (
+			m: CatalogModel,
+			llmContext: unknown,
+			options: Record<string, unknown> & { onPayload: (p: unknown) => unknown },
+		) => {
+			state.attempts++;
+			const stream = adapters.get(m.api)!.streamSimple(m, llmContext, {
+				...options,
+				...credentials(m),
+				onPayload: async (params: unknown) => {
+					const out = await options.onPayload(params);
+					refreshes.push({ at: Date.now(), payload: out });
+					throw new Error(NO_TRANSPORT);
+				},
+			});
+			inflight = stream.result();
+			return { result: () => inflight };
+		},
+	};
 	const ctx = {
 		hasUI: false,
 		mode: "print",
@@ -385,29 +409,12 @@ async function runCombo(combo: Combo, variant: Variant = {}): Promise<Outcome> {
 			getSessionFile: () => undefined,
 			appendUsage: () => undefined,
 		},
-		// The extension's refresh goes through pi's real adapter for the model's API; its payload hook is the last thing
-		// before the transport, which is stopped there.
+		// Pi's registry hands every call to its runtime (model-registry.js).
 		modelRegistry: {
 			isUsingOAuth: () => false,
 			getProvider: () => undefined,
-			streamSimple: (
-				m: CatalogModel,
-				llmContext: unknown,
-				options: Record<string, unknown> & { onPayload: (p: unknown) => unknown },
-			) => {
-				state.attempts++;
-				const stream = adapters.get(m.api)!.streamSimple(m, llmContext, {
-					...options,
-					...credentials(m),
-					onPayload: async (params: unknown) => {
-						const out = await options.onPayload(params);
-						refreshes.push({ at: Date.now(), payload: out });
-						throw new Error(NO_TRANSPORT);
-					},
-				});
-				inflight = stream.result();
-				return { result: () => inflight };
-			},
+			runtime,
+			streamSimple: (...args: unknown[]) => (runtime.streamSimple as (...a: unknown[]) => unknown)(...args),
 		},
 		compact: () => {},
 	};
@@ -437,8 +444,10 @@ async function runCombo(combo: Combo, variant: Variant = {}): Promise<Outcome> {
 			.map((line) => JSON.parse(line) as Record<string, unknown>);
 
 	try {
-		// The request, as Pi sends it: the context reaches the extension, the adapter builds the payload, the extension's
-		// before_provider_request may replace it, and what it returns is what goes out.
+		// The request, as Pi sends it: the session starts, the context reaches the extension, the adapter builds the
+		// payload, the runtime writes it (retention.ts), the extension's before_provider_request may replace it, and what
+		// it returns is what goes out.
+		await emit("session_start", { type: "session_start", reason: "startup" });
 		emit("context_with_system", { type: "context_with_system", messages: runTranscript });
 		let sent: Record<string, unknown> | undefined;
 		await adapter
@@ -449,8 +458,12 @@ async function runCombo(combo: Combo, variant: Variant = {}): Promise<Outcome> {
 				...(combo.thinking === "off" ? {} : { reasoning: combo.thinking }),
 				onPayload: async (payload: Record<string, unknown>) => {
 					variant.edit?.(payload);
-					const replaced = await emit("before_provider_request", { type: "before_provider_request", payload });
-					sent = (replaced as Record<string, unknown> | undefined) ?? payload;
+					const written = sentByRuntime(runtime, model as never, payload) as Record<string, unknown>;
+					const replaced = await emit("before_provider_request", {
+						type: "before_provider_request",
+						payload: written,
+					});
+					sent = (replaced as Record<string, unknown> | undefined) ?? written;
 					throw new Error(NO_TRANSPORT);
 				},
 			})
@@ -863,19 +876,22 @@ test("a tool's schema is data: the review's two requests (OpenRouter GPT-6.1 Sol
 		assert.ok(found, ref);
 		return found.decoy;
 	};
-	// No cache instruction on the request: kept warm on the published 30 minutes and refreshed, as 0.12.2 does; the 24
-	// hours in the tool's default asks for nothing.
+	// The request states the published 30-minute option (retention.ts writes it over what Pi's adapter set): kept warm
+	// on it and refreshed; the 24 hours in the tool's default asks for nothing.
 	const sol = run("openrouter/openai/gpt-6.1-sol", "short", { prompt_cache_retention: "24h" });
-	assert.equal(sol.owned, true);
-	assert.equal(sol.refreshed, true);
-	assert.equal(sol.lifetime, OPENAI_LIFETIMES.short);
-	assert.equal((sol.body as Record<string, unknown>).prompt_cache_retention, undefined);
-	// The request asks for 24 hours; the 30-minute breakpoint in the tool's default is no value of the route's control
-	// (read as one, it made the request's lifetime the published 30 minutes, and the period was kept warm on it).
+	const statesThe30mOption = (o: Outcome) => {
+		assert.equal(o.owned, true);
+		assert.equal(o.refreshed, true);
+		assert.equal(o.lifetime, OPENAI_LIFETIMES.short);
+		assert.deepEqual((o.body as Record<string, unknown>).prompt_cache_options, { ttl: "30m" });
+		assert.equal((o.body as Record<string, unknown>).prompt_cache_retention, undefined);
+	};
+	statesThe30mOption(sol);
+	// Long gains nothing on Chat Completions here (the 12-hour option is published for Responses only), so the request is
+	// sent in the short tier with the 30-minute option, where Pi's 24 hours went out and were refused. The 30-minute
+	// breakpoint in the tool's default is no value of the route's control and changes nothing.
 	const terra = run("openrouter/openai/gpt-6.1-terra", "long", { prompt_cache_breakpoint: { ttl: "30m" } });
-	assert.equal(terra.owned, false);
-	assert.equal(terra.reason, "the request's cache lifetime does not match the model data");
-	assert.equal((terra.body as Record<string, unknown>).prompt_cache_retention, "24h");
+	statesThe30mOption(terra);
 });
 
 test("a tool's schema is data: with the sweep's tool, a request with no cache instruction is kept warm as 0.12.2 keeps it, and one asking for 24 hours on a short default is Pi's", () => {
@@ -1099,7 +1115,7 @@ function coverageDocument(): string {
 		"",
 		`Who keeps an idle cache warm, for every model in the catalog of pi-ai ${PI_VERSION} (${n(models.length)} models of ${providers.size} providers), as the sweep in \`tests/keep-warm-matrix.test.ts\` finds it: ${n(outcomes.length)} combinations of`,
 		"",
-		"- cache retention `short` and `long` (`PI_CACHE_RETENTION`, as the extension sets it);",
+		"- cache retention `short` and `long` (`PI_CACHE_RETENTION`, as the extension sets it), with `long` chosen (`cacheKeeperLongChosen`), so a `long` request asks the published long option;",
 		`- model data: none from providers.dev (every lifetime unknown, whatever Pi's catalog says), or providers.dev's entry for the model with a cache lifetime for both tiers (the extension counts with providers.dev's values only; the sweep uses ${DATA.short} s and ${n(DATA.long)} s, so this shows the extension's behaviour with data, not the data);`,
 		"- thinking off, and `high` where the model has it.",
 		"",
@@ -1255,17 +1271,15 @@ test("the table of who keeps a session warm (docs/keep-warm.md) holds for the mo
 		assert.equal(o.owned, withData(o), o.key);
 		if (o.owned) assert.equal(o.lifetime, tierLifetime(o), o.key);
 	}
-	// GPT-5.6 and later on OpenAI's own API: with data, the short tier's lifetime; with the longer cache, Pi, as the
-	// conversation's stated lifetime (Pi's 30 minutes) is not the sweep's 5 (also where Pi asks for 24 hours with
-	// prompt_cache_retention, a field the data's control does not read). System-first requests among them carry no
-	// second lifetime: the 12-hour shared prefix is not added beside a stated one (cached-request.ts). Without data, Pi:
-	// no lifetime is assumed for OpenAI.
+	// GPT-5.6 and later on OpenAI's own API: with data, the tier's lifetime as the sweep publishes it, under the option
+	// the request states (5 minutes under its 30m, the hour under its 12h: stated-lifetime.ts). System-first requests
+	// among them carry no second lifetime: this extension adds no breakpoint of its own. Without data, Pi: no lifetime is
+	// assumed for OpenAI.
 	for (const o of where(
 		(x) => x.provider === "openai" && x.api === "openai-responses" && /^gpt-(5\.([6-9])|[6-9]|daybreak)/.test(x.id),
 	)) {
 		if (!withData(o)) assert.equal(o.reason, "the cache lifetime is unknown", o.key);
-		else if (o.retention === "long") assert.match(o.reason ?? "", /does not match the model data/, o.key);
-		else assert.ok(o.owned, o.key);
+		else assert.ok(o.owned && o.lifetime === tierLifetime(o), o.key);
 	}
 	// Azure OpenAI Responses, Mistral and Google's formats: with data, its lifetime (the sweep's 5 minutes), else Pi.
 	const added = [
