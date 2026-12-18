@@ -5,7 +5,7 @@
  */
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { GatewayCapabilities, KeeperPinFormat, ModelRouteView, ProvimuxBridgeClient } from "./bridge-client.ts";
-import { adapterOf } from "./compact-policy.ts";
+import { adapterOf } from "./adapters.ts";
 import { isValidKeeperMarker } from "./keeper-pin-request.ts";
 import * as R from "./readings/index.ts";
 import type { ProvenAnswer } from "./state-types.ts";

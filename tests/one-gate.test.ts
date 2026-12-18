@@ -626,10 +626,7 @@ test("every send path re-quotes at fetch, or is not used for a paid action", () 
 	assert.match(warmText, /quoteFor\("refresh", ctx, ask\(/, "warm refresh re-quotes inside fetch transport");
 	assert.match(warmText, /sentLifetimeDiffers\(\s*"refresh"/, "warm refresh re-checks lifetime at send");
 	assert.match(warmText, /fetch: sendFetch/, "warm dispatchStream passes checked fetch");
-	assert.match(
-		source("warm-ownership.ts"),
-		/if \(!REPLAYABLE_APIS\.has\(request\.model\.api\) \|\| !FETCH_APIS\.has\(request\.model\.api\)\)/,
-	);
+	assert.match(source("warm-ownership.ts"), /if \(!FETCH_APIS\.has\(request\.model\.api\)\) \{/);
 
 	assert.match(compactText, /const ask = \(\): Verdict => this\.gate\.quoteFor\("summary"/);
 	assert.match(
@@ -648,23 +645,19 @@ test("every send path re-quotes at fetch, or is not used for a paid action", () 
 		/export const sendChecked =[\s\S]{0,400}if \(why\) return Promise\.reject\(new Error\(why\)\);\n\t\tsent\(\);\n\t\treturn \(own \?\? globalThis\.fetch\)\(input, init\);/,
 	);
 
-	// Paid requests leave only on a format whose summary request can be cloned from the cached one (compact-policy.ts):
-	// Google's, Mistral's and pi-messages rebuild the prefix differently, so the gate cannot check them at send.
+	// Paid requests leave only on a format with a row in the capability table (adapters.ts), whose requests go through
+	// options.fetch: Bedrock's leave through the AWS SDK, and pi-messages hands a gateway Pi's own messages.
 	assert.deepEqual([...FETCH_APIS].sort(), [
 		"anthropic-messages",
 		"azure-openai-responses",
+		"google-generative-ai",
+		"google-interactions",
+		"google-vertex",
+		"mistral-conversations",
 		"openai-completions",
 		"openai-responses",
 	]);
-	for (const api of [
-		"claude-bridge",
-		"bedrock-converse-stream",
-		"pi-virtual",
-		"google-generative-ai",
-		"google-vertex",
-		"mistral-conversations",
-		"pi-messages",
-	])
+	for (const api of ["claude-bridge", "bedrock-converse-stream", "pi-virtual", "pi-messages"])
 		assert.ok(!FETCH_APIS.has(api), api);
 	assert.deepEqual([...WEBSOCKET_APIS].sort(), ["openai-codex-responses", "provimux-codex-responses"]);
 	for (const api of WEBSOCKET_APIS) assert.ok(!FETCH_APIS.has(api), api);

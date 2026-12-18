@@ -141,8 +141,8 @@ for (const [label, options] of [
 		"a request that cannot be replayed (budget-based thinking)",
 		{ lifetime: 300, thinking: { type: "enabled", budget_tokens: 8000 } },
 	],
-	// Output limits under keys the extension does not cap (pi 1.5.2's Bedrock and Mistral adapters, as the review captured
-	// them): a refresh would keep the captured 8,192 and could generate a full answer.
+	// Bedrock leaves through the AWS SDK, which takes no custom fetch: a refresh would leave unchecked, with the captured
+	// 8,192 output tokens.
 	[
 		"Amazon Bedrock: inferenceConfig.maxTokens",
 		{
@@ -154,25 +154,6 @@ for (const [label, options] of [
 				inferenceConfig: { maxTokens: 8192 },
 			},
 			params: { inferenceConfig: { maxTokens: 1 } },
-		},
-	],
-	[
-		"Mistral: maxTokens",
-		{
-			lifetime: 300,
-			model: { api: "mistral-conversations" },
-			sent: { model: "m", stream: true, messages: [{ role: "user", content: "hi" }], maxTokens: 8192 },
-			params: { maxTokens: 1 },
-		},
-	],
-	// Gemini's `contents`, which the send path does not accept.
-	[
-		"Gemini: contents",
-		{
-			lifetime: 300,
-			model: { api: "google-generative-ai" },
-			sent: { model: "g", contents: [{ role: "user", parts: [{ text: "hi" }] }], config: { maxOutputTokens: 8192 } },
-			params: { config: { maxOutputTokens: 1 } },
 		},
 	],
 	// Codex sends no output limit at all.
@@ -225,6 +206,51 @@ for (const [label, options] of [
 			["left"],
 			"and logs no refresh of its own",
 		);
+	});
+}
+
+// Mistral's `maxTokens` and Gemini's `config.maxOutputTokens`, where their formats' rows say: the period is the
+// extension's, Pi is told to stop, and each refresh is the turn's request asking for one output token.
+for (const [label, options, limitOf] of [
+	[
+		"Mistral: maxTokens",
+		{
+			lifetime: 300,
+			model: { api: "mistral-conversations" },
+			sent: { model: "m", stream: true, messages: [{ role: "user", content: "hi" }], maxTokens: 8192 },
+			params: { maxTokens: 1 },
+		},
+		(payload: Record<string, unknown>) => payload.maxTokens,
+	],
+	[
+		"Gemini: config.maxOutputTokens",
+		{
+			lifetime: 300,
+			model: { api: "google-generative-ai" },
+			sent: {
+				model: "g",
+				contents: [{ role: "user", parts: [{ text: "hi" }] }],
+				config: { maxOutputTokens: 8192, abortSignal: new AbortController().signal },
+			},
+			params: { config: { maxOutputTokens: 1, abortSignal: new AbortController().signal } },
+		},
+		(payload: Record<string, unknown>) => (payload.config as Record<string, unknown>).maxOutputTokens,
+	],
+] as Array<readonly [string, Options, (payload: Record<string, unknown>) => unknown]>) {
+	test(`R1: a period the extension owns (${label}): Pi is told to stop, and each refresh asks for one output token`, async (t) => {
+		clock();
+		t.after(() => mock.timers.reset());
+		fresh({ keepWarmMinutes: 120, compactBeforeExpiry: false });
+		const h = harness({ ...options, cost: WITH_WRITE });
+		const pi = withPiWarmer(h);
+		pi.start();
+		h.emit("agent_settled");
+		pi.warmer.onAgentSettled();
+		await pi.advance(20 * 60_000);
+		pi.warmer.cancel();
+		assert.deepEqual(pi.piRefreshes, [], "Pi sends none");
+		assert.ok(h.warms.length > 0, "the extension refreshes");
+		for (const warm of h.warms) assert.equal(limitOf(warm.payload as Record<string, unknown>), 1);
 	});
 }
 

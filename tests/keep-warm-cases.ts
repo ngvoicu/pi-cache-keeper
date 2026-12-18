@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { mock } from "node:test";
+import { adapterOf } from "../adapters.ts";
 import {
 	HOUR,
 	cacheKeeper,
@@ -273,12 +274,37 @@ export function reloadStopped(h: ReturnType<typeof harness>, t: { after: (fn: ()
 	t.after(() => h.emit("session_shutdown"));
 }
 
-const LIMIT_KEYS = ["max_tokens", "max_output_tokens", "max_completion_tokens"];
+/** What the format's adapter builds from the captured request: a summary after its own message array, or a refresh. */
+function rebuilt(api: string, sent: Record<string, unknown>, summary: boolean): Record<string, unknown> {
+	const row = adapterOf(api)!;
+	const key = row.prefixKey;
+	if (summary) {
+		const instruction =
+			key === "contents"
+				? { role: "user", parts: [{ text: "Summarize." }] }
+				: { role: "user", content: "Summarize." };
+		return { ...sent, [key]: [...(sent[key] as unknown[]), instruction] };
+	}
+	// The one-token limit where the request carries one, and its own per-request values (a new abort signal).
+	const fresh = (path: readonly string[], value: unknown, into: Record<string, unknown>): Record<string, unknown> => {
+		const [field, ...rest] = path as [string, ...string[]];
+		if (!(field in into)) return into;
+		return {
+			...into,
+			[field]: rest.length === 0 ? value : fresh(rest, value, into[field] as Record<string, unknown>),
+		};
+	};
+	let out = sent;
+	for (const path of row.limitPaths) out = fresh(path, 1, out);
+	for (const path of row.perRequestPaths) out = fresh(path, new AbortController().signal, out);
+	return out;
+}
 
 /**
  * Pi's compaction stood in for: `h.ctx.compact` calls the extension's session_before_compact handler as Pi calls it, and
- * the model's stream builds what Pi's adapter builds (a refresh with its one-token answer in the request's own limit key;
- * a summary with its instruction after the request's own message array) and sends it through the extension's checked
+ * the model's stream builds what Pi's adapter builds, as the format's row says (a refresh with its one-token answer where
+ * the request carries its limit, and its own abort signal; a summary with its instruction after the request's message
+ * array) and sends it through the extension's checked
  * transport. `lookupMs`: a credential lookup the summary waits for before its payload is built; `summaryUsage`: what
  * the summary's answer reports over the cached prompt read back; `held`: the summary answers only once it settles (Pi
  * compacting meanwhile); `land`: a summary that comes back is put on the branch and announced as Pi does.
@@ -295,15 +321,9 @@ export function withCompaction(
 			result: async () => {
 				const summary = (o as { maxTokens?: number }).maxTokens !== 1;
 				if (summary && standIn.lookupMs) mock.timers.tick(standIn.lookupMs);
-				const key = Array.isArray(h.sent.input) ? "input" : "messages";
-				const limitKey = LIMIT_KEYS.find((one) => one in h.sent);
 				let payload: unknown;
 				try {
-					payload = await o.onPayload(
-						summary
-							? { ...h.sent, [key]: [...(h.sent[key] as unknown[]), { role: "user", content: "Summarize." }] }
-							: { ...h.sent, ...(limitKey ? { [limitKey]: 1 } : {}) },
-					);
+					payload = await o.onPayload(rebuilt(h.model.api, h.sent, summary));
 					await sendThrough(o as never);
 				} catch (error) {
 					return {

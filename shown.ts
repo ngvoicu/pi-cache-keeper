@@ -7,6 +7,7 @@
  */
 import type { Api, Model } from "@earendil-works/pi-ai";
 import * as R from "./readings/index.ts";
+import { resolveRegion } from "./route-region.ts";
 import { longOption, profileValue } from "./shown-controls.ts";
 import {
 	addsUnknown,
@@ -14,7 +15,6 @@ import {
 	defaultApiFor,
 	reached,
 	resolvePiReadings,
-	resolveRegion,
 	withoutAdds,
 	type PriceCard,
 	type Route,
@@ -28,6 +28,7 @@ import {
 export * from "./shown-controls.ts";
 export { fullyPriced, implicitWrite, piEstimateOf, priceSizes, savingsPrice } from "./shown-price.ts";
 export { describeValues, lowerBounds } from "./shown-text.ts";
+export { regionFromPayload, resolveRegion } from "./route-region.ts";
 export {
 	accountsRoute,
 	addsUnknown,
@@ -43,8 +44,6 @@ export {
 	piRouteProviders,
 	providersOfRefs,
 	reached,
-	regionFromPayload,
-	resolveRegion,
 	withoutAdds,
 	type GatewayRouteAccount,
 	type LongRetentionOption,

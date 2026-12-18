@@ -280,7 +280,7 @@ export class WarmRunner {
 						signal: controller.signal,
 						onPayload: (params: unknown) => {
 							if (attempt.out) throw new KeeperPinError("permit_reused", "guarded keeper refresh already sent");
-							const built = warmPayload(params, sent);
+							const built = warmPayload(request.model.api, params, sent);
 							const payload = "payload" in built ? built.payload : undefined;
 							let verdict: GateVerdict;
 							try {

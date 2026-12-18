@@ -12,6 +12,7 @@ import type * as R from "../readings/index.ts";
 import { RouteReader } from "../route-reader.ts";
 import { getProfileRuntime } from "../runtime.ts";
 import { accountsRoute, piRoute, reached, regionFromPayload, resolveRegion, shownValues } from "../shown.ts";
+import { piApiToReadingsApi } from "../shown-routes.ts";
 import { catalogOf, createFakeProvimuxBridge, type FixtureReading, summary } from "./data-fixture.ts";
 
 const AT = "2026-12-01T12:00:00.000Z";
@@ -527,4 +528,67 @@ test("endpoint-region-gated providers fail closed while anthropic/openai, Vertex
 	assert.equal(mkPayloadEst(vertexRegional, "google-vertex/claude-fable-5-2@default", "global")?.cacheWrite, 0.011);
 	assert.equal(mkPayloadEst(anthDirect, "anthropic/claude-sonnet-5-5", "us")?.cacheWrite, 0.00275);
 	assert.equal(mkPayloadEst(anthDirect, "anthropic/claude-sonnet-5-5", null), null);
+});
+
+// The regions providers.dev's readings state for Google's Gemini API (`global`), Mistral (`global`, `eu`, `us`) and xAI
+// (`global`, `us`), read from the provider's own API host; a route without one: Google's only region, the others none.
+test("Gemini, Mistral and xAI: the region of the provider's own API host; without a host, only Google's is known", () => {
+	const card = (input: number) => ({ input, output: input * 5, cache_read: input / 10, cache_write: { "*": input } });
+	const gemini = summary("google/gemini-3-flash", {
+		short: 300,
+		window: 1_000_000,
+		maxOutput: 64_000,
+		textRates: [{ when: { region: "global" }, value: card(1) }],
+	});
+	const mistral = summary("mistral/mistral-large-4", {
+		short: 300,
+		window: 256_000,
+		maxOutput: 32_000,
+		textRates: [
+			{ when: { region: "global" }, value: card(2) },
+			{ when: { region: "eu" }, value: card(2.2) },
+			{ when: { region: "us" }, value: card(2.4) },
+		],
+	});
+	const grok = summary("xai/grok-5", {
+		short: 300,
+		window: 256_000,
+		maxOutput: 32_000,
+		textRates: [
+			{ when: { region: "global" }, value: card(3) },
+			{ when: { region: "us" }, value: card(3.3) },
+		],
+	});
+	const cat = catalogOf([gemini, mistral, grok]);
+	const region = (provider: string, id: string, baseUrl?: string) => {
+		const route = piRoute({ provider, id, ...(baseUrl ? { baseUrl } : {}) }, false);
+		return resolveRegion(cat, route, reached(cat, route));
+	};
+	assert.equal(region("google", "gemini-3-flash", "https://generativelanguage.googleapis.com/v1beta"), "global");
+	assert.equal(region("google", "gemini-3-flash"), "global", "Google states no other region for its own API");
+	assert.equal(region("google", "gemini-3-flash", "https://proxy.example.com/v1beta"), undefined);
+	assert.equal(region("mistral", "mistral-large-4", "https://api.mistral.ai"), "global");
+	assert.equal(region("mistral", "mistral-large-4", "https://eu.api.mistral.ai/v1"), "eu");
+	assert.equal(region("mistral", "mistral-large-4", "https://us.api.mistral.ai"), "us");
+	assert.equal(region("mistral", "mistral-large-4"), undefined, "which of Mistral's regions is not known");
+	assert.equal(region("mistral", "mistral-large-4", "http://api.mistral.ai"), undefined, "HTTPS only");
+	assert.equal(region("xai", "grok-5", "https://api.x.ai/v1"), "global");
+	assert.equal(region("xai", "grok-5", "https://us-east-1.api.x.ai/v1"), "us");
+	assert.equal(region("xai", "grok-5", "https://eu-west-1.api.x.ai/v1"), undefined);
+	assert.equal(region("xai", "grok-5"), undefined);
+});
+
+test("Pi's formats read under the API names providers.dev's readings use", () => {
+	for (const [api, name] of [
+		["anthropic-messages", "messages"],
+		["openai-responses", "responses"],
+		["azure-openai-responses", "responses"],
+		["openai-completions", "chat-completions"],
+		["mistral-conversations", "chat-completions"],
+		["google-generative-ai", "generate-content"],
+		["google-vertex", "generate-content"],
+		["google-interactions", "interactions"],
+		["generate-content", "generate-content"],
+	])
+		assert.equal(piApiToReadingsApi(api), name, api);
 });

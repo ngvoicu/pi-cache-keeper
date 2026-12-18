@@ -239,6 +239,56 @@ test("an imported 300 s lifetime on a format whose answers show only the cache's
 	}
 });
 
+// Gemini as Pi's adapter sends it: its messages under `contents`, its limit and the turn's abort signal in `config`.
+const GEMINI = {
+	model: { api: "google-generative-ai" },
+	sent: {
+		model: "g",
+		contents: [{ role: "user", parts: [{ text: "hi" }] }],
+		config: { systemInstruction: "s", maxOutputTokens: 8192, abortSignal: new AbortController().signal },
+	},
+	answer: { cacheRead: 600_000 },
+};
+
+test("Gemini, its abort signal in config: /compact sends its summary on the cached request; a timed summary leaves 20 s before expiry, keep-warm off; on, a refresh with its own signal", async (t) => {
+	t.after(() => mock.timers.reset());
+	for (const keepWarmMinutes of [0, 10]) {
+		clock();
+		fresh({ keepWarmMinutes, compactBeforeExpiry: true });
+		const run = withCompaction({ ...FIVE_MINUTES, ...GEMINI });
+		run.h.emit("agent_settled");
+		await pass(run, 300_000);
+		assert.deepEqual(
+			posts(run),
+			keepWarmMinutes ? { refreshes: [276_000], summaries: [] } : { refreshes: [], summaries: [281_000] },
+			`keep-warm ${keepWarmMinutes}`,
+		);
+		if (keepWarmMinutes) {
+			const refresh = run.h.warms[0]!.payload as typeof GEMINI.sent;
+			assert.equal(refresh.config.maxOutputTokens, 1);
+			assert.notEqual(refresh.config.abortSignal, GEMINI.sent.config.abortSignal, "the refresh's own signal");
+			assert.deepEqual(refresh.contents, GEMINI.sent.contents);
+		} else {
+			await run.compaction();
+			assert.equal(allTraces().find((r) => r.event === "compact")?.outcome, "cached");
+		}
+		mock.timers.reset();
+	}
+	clock();
+	fresh({ keepWarmMinutes: 0, compactBeforeExpiry: false });
+	const run = withCompaction({ ...FIVE_MINUTES, ...GEMINI });
+	run.h.emit("agent_settled");
+	await pass(run, 100_000);
+	run.h.ctx.compact();
+	await pass(run, 101_000);
+	await run.compaction();
+	const record = allTraces().find((r) => r.event === "compact");
+	assert.deepEqual([record?.trigger, record?.outcome], ["manual", "cached"]);
+	const summary = run.summaries[0]!.payload as typeof GEMINI.sent;
+	assert.equal(summary.contents.length, 2);
+	assert.equal(summary.config.systemInstruction, "s");
+});
+
 test("a 1-hour lifetime with keep-warm on: the refresh 180 s before expiry, and no summary between 180 s and 20 s", async (t) => {
 	t.after(() => mock.timers.reset());
 	const run = idleSession(

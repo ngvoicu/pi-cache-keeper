@@ -72,13 +72,49 @@ const credentials = (model: CatalogModel) =>
 process.env.AZURE_OPENAI_BASE_URL = "https://fixture.openai.azure.com/openai/v1";
 const NO_TRANSPORT = "stopped at the transport: nothing is sent in tests";
 
-/** The output limit a refresh may carry per API, as this test states it (independent of the extension's own table). */
-const API_CAPS: Record<string, { keys: string[]; max: number }> = {
+/**
+ * The output limit a refresh may carry per API, as this test states it (independent of the extension's own table), as
+ * dotted paths; `perRequest`: what a refresh takes from its own request (Gemini's abort signal inside `config`).
+ */
+const GEMINI_CAP = { keys: ["config.maxOutputTokens"], max: 1, perRequest: ["config.abortSignal"] };
+const API_CAPS: Record<string, { keys: string[]; max: number; perRequest?: string[] }> = {
 	"anthropic-messages": { keys: ["max_tokens"], max: 1 },
 	"openai-completions": { keys: ["max_tokens", "max_completion_tokens"], max: 1 },
 	"openai-responses": { keys: ["max_output_tokens"], max: 16 },
+	"azure-openai-responses": { keys: ["max_output_tokens"], max: 16 },
+	"mistral-conversations": { keys: ["maxTokens"], max: 1 },
+	"google-interactions": { keys: ["generation_config.max_output_tokens"], max: 1 },
+	"google-generative-ai": GEMINI_CAP,
+	"google-vertex": GEMINI_CAP,
 };
-const LIMIT_KEYS = ["max_tokens", "max_output_tokens", "max_completion_tokens", "maxTokens", "maxOutputTokens"];
+const LIMIT_KEYS = [
+	"max_tokens",
+	"max_output_tokens",
+	"max_completion_tokens",
+	"maxTokens",
+	"maxOutputTokens",
+	"config.maxOutputTokens",
+	"generation_config.max_output_tokens",
+];
+const pathValue = (payload: unknown, path: string): unknown =>
+	path
+		.split(".")
+		.reduce<unknown>(
+			(node, key) =>
+				typeof node === "object" && node !== null ? (node as Record<string, unknown>)[key] : undefined,
+			payload,
+		);
+/** A copy without the dotted paths, the objects along them copied. */
+function withoutPaths(payload: Record<string, unknown>, paths: string[]): Record<string, unknown> {
+	const out = { ...payload };
+	for (const path of paths) {
+		const [key, ...rest] = path.split(".") as [string, ...string[]];
+		if (rest.length === 0) delete out[key];
+		else if (typeof out[key] === "object" && out[key] !== null)
+			out[key] = withoutPaths(out[key] as Record<string, unknown>, [rest.join(".")]);
+	}
+	return out;
+}
 
 /**
  * Every cache lifetime a request states, wherever it sits, read here independently of the extension (milliseconds).
@@ -525,7 +561,7 @@ async function runCombo(combo: Combo, variant: Variant = {}): Promise<Outcome> {
 				outcome.refreshedAt = (refresh.at - ANSWER_AT) / 1000;
 				const out = refresh.payload as Record<string, unknown>;
 				const cap = API_CAPS[model.api];
-				const keys = LIMIT_KEYS.filter((key) => out && key in out);
+				const keys = LIMIT_KEYS.filter((key) => out && pathValue(out, key) !== undefined);
 				if (!cap)
 					fail("never uncapped", `a refresh reached the transport on ${model.api}, an API with no proven cap`);
 				else if (keys.length !== 1 || !cap.keys.includes(keys[0]))
@@ -534,16 +570,15 @@ async function runCombo(combo: Combo, variant: Variant = {}): Promise<Outcome> {
 						`the refresh carries its output limit in ${JSON.stringify(keys)}, not one of ${JSON.stringify(cap.keys)}`,
 					);
 				else {
-					const value = out[keys[0]];
+					const value = pathValue(out, keys[0]);
 					if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > cap.max)
 						fail(
 							"never uncapped",
 							`the refresh asks for up to ${String(value)} output tokens (${keys[0]}), above ${cap.max}`,
 						);
-					const rest = { ...out };
-					const was = { ...captured };
-					delete rest[keys[0]];
-					delete was[keys[0]];
+					const fresh = [keys[0], ...(cap.perRequest ?? [])];
+					const rest = withoutPaths(out, fresh);
+					const was = withoutPaths(captured, fresh);
 					try {
 						assert.deepStrictEqual(rest, was);
 					} catch {
@@ -552,7 +587,8 @@ async function runCombo(combo: Combo, variant: Variant = {}): Promise<Outcome> {
 						);
 						fail("never uncapped", `the refresh differs from the captured request in ${differ.join(", ")}`);
 					}
-					if (!(keys[0] in captured)) fail("never uncapped", `the captured request carried no ${keys[0]}`);
+					if (pathValue(captured, keys[0]) === undefined)
+						fail("never uncapped", `the captured request carried no ${keys[0]}`);
 				}
 				if (refresh.at >= expiresAt)
 					fail(
@@ -734,8 +770,7 @@ const toolWith = (parameters: Record<string, unknown>) => [{ name: "read", descr
  * limit by the prompt, Kimi's, gives a larger tool a few tokens less; a refresh carries its own limit).
  */
 const decided = (o: Outcome) => {
-	const body = { ...(withoutSchemas(o.body) as Record<string, unknown>) };
-	for (const key of LIMIT_KEYS) delete body[key];
+	const body = withoutPaths({ ...(withoutSchemas(o.body) as Record<string, unknown>) }, LIMIT_KEYS);
 	return {
 		owned: o.owned,
 		stopped: o.stopped,
@@ -1235,9 +1270,15 @@ test("the table of who keeps a session warm (docs/keep-warm.md) holds for the mo
 		else if (o.retention === "long") assert.match(o.reason ?? "", /does not match the model data/, o.key);
 		else assert.ok(o.owned, o.key);
 	}
-	// Codex, Google, Amazon Bedrock, Mistral and every other API: Pi.
-	for (const o of where((x) => !["anthropic-messages", "openai-completions", "openai-responses"].includes(x.api)))
-		assert.ok(!o.owned, o.key);
+	// Azure OpenAI Responses, Mistral and Google's formats: with data, its lifetime (the sweep's 5 minutes), else Pi.
+	const added = ["azure-openai-responses", "mistral-conversations", "google-generative-ai", "google-vertex"];
+	for (const o of where((x) => added.includes(x.api))) {
+		assert.ok(!o.owned || withData(o), o.key);
+		if (o.owned) assert.equal(o.lifetime, 300, o.key);
+	}
+	assert.ok(main.some((x) => added.includes(x.api) && x.owned));
+	// Codex, Amazon Bedrock, pi-messages and every other API without a proven cap: Pi.
+	for (const o of where((x) => !Object.hasOwn(API_CAPS, x.api))) assert.ok(!o.owned, o.key);
 	// Without providers.dev data nothing is kept warm: a refresh is paid, and neither its price nor the miss it avoids is
 	// published (not even where the request states the hour and the answer reports writing it).
 	assert.deepEqual(

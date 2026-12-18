@@ -6,86 +6,8 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import type { KeeperPinFormat } from "./bridge-contract.ts";
+import { adapterOf, unsentApi } from "./adapters.ts";
 import { isImportedSource, type ProfileSource } from "./readings/index.ts";
-
-/** What a Pi format lets a cached summary rely on. */
-export interface AdapterCapability {
-	/** Top-level key of the message array in the payload `before_provider_request` sees. */
-	readonly prefixKey: "messages" | "input";
-	/** What an answer's usage proves: the lifetime it wrote ("tier"), or only that the cache was used ("use"). */
-	readonly wire: "tier" | "use";
-	/** `tool_choice: "none"` leaves this format's cached prefix intact. */
-	readonly toolChoiceNone: boolean;
-	/** The highest effort a summary sent before expiry asks for; undefined: the session's effort. */
-	readonly effortCap: "low" | undefined;
-	/**
-	 * The keeper-pin format Provimux holds a summary of this format to the answer's account with, at the moment it is
-	 * sent (Claude Messages as always; OpenAI Responses where the gateway lists it); null: Provimux has none for it.
-	 */
-	readonly pinFormat: KeeperPinFormat | null;
-}
-
-/**
- * The formats whose requests go through `options.fetch`, so the gate checks a summary at the moment it is sent, and
- * whose message array is the cached prefix a summary repeats. The others are left out on purpose, each for the reason
- * `UNSENT` gives, until it can be checked.
- */
-export const ADAPTERS: Readonly<Record<string, AdapterCapability>> = Object.freeze({
-	"anthropic-messages": {
-		prefixKey: "messages",
-		wire: "tier",
-		toolChoiceNone: false,
-		effortCap: undefined,
-		pinFormat: "messages",
-	},
-	"openai-responses": {
-		prefixKey: "input",
-		wire: "use",
-		toolChoiceNone: true,
-		effortCap: "low",
-		pinFormat: "responses",
-	},
-	"azure-openai-responses": {
-		prefixKey: "input",
-		wire: "use",
-		toolChoiceNone: true,
-		effortCap: "low",
-		pinFormat: null,
-	},
-	"openai-completions": {
-		prefixKey: "messages",
-		wire: "use",
-		toolChoiceNone: false,
-		effortCap: undefined,
-		pinFormat: null,
-	},
-});
-
-/** The capability row of a Pi format, or undefined where it has none. */
-export const adapterOf = (api: string): AdapterCapability | undefined =>
-	Object.hasOwn(ADAPTERS, api) ? ADAPTERS[api] : undefined;
-
-const NO_PREFIX = "carry no message array a summary could repeat exactly as it was sent";
-/** Why a format without a capability row gets no summary of this extension's: what its requests do instead. */
-const UNSENT: Readonly<Record<string, string>> = Object.freeze({
-	"openai-codex-responses":
-		"go over a WebSocket, which the gate can't check at the moment they are sent, and whether a summary sent over HTTP reads the cache a WebSocket turn wrote is unmeasured",
-	"provimux-codex-responses":
-		"go through pi-provimux's own stream handler, which the gate can't check at the moment they are sent, and the gateway has no keeper-pin to hold a Responses summary to the answer's account",
-	"google-generative-ai": NO_PREFIX,
-	"google-vertex": NO_PREFIX,
-	"google-interactions": NO_PREFIX,
-	"mistral-conversations": NO_PREFIX,
-	"pi-messages": NO_PREFIX,
-	"bedrock-converse-stream":
-		"leave through the AWS SDK, which takes no custom fetch: the gate can't check them at the moment they are sent",
-});
-
-export const unsentApi = (api: string): string =>
-	api === "claude-bridge"
-		? "a summary through pi-claude-bridge can't be checked by the gate at the moment it is sent, so this extension doesn't send one"
-		: `its requests (${api}) ${Object.hasOwn(UNSENT, api) ? UNSENT[api] : "can't be checked by the gate at the moment they are sent"}, so this extension sends none`;
 
 export const NO_ANSWER = "no answer of this model since the last compaction";
 export const OTHER_ANSWER = "the latest answer on this branch is another model's";

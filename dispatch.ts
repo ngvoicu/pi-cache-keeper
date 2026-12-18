@@ -1,5 +1,5 @@
 /** Paid-action gate (`mayDispatch`): pure function of `ReadingsCatalog` + protocol-3 route facts. */
-import { ADAPTERS, adapterOf } from "./compact-policy.ts";
+import { ADAPTERS, adapterOf } from "./adapters.ts";
 import { sameAdds } from "./lifetime-evidence.ts";
 import * as R from "./readings/index.ts";
 import {

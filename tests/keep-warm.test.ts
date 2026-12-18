@@ -11,9 +11,9 @@ import {
 	keepWarmLabel,
 	keepWarmRule,
 	limitWithinCap,
+	outputLimitPath,
 	payloadThinking,
 	payloadTier,
-	REFRESH_LIMITS,
 	WARM_LIMIT_RULE,
 	hasPrices,
 	refreshCanPay,
@@ -177,23 +177,58 @@ test("the warm-up re-sends the captured request unchanged except for the output 
 		messages: [{ role: "user", content: "hi" }],
 		thinking: { type: "adaptive" },
 	};
-	const built = warmPayload({ model: "other", max_tokens: 1, messages: [] }, captured);
+	const built = warmPayload("anthropic-messages", { model: "other", max_tokens: 1, messages: [] }, captured);
 	assert.deepEqual(built, { payload: { ...captured, max_tokens: 1 } });
 	assert.equal(captured.max_tokens, 64_000, "the captured request is not changed");
 	// Building takes the provider's limit keys as they are; whether they may leave is the last gate's check.
 	assert.deepEqual(
-		warmPayload({ input: [] }, { input: ["x"], max_output_tokens: 32_000 }),
+		warmPayload("openai-responses", { input: [] }, { input: ["x"], max_output_tokens: 32_000 }),
 		{ payload: { input: ["x"] } },
 		"a limit the provider leaves out is dropped",
 	);
-	assert.deepEqual(warmPayload({ max_output_tokens: 16 }, { input: ["x"] }), {
+	assert.deepEqual(warmPayload("openai-responses", { max_output_tokens: 16 }, { input: ["x"] }), {
 		payload: { input: ["x"], max_output_tokens: 16 },
 	});
-	assert.deepEqual(warmPayload("nope", captured), { reason: "the provider payload is not an object" });
+	assert.deepEqual(warmPayload("anthropic-messages", "nope", captured), {
+		reason: "the provider payload is not an object",
+	});
+	assert.deepEqual(warmPayload("bedrock-converse-stream", {}, captured), {
+		reason: "this API's requests are not re-sent by the extension (bedrock-converse-stream)",
+	});
 });
 
-test("the absolute cap: a refresh payload carries its limit in a known key, at most the API's proven refresh limit", () => {
-	assert.deepEqual(REFRESH_LIMITS, { "anthropic-messages": 1, "openai-completions": 1, "openai-responses": 16 });
+test("a nested limit and a per-request value are taken from the refresh's own request; the rest, and the captured request, stay as they were", () => {
+	const sentSignal = new AbortController().signal;
+	const freshSignal = new AbortController().signal;
+	const captured = {
+		model: "gemini",
+		contents: [{ role: "user", parts: [{ text: "hi" }] }],
+		config: { temperature: 1, maxOutputTokens: 64_000, abortSignal: sentSignal, systemInstruction: "s" },
+	};
+	const built = warmPayload(
+		"google-generative-ai",
+		{ model: "gemini", contents: [], config: { maxOutputTokens: 1, abortSignal: freshSignal } },
+		captured,
+	) as { payload: typeof captured };
+	assert.deepEqual(built.payload, { ...captured, config: { ...captured.config, maxOutputTokens: 1 } });
+	assert.equal(built.payload.config.abortSignal, freshSignal, "the refresh is aborted by its own signal");
+	assert.equal(captured.config.maxOutputTokens, 64_000, "the captured request is not changed");
+	assert.equal(captured.config.abortSignal, sentSignal);
+	const interactions = {
+		model: "g",
+		input: [],
+		generation_config: { thinking_level: "low", max_output_tokens: 8192 },
+	};
+	assert.deepEqual(warmPayload("google-interactions", { generation_config: { max_output_tokens: 1 } }, interactions), {
+		payload: { ...interactions, generation_config: { thinking_level: "low", max_output_tokens: 1 } },
+	});
+	assert.deepEqual(
+		warmPayload("mistral-conversations", { maxTokens: 1 }, { model: "m", messages: [], maxTokens: 8192 }),
+		{ payload: { model: "m", messages: [], maxTokens: 1 } },
+	);
+});
+
+test("the absolute cap: a refresh payload carries its limit where its format's row says, at most the limit Pi's adapter builds for one token", () => {
 	assert.deepEqual(limitWithinCap("anthropic-messages", { max_tokens: 1 }), { ok: true });
 	assert.deepEqual(limitWithinCap("openai-completions", { max_completion_tokens: 1 }), { ok: true });
 	assert.deepEqual(
@@ -232,6 +267,33 @@ test("the absolute cap: a refresh payload carries its limit in a known key, at m
 	assert.deepEqual(limitWithinCap("bedrock-converse-stream", { max_tokens: 1 }), {
 		reason: "this API's requests are not re-sent by the extension (bedrock-converse-stream)",
 	});
+	// Nested and renamed limits.
+	assert.deepEqual(limitWithinCap("google-generative-ai", { config: { maxOutputTokens: 1 } }), { ok: true });
+	assert.deepEqual(limitWithinCap("google-vertex", { config: { maxOutputTokens: 2 } }), {
+		reason:
+			"the refresh would ask for up to 2 output tokens (config.maxOutputTokens), above the 1 a refresh of google-vertex may",
+	});
+	assert.deepEqual(limitWithinCap("google-generative-ai", { maxOutputTokens: 1, config: {} }), {
+		reason: "the refresh carries no output limit the extension knows, so it could generate a full answer",
+	});
+	assert.deepEqual(limitWithinCap("google-interactions", { generation_config: { max_output_tokens: 1 } }), {
+		ok: true,
+	});
+	assert.match(
+		(limitWithinCap("mistral-conversations", { maxTokens: 8192 }) as { reason: string }).reason,
+		/8192 output tokens \(maxTokens\)/,
+	);
+	assert.deepEqual(limitWithinCap("mistral-conversations", { max_tokens: 1 }), {
+		reason: "the refresh carries no output limit the extension knows, so it could generate a full answer",
+	});
+	assert.deepEqual(limitWithinCap("azure-openai-responses", { max_output_tokens: 16 }), { ok: true });
+	// A Responses model whose compat sends no output limit (supportsMaxOutputTokens false): no refresh leaves.
+	assert.deepEqual(limitWithinCap("openai-responses", { model: "gpt-6.3-astra", input: [] }), {
+		reason: "the refresh carries no output limit the extension knows, so it could generate a full answer",
+	});
+	assert.equal(outputLimitPath("openai-responses", { model: "gpt-6.3-astra", input: [] }), undefined);
+	assert.equal(outputLimitPath("google-vertex", { config: { maxOutputTokens: 8192 } }), "config.maxOutputTokens");
+	assert.equal(outputLimitPath("openai-codex-responses", { max_output_tokens: 8192 }), undefined);
 });
 
 test("the thinking level of a refresh is read from the captured payload", () => {

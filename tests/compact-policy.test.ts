@@ -15,8 +15,8 @@ import { BILLING_CHANGED, noteToldBilling } from "../billing-watch.ts";
 import { ProvimuxBridgeClient, type ModelRouteView } from "../bridge-client.ts";
 import { CatalogSync } from "../catalog-sync.ts";
 import { ClockView } from "../clock-view.ts";
+import { ADAPTERS } from "../adapters.ts";
 import {
-	ADAPTERS,
 	effortAfterPrefix,
 	evaluateCompactBeforeExpiry,
 	LIFETIME_CHANGED,
@@ -62,8 +62,25 @@ const MINUTE = 60_000;
 
 // ------------------------------------------------------------------------------------------------------ the pure rule
 
-test("the capability table: four formats; FETCH_APIS is derived from it, and only Claude Messages and OpenAI Responses have a Provimux send-time pin format", () => {
-	const use = { wire: "use", pinFormat: null } as const;
+test("the capability table: one row per format, naming no model; FETCH_APIS is derived from it, and only Claude Messages and OpenAI Responses have a Provimux send-time pin format", () => {
+	const use = { wire: "use", pinFormat: null, perRequestPaths: [] } as const;
+	const responses = {
+		...use,
+		prefixKey: "input",
+		toolChoiceNone: true,
+		effortCap: "low",
+		limitPaths: [["max_output_tokens"]],
+		refreshCap: 16,
+	};
+	const gemini = {
+		...use,
+		prefixKey: "contents",
+		toolChoiceNone: false,
+		effortCap: undefined,
+		limitPaths: [["config", "maxOutputTokens"]],
+		refreshCap: 1,
+		perRequestPaths: [["config", "abortSignal"]],
+	};
 	assert.deepEqual(ADAPTERS, {
 		"anthropic-messages": {
 			prefixKey: "messages",
@@ -71,20 +88,49 @@ test("the capability table: four formats; FETCH_APIS is derived from it, and onl
 			toolChoiceNone: false,
 			effortCap: undefined,
 			pinFormat: "messages",
+			limitPaths: [["max_tokens"]],
+			refreshCap: 1,
+			perRequestPaths: [],
 		},
-		"openai-responses": {
+		"openai-responses": { ...responses, pinFormat: "responses" },
+		"azure-openai-responses": responses,
+		"openai-completions": {
+			...use,
+			prefixKey: "messages",
+			toolChoiceNone: false,
+			effortCap: undefined,
+			limitPaths: [["max_tokens"], ["max_completion_tokens"]],
+			refreshCap: 1,
+		},
+		"mistral-conversations": {
+			...use,
+			prefixKey: "messages",
+			toolChoiceNone: false,
+			effortCap: undefined,
+			limitPaths: [["maxTokens"]],
+			refreshCap: 1,
+		},
+		"google-interactions": {
 			...use,
 			prefixKey: "input",
-			toolChoiceNone: true,
-			effortCap: "low",
-			pinFormat: "responses",
+			toolChoiceNone: false,
+			effortCap: undefined,
+			limitPaths: [["generation_config", "max_output_tokens"]],
+			refreshCap: 1,
 		},
-		"azure-openai-responses": { ...use, prefixKey: "input", toolChoiceNone: true, effortCap: "low" },
-		"openai-completions": { ...use, prefixKey: "messages", toolChoiceNone: false, effortCap: undefined },
+		"google-generative-ai": gemini,
+		"google-vertex": gemini,
 	});
 	assert.ok(Object.isFrozen(ADAPTERS));
 	assert.deepEqual([...FETCH_APIS].sort(), Object.keys(ADAPTERS).sort());
-	for (const api of ["openai-codex-responses", "provimux-codex-responses", "google-generative-ai", "toString"])
+	for (const api of [
+		"openai-codex-responses",
+		"provimux-codex-responses",
+		"bedrock-converse-stream",
+		"pi-messages",
+		"claude-bridge",
+		"toString",
+	])
 		assert.ok(!FETCH_APIS.has(api), api);
 });
 
@@ -113,8 +159,8 @@ test("the one rule reads its facts in order: settings, the route, lifetime and r
 	);
 	assert.equal(kindOf({ model: undefined }), "blocked: no model is selected");
 	assert.equal(
-		kindOf({ model: { key: "google/gemini", api: "google-generative-ai" } }),
-		"blocked: its requests (google-generative-ai) carry no message array a summary could repeat exactly as it was sent",
+		kindOf({ model: { key: "radius/m", api: "pi-messages" } }),
+		"blocked: its requests (pi-messages) carry no message array a summary could repeat exactly as it was sent",
 	);
 	assert.equal(
 		kindOf({ routeBlock: REFUSED.pool, lifetime: { seconds: null, source: null, hitRate: null } }),
@@ -931,9 +977,12 @@ test("the status and the trigger agree on every format Pi has", (t) => {
 		["openai-completions", "openai", "available"],
 		["openai-codex-responses", "openai-codex", "blocked"],
 		["provimux-codex-responses", "provimux", "blocked"],
-		["google-generative-ai", "google", "blocked"],
-		["mistral-conversations", "mistral", "blocked"],
+		["google-generative-ai", "google", "available"],
+		["google-vertex", "google-vertex", "available"],
+		["google-interactions", "google", "available"],
+		["mistral-conversations", "mistral", "available"],
 		["bedrock-converse-stream", "amazon-bedrock", "blocked"],
+		["pi-messages", "radius", "blocked"],
 	];
 	for (const [api, provider, expected] of formats) {
 		const c = connection({

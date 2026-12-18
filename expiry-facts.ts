@@ -8,8 +8,8 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { CacheView } from "./cache-clock.ts";
 import type { ClockView } from "./clock-view.ts";
+import { adapterOf } from "./adapters.ts";
 import {
-	adapterOf,
 	cacheUse,
 	evaluateCompactBeforeExpiry,
 	EXPIRED,

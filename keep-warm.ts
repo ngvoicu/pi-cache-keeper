@@ -1,52 +1,51 @@
 import { calculateCost, type Api, type Model, type Usage } from "@earendil-works/pi-ai";
+import { adapterOf, type PayloadPath } from "./adapters.ts";
 import { isPlainObject, type Payload } from "./cached-request.ts";
 import { cacheInstructions } from "./cache-sites.ts";
 import type * as R from "./readings/index.ts";
 
-const OUTPUT_LIMIT_KEYS = ["max_tokens", "max_output_tokens", "max_completion_tokens"] as const;
+/** The value at `path` in a payload, or undefined. */
+function valueAt(payload: Payload, path: PayloadPath): unknown {
+	let node: unknown = payload;
+	for (const key of path) node = isPlainObject(node) ? node[key] : undefined;
+	return node;
+}
 
-/**
- * The APIs whose requests the extension re-sends: for each, pi 1.5.2's own adapter was checked (tests/replay-adapters
- * test drives it) to build the output limit of a refresh in one of OUTPUT_LIMIT_KEYS at the top level of the payload,
- * the key the captured request carries it in:
- * - anthropic-messages: `max_tokens`, always;
- * - openai-completions: `max_tokens` or `max_completion_tokens`, as the model's compat says;
- * - openai-responses: `max_output_tokens`, at least 16, when the model's compat supports it (else the captured request
- *   has no limit, and the period is left to Pi).
- * Every other API (Bedrock's `inferenceConfig.maxTokens`, Mistral's `maxTokens`, Gemini's `config.maxOutputTokens`,
- * Codex without a limit, …) is left to Pi's own warming: a refresh there could generate a full answer.
- */
-/**
- * The refresh limit each re-sent API was proven to build for a one-token answer: the most a refresh payload may carry.
- * A payload with a higher limit, or none in a known key, never leaves (see `limitWithinCap`).
- */
-export const REFRESH_LIMITS: Readonly<Record<string, number>> = {
-	"anthropic-messages": 1,
-	"openai-completions": 1,
-	"openai-responses": 16,
-};
-export const REPLAYABLE_APIS: ReadonlySet<string> = new Set(Object.keys(REFRESH_LIMITS));
+/** A copy of `payload` with `value` at `path` (removed where undefined); the objects along the path are copied. */
+function withValueAt(payload: Payload, path: PayloadPath, value: unknown): Payload {
+	const [key, ...rest] = path as [string, ...string[]];
+	const out: Payload = { ...payload };
+	if (rest.length > 0) {
+		const below = isPlainObject(payload[key]) ? (payload[key] as Payload) : undefined;
+		if (below || value !== undefined) out[key] = withValueAt(below ?? {}, rest, value);
+	} else if (value === undefined) delete out[key];
+	else out[key] = value;
+	return out;
+}
 
-/** The key the captured request carries its output limit in, or undefined when it has none the extension knows. */
-export function outputLimitKey(payload: Payload): string | undefined {
-	return OUTPUT_LIMIT_KEYS.find((key) => typeof payload[key] === "number");
+const pathName = (path: PayloadPath): string => path.join(".");
+
+/** Where the captured request of `api` carries its output limit (as its format's row says), or undefined. */
+export function outputLimitPath(api: string, payload: Payload): string | undefined {
+	const found = adapterOf(api)?.limitPaths.find((path) => typeof valueAt(payload, path) === "number");
+	return found && pathName(found);
 }
 
 /**
- * Whether a refresh payload for `api` carries its output limit in a known key, every known key at most the API's proven
- * refresh limit; else why not.
+ * Whether a refresh payload for `api` carries its output limit where its format's row says, each at most the limit
+ * Pi's adapter builds for a one-token refresh (`refreshCap`); else why not.
  */
 export function limitWithinCap(api: string, payload: Payload): { ok: true } | { reason: string } {
-	const cap = REFRESH_LIMITS[api];
-	if (cap === undefined) return { reason: `this API's requests are not re-sent by the extension (${api})` };
-	const keys = OUTPUT_LIMIT_KEYS.filter((key) => key in payload);
-	if (keys.length === 0)
+	const row = adapterOf(api);
+	if (!row) return { reason: `this API's requests are not re-sent by the extension (${api})` };
+	const present = row.limitPaths.filter((path) => valueAt(payload, path) !== undefined);
+	if (present.length === 0)
 		return { reason: "the refresh carries no output limit the extension knows, so it could generate a full answer" };
-	for (const key of keys) {
-		const value = payload[key];
-		if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > cap) {
+	for (const path of present) {
+		const value = valueAt(payload, path);
+		if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > row.refreshCap) {
 			return {
-				reason: `the refresh would ask for up to ${String(value)} output tokens (${key}), above the ${cap} a refresh of ${api} may`,
+				reason: `the refresh would ask for up to ${String(value)} output tokens (${pathName(path)}), above the ${row.refreshCap} a refresh of ${api} may`,
 			};
 		}
 	}
@@ -244,17 +243,21 @@ export function whyNotReplayable(captured: Payload): string | undefined {
 }
 
 /**
- * The warm-up payload: the captured request exactly as it was sent, with only its output limit taken from `params`,
- * which the provider built for maxTokens 1 (some APIs raise that to their minimum). Whether that limit may leave is the
- * last gate's check (limitWithinCap), not this one's.
+ * The warm-up payload: the captured request exactly as it was sent, with only its output limit and its per-request
+ * values (an abort signal) taken from `params`, which the provider built for maxTokens 1 (some APIs raise that to their
+ * minimum). Whether that limit may leave is the last gate's check (limitWithinCap), not this one's.
  */
-export function warmPayload(params: unknown, captured: Payload): { payload: Payload } | { reason: string } {
+export function warmPayload(
+	api: string,
+	params: unknown,
+	captured: Payload,
+): { payload: Payload } | { reason: string } {
 	if (!isPlainObject(params)) return { reason: "the provider payload is not an object" };
-	const payload: Payload = { ...captured };
-	for (const key of OUTPUT_LIMIT_KEYS) {
-		if (key in params) payload[key] = params[key];
-		else delete payload[key];
-	}
+	const row = adapterOf(api);
+	if (!row) return { reason: `this API's requests are not re-sent by the extension (${api})` };
+	let payload: Payload = { ...captured };
+	for (const path of [...row.limitPaths, ...row.perRequestPaths])
+		payload = withValueAt(payload, path, valueAt(params, path));
 	return { payload };
 }
 

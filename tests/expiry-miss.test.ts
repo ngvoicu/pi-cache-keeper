@@ -6,7 +6,17 @@ import test, { mock } from "node:test";
 import { EXPIRY_MISSED } from "../expiry-miss.ts";
 import { comparison, describeTrace } from "../trace-log.ts";
 import type { CompactTrace, TraceRecord } from "../trace.ts";
-import { FIVE_MINUTE_SLICE, NO_BREAKDOWN, WITH_WRITE, allTraces, clock, flush, fresh } from "./keep-warm-harness.ts";
+import { CARD_TYPE } from "../state-types.ts";
+import {
+	FIVE_MINUTE_SLICE,
+	NO_BREAKDOWN,
+	WITH_WRITE,
+	allTraces,
+	clock,
+	flush,
+	fresh,
+	harness,
+} from "./keep-warm-harness.ts";
 import { saveStamped, withCompaction } from "./keep-warm-cases.ts";
 
 type Logged = CompactTrace & TraceRecord;
@@ -62,6 +72,36 @@ test("the log tells the three apart, also on a record written before they were (
 		},
 	} as unknown as Logged;
 	assert.match(describeTrace(cold), /gemini-2\.5-flash/);
+});
+
+test("the summary card: a summary that read nothing and one whose answer reported no usage are each named so, in the warning colour; one that read the cache is not", () => {
+	clock();
+	fresh();
+	const h = harness({ lifetime: 300 });
+	const render = h.renderers.get(CARD_TYPE) as (
+		entry: { data: { records: Logged[] } },
+		options: { expanded: boolean },
+		theme: { fg: (color: string, text: string) => string },
+	) => { text: string };
+	const card = render(
+		{
+			data: {
+				records: [
+					compactRecord("cached", USED),
+					compactRecord("uncached", NOTHING_READ),
+					compactRecord("unreported", NOT_REPORTED),
+				],
+			},
+		},
+		{ expanded: true },
+		{ fg: (color, text) => `<${color}>${text}` },
+	).text.split("\n");
+	const lineOf = (words: string) => card.find((line) => line.includes(words)) ?? "";
+	assert.doesNotMatch(lineOf("cached, "), /^<warning>/);
+	assert.match(lineOf("it read nothing from the cache"), /^<warning>/);
+	assert.match(lineOf("reported no usage"), /^<warning>/);
+	assert.doesNotMatch(lineOf("reported no usage"), /read nothing/);
+	mock.timers.reset();
 });
 
 /** A use-format session (Chat Completions) idle after its answer at 1 s, its 5 minutes published: the timed summary's answer reports `summaryUsage`. */

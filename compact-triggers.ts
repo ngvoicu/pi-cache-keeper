@@ -6,7 +6,8 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { CacheView } from "./cache-clock.ts";
-import { EXPIRED, unsentApi, whyNot } from "./compact-policy.ts";
+import { unsentApi } from "./adapters.ts";
+import { EXPIRED, whyNot } from "./compact-policy.ts";
 import { autoCompactionEnabled, fullThreshold } from "./config.ts";
 import { FETCH_APIS } from "./dispatch.ts";
 import { expiryVerdict, type CompactorParts } from "./expiry-facts.ts";

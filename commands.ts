@@ -8,7 +8,7 @@ import type { ProvimuxBridgeClient } from "./bridge-client.ts";
 import type { CatalogSync } from "./catalog-sync.ts";
 import type { ClockView } from "./clock-view.ts";
 import { readSessionSettings, SESSION_SETTINGS_TYPE } from "./config.ts";
-import { unsentApi } from "./compact-policy.ts";
+import { unsentApi } from "./adapters.ts";
 import { FETCH_APIS, REFUSED } from "./dispatch.ts";
 import { formatDuration, formatRemaining } from "./format.ts";
 import { StatusNotes } from "./notes.ts";

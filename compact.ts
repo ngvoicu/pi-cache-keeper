@@ -29,7 +29,8 @@ import {
 	type PrefixMismatch,
 } from "./cached-request.ts";
 import type { ClockView } from "./clock-view.ts";
-import { adapterOf, effortAfterPrefix, summaryEffort, unsentApi } from "./compact-policy.ts";
+import { adapterOf, unsentApi } from "./adapters.ts";
+import { effortAfterPrefix, summaryEffort } from "./compact-policy.ts";
 import * as triggers from "./compact-triggers.ts";
 import { MIN_SUMMARY_TOKENS, summaryBudget } from "./config.ts";
 import { FETCH_APIS, type Quote, type Verdict } from "./dispatch.ts";

@@ -7,7 +7,7 @@
  * read here.
  */
 import type { Api, Model, Usage } from "@earendil-works/pi-ai";
-import { adapterOf } from "./compact-policy.ts";
+import { adapterOf } from "./adapters.ts";
 
 export const EXPIRY_MISSED =
 	"the last timed summary read nothing from the cache: the published lifetime did not hold here";

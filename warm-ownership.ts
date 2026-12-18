@@ -30,7 +30,7 @@ import {
 	type Quote,
 } from "./dispatch.ts";
 import { formatDuration } from "./format.ts";
-import { outputLimitKey, REPLAYABLE_APIS, requestCache, whyNotReplayable, type WarmBudget } from "./keep-warm.ts";
+import { outputLimitPath, requestCache, whyNotReplayable, type WarmBudget } from "./keep-warm.ts";
 import type { Upstream } from "./models-overrides.ts";
 import type { PaidGate } from "./paid-gate.ts";
 import {
@@ -88,7 +88,7 @@ export function evaluatePeriodOwnership(
 	const answerRequest = state.answerRequest;
 	const request = answerRequest && answerRequest.answeredAt === facts.answeredAt ? answerRequest : undefined;
 	const activeApi = request?.model.api ?? model?.api;
-	const supportedApi = activeApi !== undefined && REPLAYABLE_APIS.has(activeApi) && FETCH_APIS.has(activeApi);
+	const supportedApi = activeApi !== undefined && FETCH_APIS.has(activeApi);
 	const liveCatalog = routes.liveCatalog();
 	const knownEntry =
 		liveCatalog.snapshot !== null && currentRoute !== undefined && reached(liveCatalog, currentRoute).length > 0;
@@ -176,7 +176,7 @@ export function evaluatePeriodOwnership(
 	if (!request.payload) {
 		return no("no request to re-send", `${request.model.api} requests cannot be re-sent`);
 	}
-	if (!REPLAYABLE_APIS.has(request.model.api) || !FETCH_APIS.has(request.model.api)) {
+	if (!FETCH_APIS.has(request.model.api)) {
 		return no(
 			`${request.model.api} not re-sent`,
 			`this API's requests are not re-sent by the extension (${request.model.api})`,
@@ -188,7 +188,7 @@ export function evaluatePeriodOwnership(
 			`the ${request.model.api} request has no message list the extension can check`,
 		);
 	}
-	if (!outputLimitKey(request.payload)) {
+	if (!outputLimitPath(request.model.api, request.payload)) {
 		return no("no output limit", "the request carries no output limit the extension can cap");
 	}
 	const thinking = whyNotReplayable(request.payload);

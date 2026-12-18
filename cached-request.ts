@@ -1,5 +1,6 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { contentText, type Message } from "@earendil-works/pi-ai";
+import { ADAPTERS, type PayloadPath } from "./adapters.ts";
 import {
 	buildSessionProjection,
 	convertToLlm,
@@ -12,8 +13,10 @@ import {
 } from "@earendil-works/pi-coding-agent";
 
 const CONTEXT_FREE_ENTRY_TYPES = new Set(["custom", "label", "session_info", "usage", "thinking_level_change"]);
-const MESSAGE_ARRAY_KEYS = ["messages", "input"] as const;
-const OUTPUT_LIMIT_KEYS = new Set(["max_tokens", "max_output_tokens", "max_completion_tokens"]);
+const ROWS = Object.values(ADAPTERS);
+const MESSAGE_ARRAY_KEYS = [...new Set(ROWS.map((row) => row.prefixKey))];
+/** What no cache keys on, in any format's payload: its output limit and its per-request values (an abort signal). */
+const UNCACHED_PATHS: readonly PayloadPath[] = ROWS.flatMap((row) => [...row.limitPaths, ...row.perRequestPaths]);
 /** Pi's summarizer prompt around the conversation (its system prompt and checkpoint format), in characters. */
 export const PI_PROMPT_CHARS = 1_200;
 
@@ -96,17 +99,45 @@ function difference(reason: string, captured: string, rebuilt: string): PrefixMi
 	return { reason, captured: captured.slice(from, at + 160), rebuilt: rebuilt.slice(from, at + 160) };
 }
 
+/**
+ * The first field of two objects that differs, skipping `uncached` paths: a field holding one is compared field by
+ * field below it (Gemini's `config` without its `maxOutputTokens` and `abortSignal`).
+ */
+function fieldDifference(
+	captured: Payload,
+	rebuilt: Payload,
+	skip: (field: string) => boolean,
+	uncached: readonly PayloadPath[],
+	at = "",
+): PrefixMismatch | undefined {
+	for (const field of new Set([...Object.keys(captured), ...Object.keys(rebuilt)])) {
+		if (skip(field) || uncached.some((path) => path.length === 1 && path[0] === field)) continue;
+		const below = uncached.filter((path) => path.length > 1 && path[0] === field).map((path) => path.slice(1));
+		const [was, now] = [captured[field], rebuilt[field]];
+		if (below.length > 0 && isPlainObject(was) && isPlainObject(now)) {
+			const found = fieldDifference(was, now, () => false, below, `${at}${field}.`);
+			if (found) return found;
+			continue;
+		}
+		const [wasText, nowText] = [canonical(was), canonical(now)];
+		if (wasText !== nowText) return difference(`request field "${at}${field}" differs`, wasText, nowText);
+	}
+	return undefined;
+}
+
 function prefixMismatch(
 	captured: Payload,
 	rebuilt: Payload,
 	key: string,
 	cacheNeutral: ReadonlySet<string>,
 ): PrefixMismatch | undefined {
-	for (const field of new Set([...Object.keys(captured), ...Object.keys(rebuilt)])) {
-		if (field === key || OUTPUT_LIMIT_KEYS.has(field) || cacheNeutral.has(field)) continue;
-		const [was, now] = [canonical(captured[field]), canonical(rebuilt[field])];
-		if (was !== now) return difference(`request field "${field}" differs`, was, now);
-	}
+	const differs = fieldDifference(
+		captured,
+		rebuilt,
+		(field) => field === key || cacheNeutral.has(field),
+		UNCACHED_PATHS,
+	);
+	if (differs) return differs;
 	const before = captured[key] as unknown[];
 	const after = rebuilt[key];
 	if (!Array.isArray(after)) return { reason: `request has no "${key}" array` };
