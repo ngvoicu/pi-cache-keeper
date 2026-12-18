@@ -52,6 +52,16 @@ export function limitWithinCap(api: string, payload: Payload): { ok: true } | { 
 	return { ok: true };
 }
 
+/**
+ * Why a refresh's answer shows its output limit did not hold, as where a provider counts thinking past it: more output
+ * than twice its format's `refreshCap` and than 64 tokens; else undefined.
+ */
+export function refreshOutputOverrun(api: string, output: number): string | undefined {
+	const cap = adapterOf(api)?.refreshCap;
+	if (cap === undefined || output <= Math.max(2 * cap, 64)) return undefined;
+	return `the last refresh returned ${output} output tokens, above its cap of ${cap}`;
+}
+
 /** The APIs whose requests are in OpenAI's formats (Responses, Chat Completions). */
 const OPENAI_FORMAT_APIS: ReadonlySet<string> = new Set([
 	"openai-completions",

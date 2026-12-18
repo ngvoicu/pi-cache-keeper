@@ -38,6 +38,7 @@ import {
 	HOUR,
 	NO_PRICES,
 	WITH_WRITE,
+	allTraces,
 	cacheKeeper,
 	clock,
 	createFakeProvimuxBridge,
@@ -1176,20 +1177,25 @@ test("Pi is not blocked when keepWarmMinutes: 0, unsupported API, or user handov
 	withRetention(t, undefined);
 	assert.deepEqual(off.decide(), { action: "stop" }, "a 4.5-minute refresh of the hour cache");
 
-	// Unsupported API (google-generative-ai), on its default (five-minute) tier
+	// Unsupported API (bedrock-converse-stream: no capability row), on its default (five-minute) tier
 	clock();
 	fresh({ compactBeforeExpiry: false });
 	const unsupported = harness({
 		cost: WITH_WRITE,
 		model: {
-			provider: "google",
-			id: "gemini-3.8-pro",
-			api: "google-generative-ai",
+			provider: "amazon-bedrock",
+			id: "anthropic.claude-sonnet-5",
+			api: "bedrock-converse-stream",
 			promptCache: { short: 300, long: 3600 },
 		},
 	});
 	unsupported.emit("agent_settled");
 	assert.equal(unsupported.decide(), undefined, "unsupported API does not block Pi");
+	assert.match(
+		String(allTraces().at(-1)?.reason),
+		/not re-sent by the extension \(bedrock-converse-stream\)/,
+		"left to Pi for its format, not for a missing limit",
+	);
 
 	// User handover (/tree)
 	withRetention(t, "long");

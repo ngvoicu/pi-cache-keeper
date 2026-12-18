@@ -697,12 +697,16 @@ export const PMX_OTHER = "a.pppppppppppppppppppp";
 export const GATEWAY_ORIGIN = "http://127.0.0.1:8787";
 export const KEEPER_RESPONSES_URL = `${GATEWAY_ORIGIN}/v1/provimux/keeper/responses`;
 
-/** The gateway: the formats it pins at send (none listed: a pi-provimux before per-format pins), and its accounts. */
+/**
+ * The gateway: the formats it pins at send (none listed: a pi-provimux before per-format pins), its accounts, and the
+ * billing mode it states for them (Provimux states none on Responses: `null` on the forecast and on every receipt).
+ */
 export const responsesGateway = (
 	t: { after: (fn: () => void) => void },
 	reading: ReturnType<typeof summary>,
 	pins?: readonly ("messages" | "responses")[],
 	pool = false,
+	billingMode: string | null = "per_use",
 ) =>
 	useGateway(t, {
 		readings: [reading],
@@ -712,7 +716,7 @@ export const responsesGateway = (
 		report: {
 			provider: "provimux",
 			model: PMX_GPT.id,
-			upstreams: [{ account: PMX_ACCOUNT, entry: PMX_GPT_REF, billingMode: "per_use" }],
+			upstreams: [{ account: PMX_ACCOUNT, entry: PMX_GPT_REF, billingMode }],
 		},
 		routes: {
 			[PMX_GPT.id]: {
@@ -731,7 +735,7 @@ export const responsesGateway = (
 						answered: [PMX_GPT_REF as never],
 						expected: PMX_GPT_REF as never,
 						adds: {},
-						billing_mode: "per_use",
+						billing_mode: billingMode,
 					},
 				})),
 			},
@@ -782,7 +786,7 @@ export const pinnedAnswer =
 	(
 		bridge: () => ReturnType<typeof createFakeProvimuxBridge> | undefined,
 		sent: WireRequest[],
-		receipt: { account?: string; entry?: string; billingMode?: string } = {},
+		receipt: { account?: string; entry?: string; billingMode?: string | null } = {},
 	) =>
 	(request: WireRequest) => {
 		sent.push(request);
@@ -790,7 +794,7 @@ export const pinnedAnswer =
 			modelId: PMX_GPT.id,
 			account: receipt.account ?? PMX_ACCOUNT,
 			entry: (receipt.entry ?? PMX_GPT_REF) as never,
-			billingMode: receipt.billingMode ?? "per_use",
+			billingMode: receipt.billingMode === undefined ? "per_use" : receipt.billingMode,
 			usage: { input: 2, output: 5, cacheRead: 600_000 },
 		});
 		return new Response("{}");

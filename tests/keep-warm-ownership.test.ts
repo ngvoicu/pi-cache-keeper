@@ -254,6 +254,29 @@ for (const [label, options, limitOf] of [
 	});
 }
 
+test("a refresh whose answer reports output far above its one-token limit (thinking the provider counted past it) ends warming for the period, its cost booked", async (t) => {
+	clock();
+	t.after(() => mock.timers.reset());
+	fresh({ keepWarmMinutes: 120, compactBeforeExpiry: false });
+	const h = harness({
+		lifetime: 300,
+		cost: WITH_WRITE,
+		model: { api: "google-generative-ai" },
+		sent: { model: "g", contents: [{ role: "user", parts: [{ text: "hi" }] }], config: { maxOutputTokens: 8192 } },
+		params: { config: { maxOutputTokens: 1 } },
+		respond: () => ({ usage: { output: 2_048 } }),
+	});
+	h.emit("agent_settled");
+	await h.idle(20 * 60_000);
+	assert.equal(h.warms.length, 1, "one refresh, none after");
+	const warm = traces().filter((r) => r.event === "warm" && r.action === "warm");
+	assert.deepEqual(
+		warm.map((r) => [r.verdict, r.stop, r.reason]),
+		[["hit", "unable", "the last refresh returned 2048 output tokens, above its cap of 1"]],
+	);
+	assert.equal(typeof warm[0]?.budget?.spent, "number", "what it cost is booked");
+});
+
 test("R1: /cache-keeper says why a period is left to Pi's own warming", async (t) => {
 	clock();
 	t.after(() => mock.timers.reset());

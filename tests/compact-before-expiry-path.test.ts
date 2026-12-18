@@ -312,11 +312,16 @@ test("a lifetime that grows after the answer (30 min to 12 h on disk) leaves the
 const PMX = h.PMX_GPT;
 const PMX_READING = h.summary(h.PMX_GPT_REF, MEASURED);
 const pmxGateway =
-	(t: { after: (fn: () => void) => void }, pins?: readonly ("messages" | "responses")[], pool = false) =>
+	(
+		t: { after: (fn: () => void) => void },
+		pins?: readonly ("messages" | "responses")[],
+		pool = false,
+		billingMode: string | null = "per_use",
+	) =>
 	() =>
-		h.responsesGateway(t, PMX_READING, pins, pool);
+		h.responsesGateway(t, PMX_READING, pins, pool, billingMode);
 const answered =
-	(sent: h.WireRequest[], receipt?: { account?: string; entry?: string; billingMode?: string }) =>
+	(sent: h.WireRequest[], receipt?: { account?: string; entry?: string; billingMode?: string | null }) =>
 	(run: ReturnType<typeof h.harness>) =>
 		h.pinnedAnswer(() => run.gateway, sent, receipt);
 const refusedPin = (sent: h.WireRequest[]) => () => h.pinRefused(sent);
@@ -397,6 +402,39 @@ test("through a Provimux gateway that pins OpenAI Responses at send: the summary
 		assert.equal(out.record.outcome, "cached", label);
 		assert.equal(out.run.state.compacts, 0, `${label}: Pi was not asked to compact again`);
 		assert.ok(!out.status.includes(unpinnedGateway("openai-responses")), `${label}: ${out.status}`);
+	}
+});
+
+test("on the receipt Provimux sends for Responses (billing mode null on the forecast and on both receipts): the timed summary and /compact each leave once, pinned, and settle cached, billed as quoted", async (t) => {
+	for (const manual of [false, true]) {
+		const label = manual ? "/compact" : "timed";
+		const sent: h.WireRequest[] = [];
+		const out = await compactPath({
+			model: PMX,
+			reading: PMX_READING,
+			sent: { ...responsesSent(), prompt_cache_options: { ttl: "30m" } },
+			gateway: pmxGateway(t, ["messages", "responses"], false, null),
+			wire: answered(sent, { billingMode: null }),
+			...(manual ? { manual: true } : {}),
+		});
+		if (!manual) assert.equal(out.started, STARTED, `${label}: started 20 s before the measured 30 min`);
+		assert.equal(out.wire, 1, `${label}: one request`);
+		assert.equal(
+			sent[0]!.headers.get("x-provimux-keeper-pin"),
+			`${h.PMX_ACCOUNT}; entry="${h.PMX_GPT_REF}"; cache="30m"`,
+			`${label}: pinned`,
+		);
+		assert.deepEqual(
+			out.run.gateway!.registeredFetches.map((r) => r.mode),
+			["guarded_responses"],
+			label,
+		);
+		assert.deepEqual(
+			[out.record.trigger, out.record.outcome, out.record.billing],
+			[manual ? "manual" : "expiry", "cached", "per_use"],
+			`${label}: the receipt's null is the quote's null, billed as the reading states`,
+		);
+		assert.equal(out.run.state.compacts, 0, `${label}: Pi was not asked to compact`);
 	}
 });
 

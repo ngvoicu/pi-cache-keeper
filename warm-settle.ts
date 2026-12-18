@@ -11,7 +11,7 @@ import type { Payload } from "./cached-request.ts";
 import type { ClockView } from "./clock-view.ts";
 import type { Quote } from "./dispatch.ts";
 import { formatTokens } from "./format.ts";
-import { budgetReached, MIN_WARM_CACHED_SHARE, wantsWarm } from "./keep-warm.ts";
+import { budgetReached, MIN_WARM_CACHED_SHARE, refreshOutputOverrun, wantsWarm } from "./keep-warm.ts";
 import { describeGuardedFailure, type GuardedDispatchHandle, type KeeperPinController } from "./keeper-pin.ts";
 import { written } from "./lifetime-evidence.ts";
 import type { OwnedPeriod } from "./model-view.ts";
@@ -262,6 +262,8 @@ export function settleRefresh(
 			if (sameSession) runner.state.paidHalted = reason;
 			ended = runner.clock.endWarm(period, "unable", reason);
 		}
+		const overrun = reportedUsage && refreshOutputOverrun(request.model.api, reportedUsage.output);
+		if (!ended && overrun) ended = runner.clock.endWarm(period, "unable", overrun);
 	} else if (attempt.refused)
 		ended = attempt.refusedEnded ?? runner.clock.endWarm(period, attempt.refusedStop ?? "unable", attempt.refused);
 	else if (failed) ended = runner.clock.endWarm(period, "failed", failure);

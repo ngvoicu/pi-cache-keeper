@@ -8,16 +8,21 @@ import type { Route } from "./shown-routes.ts";
 const DEFAULT_GLOBAL_REGION_PROVIDERS: ReadonlySet<string> = new Set(["anthropic", "openai", "google"]);
 const GLOBAL_VERTEX_PATH_RE = /\/locations\/global(?:\/|$)/;
 const REGIONAL_VERTEX_HOST_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?-aiplatform\.googleapis\.com$/;
-const US_XAI_HOST_RE = /^us-[a-z0-9-]+\.api\.x\.ai$/;
-/** The region a provider's own API host serves, in the values providers.dev's readings state for it. */
+/**
+ * The region a provider's own API host serves, in the values providers.dev's readings state for it: the hosts each
+ * provider documents (Mistral's regional inference, xAI's regional endpoints).
+ */
 const HOST_REGIONS: Readonly<Record<string, string>> = Object.freeze({
 	"api.anthropic.com": "global",
 	"api.openai.com": "global",
 	"generativelanguage.googleapis.com": "global",
 	"api.mistral.ai": "global",
-	"eu.api.mistral.ai": "eu",
-	"us.api.mistral.ai": "us",
+	"api.eu.mistral.ai": "eu",
+	"api.us.mistral.ai": "us",
 	"api.x.ai": "global",
+	"api.grok.com": "global",
+	"us.api.x.ai": "us",
+	"us.api.grok.com": "us",
 });
 
 const hasRegionGuard = (rows: R.Table<R.Card | null> | undefined): boolean =>
@@ -55,7 +60,6 @@ function regionFromBaseUrl(baseUrl: string): string | undefined {
 	if (!url) return undefined;
 	const host = url.hostname;
 	if (Object.hasOwn(HOST_REGIONS, host)) return HOST_REGIONS[host];
-	if (US_XAI_HOST_RE.test(host)) return "us";
 	if (host === "aiplatform.googleapis.com") return GLOBAL_VERTEX_PATH_RE.test(url.pathname) ? "global" : undefined;
 	return REGIONAL_VERTEX_HOST_RE.test(host) ? "regional" : undefined;
 }
@@ -64,7 +68,7 @@ function regionFromBaseUrl(baseUrl: string): string | undefined {
  * Resolve the billing `region` fact for `route` and `readings` without blanket `"global"` fabrication.
  * Order: explicit `region` -> `payloadRegion` (`payload.inference_geo`, strictly when the route's
  * region-guarded provider set is `{"anthropic"}` and any direct `base_url` is canonical HTTPS
- * `api.anthropic.com`) -> direct HTTPS `base_url` host rules (`HOST_REGIONS`, xAI's `us-*` hosts, Vertex's paths and
+ * `api.anthropic.com`) -> direct HTTPS `base_url` host rules (`HOST_REGIONS`, Vertex's paths and
  * regional hosts) -> `"global"` only when every region-guarded reading (or known reference table) belongs to
  * `anthropic`, `openai` or `google`, whose readings state no other region for their own API.
  */

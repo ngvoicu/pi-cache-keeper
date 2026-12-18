@@ -17,6 +17,7 @@ import {
 	WARM_LIMIT_RULE,
 	hasPrices,
 	refreshCanPay,
+	refreshOutputOverrun,
 	requestCache,
 	whyNotReplayable,
 	ttlMs,
@@ -615,4 +616,21 @@ test("an unknown cache-read rate gives no dollar budget: the model is unpriced, 
 		keepWarmRule(120, false, true),
 		/sends none for this model and leaves keeping it warm to Pi \(providers.dev publishes no cache-read or cache-write price for this model, so what a refresh or a miss costs is unknown\)$/,
 	);
+});
+
+test("a refresh's answer overruns its output limit above twice its format's cap and 64 tokens; a format without a row has none", () => {
+	for (const [api, cap] of [
+		["anthropic-messages", 1],
+		["openai-responses", 16],
+		["google-generative-ai", 1],
+	] as const) {
+		assert.equal(refreshOutputOverrun(api, cap), undefined, api);
+		assert.equal(refreshOutputOverrun(api, 64), undefined, api);
+		assert.equal(
+			refreshOutputOverrun(api, 65),
+			`the last refresh returned 65 output tokens, above its cap of ${cap}`,
+			api,
+		);
+	}
+	assert.equal(refreshOutputOverrun("bedrock-converse-stream", 10_000), undefined);
 });

@@ -594,7 +594,7 @@ test("all 5 UI surfaces separate saved preference from live route status cleanly
 			api: "provimux-codex-responses",
 			registered: { api: "provimux-codex-responses", streamSimple: () => undefined },
 			blocker:
-				"its requests (provimux-codex-responses) go through pi-provimux's own stream handler, which the gate can't check at the moment they are sent, and the gateway has no keeper-pin to hold a Responses summary to the answer's account",
+				"its requests (provimux-codex-responses) go through pi-provimux's own stream handler, which the gate can't check at the moment they are sent and which carries no keeper-pin: the gateway pins a Responses summary only where pi-provimux sends the route on openai-responses",
 		},
 		{
 			provider: "provimux",

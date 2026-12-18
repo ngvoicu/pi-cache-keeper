@@ -33,11 +33,18 @@ async function idleHour(
 	pins: readonly ("messages" | "responses")[] | undefined,
 	pool: boolean,
 	answer: (run: ReturnType<typeof h.harness>) => (request: h.WireRequest) => Response,
-	asPiGoesIdle?: (run: ReturnType<typeof h.harness>) => void,
+	more: {
+		asPiGoesIdle?: (run: ReturnType<typeof h.harness>) => void;
+		/** The billing mode the gateway states for its accounts (null: none, as on Responses). */
+		billingMode?: string | null;
+		/** How Pi's adapter reads the answer's end (`length`: it stopped on the refresh's output limit). */
+		stopReason?: "stop" | "length";
+	} = {},
 ) {
+	const { asPiGoesIdle, billingMode = "per_use", stopReason = "stop" } = more;
 	h.clock();
 	h.fresh({ keepWarmMinutes: 120, compactBeforeExpiry: false, minContextTokens: 100_000 });
-	h.responsesGateway(t, READING, pins, pool);
+	h.responsesGateway(t, READING, pins, pool, billingMode);
 	let wire = 0;
 	const run = h.harness({
 		model: h.PMX_GPT,
@@ -58,7 +65,7 @@ async function idleHour(
 						content: [],
 						usage: run.usage({ input: 0, output: 0, cacheRead: 0 }),
 					};
-				return { stopReason: "stop", content: [{ type: "text", text: "" }], usage: run.usage() };
+				return { stopReason, content: [{ type: "text", text: "" }], usage: run.usage() };
 			},
 		}),
 	});
@@ -158,13 +165,9 @@ test("keep-warm through a gateway that pins OpenAI Responses: a change of billin
 			],
 		],
 	);
-	const listed = await idleHour(
-		t,
-		["messages", "responses"],
-		false,
-		(run) => h.pinnedAnswer(() => run.gateway, []),
-		(run) => h.listGptBilling(run.gateway!, "included"),
-	);
+	const listed = await idleHour(t, ["messages", "responses"], false, (run) => h.pinnedAnswer(() => run.gateway, []), {
+		asPiGoesIdle: (run) => h.listGptBilling(run.gateway!, "included"),
+	});
 	assert.equal(listed.wire, 0, "nothing sent");
 	assert.deepEqual(
 		listed.traces.map((r) => [r.action, r.stop, r.reason]),
@@ -177,4 +180,78 @@ test("keep-warm through a gateway that pins OpenAI Responses: a change of billin
 		],
 	);
 	assert.deepEqual(listed.run.gateway!.registeredFetches, [], "no permit registered");
+});
+
+test("keep-warm through a gateway that pins OpenAI Responses, on the receipt Provimux sends there (billing mode null on the forecast and on both receipts): each refresh leaves pinned, hits, is booked at the reading's per-use price, and warming goes on", async (t) => {
+	const sent: h.WireRequest[] = [];
+	const out = await idleHour(
+		t,
+		["messages", "responses"],
+		false,
+		(run) => h.pinnedAnswer(() => run.gateway, sent, { billingMode: null }),
+		{ billingMode: null },
+	);
+	assert.deepEqual(
+		out.traces.map((r) => [r.action, r.verdict, r.refresh, r.stop]),
+		[
+			["warm", "hit", 1, undefined],
+			["warm", "hit", 2, undefined],
+		],
+		"two refreshes, each read from the cache; no billing change, no stop",
+	);
+	assert.equal(out.wire, 2, "each sent once");
+	for (const request of sent)
+		assert.equal(
+			request.headers.get("x-provimux-keeper-pin"),
+			`${h.PMX_ACCOUNT}; entry="${h.PMX_GPT_REF}"; cache="30m"`,
+		);
+	assert.deepEqual(
+		out.traces.map((r) => [r.billing, r.budget?.spent]),
+		[
+			["per_use", 0.120012],
+			["per_use", 0.240024],
+		],
+		"billed as quoted: the reading's per use, the spend booked, never unknown",
+	);
+	assert.match(out.status, /so far 2 of 8 refreshes, \$0\.24 spent/);
+	assert.doesNotMatch(out.status, /receipt|did not match|billing changed/, "nothing halted paid sends");
+});
+
+test("a refresh that stops on its output limit with no receipt, on a one-account route: unpinned, an older gateway's answer is booked as before; pinned, it fails closed with its spend unknown", async (t) => {
+	for (const pinned of [false, true]) {
+		const pins: ("messages" | "responses")[] = pinned ? ["messages", "responses"] : ["messages"];
+		const label = pinned ? "pinned" : "unpinned";
+		const out = await idleHour(
+			t,
+			pins,
+			false,
+			(run) => () => {
+				// pi-provimux found no provimux_answered_attempt in the answer.
+				run.gateway!.emitKeeperOutcome({ kind: "unattributed", modelId: h.PMX_GPT.id, reason: "no_receipt" });
+				return new Response("{}");
+			},
+			{ stopReason: "length" },
+		);
+		const [first] = out.traces;
+		assert.equal(
+			out.run.gateway!.registeredFetches[0]?.mode,
+			pinned ? "guarded_responses" : "unpinned_responses",
+			label,
+		);
+		if (pinned) {
+			assert.equal(out.wire, 1, `${label}: one refresh, none after`);
+			assert.equal(first?.action, "failed", label);
+			assert.match(String(first?.reason), /no_receipt/, label);
+			assert.equal(first?.budget?.spent, null, `${label}: what it cost is not known, nothing booked`);
+		} else {
+			assert.deepEqual(
+				out.traces.map((r) => [r.action, r.verdict, r.budget?.spent]),
+				[
+					["warm", "hit", 0.120012],
+					["warm", "hit", 0.240024],
+				],
+				`${label}: allowed on a one-account route, each booked`,
+			);
+		}
+	}
 });

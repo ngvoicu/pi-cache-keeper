@@ -1271,7 +1271,13 @@ test("the table of who keeps a session warm (docs/keep-warm.md) holds for the mo
 		else assert.ok(o.owned, o.key);
 	}
 	// Azure OpenAI Responses, Mistral and Google's formats: with data, its lifetime (the sweep's 5 minutes), else Pi.
-	const added = ["azure-openai-responses", "mistral-conversations", "google-generative-ai", "google-vertex"];
+	const added = [
+		"azure-openai-responses",
+		"mistral-conversations",
+		"google-generative-ai",
+		"google-vertex",
+		"google-interactions",
+	];
 	for (const o of where((x) => added.includes(x.api))) {
 		assert.ok(!o.owned || withData(o), o.key);
 		if (o.owned) assert.equal(o.lifetime, 300, o.key);

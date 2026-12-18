@@ -111,7 +111,7 @@ const UNSENT: Readonly<Record<string, string>> = Object.freeze({
 	"openai-codex-responses":
 		"go over a WebSocket, which the gate can't check at the moment they are sent, and whether a summary sent over HTTP reads the cache a WebSocket turn wrote is unmeasured",
 	"provimux-codex-responses":
-		"go through pi-provimux's own stream handler, which the gate can't check at the moment they are sent, and the gateway has no keeper-pin to hold a Responses summary to the answer's account",
+		"go through pi-provimux's own stream handler, which the gate can't check at the moment they are sent and which carries no keeper-pin: the gateway pins a Responses summary only where pi-provimux sends the route on openai-responses",
 	"pi-messages": "carry no message array a summary could repeat exactly as it was sent",
 	"bedrock-converse-stream":
 		"leave through the AWS SDK, which takes no custom fetch: the gate can't check them at the moment they are sent",

@@ -568,13 +568,22 @@ test("Gemini, Mistral and xAI: the region of the provider's own API host; withou
 	assert.equal(region("google", "gemini-3-flash"), "global", "Google states no other region for its own API");
 	assert.equal(region("google", "gemini-3-flash", "https://proxy.example.com/v1beta"), undefined);
 	assert.equal(region("mistral", "mistral-large-4", "https://api.mistral.ai"), "global");
-	assert.equal(region("mistral", "mistral-large-4", "https://eu.api.mistral.ai/v1"), "eu");
-	assert.equal(region("mistral", "mistral-large-4", "https://us.api.mistral.ai"), "us");
+	assert.equal(region("mistral", "mistral-large-4", "https://api.eu.mistral.ai/v1"), "eu");
+	assert.equal(region("mistral", "mistral-large-4", "https://api.us.mistral.ai"), "us");
+	for (const host of ["eu.api.mistral.ai", "us.api.mistral.ai"])
+		assert.equal(
+			region("mistral", "mistral-large-4", `https://${host}/v1`),
+			undefined,
+			`${host}: not a host Mistral names`,
+		);
 	assert.equal(region("mistral", "mistral-large-4"), undefined, "which of Mistral's regions is not known");
 	assert.equal(region("mistral", "mistral-large-4", "http://api.mistral.ai"), undefined, "HTTPS only");
 	assert.equal(region("xai", "grok-5", "https://api.x.ai/v1"), "global");
-	assert.equal(region("xai", "grok-5", "https://us-east-1.api.x.ai/v1"), "us");
-	assert.equal(region("xai", "grok-5", "https://eu-west-1.api.x.ai/v1"), undefined);
+	assert.equal(region("xai", "grok-5", "https://api.grok.com/v1"), "global");
+	assert.equal(region("xai", "grok-5", "https://us.api.grok.com/v1"), "us");
+	assert.equal(region("xai", "grok-5", "https://us.api.x.ai/v1"), "us");
+	for (const host of ["us-east-1.api.x.ai", "eu-west-1.api.x.ai"])
+		assert.equal(region("xai", "grok-5", `https://${host}/v1`), undefined, `${host}: not a host xAI names`);
 	assert.equal(region("xai", "grok-5"), undefined);
 });
 
