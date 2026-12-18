@@ -17,6 +17,7 @@ import {
 	type SessionKey,
 	type SessionSettings,
 } from "./config.ts";
+import { REFUSED } from "./dispatch.ts";
 import { expiryVerdict } from "./expiry-facts.ts";
 import { keepWarmLabel, keepWarmRule } from "./keep-warm.ts";
 import { NOTE_ID_COLUMNS, servedText, servedView } from "./footer-view.ts";
@@ -51,6 +52,8 @@ const EXPIRY_OFF = "this extension does not compact an idle session before its c
 const EXPIRY_SEND_CHECKS = "context size, price gate and expiry are checked at send";
 const EXPIRY_STOP_TAIL =
 	"where it is on and the last answer confirms the cache (compactBeforeExpiry); it starts no warming again.";
+const GATEWAY_RULE_WARM =
+	"the gateway says a payload rule set up for its account can change a request's cache settings, so how long the cache lasts and what a refresh or a miss costs are not known";
 
 /** Waiting reasons that say no cache of this model is known yet: "nothing is compacted before it expires" adds nothing. */
 const NO_CACHE_YET: ReadonlySet<string> = new Set([NO_ANSWER, NO_REQUEST, EXPIRED]);
@@ -291,13 +294,20 @@ export class StatusNotes {
 			? this.routes.readFor(model, undefined, { request: this.routes.requestOf(model) })
 			: undefined;
 		const price = configured?.values.price;
+		// Through a gateway that is not confirmed, or whose account may rewrite the cache settings, nothing is warmed.
+		const gatewayStop =
+			model && this.routes.gatewayUnconfirmed(model.provider)
+				? REFUSED.gatewayUnconfirmed
+				: configured !== undefined && addsUnknown(configured.route)
+					? GATEWAY_RULE_WARM
+					: undefined;
 		const rule = keepWarmRule(
 			minutes,
 			p?.budget ? p.budget.priced : !price || fullyPriced(price),
 			p?.budget
 				? p.budget.readPriceUnknown === true
 				: price !== undefined && price.input !== null && !fullyPriced(price),
-			configured !== undefined && addsUnknown(configured.route),
+			gatewayStop,
 			!this.state.running && declined,
 		);
 		if (!p || this.state.running) return `${rule}${pi}`;
@@ -309,7 +319,7 @@ export class StatusNotes {
 				line && p.notOwned === line
 					? line
 					: declined
-						? `warming is stopped for this idle period (Pi's own warming is told to stop): ${p.notOwned}`
+						? `warming is stopped for this idle period (Pi's own warming is told to stop)${p.notOwned === gatewayStop ? "" : `: ${p.notOwned}`}`
 						: `this session is left to Pi's own warming: ${p.notOwned}${pi}`
 			}`;
 		}

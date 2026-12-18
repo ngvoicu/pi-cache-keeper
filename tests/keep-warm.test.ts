@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { evaluateCacheWarming } from "@earendil-works/pi-ai";
 import { KEEP_WARM_CHOICES } from "../config.ts";
+import { REFUSED } from "../dispatch.ts";
 import {
 	budgetReached,
 	cachedShare,
@@ -144,13 +145,14 @@ test("the rule as the settings say it", () => {
 		"re-sends your last request with a one-token answer shortly before the cache expires, for up to 2 h after Pi goes idle; sends none for this model and leaves keeping it warm to Pi (providers.dev publishes no price for this model, so the cost of a miss is unknown)",
 	);
 	assert.equal(keepWarmRule(0, true), "off");
-	// The gateway says what it adds on the account is unknown (`adds` null): that is why, not providers.dev's prices.
-	assert.match(
-		keepWarmRule(120, false, false, true),
-		/sends none for this model and stops idle warming \(the gateway says a payload rule set up for its account can change a request's cache settings, so how long the cache lasts and what a refresh or a miss costs are not known\)$/,
-	);
+	// The gateway stops warming (a payload rule it cannot rule out, or not confirmed): its reason, priced or not.
+	for (const priced of [false, true])
+		assert.equal(
+			keepWarmRule(120, priced, false, REFUSED.gatewayUnconfirmed),
+			`re-sends your last request with a one-token answer shortly before the cache expires, for up to 2 h after Pi goes idle; sends none for this model and stops idle warming (${REFUSED.gatewayUnconfirmed})`,
+		);
 	assert.equal(
-		keepWarmRule(120, false, false, false, true),
+		keepWarmRule(120, false, false, undefined, true),
 		"re-sends your last request with a one-token answer shortly before the cache expires, for up to 2 h after Pi goes idle; sends none for this model (providers.dev publishes no price for this model, so the cost of a miss is unknown)",
 	);
 	assert.deepEqual([0, 0.0031, 0.14, 2.0700069].map(formatUsd), ["$0", "$0.0031", "$0.14", "$2.07"]);

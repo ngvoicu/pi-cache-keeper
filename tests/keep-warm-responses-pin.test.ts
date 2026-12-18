@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test, { mock } from "node:test";
 import { REFUSED } from "../dispatch.ts";
 import type { EntryValues } from "./data-fixture.ts";
+import { WARM_LIMIT_RULE } from "../keep-warm.ts";
 import * as h from "./keep-warm-harness.ts";
 
 const MEASURED: EntryValues = {
@@ -357,12 +358,46 @@ test("keep-warm through a gateway already rebinding or without protocol 3 as Pi 
 					[["declined", REFUSED.gatewayUnconfirmed]],
 					label,
 				);
-				assert.match(
-					out.status,
-					/\nkeep warm while you are away: [^\n]*; warming is stopped for this idle period \(Pi's own warming is told to stop\): the Provimux gateway is rebinding or has not confirmed protocol 3, so nothing paid is sent through it until it has\n/,
-					label,
+				// The gateway named once: by the rule while it lasts, by the idle period's stop once confirmed again.
+				const stop = "warming is stopped for this idle period (Pi's own warming is told to stop)";
+				const line = out.status.split("\n").find((l) => l.startsWith("keep warm while you are away: "));
+				assert.ok(
+					line?.endsWith(
+						confirmedAt
+							? `${WARM_LIMIT_RULE}; ${stop}: ${REFUSED.gatewayUnconfirmed}`
+							: `sends none for this model and stops idle warming (${REFUSED.gatewayUnconfirmed}); ${stop}`,
+					),
+					`${label}: ${line}`,
 				);
 			}
+		}
+	}
+});
+
+// While the gateway is not confirmed, /cache-keeper names it for keep-warm and for compacting before expiry, not what
+// an unconfirmed gateway leaves unread (a price, a send-time pin); confirmed, the same reading gives those reasons.
+test("/cache-keeper through a gateway not confirmed names it for keep-warm and compacting before expiry, where the reading publishes no price", async (t) => {
+	const { cost: _, ...unpriced } = MEASURED;
+	for (const unconfirmed of [true, false]) {
+		const out = await idleHour(t, ["messages"], false, (run) => h.pinnedAnswer(() => run.gateway, []), {
+			settings: { compactBeforeExpiry: true },
+			reading: h.summary(h.PMX_GPT_REF, unpriced),
+			beforeIdle: (run) => run.gateway!.setRebindPending(unconfirmed),
+		});
+		const line = (name: string) => out.status.split("\n").find((l) => l.startsWith(`${name}: `)) ?? "";
+		const warm = line("keep warm while you are away");
+		const expiry = line("compact before expiry");
+		if (unconfirmed) {
+			assert.match(
+				warm,
+				/sends none for this model and stops idle warming \(the Provimux gateway is rebinding/,
+				warm,
+			);
+			assert.ok(expiry.includes(`: ${REFUSED.gatewayUnconfirmed}; this extension does not compact`), expiry);
+			for (const text of [warm, expiry]) assert.doesNotMatch(text, /publishes no price|no send-time pin/, text);
+		} else {
+			assert.match(warm, /providers\.dev publishes no price for this model/, warm);
+			assert.match(expiry, /Provimux has no send-time pin for openai-responses requests/, expiry);
 		}
 	}
 });
