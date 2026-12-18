@@ -9,7 +9,8 @@
  *   `adds`/route invalidation) so Pi never sends an unsafe or unpinned fallback request.
  * - Safety-declined period (`taken === false`, `safetyDeclined === true`, `warmer === "nobody"`): evaluated
  *   independently of non-safety declines whenever `modelDataOn`, `keepWarmMinutes > 0`, and the API is supported (plus
- *   `adds: null` on any gateway route). `answerToPi` returns `"stop"` and any unproven countdown is cleared.
+ *   `adds: null` on any gateway route); a Provimux gateway that is rebinding or has not confirmed protocol 3 as Pi goes
+ *   idle is checked first, whatever the API or the answer. `answerToPi` returns `"stop"` and any unproven countdown is cleared.
  * - Left-to-Pi period (`taken === false`, `safetyDeclined` false, e.g. `keepWarmMinutes: 0`, `modelData` off,
  *   unsupported API, `thinking` enabled, unpriced route, pooled/multi-model alias, or `unattributed_ordinary` when
  *   lifetime safety holds): `answerToPi` returns `undefined`, leaving idle warming to Pi (unless `/cache-keeper-stop`
@@ -72,6 +73,10 @@ export function evaluatePeriodOwnership(
 		...(label ? { label } : {}),
 		...(safetyDeclined ? { safetyDeclined: true } : {}),
 	});
+	// Nothing paid goes through a gateway that is not confirmed, Pi's own refreshes included, whatever else holds.
+	if (model && state.modelDataOn() && routes.gatewayUnconfirmed(model.provider)) {
+		return no(refusalLabel(REFUSED.gatewayUnconfirmed), REFUSED.gatewayUnconfirmed, true);
+	}
 	const fellBack = state.fallbackFor(model);
 	if (fellBack) return no("until your next message", state.fallbackLine(fellBack.key, fellBack.at));
 	if (facts?.answeredAt === undefined) return no(undefined, "no answer has read or written the prompt cache yet");

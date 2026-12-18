@@ -6,6 +6,7 @@
 // `supportsMidConvoSystemMessages` off (the dataset does not state `system_updates` for it).
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
+import { REFUSED } from "../dispatch.ts";
 import { publishedOverride } from "../published-override.ts";
 import { piRoute } from "../shown.ts";
 import { catalogOf, type FixtureReading, OPENAI_RETENTION, store, summary, writeStore } from "./data-fixture.ts";
@@ -67,8 +68,11 @@ const ASTRA = {
 	},
 };
 
-/** A Provimux gateway serving it from OpenAI's API with one account, its 30-minute and 12-hour write prices published. */
-function astraThroughProvimux(t: { after: (fn: () => void) => void }) {
+/**
+ * A Provimux gateway serving it from OpenAI's API with one account, its 30-minute and 12-hour write prices published;
+ * `rebindPending`: rebinding from before the first turn.
+ */
+function astraThroughProvimux(t: { after: (fn: () => void) => void }, rebindPending = false) {
 	const ref = `openai/${ASTRA_ID}`;
 	const forecast = {
 		gateway_protocol: 3 as const,
@@ -87,6 +91,7 @@ function astraThroughProvimux(t: { after: (fn: () => void) => void }) {
 			]),
 		],
 		keeperPinFormats: ["messages", "responses"],
+		rebindPending,
 		report: {
 			provider: "provimux",
 			model: ASTRA_ID,
@@ -277,4 +282,145 @@ test("a 12-hour system-first turn on Provimux GPT-6.3 Astra under long: the turn
 		`${PMX_ACCOUNT}; entry="openai/${ASTRA_ID}"; cache="12h"`,
 	);
 	assert.deepEqual(summary.body.prompt_cache_options, { ttl: "12h" });
+});
+
+// The gateway confirms protocol 3 only after the session's first turn went out (a delayed startup, `onStartupUpdate`):
+// that turn went as Pi's adapter built it, 30 minutes under Pi's long tier, and its cache is held to them. The next turn
+// asks the published 12 hours without a restart, and once it settles keep-warm, /compact and compacting before expiry
+// all go out pinned at 12h.
+test("a gateway confirmed only after a first turn sent at Pi's 30 minutes under long: that cache is never taken for 12 hours; the next turn asks 12h without a restart, and keep-warm, /compact and compacting before expiry then go out pinned at 12h", async (t) => {
+	t.after(() => mock.timers.reset());
+	noNetwork(t);
+	withRetention(t, "long");
+	const sent = await thirtyMinuteTurn(ASTRA);
+	const report = {
+		provider: "provimux",
+		model: ASTRA_ID,
+		upstreams: [{ account: PMX_ACCOUNT, entry: `openai/${ASTRA_ID}`, billingMode: "per_use" }],
+	};
+	const pin = (ttl: string) => `${PMX_ACCOUNT}; entry="openai/${ASTRA_ID}"; cache="${ttl}"`;
+	const line = (shown: string, start: string) => shown.split("\n").find((l) => l.startsWith(start)) ?? "";
+	for (const feature of ["keep-warm", "/compact", "before expiry"] as const) {
+		clock();
+		fresh({
+			keepWarmMinutes: feature === "keep-warm" ? 1440 : 0,
+			compactBeforeExpiry: feature === "before expiry",
+			minContextTokens: 100_000,
+		});
+		astraThroughProvimux(t, true);
+		const wire: WireRequest[] = [];
+		// The latest turn's request as Pi's adapter builds it: the first, with each later user message.
+		let turns = 0;
+		const latest = () => ({
+			...sent,
+			input: [
+				...(sent.input as unknown[]),
+				...Array.from({ length: turns }, (_, n) => ({ role: "user", content: `more ${n + 1}` })),
+			],
+		});
+		const h = harness({
+			model: ASTRA,
+			sent,
+			started: true,
+			answer: { cacheRead: 600_000, cacheWrite: 0 },
+			stream: (o) => ({
+				result: async () => {
+					const summary = o.maxTokens !== 1;
+					const payload = await o.onPayload(rebuilt(ASTRA.api, latest(), summary));
+					const answer = pinnedAnswer(() => h.gateway, wire, { model: ASTRA_ID, entry: `openai/${ASTRA_ID}` });
+					const response = await sendResponses(o.fetch as typeof fetch, payload, String(o.sessionId), answer);
+					if (!response.ok)
+						return {
+							stopReason: "error",
+							errorMessage: `${response.status} ${await response.text()}`,
+							content: [],
+							usage: h.usage({ input: 0, output: 0, cacheRead: 0 }),
+						};
+					return {
+						stopReason: "stop",
+						content: [{ type: "text", text: summary ? "The summary." : "" }],
+						usage: h.usage(),
+					};
+				},
+			}),
+		});
+		// What each later turn asks, as the extension's runtime wrote it.
+		const asked: unknown[] = [];
+		const hook = h.handlers.get("before_provider_request")!;
+		h.handlers.set("before_provider_request", (event, ctx) => {
+			turns++;
+			asked.push((event as { payload: Record<string, unknown> }).payload.prompt_cache_options);
+			return hook(event, ctx);
+		});
+		// The first turn went out while the gateway was rebinding: as Pi's adapter built it.
+		let shown = await h.command("cache-keeper");
+		assert.match(line(shown, "cache:"), /^cache: lifetime unknown/, feature);
+		if (feature === "before expiry")
+			assert.equal(
+				line(shown, "compact before expiry:"),
+				`compact before expiry: on, but not on provimux/${ASTRA_ID}: ${REFUSED.gatewayUnconfirmed}; this extension does not compact before the cache expires here`,
+			);
+		h.gateway!.setRebindPending(false);
+		h.gateway!.emitStartupUpdate();
+		// Confirmed: the first turn's cache is still its 30 minutes, the next turn asks 12 hours.
+		shown = await h.command("cache-keeper");
+		assert.match(line(shown, "cache:"), /^cache: 30m left \(lifetime 30 min, /, feature);
+		assert.match(line(shown, "cache retention:"), /This session asks 12h\.$/, feature);
+		h.emit("agent_settled");
+		await h.idle(29 * 60_000);
+		assert.equal(wire.length, 0, `${feature}: nothing sent on the first turn's cache`);
+		assert.equal(h.state.compacts, 0, feature);
+		assert.match(line(await h.command("cache-keeper"), "cache:"), /^cache: 1:00 left \(lifetime 30 min, /, feature);
+		// The second turn, 29 minutes in: 12 hours, answered on the gateway's account.
+		h.run(true, () => h.signal("model-upstreams:answered", report));
+		// The turn's entries follow the first on the branch, as Pi appends them.
+		h.branch.forEach((entry, n) => {
+			if (n > 0) (entry as { parentId: string | null }).parentId = (h.branch[n - 1] as { id: string }).id;
+		});
+		assert.deepEqual(asked, [{ ttl: "12h" }], `${feature}: the second turn asks 12h`);
+		shown = await h.command("cache-keeper");
+		assert.match(line(shown, "cache:"), /^cache: 12h left \(lifetime 12 h, /, feature);
+		const turnAt = Date.now();
+		const sentAs = () => wire.map((w) => [w.headers.get("x-provimux-keeper-pin"), w.body.prompt_cache_options]);
+		if (feature === "keep-warm") {
+			assert.deepEqual(h.decide(), { action: "stop" }, "this extension keeps the 12-hour cache warm");
+			await h.idle(41_042_000);
+			assert.deepEqual(
+				h.warms.map(({ at }) => at - turnAt),
+				[41_040_000],
+			);
+			assert.deepEqual(sentAs(), [[pin("12h"), { ttl: "12h" }]]);
+			continue;
+		}
+		// Pi's compaction, by /compact or when this extension starts it: the summary this extension sends.
+		const summarize = () =>
+			h.emit("session_before_compact", {
+				reason: "manual",
+				signal: new AbortController().signal,
+				branchEntries: [...h.branch],
+				preparation: {
+					tokensBefore: 600_000,
+					firstKeptEntryId: "u",
+					messagesToSummarize: [],
+					turnPrefixMessages: [],
+					isSplitTurn: false,
+					fileOps: { read: new Set(), written: new Set(), edited: new Set() },
+					settings: { reserveTokens: 16_384, keepRecentTokens: 20_000 },
+				},
+			}) as Promise<{ compaction?: unknown } | undefined>;
+		let summary: ReturnType<typeof summarize> | undefined;
+		if (feature === "/compact") summary = summarize();
+		else {
+			const started = h.ctx.compact;
+			h.ctx.compact = () => {
+				started();
+				summary = summarize();
+			};
+			await h.idle(43_200_000);
+			assert.equal(h.state.compacts, 1, "compacted before the 12 hours ran out");
+			assert.equal(h.state.compactedAt! - turnAt, 43_180_000, "20 s before the 12 hours end");
+		}
+		assert.ok((await summary)?.compaction, `${feature}: this extension wrote the summary`);
+		assert.deepEqual(sentAs(), [[pin("12h"), { ttl: "12h" }]], feature);
+	}
 });

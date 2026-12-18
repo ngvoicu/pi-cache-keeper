@@ -104,7 +104,12 @@ export interface ExpiryFacts {
 	 * Messages as always, OpenAI Responses while the gateway lists its pin.
 	 */
 	readonly gatewayPin: boolean;
-	/** The route keeps it off for good: a registered stream handler, a gateway pool, an unknown gateway rewrite. */
+	/** Through the gateway: why nothing is sent through it now (rebinding, or protocol 3 not confirmed). */
+	readonly gatewayUnconfirmed?: string;
+	/**
+	 * The route keeps it off for good: a registered stream handler, a gateway pool, an unknown gateway rewrite, an account
+	 * the gateway does not pin the format on.
+	 */
 	readonly routeBlock?: string;
 	readonly lifetime: PublishedLifetime;
 	/** The tier rule: why the latest answer does not confirm the lifetime (cache-state.ts's `expiryEvidence`). */
@@ -198,8 +203,8 @@ export function caveatsOf(facts: Pick<ExpiryFacts, "model" | "lifetime" | "inclu
 /**
  * The one rule: whether this extension compacts before the cache expires here, and else why not. Permanent blockers
  * (settings, then the route) come before what waits on the next answer, the request, the context or keep-warm:
- * 1. a send-time gate (a capability row, no registered handler; through Provimux, a send-time pin for the format) and
- *    the route's binding (no pool, known rewrites);
+ * 1. a send-time gate (a capability row, no registered handler; through Provimux, a confirmed gateway and a
+ *    send-time pin for the format) and the route's binding (no pool, known rewrites);
  * 2. a published lifetime above zero for the request, whatever its source (measured, documented or imported: the source
  *    is said, never a reason), then the evidence of reuse: the answer confirms the lifetime written (the "tier" rule);
  *    on "use" formats, whose answers show only the cache's use, an answer that used the cache with the lifetime it was
@@ -223,6 +228,7 @@ export function evaluateCompactBeforeExpiry(facts: ExpiryFacts): ExpiryVerdict {
 	});
 	const adapter = adapterOf(api);
 	if (!adapter) return blocked(unsentApi(api).replace(/, so this extension .*$/, ""));
+	if (facts.gatewayUnconfirmed) return blocked(facts.gatewayUnconfirmed);
 	if (facts.viaGateway && !facts.gatewayPin) return blocked(unpinnedGateway(api));
 	if (facts.routeBlock) return blocked(facts.routeBlock);
 	// Missing or zero never times a summary, on either wire.

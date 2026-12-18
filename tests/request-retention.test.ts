@@ -15,7 +15,7 @@ import {
 	withRetention,
 } from "./keep-warm-cases.ts";
 import { clock, dir, fresh, harness, PMX_ACCOUNT, useGateway } from "./keep-warm-harness.ts";
-import { store, summary, writeStore } from "./data-fixture.ts";
+import { catalogOf, store, summary, writeStore, type EntryValues } from "./data-fixture.ts";
 import { publishedOverride } from "../published-override.ts";
 import * as R from "../readings/index.ts";
 import { type RetentionWire, withRetentionSettings } from "../cached-request.ts";
@@ -208,6 +208,8 @@ type Case = {
 	ui?: boolean;
 	/** Through the Provimux gateway; "rebinding" from before the first turn. */
 	gateway?: boolean | "rebinding";
+	/** What the gateway's entry publishes; 30 minutes and 12 hours where not given. */
+	published?: EntryValues;
 	more?: Record<string, unknown>[];
 };
 
@@ -217,7 +219,7 @@ async function started(t: { after: (fn: () => void) => void }, c: Case) {
 	fresh();
 	withRetention(t, c.env);
 	writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheKeeper: { keepWarmMinutes: 0, ...c.cacheKeeper } }));
-	if (c.gateway) gateway(t, c.model.id, c.gateway === "rebinding");
+	if (c.gateway) gateway(t, c.model.id, c.gateway === "rebinding", c.published);
 	return harness({
 		model: {
 			...c.model,
@@ -256,7 +258,14 @@ const gatewayGpt = (explicit = true) => ({
 	compat: { supportsExplicitPromptCacheMode: explicit, supportsLongCacheRetention: true },
 });
 
-function gateway(t: { after: (fn: () => void) => void }, id: string, rebindPending = false) {
+const GATEWAY_LIFETIMES: EntryValues = { short: 1800, long: 43_200 };
+
+function gateway(
+	t: { after: (fn: () => void) => void },
+	id: string,
+	rebindPending = false,
+	published = GATEWAY_LIFETIMES,
+) {
 	const ref = `openai/${id}`;
 	const forecast = {
 		gateway_protocol: 3 as const,
@@ -268,7 +277,7 @@ function gateway(t: { after: (fn: () => void) => void }, id: string, rebindPendi
 		billing_mode: "per_use",
 	};
 	useGateway(t, {
-		readings: [summary(ref, { short: 1800, long: 43_200 })],
+		readings: [summary(ref, published)],
 		keeperPinFormats: ["messages", "responses"],
 		rebindPending,
 		report: {
@@ -475,5 +484,58 @@ test("through a gateway unconfirmed from the first turn, requests go as Pi's ada
 		assert.deepEqual(lifetimes(await through(h)), { options: { ttl }, retention: undefined }, `${label}: confirmed`);
 		fake.setRebindPending(true);
 		assert.deepEqual(lifetimes(await through(h)), { options: { ttl }, retention: undefined }, `${label}: rebinding`);
+	}
+});
+
+// A model whose published long tier gains nothing over the short one (no long lifetime published beside its 12h option,
+// as some Qwen and Vercel entries publish) is sent in the short tier under `long`. Through a rebind it keeps that tier,
+// whether or not the status read its long option meanwhile, and whatever Pi's own long tier would ask.
+test("through a rebind, a gateway model whose long tier gains nothing keeps the 30m it states under long, the status opened or not", async (t) => {
+	t.after(() => mock.timers.reset());
+	noNetwork(t);
+	const thirty = { options: { ttl: "30m" }, retention: undefined };
+	for (const explicit of [true, false])
+		for (const opened of [true, false])
+			for (const saved of [true, false]) {
+				const label = `${explicit ? "explicit" : "Pi's 24h"}, ${opened ? "status opened" : "status not opened"}, ${saved ? "saved long" : "PI_CACHE_RETENTION=long"}`;
+				const h = await started(t, {
+					model: gatewayGpt(explicit),
+					...(saved ? { cacheKeeper: { cacheRetention: "long" }, ui: true } : { env: "long" }),
+					gateway: true,
+					published: { short: 1800 },
+				});
+				const fake = (h as unknown as { gateway: { setRebindPending(on: boolean): void } }).gateway;
+				const asked = async () => lifetimes(await through(h));
+				assert.deepEqual(await asked(), thirty, `${label}: confirmed`);
+				if (opened) assert.match(retentionLine(await h.command("cache-keeper")), /This session asks 30m\.$/, label);
+				fake.setRebindPending(true);
+				assert.deepEqual(await asked(), thirty, `${label}: rebinding`);
+				assert.deepEqual(await asked(), thirty, `${label}: rebinding, again`);
+				fake.setRebindPending(false);
+				assert.deepEqual(await asked(), thirty, `${label}: confirmed again`);
+			}
+});
+
+test("within a session, each request states the option the route publishes at the time: an entry that stops publishing its option, then publishes it again", async (t) => {
+	t.after(() => mock.timers.reset());
+	noNetwork(t);
+	const ref = `openai/${gatewayGpt().id}`;
+	for (const [env, ttl] of [
+		["long", "12h"],
+		[undefined, "30m"],
+	] as const) {
+		const label = env ?? "short";
+		const h = await started(t, { model: gatewayGpt(), env, gateway: true });
+		const fake = (h as unknown as { gateway: { setCatalog(catalog: R.ReadingsCatalog): void } }).gateway;
+		assert.deepEqual(lifetimes(await through(h)), { options: { ttl }, retention: undefined }, `${label}: published`);
+		fake.setCatalog(catalogOf([summary(ref, { ...GATEWAY_LIFETIMES, retention: null })]));
+		// No option published: the request goes as Pi's adapter builds it, which states no lifetime on this route.
+		assert.deepEqual(
+			lifetimes(await through(h)),
+			{ options: undefined, retention: undefined },
+			`${label}: no option`,
+		);
+		fake.setCatalog(catalogOf([summary(ref, GATEWAY_LIFETIMES)]));
+		assert.deepEqual(lifetimes(await through(h)), { options: { ttl }, retention: undefined }, `${label}: again`);
 	}
 });

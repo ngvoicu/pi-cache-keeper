@@ -19,11 +19,6 @@ import { catalogOf, resetProcessModelData, summary } from "./data-fixture.ts";
 const siblingBridgeUrl = new URL("../../pi-provimux/extensions/bridge.ts", import.meta.url);
 const siblingTransportUrl = new URL("../../pi-provimux/extensions/protocol3-transport.ts", import.meta.url);
 const skip = !(existsSync(siblingBridgeUrl) && existsSync(siblingTransportUrl));
-/** A pi-provimux before per-format pins (released v105.1.7) pins Claude Messages alone: it has no Responses pin to test. */
-const pinSkip =
-	skip ||
-	(!readFileSync(siblingBridgeUrl, "utf8").includes("keeperPinFormats") &&
-		"the pi-provimux beside it predates per-format pins, so it cannot pin Responses (its unpinned sends are tested below)");
 
 const ACCT_A = "a.aaaaaaaaaaaaaaaaaaaa";
 const ACCT_B = "a.bbbbbbbbbbbbbbbbbbbb";
@@ -53,6 +48,7 @@ const account = (marker: string, priority: number, entry: R.Ref) => ({
 		// Provimux states no billing mode on Responses: null on the forecast and on every receipt.
 		billing_mode: null,
 	},
+	keeperPin: ["messages", "responses"] as const,
 });
 
 const receiptOf = (requestId: string, marker = ACCT_A, entry: R.Ref = ENTRY_A) => ({
@@ -217,6 +213,7 @@ async function run(t: { after: (fn: () => void) => void }, s: Scenario) {
 		isSessionStartSettled: () => true,
 		getConnection: () => ({ baseUrlInput: `${ORIGIN}/v1`, apiKey: "sk-test-local" }),
 		getModelById: (id: string) => (id === "gpt-6.1-sol" ? model : undefined),
+		codexKeeperFetchSupported: () => false,
 	});
 	host.register();
 	t.after(() => host.dispose());
@@ -436,7 +433,7 @@ function assertPinned(sent: Sent[], cache: string | null, label: string) {
 }
 
 test("refresh through a gateway that pins Responses, one account and a pool: each refresh leaves once to the keeper route, pinned with the request's literal ttl, and settles on A's receipt", {
-	skip: pinSkip,
+	skip,
 }, async (t) => {
 	for (const pool of [false, true]) {
 		for (const retention of ["short", "long"] as const) {
@@ -472,7 +469,7 @@ test("refresh through a gateway that pins Responses, one account and a pool: eac
 });
 
 test("refresh refused by the gateway (412): sent once, no retry, no outcome, and keep-warm ends", {
-	skip: pinSkip,
+	skip,
 }, async (t) => {
 	const out = await run(t, { formats: ["messages", "responses"], pool: true, flow: "refresh", gateway: "refuse" });
 	assert.equal(out.sent.length, 1, "one request, the SDK never retries it");
@@ -486,7 +483,7 @@ test("refresh refused by the gateway (412): sent once, no retry, no outcome, and
 });
 
 test("idle summary through a gateway that pins Responses, one account and a pool: it leaves once, pinned, before the measured 30 min, and settles cached on A's receipt", {
-	skip: pinSkip,
+	skip,
 }, async (t) => {
 	for (const pool of [false, true]) {
 		const label = pool ? "a pool" : "one account";
@@ -503,7 +500,7 @@ test("idle summary through a gateway that pins Responses, one account and a pool
 });
 
 test("a pinned summary answered by another account is not taken: /compact falls back to Pi", {
-	skip: pinSkip,
+	skip,
 }, async (t) => {
 	const out = await run(t, {
 		formats: ["messages", "responses"],
@@ -519,7 +516,7 @@ test("a pinned summary answered by another account is not taken: /compact falls 
 });
 
 test("a pinned summary refused by the gateway (412): sent once; the idle compaction is cancelled, /compact falls back to Pi", {
-	skip: pinSkip,
+	skip,
 }, async (t) => {
 	const idle = await run(t, { formats: ["messages", "responses"], pool: true, flow: "idle", gateway: "refuse" });
 	assert.equal(idle.sent.length, 1, "idle: one request, no retry");
@@ -537,7 +534,7 @@ test("a gateway that lists no Responses pin, or a pi-provimux before per-format 
 	const warm = await run(t, { formats: ["messages"], flow: "refresh", gateway: "answer" });
 	assert.ok(warm.sent.length >= 2, `refreshes kept going: ${JSON.stringify(warm.traces)}`);
 	for (const request of warm.sent) {
-		assert.equal(request.url, `${ORIGIN}/v1/responses`, "refresh: unpinned, as before");
+		assert.equal(request.url, `${ORIGIN}/v1/responses`, "refresh: unpinned");
 		assert.equal(pinOf(request), null);
 	}
 	const refreshes = warm.traces.filter((r) => r.event === "warm" && r.action === "warm");
@@ -559,7 +556,7 @@ test("a gateway that lists no Responses pin, or a pi-provimux before per-format 
 	}
 	const manual = await run(t, { formats: ["messages"], flow: "manual", gateway: "answer" });
 	assert.equal(manual.sent.length, 1);
-	assert.equal(manual.sent[0]!.url, `${ORIGIN}/v1/responses`, "unpinned, as before");
+	assert.equal(manual.sent[0]!.url, `${ORIGIN}/v1/responses`, "unpinned");
 	assert.equal(pinOf(manual.sent[0]!), null);
 	assert.equal(manual.traces.find((r) => r.event === "compact")?.outcome, "cached");
 });

@@ -38,6 +38,8 @@ export interface GatewayAccountView {
 	readonly priority: number;
 	readonly host: string | null;
 	readonly forecast: R.AccountForecast | null;
+	/** The formats the gateway pins on this account (its row's `keeper_pin`); `[]` when the row names none. */
+	readonly keeperPin: readonly KeeperPinFormat[];
 }
 
 export interface ModelRouteView {
@@ -59,13 +61,22 @@ export interface GatewayEndpointsView {
 export interface GatewayCapabilities {
 	readonly protocol: GatewayProtocolStatus;
 	readonly rebindPending: boolean;
-	/** Every format the gateway pins; empty while rebinding, without protocol 3, or when the gateway pins none. */
+	/**
+	 * Every format the gateway pins (its model list's `keeper_pin`); empty when it pins none, without protocol 3, while
+	 * rebinding, and once disposed.
+	 */
 	readonly keeperPinFormats: readonly KeeperPinFormat[];
 	readonly keeperOutcomesSupported: boolean;
 	readonly sessionRouteSupported: boolean;
-	/** The guarded endpoint of each format; whether the gateway pins it is `keeperPinFormats`. */
+	/** The guarded endpoint of each format, known whenever the gateway address is; whether it pins is `keeperPinFormats`. */
 	readonly keeperMessagesUrl: string | null;
 	readonly keeperResponsesUrl: string | null;
+	/**
+	 * The registered APIs whose sends go through a fetch Keeper registers as `guarded_responses`, once, over HTTP with
+	 * a plain UTF-8 JSON body; empty without protocol 3, while rebinding, once disposed, and when the Codex stream could
+	 * not be made to send uncompressed.
+	 */
+	readonly keeperFetchSupportedApis: readonly string[];
 	readonly endpoints: GatewayEndpointsView | null;
 	getAuthHeaders(): { readonly Authorization: string } | null;
 }

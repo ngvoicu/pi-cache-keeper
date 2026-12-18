@@ -248,11 +248,14 @@ export function deriveKeeperPinCache(
  * Derive `cache` for a pinned Responses request: the literal `prompt_cache_options.ttl` it carries, which the gateway
  * compares with the final request's (null where it carries no `prompt_cache_options`), held to the approved quote's
  * lifetime. The gateway names no terms for a request with `prompt_cache_retention`, a `previous_response_id`, or
- * `prompt_cache_options` other than a `ttl` alone, so each is refused here before it leaves.
+ * `prompt_cache_options` other than a `ttl` alone, so each is refused here before it leaves. A Codex login
+ * (`codexLogin`: pi-provimux's own stream) sends upstream no `prompt_cache_options` at all, so its pin never states a
+ * lifetime, and a request that carries one is refused here rather than by the gateway.
  */
 export function deriveResponsesPinCache(
 	body: Payload,
 	quote: Pick<Quote, "lifetime">,
+	codexLogin = false,
 ): { ok: true; cache: string | null } | { ok: false; reason: string } {
 	if (body.previous_response_id !== undefined)
 		return { ok: false, reason: "a guarded keeper Responses request cannot continue a previous response" };
@@ -260,6 +263,8 @@ export function deriveResponsesPinCache(
 		return { ok: false, reason: "the gateway pins no Responses request that carries prompt_cache_retention" };
 	const options = body.prompt_cache_options;
 	if (options === undefined) return { ok: true, cache: null };
+	if (codexLogin)
+		return { ok: false, reason: "a Codex login sends no prompt_cache_options upstream, so the gateway pins none" };
 	const ttl = isPlainObject(options) && Object.keys(options).length === 1 ? options.ttl : undefined;
 	if (!isPinToken(ttl) || ttl.trim() !== ttl)
 		return { ok: false, reason: "the gateway pins a Responses request's prompt_cache_options only as a ttl alone" };

@@ -169,6 +169,7 @@ const mkAcc = (
 	kind,
 	priority,
 	host: null,
+	keeperPin: ["messages", "responses"] as const,
 	forecast: {
 		gateway_protocol: 3 as const,
 		account,

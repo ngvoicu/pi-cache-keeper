@@ -41,6 +41,8 @@ import {
 	describeGuardedFailure,
 	isGuarded,
 	KeeperPinError,
+	onlyPinned,
+	PERMIT_NOT_TAKEN,
 	summaryAttemptKey,
 	type GuardedDispatchHandle,
 	type KeeperPinController,
@@ -274,6 +276,12 @@ export class Compactor {
 			responsesGuard = this.keeperPin!.prepareResponses(checkedFetch, onKeeperPaid);
 		}
 		const sendFetch = guarded?.fetch ?? responsesGuard?.fetch ?? checkedFetch;
+		// pi-provimux's own stream leaves only through a pinned permit it took (it then sends over HTTP, through that fetch).
+		if (onlyPinned(request.model.api) && !guarded?.outcome().registered) {
+			guarded?.release();
+			responsesGuard?.release();
+			return refused(PERMIT_NOT_TAKEN);
+		}
 		const exitOnPinFailure = (failure: NonNullable<ReturnType<typeof describeGuardedFailure>>) => {
 			if (failure.kind === "redirect" && this.state.sessionId === originSessionId)
 				this.state.paidHalted = failure.reason;

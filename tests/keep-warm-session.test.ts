@@ -718,6 +718,7 @@ test("foreign payload.model is untouched, keepWarmMinutes 0 stays inactive, and 
 		kind: "apikey" as const,
 		priority,
 		host: null,
+		keeperPin: ["messages", "responses"] as const,
 		forecast: {
 			gateway_protocol: 3 as const,
 			account,

@@ -64,7 +64,7 @@ const MINUTE = 60_000;
 
 // ------------------------------------------------------------------------------------------------------ the pure rule
 
-test("the capability table: one row per format, naming no model; FETCH_APIS is derived from it, and only Claude Messages and OpenAI Responses have a Provimux send-time pin format", () => {
+test("the capability table: one row per format, naming no model; FETCH_APIS is derived from it, and only Claude Messages and OpenAI Responses (Pi's adapter and pi-provimux's own stream) have a Provimux send-time pin format", () => {
 	const use = { wire: "use", pinFormat: null, perRequestPaths: [] } as const;
 	const responses = {
 		...use,
@@ -95,6 +95,7 @@ test("the capability table: one row per format, naming no model; FETCH_APIS is d
 			perRequestPaths: [],
 		},
 		"openai-responses": { ...responses, pinFormat: "responses" },
+		"provimux-codex-responses": { ...responses, pinFormat: "responses" },
 		"azure-openai-responses": responses,
 		"openai-completions": {
 			...use,
@@ -125,14 +126,7 @@ test("the capability table: one row per format, naming no model; FETCH_APIS is d
 	});
 	assert.ok(Object.isFrozen(ADAPTERS));
 	assert.deepEqual([...FETCH_APIS].sort(), Object.keys(ADAPTERS).sort());
-	for (const api of [
-		"openai-codex-responses",
-		"provimux-codex-responses",
-		"bedrock-converse-stream",
-		"pi-messages",
-		"claude-bridge",
-		"toString",
-	])
+	for (const api of ["openai-codex-responses", "bedrock-converse-stream", "pi-messages", "claude-bridge", "toString"])
 		assert.ok(!FETCH_APIS.has(api), api);
 });
 
@@ -178,6 +172,12 @@ test("the one rule reads its facts in order: settings, the route, lifetime and r
 	assert.equal(kindOf({ viaGateway: true, gatewayPin: true, model: viaClaude }), "available: tier");
 	assert.equal(kindOf({ viaGateway: true, gatewayPin: true }), "available: use");
 	assert.equal(kindOf({ viaGateway: true, gatewayPin: true, routeBlock: REFUSED.pool }), `blocked: ${REFUSED.pool}`);
+	// A gateway rebinding or without protocol 3 lists no pin: that, not a missing pin, is what keeps it off.
+	for (const gatewayPin of [false, true])
+		assert.equal(
+			kindOf({ viaGateway: true, gatewayPin, gatewayUnconfirmed: REFUSED.gatewayUnconfirmed }),
+			`blocked: ${REFUSED.gatewayUnconfirmed}`,
+		);
 	// The lifetime comes before what the next answer, request or context may change: missing or zero, on either wire.
 	const NONE = "blocked: providers.dev publishes no cache lifetime for this request";
 	const ZERO = "blocked: providers.dev publishes a cache lifetime of 0 seconds for this request";
@@ -526,6 +526,7 @@ const gatewayAccount = (account: string, adds: Record<string, string> | null = {
 	kind: "apikey" as const,
 	priority: 10,
 	host: null,
+	keeperPin: ["messages", "responses"] as const,
 	forecast: {
 		gateway_protocol: 3 as const,
 		account,

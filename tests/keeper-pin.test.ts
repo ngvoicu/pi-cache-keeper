@@ -178,6 +178,7 @@ function poolRoute(
 				kind: "oauth",
 				priority: -13,
 				host: "api.anthropic.com",
+				keeperPin: ["messages", "responses"] as const,
 				forecast: {
 					gateway_protocol: 3,
 					account: MARKER_A,
@@ -193,6 +194,7 @@ function poolRoute(
 				kind: "oauth",
 				priority: -13,
 				host: "api.anthropic.com",
+				keeperPin: ["messages", "responses"] as const,
 				forecast: {
 					gateway_protocol: 3,
 					account: MARKER_B,
@@ -208,6 +210,7 @@ function poolRoute(
 				kind: "apikey",
 				priority: opts.keyPriority ?? -13,
 				host: "api.anthropic.com",
+				keeperPin: ["messages", "responses"] as const,
 				forecast: {
 					gateway_protocol: 3,
 					account: MARKER_K,
@@ -235,7 +238,7 @@ function sseAnthropic(
 		errorAfterStop?: boolean;
 		errorAfterHeartbeat?: boolean;
 		truncateBeforeStop?: boolean;
-		/** `provimux_billing_mode` on `message_stop` (undefined: not stamped, as an older gateway). */
+		/** `provimux_billing_mode` on `message_stop` (undefined: not stamped). */
 		billingMode?: string | null;
 	} = {},
 ): string {
@@ -1223,6 +1226,7 @@ test("end-to-end extension: equal-priority A/B/K warming, 412 zero-cost skip, un
 				kind: "apikey",
 				priority: 10,
 				host: "api.openai.com",
+				keeperPin: ["messages", "responses"] as const,
 				forecast: {
 					gateway_protocol: 3,
 					account: MARKER_K,
@@ -1858,7 +1862,7 @@ interface GuardedIdle {
 	account: "plan" | "key";
 	/** The billing mode the answer was attributed with. */
 	answered: string | null;
-	/** What every keeper `message_stop` stamps in `provimux_billing_mode` (undefined: none, as an older gateway). */
+	/** What every keeper `message_stop` stamps in `provimux_billing_mode` (undefined: none). */
 	stamp: string | null | undefined;
 	/** Compact before expiry, keep-warm off unless `keepWarm`, instead of keeping the cache warm. */
 	compact?: true;
@@ -2225,7 +2229,7 @@ test("guarded Claude Messages, keep-warm: the billing message_stop stamps is eac
 	}
 });
 
-test("guarded Claude Messages, keep-warm: none stamped (null, or an older gateway) on a plan login is not known, never the answer's plan, and warming goes on; on an API key it is billed as quoted, per use", async (t) => {
+test("guarded Claude Messages, keep-warm: none stamped (null, or no field) on a plan login is not known, never the answer's plan, and warming goes on; on an API key it is billed as quoted, per use", async (t) => {
 	for (const [answered, stamp] of [
 		["included", null],
 		["included", undefined],

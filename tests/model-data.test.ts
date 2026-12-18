@@ -227,6 +227,7 @@ test("protocol-3 ModelRouteView snapshot translation preserves priorities, entri
 				kind: "oauth",
 				priority: 10,
 				host: null,
+				keeperPin: ["messages", "responses"] as const,
 				forecast: {
 					gateway_protocol: 3,
 					account: "a.login",
@@ -242,6 +243,7 @@ test("protocol-3 ModelRouteView snapshot translation preserves priorities, entri
 				kind: "apikey",
 				priority: 1,
 				host: null,
+				keeperPin: ["messages", "responses"] as const,
 				forecast: {
 					gateway_protocol: 3,
 					account: "a.key",

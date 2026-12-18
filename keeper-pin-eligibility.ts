@@ -1,11 +1,18 @@
 /**
  * Whether a Keeper send of a model goes pinned through Provimux (keeper-pin): the formats the gateway pins (Claude
- * Messages, OpenAI Responses), and for one send the proven ordinary answer and a single-model route. Pure: the bridge
- * is read, never called to send.
+ * Messages, OpenAI Responses) and the accounts it pins them on; for one send the proven ordinary answer and a
+ * single-model route. Pure: the bridge is read, never called to send.
  */
 import type { Api, Model } from "@earendil-works/pi-ai";
-import type { GatewayCapabilities, KeeperPinFormat, ModelRouteView, ProvimuxBridgeClient } from "./bridge-client.ts";
+import type {
+	GatewayAccountView,
+	GatewayCapabilities,
+	KeeperPinFormat,
+	ModelRouteView,
+	ProvimuxBridgeClient,
+} from "./bridge-client.ts";
 import { adapterOf } from "./adapters.ts";
+import { REFUSED } from "./dispatch.ts";
 import { isValidKeeperMarker } from "./keeper-pin-request.ts";
 import * as R from "./readings/index.ts";
 import type { ProvenAnswer } from "./state-types.ts";
@@ -38,13 +45,49 @@ export const isGuarded = (
 export const pinFormatOf = (api: string): KeeperPinFormat | undefined => adapterOf(api)?.pinFormat ?? undefined;
 
 /**
- * The guarded endpoint of `format` where the gateway lists it in `keeperPinFormats`, else null. A host whose
- * capabilities carry no such list pins nothing.
+/**
+ * The Pi API of pi-provimux's own stream handler (its copy of Pi's Codex adapter). A Keeper request on it leaves pinned
+ * or not at all: never unpinned, never through a handler pi-provimux does not vouch for (`keeperFetchSupportedApis`),
+ * never on an account the gateway does not list as pinned.
  */
+export const PROVIMUX_STREAM_API = "provimux-codex-responses";
+export const onlyPinned = (api: string): boolean => api === PROVIMUX_STREAM_API;
+
+/** Why a pinned-only send did not go out: pi-provimux took no pinned permit for it. */
+export const PERMIT_NOT_TAKEN =
+	"pi-provimux did not take the pinned send's fetch, and a refresh or summary through its own stream leaves only pinned";
+
+/**
+ * True when the bridge serving `model` (connected, settled) says pi-provimux's stream handler for `model.api` sends a
+ * Keeper request through the `fetch` Keeper passes (`keeperFetchSupportedApis`).
+ */
+export function sendsKeeperFetch(
+	model: Pick<Model<Api>, "provider" | "api">,
+	bridge: Pick<ProvimuxBridgeClient, "providerId" | "getCapabilities">,
+): boolean {
+	if (bridge.providerId() !== model.provider) return false;
+	const capabilities = bridge.getCapabilities();
+	return (
+		capabilities !== undefined &&
+		!capabilities.rebindPending &&
+		capabilities.keeperFetchSupportedApis.includes(model.api)
+	);
+}
+
+/** Why no Keeper request is sent on `accounts`, the ones the gateway does not pin the format on, each named. */
+function unpinnedAccounts(accounts: readonly GatewayAccountView[]): string {
+	const named = accounts.map((account) => {
+		const kind = account.kind === "unknown" ? "" : ` ${account.kind}`;
+		const listed = account.keeperPin.length > 0 ? account.keeperPin.join(", ") : "no format";
+		return `${account.forecast?.account ?? "an unnamed account"}, ${account.provider}${kind}: its keeper-pin lists ${listed}`;
+	});
+	return `${REFUSED.accountUnpinned} (${named.join("; ")})`;
+}
+
+/** The guarded endpoint of `format` where the gateway lists it in `keeperPinFormats`, else null. */
 export function keeperPinUrl(capabilities: GatewayCapabilities | undefined, format: KeeperPinFormat): string | null {
 	if (!capabilities || capabilities.rebindPending) return null;
-	const pins = Array.isArray(capabilities.keeperPinFormats) && capabilities.keeperPinFormats.includes(format);
-	if (!pins) return null;
+	if (!capabilities.keeperPinFormats.includes(format)) return null;
 	return (format === "messages" ? capabilities.keeperMessagesUrl : capabilities.keeperResponsesUrl) || null;
 }
 
@@ -112,35 +155,38 @@ export function isSingleModelRoute(
 }
 
 /**
- * How a Keeper send of `model` goes: pinned where the gateway pins its format (refused, never unpinned, while it is
- * not eligible), else unpinned on Provimux Responses and as any other request elsewhere.
+ * How a Keeper send of `model` goes: pinned where the gateway pins its format on the account that serves it (refused,
+ * never unpinned, while it is not eligible), else unpinned on Provimux Responses and as any other request elsewhere.
+ * On pi-provimux's own stream (`onlyPinned`) it is pinned or refused, never unpinned.
  */
 export function checkGuardedEligibility(
 	model: Pick<Model<Api>, "provider" | "id" | "api">,
-	bridge: Pick<ProvimuxBridgeClient, "providerId" | "isRebindPending" | "getCapabilities" | "getModelRoute">,
+	bridge: Pick<ProvimuxBridgeClient, "providerId" | "getCapabilities" | "getModelRoute">,
 	proven: ProvenAnswer | undefined,
 ): KeeperEligibility {
 	if (bridge.providerId() !== model.provider) return { mode: "none" };
 	const format = pinFormatOf(model.api);
 	if (!format) return { mode: "none" };
 	const mode = GUARDED_MODES[format];
-	if (format === "messages" && bridge.isRebindPending()) {
-		return {
-			mode,
-			ok: false,
-			reason: "the Provimux bridge is still settling startup authentication (rebind pending)",
-		};
-	}
+	const refuse = (reason: string): KeeperEligibility => ({ mode, ok: false, reason });
+	const pinnedOnly = onlyPinned(model.api);
+	if (pinnedOnly && !sendsKeeperFetch(model, bridge)) return refuse(REFUSED.registeredHandler);
 	const keeperUrl = keeperPinUrl(bridge.getCapabilities(), format);
-	if (!keeperUrl) return format === "responses" ? { mode: "unpinned_responses" } : { mode: "none" };
-	if (!proven) {
-		return {
-			mode,
-			ok: false,
-			reason: "no confirmed ordinary Provimux answer establishes a keeper pin for this model",
-		};
+	if (!keeperUrl) {
+		if (pinnedOnly) return refuse(REFUSED.streamUnpinned);
+		return format === "responses" ? { mode: "unpinned_responses" } : { mode: "none" };
 	}
-	const single = isSingleModelRoute(bridge.getModelRoute(model.id), proven);
-	if (!single.ok) return { mode, ok: false, reason: single.reason };
+	const route = bridge.getModelRoute(model.id);
+	if (!proven) {
+		// Before any answer: a route none of whose accounts the gateway pins the format on never will be.
+		const listed = route?.accounts ?? [];
+		const unpinned = listed.filter((account) => !account.keeperPin.includes(format));
+		if (listed.length > 0 && unpinned.length === listed.length) return refuse(unpinnedAccounts(unpinned));
+		return refuse("no confirmed ordinary Provimux answer establishes a keeper pin for this model");
+	}
+	const single = isSingleModelRoute(route, proven);
+	if (!single.ok) return refuse(single.reason);
+	const own = route!.accounts.find((listed) => listed.forecast?.account === proven.account)!;
+	if (!own.keeperPin.includes(format)) return refuse(unpinnedAccounts([own]));
 	return { mode, ok: true, keeperUrl, proven: proven as ProvenAnswer & { readonly entry: R.Ref } };
 }

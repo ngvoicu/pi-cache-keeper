@@ -97,7 +97,11 @@ export class PaidGate {
 						) => { api?: string; streamSimple?: unknown } | undefined;
 				  }
 				| undefined;
-			return registeredHandlerServes(registry?.getRegisteredProviderConfig?.(model.provider), model.api);
+			return registeredHandlerServes(
+				registry?.getRegisteredProviderConfig?.(model.provider),
+				model.api,
+				this.keeperPin?.sendsKeeperFetch(model) ?? false,
+			);
 		} catch {
 			return true;
 		}
@@ -315,8 +319,11 @@ export class PaidGate {
 	/** True when the gateway pins a Keeper send of `model`'s format at the moment it leaves (keeper-pin). */
 	pinsAtSend = (model: Pick<Model<Api>, "provider" | "api">): boolean => this.keeperPin?.pinsAtSend(model) ?? false;
 
-	/** Permit legacy protocol-3 gateways lacking SSE receipts on `response.incomplete` (`max_output_tokens`) strictly on a single-account route matching any recorded answering account. */
-	private allowLegacySingleAccountLength = (
+	/**
+	 * Book an unpinned Responses refresh that stopped on its output limit (`response.incomplete`, `max_output_tokens`)
+	 * without a receipt, strictly on a single-account route matching any recorded answering account.
+	 */
+	private allowUnreceiptedLength = (
 		model: Model<Api>,
 		out: KeeperTurnOutcome | undefined,
 		stopReason: string | undefined,
@@ -356,7 +363,7 @@ export class PaidGate {
 		}
 		if (out?.kind === "attributed") return undefined;
 		if (out === undefined && (!handle.outcomesSupported || !completedCleanly)) return undefined;
-		if (!handle.pinned && this.allowLegacySingleAccountLength(model, out, stopReason)) return undefined;
+		if (!handle.pinned && this.allowUnreceiptedLength(model, out, stopReason)) return undefined;
 		const why = out?.kind === "unattributed" ? out.reason : "no_outcome";
 		if (matchesSession) this.routes.answers.clearAnsweredOnUnattributed(model, why);
 		const reason = `the ${kind} completed without an attributed protocol-3 receipt (${why}); ${REFUSED.fallback}`;

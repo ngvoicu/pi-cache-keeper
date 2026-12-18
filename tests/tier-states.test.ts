@@ -1,4 +1,4 @@
-// What each tier of a route offers (route-reader.ts `tierStates`), rule by rule, on data-fixture catalogs:
+// What each tier of a route offers (tier-states.ts `tierStates`), rule by rule, on data-fixture catalogs:
 // 1. unknown where the gateway may rewrite a request's cache settings;
 // 2. no cache where every reading reached says so;
 // 3. a lifetime (best effort below APPROX_BELOW), no safe lifetime (with the checks it rests on), or unknown;
@@ -12,7 +12,7 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import { formatFooter } from "../footer.ts";
 import { lifetimesView } from "../footer-view.ts";
 import type * as R from "../readings/index.ts";
-import { tierStates } from "../route-reader.ts";
+import { tierStates } from "../tier-states.ts";
 import {
 	APPROX_BELOW,
 	CLIENT_PATH,

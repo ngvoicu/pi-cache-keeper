@@ -909,7 +909,7 @@ test("a change of a default the session overrides does not try compacting when f
 // Settings files of earlier versions: 0.12's fallbackCompactionModel, 0.14's compactBeforeExpiryMeasured, and a key no
 // version knows. Pi starts with the extension, which says once what it ignores and leaves the file as it was; a known
 // key with a bad value still stops the extension.
-test("an old settings.json starts cleanly: its unknown keys are named once in a warning and in /cache-keeper, the file is left byte for byte, and a bad value of a known key is still refused", async () => {
+test("an old settings.json starts cleanly: its unknown keys are named once per session in a warning, /tree moves included, and in /cache-keeper, the file is left byte for byte, and a bad value of a known key is still refused", async () => {
 	const old = {
 		fallbackCompactionModel: "google/gemini-2.5-flash",
 		compactBeforeExpiryMeasured: true,
@@ -922,6 +922,12 @@ test("an old settings.json starts cleanly: its unknown keys are named once in a 
 		assert.deepEqual(w.notices(), [`pi-cache-keeper · settings: ${ignored}`]);
 		await w.answer();
 		assert.equal(lineOf(await w.status(), "settings ignored:"), `settings ignored: ${ignored}`);
+		// Each /tree move reads the settings again: the warning is not said again in the same session.
+		const said = () => w.notices().filter((notice: string) => notice.startsWith("pi-cache-keeper · settings:"));
+		const leaf = w.manager().getLeafId();
+		await w.runtime.session.navigateTree(w.manager().getBranch()[0].id, { summarize: false });
+		await w.runtime.session.navigateTree(leaf, { summarize: false });
+		assert.deepEqual(said(), [], "not again, through two /tree moves");
 		const menu = await w.menu();
 		await menu.close();
 	});

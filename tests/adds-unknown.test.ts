@@ -115,6 +115,7 @@ test("protocol-3 route snapshot keeps adds null as null, {} as {}, and { cache.r
 				kind: "oauth",
 				priority: 10,
 				host: null,
+				keeperPin: ["messages", "responses"] as const,
 				forecast: {
 					gateway_protocol: 3,
 					account: "a.1",
@@ -130,6 +131,7 @@ test("protocol-3 route snapshot keeps adds null as null, {} as {}, and { cache.r
 				kind: "oauth",
 				priority: 5,
 				host: null,
+				keeperPin: ["messages", "responses"] as const,
 				forecast: {
 					gateway_protocol: 3,
 					account: "a.2",
@@ -145,6 +147,7 @@ test("protocol-3 route snapshot keeps adds null as null, {} as {}, and { cache.r
 				kind: "oauth",
 				priority: 1,
 				host: null,
+				keeperPin: ["messages", "responses"] as const,
 				forecast: {
 					gateway_protocol: 3,
 					account: "a.3",

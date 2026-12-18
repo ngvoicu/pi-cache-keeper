@@ -576,8 +576,9 @@ test("all 5 UI surfaces separate saved preference from live route status cleanly
 		assert.match(await f.runCommand("cache-keeper"), /\nstopped: .*; compacting before expiry still runs/);
 	}
 
-	// 3. Direct Codex, Provimux Codex and Provimux OpenAI Responses (no send-time pin): blocked even before Turn 1 across
-	// all 5 surfaces, zero doubled "so this extension"
+	// 3. Direct Codex, Provimux Codex through a stream handler no Provimux bridge vouches for (another extension's) and
+	// Provimux OpenAI Responses (no send-time pin): blocked even before Turn 1 across all 5 surfaces, zero doubled "so
+	// this extension"
 	// As a pattern; the menu wraps a long description at any space.
 	const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replaceAll(" ", "\\s+");
 	for (const route of [
@@ -594,7 +595,7 @@ test("all 5 UI surfaces separate saved preference from live route status cleanly
 			api: "provimux-codex-responses",
 			registered: { api: "provimux-codex-responses", streamSimple: () => undefined },
 			blocker:
-				"its requests (provimux-codex-responses) go through pi-provimux's own stream handler, which the gate can't check at the moment they are sent and which carries no keeper-pin: the gateway pins a Responses summary only where pi-provimux sends the route on openai-responses",
+				"an extension registered this model's provider with a stream handler of its own for its API, so the request may not go through the transport this extension checks at its send",
 		},
 		{
 			provider: "provimux",
@@ -622,7 +623,9 @@ test("all 5 UI surfaces separate saved preference from live route status cleanly
 			line,
 			`compact before expiry: on, but not on ${key}: ${route.blocker}${route.blocker.includes(", so ") ? ";" : ", so"} this extension does not compact before the cache expires here`,
 		);
-		assert.equal(line.split("this extension").length - 1, 1, "no doubled 'this extension' clause");
+		// The line adds one clause of its own to the blocker's words (the registered handler's names the transport).
+		const own = (text: string) => text.split("this extension").length - 1;
+		assert.equal(own(line) - own(route.blocker), 1, "no doubled 'this extension' clause");
 		const stoppedLine = status.split("\n").find((l) => l.startsWith("stopped:"))!;
 		assert.doesNotMatch(stoppedLine, /compacting before expiry still runs/, "never claim it runs on Codex");
 		const stopReply = await f.runCommand("cache-keeper-stop");

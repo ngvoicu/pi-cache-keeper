@@ -467,14 +467,15 @@ test("/compact with instructions of your own: Pi's own compaction writes the sum
 	assert.ok((await h.compaction("manual", { customInstructions: "  " })).compaction);
 });
 
-// Cut 2: Pi's Codex adapter (and pi-provimux's copy of it) tries a WebSocket first, so the checked fetch may never run.
-// No summary request of the extension's on it in 0.12.
-test("the Codex adapters (openai-codex-responses, provimux-codex-responses): no summary request of the extension's", async (t) => {
-	const blockers: Record<string, string> = {
+// Cut 2: Pi's Codex adapter tries a WebSocket first, so the checked fetch may never run: no summary request of the
+// extension's on it. pi-provimux's copy of it leaves only through a pinned permit pi-provimux took (keeper-pin), so
+// without one (no Provimux bridge here) its stream is never called.
+test("the Codex adapters: no summary request of the extension's on openai-codex-responses; none on provimux-codex-responses without a pinned permit pi-provimux took", async (t) => {
+	const reasons: Record<string, string> = {
 		"openai-codex-responses":
-			"go over a WebSocket, which the gate can't check at the moment they are sent, and whether a summary sent over HTTP reads the cache a WebSocket turn wrote is unmeasured",
+			"its requests (openai-codex-responses) go over a WebSocket, which the gate can't check at the moment they are sent, and whether a summary sent over HTTP reads the cache a WebSocket turn wrote is unmeasured, so this extension sends none",
 		"provimux-codex-responses":
-			"go through pi-provimux's own stream handler, which the gate can't check at the moment they are sent and which carries no keeper-pin: the gateway pins a Responses summary only where pi-provimux sends the route on openai-responses",
+			"pi-provimux did not take the pinned send's fetch, and a refresh or summary through its own stream leaves only pinned",
 	};
 	for (const api of ["openai-codex-responses", "provimux-codex-responses"]) {
 		for (const trigger of ["manual", "full"] as const) {
@@ -483,8 +484,8 @@ test("the Codex adapters (openai-codex-responses, provimux-codex-responses): no 
 			const h = harness({ api, settings: trigger === "full" ? { compactAtPercent: 50 } : {} });
 			const result = await (trigger === "full" ? h.full() : h.compaction(trigger));
 			assert.deepEqual(result, trigger === "full" ? CANCEL : undefined, `${api}, ${trigger}`);
-			assert.equal(h.calls.length, 0, `${api}: nothing sent`);
-			assert.equal(lastRecord().reason, `its requests (${api}) ${blockers[api]}, so this extension sends none`);
+			assert.equal(h.calls.length, 0, `${api}: nothing sent, its stream never called`);
+			assert.equal(lastRecord().reason, reasons[api]);
 		}
 	}
 });

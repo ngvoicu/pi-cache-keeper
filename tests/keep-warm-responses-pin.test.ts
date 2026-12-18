@@ -35,6 +35,11 @@ async function idleHour(
 	pool: boolean,
 	answer: (run: ReturnType<typeof h.harness>) => (request: h.WireRequest) => Response,
 	more: {
+		/** Settings over keep-warm for two hours; the gateway's reading, where not the measured one. */
+		settings?: Record<string, unknown>;
+		reading?: ReturnType<typeof h.summary>;
+		/** Before Pi goes idle: the answer is in, the idle period not yet started. */
+		beforeIdle?: (run: ReturnType<typeof h.harness>) => void;
 		asPiGoesIdle?: (run: ReturnType<typeof h.harness>) => void;
 		/** The billing mode the gateway states for its accounts (null: none, as on Responses). */
 		billingMode?: string | null;
@@ -42,10 +47,10 @@ async function idleHour(
 		stopReason?: "stop" | "length";
 	} = {},
 ) {
-	const { asPiGoesIdle, billingMode = "per_use", stopReason = "stop" } = more;
+	const { beforeIdle, asPiGoesIdle, billingMode = "per_use", stopReason = "stop" } = more;
 	h.clock();
-	h.fresh({ keepWarmMinutes: 120, compactBeforeExpiry: false, minContextTokens: 100_000 });
-	h.responsesGateway(t, READING, pins, pool, billingMode);
+	h.fresh({ keepWarmMinutes: 120, compactBeforeExpiry: false, minContextTokens: 100_000, ...more.settings });
+	h.responsesGateway(t, more.reading ?? READING, pins, pool, billingMode);
 	let wire = 0;
 	const run = h.harness({
 		model: h.PMX_GPT,
@@ -70,6 +75,7 @@ async function idleHour(
 			},
 		}),
 	});
+	beforeIdle?.(run);
 	run.emit("agent_settled");
 	asPiGoesIdle?.(run);
 	await run.idle(h.HOUR);
@@ -128,7 +134,7 @@ test("keep-warm through a gateway that pins OpenAI Responses: a refusal (412) is
 	assert.deepEqual([record.budget.refreshes, record.budget.spent], [0, 0], "taken back: nothing counted or booked");
 });
 
-test("keep-warm through a gateway that does not pin OpenAI Responses at send: refreshes leave unpinned, as before", async (t) => {
+test("keep-warm through a gateway that does not pin OpenAI Responses at send: refreshes leave unpinned", async (t) => {
 	for (const pins of [["messages"] as const, [] as const]) {
 		const label = pins.length > 0 ? "lists Claude Messages" : "lists nothing";
 		const sent: h.WireRequest[] = [];
@@ -218,7 +224,7 @@ test("keep-warm through a gateway that pins OpenAI Responses, on the receipt Pro
 	assert.doesNotMatch(out.status, /receipt|did not match|billing changed/, "nothing halted paid sends");
 });
 
-test("a refresh that stops on its output limit with no receipt, on a one-account route: unpinned, an older gateway's answer is booked as before; pinned, it fails closed with its spend unknown", async (t) => {
+test("a refresh that stops on its output limit with no receipt, on a one-account route: unpinned, the answer is booked; pinned, it fails closed with its spend unknown", async (t) => {
 	for (const pinned of [false, true]) {
 		const pins: ("messages" | "responses")[] = pinned ? ["messages", "responses"] : ["messages"];
 		const label = pinned ? "pinned" : "unpinned";
@@ -257,7 +263,7 @@ test("a refresh that stops on its output limit with no receipt, on a one-account
 	}
 });
 
-test("keep-warm through a gateway that is rebinding or without protocol 3: no refresh leaves, pinned or not, and nothing latches: confirmed again before the first refresh, both leave as before", async (t) => {
+test("keep-warm through a gateway that is rebinding or without protocol 3: no refresh leaves, pinned or not, and nothing latches: confirmed again before the first refresh, both leave", async (t) => {
 	const states: [string, (gateway: NonNullable<ReturnType<typeof h.harness>["gateway"]>, on: boolean) => void][] = [
 		["rebinding", (gateway, on) => gateway.setRebindPending(on)],
 		[
@@ -318,4 +324,126 @@ test("keep-warm through a gateway still unconfirmed when the first refresh falls
 	assert.deepEqual([warmed?.action, warmed?.verdict, warmed?.refresh, rest.length], ["warm", "hit", 1, 0]);
 	assert.deepEqual(decisions, [{ action: "stop" }], "nothing paid from Pi's own warmer either");
 	assert.equal(out.wire, 1, "the refresh of the turn after, alone");
+});
+
+test("keep-warm through a gateway already rebinding or without protocol 3 as Pi goes idle: nothing is sent, Pi's own warming is told to stop for the whole idle period, confirmed again or not, and the status says why", async (t) => {
+	const states: [string, (gateway: NonNullable<ReturnType<typeof h.harness>["gateway"]>, on: boolean) => void][] = [
+		["rebinding", (gateway, on) => gateway.setRebindPending(on)],
+		[
+			"without protocol 3",
+			(gateway, on) =>
+				gateway.setProtocol(on ? { supported: false, reason: "unreachable" } : { supported: true, version: 3 }),
+		],
+	];
+	const formats: (readonly ("messages" | "responses")[])[] = [["messages", "responses"], ["messages"]];
+	for (const pins of formats) {
+		for (const [state, unconfirmed] of states) {
+			for (const confirmedAt of [undefined, 10]) {
+				const label = `${pins.includes("responses") ? "pinned" : "unpinned"}, ${state}${confirmedAt ? `, confirmed at ${confirmedAt} minutes` : ""}`;
+				const decisions: unknown[] = [];
+				const out = await idleHour(t, pins, false, (run) => h.pinnedAnswer(() => run.gateway, []), {
+					beforeIdle: (run) => unconfirmed(run.gateway!, true),
+					asPiGoesIdle: (run) => {
+						for (const minutes of [1, 10, 27, 29, 45])
+							setTimeout(() => decisions.push(run.decide()), minutes * 60_000);
+						if (confirmedAt) setTimeout(() => unconfirmed(run.gateway!, false), (confirmedAt - 0.5) * 60_000);
+					},
+				});
+				assert.equal(out.wire, 0, `${label}: nothing sent`);
+				assert.deepEqual(out.run.gateway!.registeredFetches, [], `${label}: no permit registered`);
+				assert.deepEqual(decisions, Array(5).fill({ action: "stop" }), `${label}: Pi's warmer told to stop`);
+				assert.deepEqual(
+					out.traces.filter((r) => r.action !== "pi-stopped").map((r) => [r.action, r.reason]),
+					[["declined", REFUSED.gatewayUnconfirmed]],
+					label,
+				);
+				assert.match(
+					out.status,
+					/\nkeep warm while you are away: [^\n]*; warming is stopped for this idle period \(Pi's own warming is told to stop\): the Provimux gateway is rebinding or has not confirmed protocol 3, so nothing paid is sent through it until it has\n/,
+					label,
+				);
+			}
+		}
+	}
+});
+
+// A delayed startup: the gateway never confirmed before the session's first turn, and Pi goes idle still unconfirmed,
+// whether the gateway named the account that answered or reported none.
+test("keep-warm through a gateway unconfirmed from before the first turn: nothing is sent, and Pi's own warming is told to stop, the answering account named or not", async (t) => {
+	t.after(() => mock.timers.reset());
+	for (const named of [true, false]) {
+		const label = named ? "the account named" : "no account reported";
+		h.clock();
+		h.fresh({ keepWarmMinutes: 120, compactBeforeExpiry: false, minContextTokens: 100_000 });
+		h.useGateway(t, {
+			readings: [READING],
+			keeperPinFormats: ["messages", "responses"],
+			rebindPending: true,
+			report: {
+				provider: "provimux",
+				model: h.PMX_GPT.id,
+				upstreams: named ? [{ account: h.PMX_ACCOUNT, entry: h.PMX_GPT_REF, billingMode: "per_use" }] : [],
+			},
+			routes: {},
+		});
+		let wire = 0;
+		const run = h.harness({
+			model: h.PMX_GPT,
+			sent: SENT,
+			started: true,
+			answer: { cacheRead: 600_000, cacheWrite: 0 },
+			stream: () => ({
+				result: async () => {
+					wire++;
+					return { stopReason: "stop", content: [{ type: "text", text: "" }], usage: run.usage() };
+				},
+			}),
+		});
+		run.emit("agent_settled");
+		const decisions = [run.decide()];
+		await run.idle(h.HOUR);
+		decisions.push(run.decide());
+		assert.equal(wire, 0, `${label}: nothing sent`);
+		assert.deepEqual(decisions, [{ action: "stop" }, { action: "stop" }], label);
+		assert.deepEqual(
+			h
+				.traces()
+				.filter((r) => r.action === "declined")
+				.map((r) => [r.action, r.reason]),
+			[["declined", REFUSED.gatewayUnconfirmed]],
+			label,
+		);
+	}
+});
+
+// Where Pi's own warmer still runs through a gateway that is not confirmed: what this extension leaves to Pi as Pi goes
+// idle stays Pi's for that idle period (keep-warm off, model data off, a period left to Pi for a reason of its own),
+// while nothing of this extension's is sent.
+test("Pi's own warming through a gateway that is not confirmed: told to stop with keep-warm on; left to Pi with keep-warm off, with model data off, or where the idle period was already left to Pi before the gateway went unconfirmed", async (t) => {
+	const unconfirmed = (run: ReturnType<typeof h.harness>) => run.gateway!.setRebindPending(true);
+	const cases: [string, Parameters<typeof idleHour>[4], "stop" | undefined][] = [
+		["keep-warm on, unconfirmed as Pi goes idle", { beforeIdle: unconfirmed }, "stop"],
+		["keep-warm off", { settings: { keepWarmMinutes: 0 }, beforeIdle: unconfirmed }, undefined],
+		["model data off", { settings: { modelData: false }, beforeIdle: unconfirmed }, undefined],
+		[
+			"left to Pi as Pi goes idle (no published price), unconfirmed 5 minutes later",
+			{
+				reading: h.summary(h.PMX_GPT_REF, { ...MEASURED, cost: null }),
+				asPiGoesIdle: (run) => setTimeout(() => unconfirmed(run), 5 * 60_000),
+			},
+			undefined,
+		],
+	];
+	for (const [label, more, told] of cases) {
+		const decisions: unknown[] = [];
+		const out = await idleHour(t, ["messages", "responses"], false, (run) => h.pinnedAnswer(() => run.gateway, []), {
+			...more,
+			asPiGoesIdle: (run) => {
+				more!.asPiGoesIdle?.(run);
+				for (const minutes of [10, 27]) setTimeout(() => decisions.push(run.decide()), minutes * 60_000);
+			},
+		});
+		assert.equal(out.wire, 0, `${label}: nothing of this extension's sent`);
+		assert.deepEqual(decisions, Array(2).fill(told === "stop" ? { action: "stop" } : undefined), label);
+	}
 });

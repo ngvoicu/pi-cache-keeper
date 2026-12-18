@@ -38,8 +38,12 @@ export interface CompactorParts {
 	readonly clock: ClockView;
 }
 
-/** Gate refusals that hold for the route whatever the next answer brings: the rule reads them first. */
+/**
+ * Gate refusals that hold for the route whatever the next answer brings: the rule reads them first. An account the
+ * gateway does not pin the format on is named in its refusal.
+ */
 const FOR_GOOD: ReadonlySet<string> = new Set([REFUSED.registeredHandler, REFUSED.pool, REFUSED.addsUnknown]);
+const forGood = (refusal: string): boolean => FOR_GOOD.has(refusal) || refusal.startsWith(REFUSED.accountUnpinned);
 
 /** Why the cached request cannot be repeated now, read from the request captured and the clock's view. */
 function requestProblem(captured: boolean, view: CacheView | undefined): string | undefined {
@@ -171,7 +175,10 @@ export function expiryFacts(
 		model: { key, api: model.api },
 		viaGateway,
 		gatewayPin,
-		routeBlock: refusal !== undefined && FOR_GOOD.has(refusal) ? refusal : undefined,
+		...(viaGateway && routes.gatewayUnconfirmed(model.provider)
+			? { gatewayUnconfirmed: REFUSED.gatewayUnconfirmed }
+			: {}),
+		routeBlock: refusal !== undefined && forGood(refusal) ? refusal : undefined,
 		lifetime: {
 			seconds: read.values.lifetime_s,
 			source: read.values.rely_on_source,
@@ -181,8 +188,7 @@ export function expiryFacts(
 		cacheUse: cacheUse(branch, model),
 		...(cacheUnknown ? { cacheUnknown } : {}),
 		missed: expiryMissOf(state.expiryMisses, model),
-		gateRefusal:
-			refusal !== undefined && !FOR_GOOD.has(refusal) && refusal !== REFUSED.summaryTier ? refusal : undefined,
+		gateRefusal: refusal !== undefined && !forGood(refusal) && refusal !== REFUSED.summaryTier ? refusal : undefined,
 		request: requestProblem(request !== undefined, view),
 		tierSpan: refusal === REFUSED.summaryTier ? refusal : undefined,
 		keepWarm:

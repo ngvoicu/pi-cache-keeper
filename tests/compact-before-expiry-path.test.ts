@@ -326,11 +326,11 @@ const answered =
 		h.pinnedAnswer(() => run.gateway, sent, receipt);
 const refusedPin = (sent: h.WireRequest[]) => () => h.pinRefused(sent);
 
-test("through a Provimux gateway that does not pin OpenAI Responses at send (it predates per-format pins, or lists Claude Messages alone): never compacted before expiry, while /compact still sends its cached summary unpinned", async (t) => {
-	for (const pins of [undefined, ["messages"] as const]) {
+test("through a Provimux gateway that does not pin OpenAI Responses at send (it pins no format, or lists Claude Messages alone): never compacted before expiry, while /compact still sends its cached summary unpinned", async (t) => {
+	for (const pins of [[] as const, ["messages"] as const]) {
 		const gateway = pmxGateway(t, pins);
 		{
-			const label = pins ? "lists Claude Messages" : "no per-format pins";
+			const label = pins.length > 0 ? "lists Claude Messages" : "pins no format";
 			const out = await compactPath({
 				model: PMX,
 				reading: PMX_READING,
@@ -355,12 +355,12 @@ test("through a Provimux gateway that does not pin OpenAI Responses at send (it 
 			gateway,
 		});
 		assert.equal(manual.record.trigger, "manual");
-		assert.equal(manual.record.outcome, "cached", "/compact: the cached summary, as before");
+		assert.equal(manual.record.outcome, "cached", "/compact: the cached summary");
 		assert.equal(manual.wire, 1, "/compact: through the checked fetch");
 		assert.deepEqual(
 			manual.run.gateway!.registeredFetches.map((r) => r.mode),
 			["unpinned_responses"],
-			"/compact: unpinned, as before",
+			"/compact: unpinned",
 		);
 	}
 });

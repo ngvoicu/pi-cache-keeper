@@ -182,12 +182,6 @@ test("which gateway pins which format: each only where pi-provimux lists it in k
 	const responses = { keeperResponsesUrl: KEEPER_URL };
 	const cases: [string, Partial<GatewayCapabilities>, string | null, string | null][] = [
 		[
-			"a host without keeperPinFormats",
-			{ keeperPinFormats: undefined as unknown as GatewayCapabilities["keeperPinFormats"], ...responses },
-			null,
-			null,
-		],
-		[
 			"lists Claude Messages alone",
 			{ keeperPinFormats: ["messages"], ...responses },
 			`${ORIGIN}/v1/provimux/keeper/messages`,

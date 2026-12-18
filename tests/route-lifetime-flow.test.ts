@@ -56,6 +56,7 @@ const ROUTE_VIEW: ModelRouteView = {
 			kind: "oauth",
 			priority: 5,
 			host: null,
+			keeperPin: ["messages", "responses"] as const,
 			forecast: {
 				gateway_protocol: 3,
 				account: LOGIN_MARKER,
@@ -71,6 +72,7 @@ const ROUTE_VIEW: ModelRouteView = {
 			kind: "apikey",
 			priority: 1,
 			host: null,
+			keeperPin: ["messages", "responses"] as const,
 			forecast: {
 				gateway_protocol: 3,
 				account: KEY_MARKER,

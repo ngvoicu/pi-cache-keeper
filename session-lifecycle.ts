@@ -2,7 +2,7 @@
  * Pi session event handlers and `provimux:bridge:v4` event subscriptions.
  */
 import { randomUUID } from "node:crypto";
-import { calculateCost, type Api, type Model } from "@earendil-works/pi-ai";
+import { calculateCost } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { ProvimuxBridgeClient } from "./bridge-client.ts";
 import { isPlainObject } from "./cached-request.ts";

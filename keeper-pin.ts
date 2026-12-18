@@ -17,7 +17,9 @@ import {
 	GUARDED_MODES,
 	isGuarded,
 	keeperPinUrl,
+	onlyPinned,
 	pinFormatOf,
+	sendsKeeperFetch,
 	type KeeperEligibility,
 } from "./keeper-pin-eligibility.ts";
 import { messageStopReceipt, verifyKeeperOutcome, type SentPin } from "./keeper-pin-receipt.ts";
@@ -83,6 +85,11 @@ export class KeeperPinController {
 		if (this.disposed || this.bridge.providerId() !== model.provider) return false;
 		const format = pinFormatOf(model.api);
 		return format !== undefined && keeperPinUrl(this.bridge.getCapabilities(), format) !== null;
+	}
+
+	/** True when pi-provimux's stream handler for `model`'s API sends a Keeper request through the `fetch` passed. */
+	sendsKeeperFetch(model: Pick<Model<Api>, "provider" | "api">): boolean {
+		return !this.disposed && sendsKeeperFetch(model, this.bridge);
 	}
 
 	isRegisteredFetch(transport: typeof fetch): boolean {
@@ -200,7 +207,7 @@ export class KeeperPinController {
 			const pinCache =
 				format === "messages"
 					? deriveKeeperPinCache(eligibility.proven, decoded.parsed, verdict.quote)
-					: deriveResponsesPinCache(decoded.parsed, verdict.quote);
+					: deriveResponsesPinCache(decoded.parsed, verdict.quote, onlyPinned(options.model.api));
 			if (!pinCache.ok) return failLocal("ineligible", pinCache.reason);
 			const formatted = formatKeeperPinHeader({
 				marker: eligibility.proven.account,
@@ -293,7 +300,8 @@ export class KeeperPinController {
 			} catch {}
 		};
 
-		// A pi-provimux that does not pin the format would track an unknown mode as an ordinary turn: never register.
+		// A pi-provimux that does not pin the format would track an unknown mode as an ordinary turn, and one that does not
+		// vouch for its own stream might send it past this fetch: never register.
 		const register = (): boolean => {
 			if (
 				this.disposed ||
@@ -302,7 +310,8 @@ export class KeeperPinController {
 				!this.bridge.isConnected() ||
 				this.bridge.isRebindPending() ||
 				pinned === undefined ||
-				keeperPinUrl(this.bridge.getCapabilities(), pinned) === null
+				keeperPinUrl(this.bridge.getCapabilities(), pinned) === null ||
+				(onlyPinned(options.model.api) && !sendsKeeperFetch(options.model, this.bridge))
 			)
 				return false;
 			try {

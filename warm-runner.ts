@@ -15,7 +15,14 @@ import type { ClockView } from "./clock-view.ts";
 import { REFUSED, type Quote } from "./dispatch.ts";
 import { gateAllows, payloadThinking, wantsWarm, warmLeadMs, warmPayload } from "./keep-warm.ts";
 import type { KeeperTurnOutcome } from "./bridge-client.ts";
-import { isGuarded, KeeperPinError, type GuardedDispatchHandle, type KeeperPinController } from "./keeper-pin.ts";
+import {
+	isGuarded,
+	KeeperPinError,
+	onlyPinned,
+	PERMIT_NOT_TAKEN,
+	type GuardedDispatchHandle,
+	type KeeperPinController,
+} from "./keeper-pin.ts";
 import { dispatchStream, type PaidGate } from "./paid-gate.ts";
 import { EXPIRY_LEAD_MS, ifSessionAlive, SETTLING_REASON, type KeeperState, type QuoteAsk } from "./profile-state.ts";
 import type { RouteReader } from "./route-reader.ts";
@@ -260,12 +267,19 @@ export class WarmRunner {
 				? this.keeperPin!.prepareResponses(checkedFetch, onKeeperPaid)
 				: undefined;
 		const sendFetch = guarded?.fetch ?? responsesGuard?.fetch ?? checkedFetch;
+		// pi-provimux's own stream leaves only through a pinned permit it took (it then sends over HTTP, through that fetch).
+		const notTaken = onlyPinned(request.model.api) && !guarded?.outcome().registered;
 
 		void (async () => {
 			let response: AssistantMessage | undefined;
 			let error: string | undefined;
 			const orderBefore = this.routes.answers.order;
 			try {
+				if (notTaken) {
+					attempt.refused = PERMIT_NOT_TAKEN;
+					attempt.refusedStop = "unable";
+					throw new Error(PERMIT_NOT_TAKEN);
+				}
 				response = await dispatchStream(
 					approved.quote,
 					ctx.modelRegistry,

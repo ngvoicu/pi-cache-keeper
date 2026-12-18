@@ -143,6 +143,10 @@ export const REFUSED = {
 	noMarker: "the latest answer named no account (no marker), so which account serves a request is not known",
 	unlisted: "the account that answered is not among those the gateway lists for the model",
 	pool: "more than one account shares the top priority (a pool), so which one serves a request, and its price, is not known before it leaves",
+	accountUnpinned:
+		"the gateway does not pin a request of this format to the account that serves the model at its send, so no refresh or summary is sent there",
+	streamUnpinned:
+		"the gateway does not pin OpenAI Responses at send, and a refresh or summary through pi-provimux's own stream leaves only pinned",
 	fallback:
 		"through a gateway with a fallback account, at most one refresh or summary can be served by the fallback (for example a paid API key while your subscription is exhausted). It costs about one write of the whole context at that key's price, then pi-cache-keeper stops until your next message",
 } as const;
@@ -215,11 +219,12 @@ export function bodyLifetime(input: DispatchInput, entry: string): string | null
 	return asked.unknown ? undefined : asked.value;
 }
 
-/** Whether Pi sends a model's requests through an extension's custom `streamSimple` handler. */
+/** Whether Pi sends a model's requests through a custom `streamSimple` handler the gate can't check at send. */
 export const registeredHandlerServes = (
 	config: { api?: string; streamSimple?: unknown } | undefined,
 	api: string,
-): boolean => typeof config?.streamSimple === "function" && config.api === api;
+	sendsKeeperFetch = false,
+): boolean => !sendsKeeperFetch && typeof config?.streamSimple === "function" && config.api === api;
 
 const completePrice = (price: PriceCard): price is Quote["price"] =>
 	price.input !== null && price.output !== null && price.cache_read !== null && price.cache_write !== null;
@@ -441,4 +446,4 @@ export const situationOf = (quote: Quote, at: string): Situation => ({
 /** The formats a paid request is sent and checked on: those with a capability row (compact-policy.ts's `ADAPTERS`). */
 export const FETCH_APIS: ReadonlySet<string> = new Set(Object.keys(ADAPTERS));
 
-export const WEBSOCKET_APIS: ReadonlySet<string> = new Set(["openai-codex-responses", "provimux-codex-responses"]);
+export const WEBSOCKET_APIS: ReadonlySet<string> = new Set(["openai-codex-responses"]);

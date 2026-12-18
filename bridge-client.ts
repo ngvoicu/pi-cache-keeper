@@ -249,6 +249,7 @@ export class ProvimuxBridgeClient {
 				...capabilities,
 				rebindPending: true,
 				keeperPinFormats: [],
+				keeperFetchSupportedApis: [],
 				keeperOutcomesSupported: false,
 				sessionRouteSupported: false,
 				getAuthHeaders: () => null,

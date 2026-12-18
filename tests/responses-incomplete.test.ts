@@ -55,6 +55,7 @@ const mkAccount = (account: string, priority: number, kind: "oauth" | "apikey", 
 		adds: {},
 		billing_mode: kind === "oauth" ? ("included" as const) : ("per_use" as const),
 	},
+	keeperPin: [] as const,
 });
 
 function buildIncompleteSse(opts: {
@@ -209,6 +210,7 @@ async function runPairedIncompleteScenario(
 		isSessionStartSettled: () => true,
 		getConnection: () => ({ baseUrlInput: "http://127.0.0.1:19118/v1", apiKey: "sk-test-local" }),
 		getModelById: (id: string) => (routePresent && id === "gpt-5" ? model : undefined),
+		codexKeeperFetchSupported: () => false,
 	});
 	host.register();
 	t.after(() => host.dispose());
@@ -501,7 +503,7 @@ test("(b) paired real pi-ai SSE response.incomplete (max_output_tokens) served b
 	assert.ok(res.traces.some((r) => r.outcome === "fallback" && String(r.reason).includes(ACCT_B)));
 });
 
-test("(c) paired real pi-ai older gateway (no_receipt) on stopReason=length allows strictly 1-account route matching primary A without fabricating receipts", {
+test("(c) paired real pi-ai, an answer with no receipt (no_receipt) on stopReason=length allows strictly 1-account route matching primary A without fabricating receipts", {
 	skip: !HAS_SIBLING_PIPMX,
 }, async (t) => {
 	const res = await runPairedIncompleteScenario(t, {
@@ -522,7 +524,7 @@ test("(c) paired real pi-ai older gateway (no_receipt) on stopReason=length allo
 	assert.equal(answerEntries.length, 1, "must not fabricate extra persisted answer entries");
 });
 
-test("(d) paired real pi-ai older gateway (no_receipt) on stopReason=length fails closed on 2-account route", {
+test("(d) paired real pi-ai, an answer with no receipt (no_receipt) on stopReason=length fails closed on 2-account route", {
 	skip: !HAS_SIBLING_PIPMX,
 }, async (t) => {
 	const res = await runPairedIncompleteScenario(t, {
@@ -537,7 +539,7 @@ test("(d) paired real pi-ai older gateway (no_receipt) on stopReason=length fail
 	assert.ok(res.traces.some((r) => r.outcome === "fallback"));
 });
 
-test("(e) paired real pi-ai older gateway (no_receipt) on stopReason=length fails closed when route snapshot missing, rebindPending, or swapped to B", {
+test("(e) paired real pi-ai, an answer with no receipt (no_receipt) on stopReason=length fails closed when route snapshot missing, rebindPending, or swapped to B", {
 	skip: !HAS_SIBLING_PIPMX,
 }, async (t) => {
 	for (const mode of ["missing", "rebind", "swapped"] as const) {

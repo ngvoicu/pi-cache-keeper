@@ -7,15 +7,16 @@ import type { KeeperPinFormat } from "./bridge-contract.ts";
 import { isPlainObject, type Payload } from "./cached-request.ts";
 
 export const KEEPER_PIN_HEADER = "X-Provimux-Keeper-Pin" as const;
-/** The guarded endpoint of each format, and the ordinary one a guarded send is rewritten from. */
+/** The guarded endpoint of each format, and the ordinary ones a guarded send is rewritten from. */
 export const KEEPER_PIN_PATHS = {
 	messages: "/v1/provimux/keeper/messages",
 	responses: "/v1/provimux/keeper/responses",
 } as const satisfies Record<KeeperPinFormat, string>;
-const ORDINARY_PATHS = { messages: "/v1/messages", responses: "/v1/responses" } as const satisfies Record<
-	KeeperPinFormat,
-	string
->;
+/** Responses: Pi's OpenAI adapter's route, and the Codex route pi-provimux's own stream posts to over HTTP. */
+const ORDINARY_PATHS: Readonly<Record<KeeperPinFormat, readonly string[]>> = {
+	messages: ["/v1/messages"],
+	responses: ["/v1/responses", "/backend-api/codex/responses"],
+};
 export const KEEPER_MARKER_RE = /^[as]\.[a-z2-7]{20}$/;
 export const KEEPER_PIN_TARGET_RE = /\/v1\/provimux\/keeper\/(?:messages|responses)\/?(?:[?#]|$)/;
 
@@ -118,8 +119,8 @@ export function parseKeeperPinHeader(values: readonly string[]): KeeperPinQuote 
 }
 
 /**
- * Validate a same-origin URL of the ordinary endpoint of `keeperUrl`'s format (`/v1/messages` or `/v1/responses`) and
- * rewrite it to `keeperUrl`, preserving `?query`.
+ * Validate a same-origin URL of an ordinary endpoint of `keeperUrl`'s format (`/v1/messages`; `/v1/responses` or
+ * `/backend-api/codex/responses`) and rewrite it to `keeperUrl`, preserving `?query`.
  */
 export function rewriteGuardedUrl(inputUrl: string, keeperUrl: string): string | null {
 	try {
@@ -131,8 +132,8 @@ export function rewriteGuardedUrl(inputUrl: string, keeperUrl: string): string |
 		if (!format) return null;
 		const prefix = keeper.pathname.slice(0, -KEEPER_PIN_PATHS[format].length);
 		if (requested.origin !== keeper.origin) return null;
-		if (requested.pathname !== `${prefix}${ORDINARY_PATHS[format]}` && requested.pathname !== keeper.pathname)
-			return null;
+		const ordinary = ORDINARY_PATHS[format].some((path) => requested.pathname === `${prefix}${path}`);
+		if (!ordinary && requested.pathname !== keeper.pathname) return null;
 		return `${keeper.origin}${keeper.pathname}${requested.search}`;
 	} catch {
 		return null;
@@ -199,6 +200,10 @@ export function buildGuardedHeaders(
 	if (init?.headers) new Headers(init.headers).forEach((value, key) => headers.set(key, value));
 	if ((headers.get("anthropic-service-tier") ?? "").length > 0) {
 		return { error: "Anthropic-Service-Tier header is unsupported on guarded keeper requests" };
+	}
+	// The gateway proves a guarded body as plain JSON: a compressed one (pi-ai's Codex zstd) would be refused there.
+	if (headers.has("content-encoding")) {
+		return { error: "guarded keeper request requires an uncompressed JSON body (no Content-Encoding)" };
 	}
 	headers.delete(KEEPER_PIN_HEADER);
 	if (auth?.Authorization) {

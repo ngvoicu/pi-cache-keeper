@@ -8,6 +8,7 @@ import {
 	PROVIMUX_BRIDGE_CHANNEL,
 	PROVIMUX_BRIDGE_VERSION,
 	type ConfirmedTurnOutcomeEvent,
+	type GatewayAccountView,
 	type GatewayCapabilities,
 	type GatewayProtocolStatus,
 	type KeeperFetchMode,
@@ -546,6 +547,12 @@ export function storeForModels(
 	return store(readings, { ...extra, piProviders: { ...piProviders, ...extra.piProviders } });
 }
 
+/** A route as a test lists it: an account without its own `keeperPin` pins what the gateway pins. */
+export type FixtureRoute = Omit<ModelRouteView, "accounts"> & {
+	readonly accounts: readonly (Omit<GatewayAccountView, "keeperPin"> &
+		Partial<Pick<GatewayAccountView, "keeperPin">>)[];
+};
+
 /** Helper to mount a fake `provimux:bridge:v4` host over a Pi `EventBus`. */
 export interface FakeBridgeOptions {
 	agentDir: string;
@@ -553,10 +560,15 @@ export interface FakeBridgeOptions {
 	providerId?: string;
 	catalog?: R.ReadingsCatalog;
 	client?: R.ReadingsClient;
-	routes?: Record<string, ModelRouteView>;
+	routes?: Record<string, FixtureRoute>;
 	rebindPending?: boolean;
-	/** The formats the gateway pins; Claude Messages where not given. */
+	/**
+	 * The formats the gateway pins; Claude Messages where not given. An account a route lists without its own
+	 * `keeperPin` is listed as pinning these.
+	 */
 	keeperPinFormats?: readonly KeeperPinFormat[];
+	/** The APIs pi-provimux's own stream sends a Keeper request through the fetch passed; none where not given. */
+	keeperFetchSupportedApis?: readonly string[];
 	keeperOutcomesSupported?: boolean;
 	sessionRouteSupported?: boolean;
 	rootOrigin?: string;
@@ -574,7 +586,7 @@ export interface FakeBridgeController {
 	readonly ensureCalls: string[][];
 	readonly keeperActiveHistory: boolean[];
 	setCatalog(catalog: R.ReadingsCatalog): void;
-	setRoutes(routes: Record<string, ModelRouteView>): void;
+	setRoutes(routes: Record<string, FixtureRoute>): void;
 	setRebindPending(pending: boolean): void;
 	/** The gateway's protocol status, as pi-provimux reports it: without protocol 3 it lists no routes and pins nothing. */
 	setProtocol(protocol: GatewayProtocolStatus): void;
@@ -640,7 +652,13 @@ export function createFakeProvimuxBridge(
 	const providerId = opts.providerId ?? "provimux";
 	const canonical = R.canonicalDir(opts.agentDir);
 	let currentCatalog: R.ReadingsCatalog = opts.catalog ?? R.createReadingsCatalog(null, [], true);
-	let routesMap = new Map<string, ModelRouteView>(Object.entries(opts.routes ?? {}));
+	// Read at each call: a test may change `opts` after the start.
+	const pinFormats = () => opts.keeperPinFormats ?? ["messages"];
+	const listed = (route: FixtureRoute): ModelRouteView => ({
+		...route,
+		accounts: route.accounts.map((account) => ({ keeperPin: pinFormats(), ...account })),
+	});
+	let routesMap = new Map<string, FixtureRoute>(Object.entries(opts.routes ?? {}));
 	let rebindPending = opts.rebindPending ?? false;
 	let protocol: GatewayProtocolStatus = { supported: true, version: 3 };
 	/** Unconfirmed: rebinding, or without protocol 3. */
@@ -672,8 +690,9 @@ export function createFakeProvimuxBridge(
 		getCapabilities: (): GatewayCapabilities => ({
 			protocol: rebindPending ? { supported: false, reason: "rebind_pending" } : protocol,
 			rebindPending,
-			keeperPinFormats: unconfirmed() ? [] : (opts.keeperPinFormats ?? ["messages"]),
+			keeperPinFormats: unconfirmed() ? [] : pinFormats(),
 			keeperResponsesUrl: rebindPending ? null : `${rootOrigin}/v1/provimux/keeper/responses`,
+			keeperFetchSupportedApis: unconfirmed() ? [] : (opts.keeperFetchSupportedApis ?? []),
 			keeperOutcomesSupported: !rebindPending && (opts.keeperOutcomesSupported ?? false),
 			sessionRouteSupported: !unconfirmed() && (opts.sessionRouteSupported ?? true),
 			keeperMessagesUrl: rebindPending ? null : `${rootOrigin}/v1/provimux/keeper/messages`,
@@ -689,8 +708,12 @@ export function createFakeProvimuxBridge(
 					},
 			getAuthHeaders: () => (rebindPending || !authHeader ? null : { Authorization: authHeader }),
 		}),
-		getModelRoute: (modelId) => (unconfirmed() ? undefined : routesMap.get(modelId)),
-		getAllModelRoutes: () => (unconfirmed() ? new Map() : new Map(routesMap)),
+		getModelRoute: (modelId) => {
+			const route = unconfirmed() ? undefined : routesMap.get(modelId);
+			return route && listed(route);
+		},
+		getAllModelRoutes: () =>
+			new Map(unconfirmed() ? [] : [...routesMap].map(([id, route]) => [id, listed(route)] as const)),
 		registerKeeperFetch: (fetchFn, mode, onOutcome) => {
 			const rec = { fetchFn, mode, active: true, ...(onOutcome ? { onOutcome } : {}) };
 			registeredFetches.push(rec);

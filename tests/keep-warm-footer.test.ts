@@ -78,7 +78,8 @@ test("footer: a GPT request counts the conversation's lifetime it asked for, Ope
 				store: false,
 				stream: true,
 			},
-			"cache warm · 30m left · keep-warm: Pi's (provimux-codex-responses not re-sent) · short 30m (in use) · long 12h · api $3/$15 per M",
+			// pi-provimux's stream is re-sent where pinned; this request carries no output limit a refresh could cap.
+			"cache warm · 30m left · keep-warm: Pi's (no output limit) · short 30m (in use) · long 12h · api $3/$15 per M",
 		],
 		[
 			"through Pi's ChatGPT sign-in",

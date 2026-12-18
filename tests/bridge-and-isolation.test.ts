@@ -329,6 +329,7 @@ for (const order of ["provimux-first", "keeper-first"] as const) {
 						kind: "oauth",
 						priority: 100,
 						host: "api.anthropic.com",
+						keeperPin: ["messages", "responses"] as const,
 						forecast: {
 							gateway_protocol: 3,
 							account: "acct-sub",
@@ -563,6 +564,7 @@ test("strict (canonicalAgentDir, instanceScope) filtering, rebindPending gating,
 				kind: "oauth",
 				priority: 10,
 				host: "api.anthropic.com",
+				keeperPin: ["messages", "responses"] as const,
 				forecast: {
 					gateway_protocol: 3,
 					account: "acct-1",

@@ -79,8 +79,8 @@ test("stored upstreams and protocol-3 bridge snapshots sanitize hostile ids and 
 		ownedBy: null,
 		registeredApi: "anthropic-messages",
 		accounts: [
-			{ provider: "anthropic\u001b[2J", kind: "oauth", priority: 10, host: null, forecast: null },
-			{ provider: `devin${COMBINING}`, kind: "apikey", priority: 1, host: null, forecast: null },
+			{ provider: "anthropic\u001b[2J", kind: "oauth", priority: 10, host: null, forecast: null, keeperPin: [] },
+			{ provider: `devin${COMBINING}`, kind: "apikey", priority: 1, host: null, forecast: null, keeperPin: [] },
 		],
 	};
 	const snap = toGatewayRouteSnapshot(view);

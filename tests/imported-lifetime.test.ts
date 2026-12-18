@@ -8,7 +8,7 @@ import { mayDispatch, REFUSED, type DispatchInput, type ListedAccount } from "..
 import { footerParts, formatFooter } from "../footer.ts";
 import { lifetimesView, type FooterView } from "../footer-view.ts";
 import type * as R from "../readings/index.ts";
-import { tierStates } from "../route-reader.ts";
+import { tierStates } from "../tier-states.ts";
 import { CLIENT_PATH } from "../shown-routes.ts";
 import {
 	accountsRoute,

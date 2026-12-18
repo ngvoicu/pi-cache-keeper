@@ -132,6 +132,8 @@ export interface Options {
 	 * every request Pi's runtime sends (retention.ts), this first turn included. Without, the turn is the one given.
 	 */
 	started?: boolean;
+	/** The provider's registration with a stream handler of its own (Pi's `getRegisteredProviderConfig`). */
+	registered?: { api?: string; streamSimple?: unknown };
 }
 
 // The store the harnesses saved for their models (each model's own values, the last harness's for a model it shares),
@@ -379,6 +381,12 @@ export function harness(options: Options = {}) {
 			},
 		},
 		modelRegistry: {
+			...(options.registered
+				? {
+						getRegisteredProviderConfig: (provider: string) =>
+							provider === model.provider ? options.registered : undefined,
+					}
+				: {}),
 			isUsingOAuth: () => options.login === true,
 			getProvider: () => (options.login ? { auth: { oauth: { isSubscription: true } } } : undefined),
 			getAvailable: () => [ctx.model],
@@ -687,6 +695,8 @@ export const useGateway = (
 		keeperPinFormats?: readonly ("messages" | "responses")[];
 		/** Rebinding from the start, before the first turn. */
 		rebindPending?: boolean;
+		/** The APIs pi-provimux's own stream sends a Keeper request through the fetch passed; none where not given. */
+		keeperFetchSupportedApis?: readonly string[];
 	},
 ) => {
 	const path = readingsCachePath(dir);
@@ -697,6 +707,7 @@ export const useGateway = (
 			agentDir: dir,
 			keeperPinFormats: setup.keeperPinFormats ?? [],
 			rebindPending: setup.rebindPending,
+			keeperFetchSupportedApis: setup.keeperFetchSupportedApis,
 			catalog: createReadingsCatalog(
 				disk.meta.body,
 				Object.values(disk.providers).map((p) => p.body.data),

@@ -134,6 +134,7 @@ const ROUTES: Record<string, ModelRouteView> = {
 				kind: "oauth",
 				priority: 10,
 				host: null,
+				keeperPin: ["messages", "responses"] as const,
 				forecast: {
 					gateway_protocol: 3,
 					account: "a.codex",
@@ -149,6 +150,7 @@ const ROUTES: Record<string, ModelRouteView> = {
 				kind: "apikey",
 				priority: 1,
 				host: null,
+				keeperPin: ["messages", "responses"] as const,
 				forecast: {
 					gateway_protocol: 3,
 					account: "a.openai",

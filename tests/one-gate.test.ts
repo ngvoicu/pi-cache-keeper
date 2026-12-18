@@ -647,6 +647,7 @@ test("every send path re-quotes at fetch, or is not used for a paid action", () 
 
 	// Paid requests leave only on a format with a row in the capability table (adapters.ts), whose requests go through
 	// options.fetch: Bedrock's leave through the AWS SDK, and pi-messages hands a gateway Pi's own messages.
+	// pi-provimux's own stream has a row, and leaves only pinned (keeper-pin-eligibility.ts's `onlyPinned`).
 	assert.deepEqual([...FETCH_APIS].sort(), [
 		"anthropic-messages",
 		"azure-openai-responses",
@@ -656,10 +657,11 @@ test("every send path re-quotes at fetch, or is not used for a paid action", () 
 		"mistral-conversations",
 		"openai-completions",
 		"openai-responses",
+		"provimux-codex-responses",
 	]);
 	for (const api of ["claude-bridge", "bedrock-converse-stream", "pi-virtual", "pi-messages"])
 		assert.ok(!FETCH_APIS.has(api), api);
-	assert.deepEqual([...WEBSOCKET_APIS].sort(), ["openai-codex-responses", "provimux-codex-responses"]);
+	assert.deepEqual([...WEBSOCKET_APIS].sort(), ["openai-codex-responses"]);
 	for (const api of WEBSOCKET_APIS) assert.ok(!FETCH_APIS.has(api), api);
 	for (const name of sources) assert.doesNotMatch(source(name), /x-claude-bridge-fork|FORK_REQUEST_HEADER/, name);
 
@@ -799,6 +801,7 @@ test("piCost returns null for unpriced card and records costUnknown on fallback 
 					kind: "apikey",
 					priority: 10,
 					host: null,
+					keeperPin: ["messages", "responses"] as const,
 					forecast: {
 						gateway_protocol: 3,
 						account: "acct-m",
@@ -988,6 +991,7 @@ test("Pi's compaction cost is unknown where a cache meter it used has no price, 
 						kind: login ? "oauth" : "apikey",
 						priority: 10,
 						host: null,
+						keeperPin: ["messages", "responses"] as const,
 						forecast: {
 							gateway_protocol: 3,
 							account: "acct-m",

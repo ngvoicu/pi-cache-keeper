@@ -10,7 +10,7 @@ import test, { mock } from "node:test";
 import { planOverrides } from "../models-overrides.ts";
 import { piWarmerTier, staleWriteMisfit, tierMisfit } from "../pi-warm-fit.ts";
 import { publishedOverride } from "../published-override.ts";
-import { tierStates } from "../route-reader.ts";
+import { tierStates } from "../tier-states.ts";
 import { piRoute, tierLifetimes } from "../shown.ts";
 import { describeTrace } from "../trace-log.ts";
 import { catalogOf, store, summary, writeStore } from "./data-fixture.ts";
