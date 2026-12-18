@@ -5,7 +5,7 @@
  * (`provimux-first` via `discover` and `keeper-first` via `ready`), coalesces readings shards
  * through `pi-provimux` while paired (zero `cache-keeper-readings.json` written), gates routes /
  * capabilities / auth headers / outcomes while `rebindPending` is true, and exposes
- * `registerKeeperFetch` passthrough for guarded Claude Messages (`keeper-pin.ts`).
+ * `registerKeeperFetch` passthrough for guarded keeper sends (`keeper-pin.ts`).
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
@@ -40,6 +40,7 @@ export type {
 	GatewayEndpointsView,
 	GatewayProtocolStatus,
 	KeeperFetchMode,
+	KeeperPinFormat,
 	KeeperTurnBase,
 	KeeperTurnOutcome,
 	ModelRouteView,
@@ -241,6 +242,7 @@ export class ProvimuxBridgeClient {
 				...capabilities,
 				rebindPending: true,
 				keeperPinSupported: false,
+				keeperPinFormats: [],
 				keeperOutcomesSupported: false,
 				sessionRouteSupported: false,
 				getAuthHeaders: () => null,

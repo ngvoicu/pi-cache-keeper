@@ -1,0 +1,180 @@
+// Keep-warm through a Provimux gateway that pins OpenAI Responses at send (keep-warm-harness.ts's GPT gateway): each
+// refresh leaves pinned and settles on the account's receipt; a refusal (412) is sent once, costs nothing and is taken
+// back.
+import assert from "node:assert/strict";
+import test, { mock } from "node:test";
+import type { EntryValues } from "./data-fixture.ts";
+import * as h from "./keep-warm-harness.ts";
+
+const MEASURED: EntryValues = {
+	window: 1_000_000,
+	maxOutput: 128_000,
+	short: 1800,
+	long: 43_200,
+	cost: { input: 2, output: 8, cacheRead: 0.2, cacheWrite: 2 },
+	source: { short: "measured", long: "measured" },
+	rate: { short: 0.83, long: 0.9 },
+};
+const READING = h.summary(h.PMX_GPT_REF, MEASURED);
+const SENT = {
+	model: h.PMX_GPT.id,
+	input: [
+		{ role: "system", content: "s" },
+		{ role: "user", content: "hi" },
+	],
+	prompt_cache_key: "s1",
+	prompt_cache_options: { ttl: "30m" },
+	max_output_tokens: 32_000,
+};
+
+/** One answer, then an idle hour with keep-warm on: what reached the gateway, and what the log says. */
+async function idleHour(
+	t: { after: (fn: () => void) => void },
+	pins: readonly ("messages" | "responses")[] | undefined,
+	pool: boolean,
+	answer: (run: ReturnType<typeof h.harness>) => (request: h.WireRequest) => Response,
+	asPiGoesIdle?: (run: ReturnType<typeof h.harness>) => void,
+) {
+	h.clock();
+	h.fresh({ keepWarmMinutes: 120, compactBeforeExpiry: false, minContextTokens: 100_000 });
+	h.responsesGateway(t, READING, pins, pool);
+	let wire = 0;
+	const run = h.harness({
+		model: h.PMX_GPT,
+		sent: SENT,
+		answer: { cacheRead: 600_000, cacheWrite: 0 },
+		stream: (o) => ({
+			result: async () => {
+				// As Pi's adapter builds it: the request, with the refresh's own output limit.
+				const payload = await o.onPayload({ ...SENT, max_output_tokens: o.maxTokens });
+				const response = await h.sendResponses(o.fetch as typeof fetch, payload, String(o.sessionId), (request) => {
+					wire++;
+					return answer(run)(request);
+				});
+				if (!response.ok)
+					return {
+						stopReason: "error",
+						errorMessage: `${response.status} ${await response.text()}`,
+						content: [],
+						usage: run.usage({ input: 0, output: 0, cacheRead: 0 }),
+					};
+				return { stopReason: "stop", content: [{ type: "text", text: "" }], usage: run.usage() };
+			},
+		}),
+	});
+	run.emit("agent_settled");
+	asPiGoesIdle?.(run);
+	await run.idle(h.HOUR);
+	await h.flush();
+	const status = await run.command("cache-keeper");
+	mock.timers.reset();
+	return { run, wire, status, traces: h.traces() };
+}
+
+test("keep-warm through a gateway that pins OpenAI Responses: each refresh leaves pinned, on one account and on a pool, and settles on the account's receipt", async (t) => {
+	for (const pool of [false, true]) {
+		const label = pool ? "a pool of two" : "one account";
+		const sent: h.WireRequest[] = [];
+		const out = await idleHour(t, ["messages", "responses"], pool, (run) => h.pinnedAnswer(() => run.gateway, sent));
+		assert.deepEqual(
+			out.traces.map((r) => [r.action, r.verdict, r.refresh]),
+			[
+				["warm", "hit", 1],
+				["warm", "hit", 2],
+			],
+			`${label}: two refreshes, each read from the cache`,
+		);
+		assert.equal(out.wire, 2, `${label}: each sent once`);
+		for (const request of sent) {
+			assert.equal(request.url, h.KEEPER_RESPONSES_URL, label);
+			assert.equal(request.headers.get("x-provimux-protocol"), "3", label);
+			assert.equal(request.headers.get("x-client-request-id"), "s1", label);
+			assert.equal(
+				request.headers.get("x-provimux-keeper-pin"),
+				`${h.PMX_ACCOUNT}; entry="${h.PMX_GPT_REF}"; cache="30m"`,
+				label,
+			);
+			assert.deepEqual(request.body.prompt_cache_options, { ttl: "30m" }, label);
+		}
+		assert.deepEqual(
+			out.run.gateway!.registeredFetches.map((r) => [r.mode, r.active]),
+			[
+				["guarded_responses", false],
+				["guarded_responses", false],
+			],
+			`${label}: one pinned permit per refresh, each released`,
+		);
+	}
+});
+
+test("keep-warm through a gateway that pins OpenAI Responses: a refusal (412) is sent once, costs nothing, and ends the period", async (t) => {
+	const sent: h.WireRequest[] = [];
+	const out = await idleHour(t, ["messages", "responses"], true, () => h.pinRefused(sent));
+	assert.equal(out.wire, 1, "sent once, never again");
+	assert.equal(sent[0]!.url, h.KEEPER_RESPONSES_URL);
+	const [record] = out.traces;
+	assert.deepEqual(
+		[out.traces.length, record.action, record.stop, record.reason],
+		[1, "skip", "unable", "The requested account cannot serve this conversation."],
+	);
+	assert.deepEqual([record.budget.refreshes, record.budget.spent], [0, 0], "taken back: nothing counted or booked");
+});
+
+test("keep-warm through a gateway that does not pin OpenAI Responses at send: refreshes leave unpinned, as before", async (t) => {
+	for (const pins of [undefined, ["messages"] as const]) {
+		const label = pins ? "lists Claude Messages" : "no per-format pins";
+		const sent: h.WireRequest[] = [];
+		const out = await idleHour(t, pins, false, (run) => h.pinnedAnswer(() => run.gateway, sent));
+		assert.equal(out.wire, 2, label);
+		assert.deepEqual(
+			sent.map((request) => [request.url, request.headers.get("x-provimux-keeper-pin")]),
+			[
+				[`${h.GATEWAY_ORIGIN}/v1/responses`, null],
+				[`${h.GATEWAY_ORIGIN}/v1/responses`, null],
+			],
+			label,
+		);
+		assert.deepEqual(
+			out.run.gateway!.registeredFetches.map((r) => r.mode),
+			["unpinned_responses", "unpinned_responses"],
+			label,
+		);
+	}
+});
+
+test("keep-warm through a gateway that pins OpenAI Responses: a change of billing ends warming, as the receipt shows it after one refresh, and before any where the gateway lists it as Pi goes idle", async (t) => {
+	const sent: h.WireRequest[] = [];
+	const shown = await idleHour(t, ["messages", "responses"], false, (run) =>
+		h.pinnedAnswer(() => run.gateway, sent, { billingMode: "included" }),
+	);
+	assert.equal(shown.wire, 1, "the refresh whose receipt shows it, and none after");
+	assert.deepEqual(
+		shown.traces.map((r) => [r.action, r.stop, r.reason]),
+		[
+			[
+				"failed",
+				"billing",
+				"guarded keeper receipt billing mode (included) did not match the quoted billing mode (per_use)",
+			],
+		],
+	);
+	const listed = await idleHour(
+		t,
+		["messages", "responses"],
+		false,
+		(run) => h.pinnedAnswer(() => run.gateway, []),
+		(run) => h.listGptBilling(run.gateway!, "included"),
+	);
+	assert.equal(listed.wire, 0, "nothing sent");
+	assert.deepEqual(
+		listed.traces.map((r) => [r.action, r.stop, r.reason]),
+		[
+			[
+				"skip",
+				"billing",
+				`the billing changed since the answer this rests on: the gateway now lists account ${h.PMX_ACCOUNT} as billed on plan allowance (per_use when Pi went idle)`,
+			],
+		],
+	);
+	assert.deepEqual(listed.run.gateway!.registeredFetches, [], "no permit registered");
+});

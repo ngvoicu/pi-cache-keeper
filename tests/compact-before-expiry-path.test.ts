@@ -67,6 +67,11 @@ interface PathCase {
 	after?: (run: ReturnType<typeof h.harness>) => Promise<void>;
 	/** How the summary request ends, where not with its text. */
 	stopReason?: string;
+	/**
+	 * The summary sent as Pi's Responses adapter sends it through Provimux (to `/v1/responses`, its session id as
+	 * `x-client-request-id`, pi-provimux's protocol header), and the gateway's answer to it.
+	 */
+	wire?: (run: ReturnType<typeof h.harness>) => (request: h.WireRequest) => Response;
 }
 
 /** One answer, then the session idles for an hour (or is compacted by hand): what left, and what the log says. */
@@ -93,7 +98,7 @@ async function compactPath(c: PathCase) {
 				const head = trailing?.type === "configuration_update" ? prefix.slice(0, -1) : prefix;
 				const messages = [...head, { role: "user", content: "Summarize." }];
 				try {
-					await o.onPayload({
+					const payload = await o.onPayload({
 						...c.sent,
 						// The model in use, which may have changed since the first answer.
 						model: (run.ctx.model as { id: string }).id,
@@ -101,10 +106,19 @@ async function compactPath(c: PathCase) {
 					});
 					if (c.drift?.at === "fetch") h.settings({ ...config, ...c.drift.settings });
 					assert.equal(typeof o.fetch, "function", "the summary leaves through the checked fetch");
-					await h.viaCaller(o.fetch as typeof fetch, async () => {
-						wire++;
-						return new Response("{}");
-					})("https://fixture.invalid/v1", { method: "POST", body: "{}" });
+					const caller = o.fetch as typeof fetch;
+					const answer = c.wire?.(run);
+					const response = answer
+						? await h.sendResponses(caller, payload, String(o.sessionId), (request) => {
+								wire++;
+								return answer(request);
+							})
+						: await h.viaCaller(caller, async () => {
+								wire++;
+								return new Response("{}");
+							})("https://fixture.invalid/v1", { method: "POST", body: "{}" });
+					// As Pi's adapter ends a request the gateway refused: an error, nothing used.
+					if (!response.ok) throw new Error(`${response.status} ${await response.text()}`);
 				} catch (error) {
 					return {
 						stopReason: "error",
@@ -295,65 +309,199 @@ test("a lifetime that grows after the answer (30 min to 12 h on disk) leaves the
 	mock.timers.reset();
 });
 
-test("through Provimux, OpenAI Responses has no send-time pin: never compacted before expiry, opted in or not, while /compact still sends its cached summary", async (t) => {
-	const PMX = { provider: "provimux", id: GPT.id, api: "openai-responses" };
-	const ref = `openai/${GPT.id}`;
-	const account = "a.oooooooooooooooooooo";
-	const reading = h.summary(ref, MEASURED);
-	const gateway = () =>
-		h.useGateway(t, {
-			readings: [reading],
-			// A gateway that pins Claude Messages at send: no pin for a Responses request all the same.
-			keeperPinSupported: true,
-			report: { provider: "provimux", model: GPT.id, upstreams: [{ account, entry: ref }] },
-			routes: {
-				[GPT.id]: {
-					modelId: GPT.id,
-					ownedBy: "openai",
-					registeredApi: "openai-responses",
-					accounts: [
-						{
-							provider: "openai",
-							kind: "apikey",
-							priority: 10,
-							host: null,
-							forecast: {
-								gateway_protocol: 3,
-								account,
-								model: GPT.id,
-								answered: [ref as never],
-								expected: ref as never,
-								adds: {},
-								billing_mode: "per_use",
-							},
-						},
-					],
-				},
-			},
-		});
-	for (const measured of [true, false]) {
-		const label = measured ? "opted in" : "opt-in off";
-		const out = await compactPath({
+// Through Provimux (keep-warm-harness.ts's GPT gateway), on the measured 30 min.
+const PMX = h.PMX_GPT;
+const PMX_READING = h.summary(h.PMX_GPT_REF, MEASURED);
+const pmxGateway =
+	(t: { after: (fn: () => void) => void }, pins?: readonly ("messages" | "responses")[], pool = false) =>
+	() =>
+		h.responsesGateway(t, PMX_READING, pins, pool);
+const answered =
+	(sent: h.WireRequest[], receipt?: { account?: string; entry?: string; billingMode?: string }) =>
+	(run: ReturnType<typeof h.harness>) =>
+		h.pinnedAnswer(() => run.gateway, sent, receipt);
+const refusedPin = (sent: h.WireRequest[]) => () => h.pinRefused(sent);
+
+test("through a Provimux gateway that does not pin OpenAI Responses at send (it predates per-format pins, or lists Claude Messages alone): never compacted before expiry, opted in or not, while /compact still sends its cached summary unpinned", async (t) => {
+	for (const pins of [undefined, ["messages"] as const]) {
+		const gateway = pmxGateway(t, pins);
+		for (const measured of [true, false]) {
+			const label = `${pins ? "lists Claude Messages" : "no per-format pins"}, ${measured ? "opted in" : "opt-in off"}`;
+			const out = await compactPath({
+				model: PMX,
+				reading: PMX_READING,
+				sent: responsesSent(),
+				config: { compactBeforeExpiryMeasured: measured },
+				gateway,
+			});
+			assert.equal(out.started, undefined, `${label}: no compaction started`);
+			assert.deepEqual(out.summaries, [], `${label}: no summary`);
+			assert.equal(out.wire, 0, `${label}: nothing on the wire in the hour`);
+			assert.ok(
+				out.status.includes(
+					`compact before expiry: on, but not on provimux/${GPT.id}: ${unpinnedGateway("openai-responses")}`,
+				),
+				`${label}: ${out.status}`,
+			);
+		}
+		const manual = await compactPath({
 			model: PMX,
-			reading,
+			reading: PMX_READING,
 			sent: responsesSent(),
-			config: { compactBeforeExpiryMeasured: measured },
+			manual: true,
 			gateway,
 		});
-		assert.equal(out.started, undefined, `${label}: no compaction started`);
-		assert.deepEqual(out.summaries, [], `${label}: no summary`);
-		assert.equal(out.wire, 0, `${label}: nothing on the wire in the hour`);
-		assert.ok(
-			out.status.includes(
-				`compact before expiry: on, but not on provimux/${GPT.id}: ${unpinnedGateway("openai-responses")}`,
-			),
-			`${label}: ${out.status}`,
+		assert.equal(manual.record.trigger, "manual");
+		assert.equal(manual.record.outcome, "cached", "/compact: the cached summary, as before");
+		assert.equal(manual.wire, 1, "/compact: through the checked fetch");
+		assert.deepEqual(
+			manual.run.gateway!.registeredFetches.map((r) => r.mode),
+			["unpinned_responses"],
+			"/compact: unpinned, as before",
 		);
 	}
-	const manual = await compactPath({ model: PMX, reading, sent: responsesSent(), manual: true, gateway });
+});
+
+test("through a Provimux gateway that pins OpenAI Responses at send: the summary leaves pinned 20 s before the measured 30 min, on one account and on a pool, and settles on the account's receipt", async (t) => {
+	for (const pool of [false, true]) {
+		const label = pool ? "a pool of two" : "one account";
+		const sent: h.WireRequest[] = [];
+		const out = await compactPath({
+			model: PMX,
+			reading: PMX_READING,
+			sent: { ...responsesSent(), prompt_cache_options: { ttl: "30m" } },
+			gateway: pmxGateway(t, ["messages", "responses"], pool),
+			wire: answered(sent),
+		});
+		assert.equal(out.started, STARTED, `${label}: started 20 s before the measured 30 min`);
+		assert.deepEqual(
+			out.summaries.map((s) => s.at),
+			[STARTED],
+			`${label}: it left at once`,
+		);
+		assert.equal(out.wire, 1, `${label}: one request, never sent again`);
+		const [request] = sent;
+		assert.equal(request!.url, h.KEEPER_RESPONSES_URL, `${label}: to the gateway's keeper Responses route`);
+		assert.equal(request!.headers.get("x-provimux-protocol"), "3", label);
+		assert.equal(request!.headers.get("x-client-request-id"), out.summaries[0]!.options.sessionId, label);
+		assert.equal(
+			request!.headers.get("x-provimux-keeper-pin"),
+			`${h.PMX_ACCOUNT}; entry="${h.PMX_GPT_REF}"; cache="30m"`,
+			`${label}: pinned to the account that answered, its entry and the request's own lifetime`,
+		);
+		assert.deepEqual(request!.body.prompt_cache_options, { ttl: "30m" }, label);
+		const registered = out.run.gateway!.registeredFetches;
+		assert.deepEqual(
+			registered.map((r) => [r.mode, r.active]),
+			[["guarded_responses", false]],
+			`${label}: one pinned permit, released`,
+		);
+		assert.equal(out.record.outcome, "cached", label);
+		assert.equal(out.run.state.compacts, 0, `${label}: Pi was not asked to compact again`);
+		assert.ok(!out.status.includes(unpinnedGateway("openai-responses")), `${label}: ${out.status}`);
+	}
+});
+
+test("a pinned Responses summary carries the request's literal lifetime: 12h and none alike, never held to a Claude lifetime", async (t) => {
+	for (const ttl of ["12h", undefined]) {
+		const label = ttl ? `prompt_cache_options.ttl ${ttl}` : "no prompt_cache_options";
+		const sent: h.WireRequest[] = [];
+		const out = await compactPath({
+			model: PMX,
+			reading: PMX_READING,
+			sent: ttl ? { ...responsesSent(), prompt_cache_options: { ttl } } : responsesSent(),
+			gateway: pmxGateway(t, ["messages", "responses"]),
+			wire: answered(sent),
+			manual: true,
+		});
+		assert.equal(out.record.outcome, "cached", `${label}: ${JSON.stringify(out.record)}`);
+		assert.equal(out.wire, 1, label);
+		assert.equal(
+			sent[0]!.headers.get("x-provimux-keeper-pin"),
+			ttl
+				? `${h.PMX_ACCOUNT}; entry="${h.PMX_GPT_REF}"; cache="${ttl}"`
+				: `${h.PMX_ACCOUNT}; entry="${h.PMX_GPT_REF}"`,
+			`${label}: cache is the body's ttl, omitted where it carries none`,
+		);
+	}
+});
+
+test("a pinned Responses summary before expiry is refused before it leaves where the gateway lists another billing for the answering account since Pi went idle", async (t) => {
+	const sent: h.WireRequest[] = [];
+	const out = await compactPath({
+		model: PMX,
+		reading: PMX_READING,
+		sent: { ...responsesSent(), prompt_cache_options: { ttl: "30m" } },
+		gateway: pmxGateway(t, ["messages", "responses"]),
+		wire: answered(sent),
+		after: async (run) => h.listGptBilling(run.gateway!, "included"),
+	});
+	assert.equal(out.wire, 0, "nothing sent");
+	assert.deepEqual(out.summaries, [], "no summary");
+	assert.deepEqual(out.run.gateway!.registeredFetches, [], "no permit registered");
+	assert.match(
+		out.status,
+		new RegExp(
+			`compact before expiry: [^\\n]*the billing changed since the answer this rests on: the gateway now lists account ${h.PMX_ACCOUNT}`,
+		),
+	);
+});
+
+test("a pinned Responses summary the gateway refuses (412) costs nothing and is sent once: the idle compaction is cancelled, /compact falls back to Pi", async (t) => {
+	const sent: h.WireRequest[] = [];
+	const idle = await compactPath({
+		model: PMX,
+		reading: PMX_READING,
+		sent: { ...responsesSent(), prompt_cache_options: { ttl: "30m" } },
+		gateway: pmxGateway(t, ["messages", "responses"], true),
+		wire: refusedPin(sent),
+	});
+	assert.equal(idle.started, STARTED);
+	assert.equal(idle.wire, 1, "one request, no retry");
+	assert.equal(sent[0]!.url, h.KEEPER_RESPONSES_URL);
+	assert.deepEqual(idle.result, { cancel: true }, "the idle compaction is cancelled");
+	assert.equal(idle.record.outcome, "cancelled", JSON.stringify(idle.record));
+	assert.equal(idle.record.reason, "The requested account cannot serve this conversation.");
+	const ruleLine = idle.status.split("\n").find((line) => line.startsWith("compact before expiry: "));
+	assert.doesNotMatch(ruleLine!, /cannot serve this conversation/, "a refusal before any send halts nothing");
+	assert.equal(idle.run.state.compacts, 0, "and is not handed to Pi");
+
+	const manualSent: h.WireRequest[] = [];
+	const manual = await compactPath({
+		model: PMX,
+		reading: PMX_READING,
+		sent: responsesSent(),
+		gateway: pmxGateway(t, ["messages", "responses"]),
+		wire: refusedPin(manualSent),
+		manual: true,
+	});
+	assert.equal(manual.wire, 1, "/compact: one request, no retry");
+	assert.equal(manual.result, undefined, "/compact: Pi compacts as it would have");
 	assert.equal(manual.record.trigger, "manual");
-	assert.equal(manual.record.outcome, "cached", "/compact: the cached summary, as before");
-	assert.equal(manual.wire, 1, "/compact: through the checked fetch");
+	assert.equal(
+		manual.record.reason,
+		"The requested account cannot serve this conversation.",
+		JSON.stringify(manual.record),
+	);
+});
+
+test("a pinned Responses summary whose receipt names another account, entry or billing mode is not taken: Pi compacts, and paid sends halt", async (t) => {
+	for (const receipt of [{ account: h.PMX_OTHER }, { entry: "openai/gpt-6.1-luna" }, { billingMode: "included" }]) {
+		const label = JSON.stringify(receipt);
+		const sent: h.WireRequest[] = [];
+		const out = await compactPath({
+			model: PMX,
+			reading: PMX_READING,
+			sent: responsesSent(),
+			gateway: pmxGateway(t, ["messages", "responses"], true),
+			wire: answered(sent, receipt),
+			manual: true,
+		});
+		assert.equal(out.wire, 1, label);
+		assert.equal(out.result, undefined, `${label}: left to Pi`);
+		assert.equal(out.record.outcome, "fallback", `${label}: ${JSON.stringify(out.record)}`);
+		assert.match(out.status, /guarded keeper receipt [^\n]* did not match/, `${label}: paid sends halt`);
+	}
 });
 
 test("a request that fails before using the cache leaves the answer's cache as it was: a lifetime that grows after it still leaves compacting to Pi", async () => {

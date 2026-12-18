@@ -6,6 +6,7 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import type { KeeperPinFormat } from "./bridge-contract.ts";
 import { isImportedSource, type ProfileSource } from "./readings/index.ts";
 
 /** What a Pi format lets a cached summary rely on. */
@@ -18,8 +19,11 @@ export interface AdapterCapability {
 	readonly toolChoiceNone: boolean;
 	/** The highest effort a summary sent before expiry asks for; undefined: the session's effort. */
 	readonly effortCap: "low" | undefined;
-	/** Provimux pins a summary to the answer's account at the moment it is sent (its keeper-pin, Claude Messages only). */
-	readonly keeperPin: boolean;
+	/**
+	 * The keeper-pin format Provimux holds a summary of this format to the answer's account with, at the moment it is
+	 * sent (Claude Messages as always; OpenAI Responses where the gateway lists it); null: Provimux has none for it.
+	 */
+	readonly pinFormat: KeeperPinFormat | null;
 }
 
 /**
@@ -33,22 +37,28 @@ export const ADAPTERS: Readonly<Record<string, AdapterCapability>> = Object.free
 		wire: "tier",
 		toolChoiceNone: false,
 		effortCap: undefined,
-		keeperPin: true,
+		pinFormat: "messages",
 	},
-	"openai-responses": { prefixKey: "input", wire: "use", toolChoiceNone: true, effortCap: "low", keeperPin: false },
+	"openai-responses": {
+		prefixKey: "input",
+		wire: "use",
+		toolChoiceNone: true,
+		effortCap: "low",
+		pinFormat: "responses",
+	},
 	"azure-openai-responses": {
 		prefixKey: "input",
 		wire: "use",
 		toolChoiceNone: true,
 		effortCap: "low",
-		keeperPin: false,
+		pinFormat: null,
 	},
 	"openai-completions": {
 		prefixKey: "messages",
 		wire: "use",
 		toolChoiceNone: false,
 		effortCap: undefined,
-		keeperPin: false,
+		pinFormat: null,
 	},
 });
 
@@ -92,8 +102,8 @@ export const LIFETIME_CHANGED =
 
 /**
  * Why a format without a send-time pin is not compacted before expiry through Provimux: pi-provimux reads the gateway's
- * accounts when Pi starts, and only Claude Messages has a pin that makes the gateway refuse a summary whose account or
- * rewrite moved. Manual /compact is not affected.
+ * accounts when Pi starts, and only a pin makes the gateway refuse a summary whose account or rewrite moved (Claude
+ * Messages; OpenAI Responses where the gateway lists its keeper-pin). Manual /compact is not affected.
  */
 export const unpinnedGateway = (api: string): string =>
 	`Provimux has no send-time pin for ${api} requests, so a change of account or cache rewrite in the gateway since Pi started would reach a summary unseen`;
@@ -170,6 +180,11 @@ export interface ExpiryFacts {
 	readonly model?: { readonly key: string; readonly api: string };
 	/** The model is served through the Provimux gateway (pi-provimux's provider). */
 	readonly viaGateway: boolean;
+	/**
+	 * Through the gateway: a summary of the model's format is held to the answer's account at send (keeper-pin), Claude
+	 * Messages as always, OpenAI Responses while the gateway lists its pin.
+	 */
+	readonly gatewayPin: boolean;
 	/** The route keeps it off for good: a registered stream handler, a gateway pool, an unknown gateway rewrite. */
 	readonly routeBlock?: string;
 	readonly lifetime: PublishedLifetime;
@@ -274,7 +289,7 @@ export function evaluateCompactBeforeExpiry(facts: ExpiryFacts): ExpiryVerdict {
 	});
 	const adapter = adapterOf(api);
 	if (!adapter) return blocked(unsentApi(api).replace(/, so this extension .*$/, ""));
-	if (facts.viaGateway && !adapter.keeperPin) return blocked(unpinnedGateway(api));
+	if (facts.viaGateway && !facts.gatewayPin) return blocked(unpinnedGateway(api));
 	if (facts.routeBlock) return blocked(facts.routeBlock);
 	const measuredRule = adapter.wire === "use" && facts.measured;
 	if (measuredRule) {

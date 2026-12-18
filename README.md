@@ -15,7 +15,7 @@ Based on Nico Bailon's [pi-cached-compaction](https://github.com/nicobailon/pi-c
 
 - **Pi** `>= 1.8.0` (`@earendil-works/pi-*` peer dependencies; tested on `1.9.0`)
 - **Node.js** `>= 22.19.0` (zero runtime dependencies)
-- **Optional — Provimux gateway:** paired [pi-provimux](https://github.com/ngvoicu/pi-provimux) `>= 105.1.2` speaking `provimux:bridge:v4` and **Provimux `>= 8.1.15-pmx.2`** for guarded Claude Messages warming and compaction (`keeper-pin`)
+- **Optional — Provimux gateway:** paired [pi-provimux](https://github.com/ngvoicu/pi-provimux) `>= 105.1.2` speaking `provimux:bridge:v4` and **Provimux `>= 8.1.15-pmx.2`** for guarded Claude Messages warming and compaction (`keeper-pin`); guarded OpenAI Responses wherever pi-provimux reports that the gateway pins Responses (`keeperPinFormats` includes `"responses"`)
 
 ## Install & quick start
 
@@ -35,7 +35,7 @@ Then run `/reload` in Pi (extensions load at startup or on `/reload`).
 
 **Off by default:**
 - **Idle keep-warm** (`keepWarmMinutes: 0`): sends one-token refreshes shortly before expiry up to `floor(miss / refresh)` times (and at most 10% of context in cumulative cache writes). Turn it on in `/cache-keeper-settings`.
-- **Compact before expiry on a measured lifetime** (`compactBeforeExpiryMeasured: false`): also compacts before expiry on OpenAI Responses, Azure OpenAI Responses and OpenAI Chat Completions, whose answers show only that the cache was used. It relies on a lifetime `providers.dev` **measured** for the connection (an imported or declared one is never relied on) and an answer that read or wrote the cache. A measured lifetime is no guarantee: if the cache is gone when the summary leaves, the summary is billed as uncached input, and the status says so with the measured reuse rate. Billed on a plan as of the last answer, a summary spends plan quota rather than money; that is not guaranteed, since the provider can move the account to usage credits while Pi is idle. The summary asks for at most `low` effort where the request carries its effort after the cached prefix. Through Provimux it runs only on Claude Messages, the one format the gateway pins at send (`keeper-pin`): pi-provimux reads the gateway's accounts when Pi starts, so on Provimux's Responses and Chat Completions routes a later change of account or rewrite could reach a summary unseen, and compacting before expiry stays off there, opted in or not (the status says why). `/compact` there still sends a cached summary; direct routes are unaffected.
+- **Compact before expiry on a measured lifetime** (`compactBeforeExpiryMeasured: false`): also compacts before expiry on OpenAI Responses, Azure OpenAI Responses and OpenAI Chat Completions, whose answers show only that the cache was used. It relies on a lifetime `providers.dev` **measured** for the connection (an imported or declared one is never relied on) and an answer that read or wrote the cache. A measured lifetime is no guarantee: if the cache is gone when the summary leaves, the summary is billed as uncached input, and the status says so with the measured reuse rate. Billed on a plan as of the last answer, a summary spends plan quota rather than money; that is not guaranteed, since the provider can move the account to usage credits while Pi is idle. The summary asks for at most `low` effort where the request carries its effort after the cached prefix. Through Provimux it runs on OpenAI Responses only where the gateway pins Responses at send ([guarded OpenAI Responses](#guarded-openai-responses-keeper-pin)), the summary then held to the account that answered, as on Claude Messages. pi-provimux reads the gateway's accounts when Pi starts, so on Provimux's Chat Completions routes, and on Responses through a gateway that does not pin it, a later change of account or rewrite could reach a summary unseen, and compacting before expiry stays off there, opted in or not (the status says why). `/compact` there still sends a cached summary; direct routes are unaffected.
 
 **Paid requests require published values.** Every refresh or cached summary passes a single gate (`mayDispatch`) before preparation and again synchronously at `fetch` send. Without every required price and limit from `providers.dev`, compaction and warming fall back to Pi's own (and compactions started by this extension are cancelled). A refresh you pay for (not included in a subscription) is refused when its cache lifetime is imported from `models.dev` or `pi.dev`, catalogs nobody checked; such a period is left to Pi (`keep-warm: Pi's (imported lifetime)`), while its countdown and cached compaction stay. `measured`, `providers.dev`, and `provider-docs` lifetimes are kept warm as before, and so, for compatibility, are a lifetime whose source the data does not state and an hour the provider reported writing where no lifetime is published. Codex adapters (`openai-codex-responses`, `provimux-codex-responses`) and `pi-claude-bridge` cannot be checked at HTTP send and are left to Pi, and so are Google's formats, Mistral's and `pi-messages`, whose cached prefix cannot be repeated as sent, and Bedrock, which leaves through the AWS SDK with no custom fetch.
 
@@ -49,7 +49,7 @@ Then run `/reload` in Pi (extensions load at startup or on `/reload`).
 | Global stop / two-miss resume | No | `/cache-keeper-stop` (all windows) and `/cache-keeper-warm` |
 | Settings & UI | 3 JSON keys | 7 keys, TUI menu (`/cache-keeper-settings`), per-session branch overrides |
 | Model data | Pi catalog / heuristics | `providers.dev` readings, conditional pricing/regimes, `/cache-keeper-refresh` |
-| Provimux integration | No | `provimux:bridge:v4` + guarded Claude Messages `keeper-pin` |
+| Provimux integration | No | `provimux:bridge:v4` + guarded Claude Messages and OpenAI Responses `keeper-pin` |
 | Same-process SDK isolation | Process globals | `createCacheKeeperExtension({ agentDir, instanceScope })` |
 
 When switching from `pi-cached-compaction`, move settings from `cachedCompaction` to `cacheKeeper` in `settings.json` (the old key is ignored). Earlier cards stay in session files but are not rendered.
@@ -60,7 +60,8 @@ When switching from `pi-cached-compaction`, move settings from `cachedCompaction
 |---|---|---|---|---|
 | Anthropic API, Claude on `opencode-go` | Yes | 1h (`5m` on `"short"`) | Yes (matching write split) | 1h (2× write vs 1.25×) |
 | Provimux Claude Messages (`keeper-pin`) | Yes (guarded) | Answering entry | Yes (guarded, matching split) | Gateway `adds` (e.g. 1h cloaked); when the gateway reports `adds: null`, there is no countdown and no paid action |
-| Provimux HTTP Responses | Yes (`unpinned_responses`) | Answering entry | No (no send-time pin) | Gateway / provider default |
+| Provimux HTTP Responses, gateway pins Responses (`keeper-pin`) | Yes (guarded) | Answering entry | Opt-in, measured lifetime (guarded) | Gateway / provider default |
+| Provimux HTTP Responses, gateway does not pin Responses | Yes (`unpinned_responses`) | Answering entry | No (no send-time pin) | Gateway / provider default |
 | GPT-5.6+, GPT-6, Daybreak (`openai`) | Yes | 30m conversation | Opt-in, measured lifetime | 12h shared prefix when system-first |
 | GPT-5.6 / GPT-6 Luna (`opencode-go`) | Yes | After `compat` flag | Opt-in, measured lifetime | After `compat` flag |
 | Kimi K3 (`moonshotai`, `moonshotai-cn`) | Yes | 5m or 1h | Opt-in, measured lifetime | 1h via `prompt_cache_options` |
@@ -158,7 +159,16 @@ When paired with `pi-provimux` (`provimux:bridge:v4`) and **Provimux `>= 8.1.15-
 - **Clean `412` / `400` refusal:** HTTP `412` (`provimux_keeper_pin_refused` — marker/entry/cache/route mismatch, a change of the account's billing since the pinned answer, or gateway restart) and HTTP `400` (malformed pin) are handled as clean non-fatal refusals; `pi-cache-keeper` never downgrades to unpinned `POST /v1/messages`. On `412` during keep-warm, Pi's own idle warmer is kept stopped for that period so Pi does not fall back to `K` either.
 - **Native receipt verification:** consumes the terminal `message_stop` `provimux_account` receipt through Pi 1.8's native `onProviderStreamEvent` (no duplicate SSE parser). A missing, malformed, or mismatched receipt stops paid actions for the period without recording a hit.
 - **Cross-hook summary veto deduplication:** records each guarded summary attempt by `(session, branch, sourceMessages, instructions)` digest so downstream extension compaction vetoes do not fire duplicate guarded summaries.
-- **HTTP Responses warming preserved:** eligible Provimux HTTP Responses models continue warming via `bridge.registerKeeperFetch(fn, "unpinned_responses")`, so `pi-provimux` strips sideband receipts without publishing ordinary turn outcomes.
+- **HTTP Responses warming preserved:** through a gateway that does not pin Responses, eligible Provimux HTTP Responses models continue warming via `bridge.registerKeeperFetch(fn, "unpinned_responses")`, so `pi-provimux` strips sideband receipts without publishing ordinary turn outcomes.
+
+## Guarded OpenAI Responses (`keeper-pin`)
+
+Where `pi-provimux` reports that the gateway pins OpenAI Responses (`getCapabilities().keeperPinFormats` includes `"responses"`, with a `keeperResponsesUrl`), Provimux `openai-responses` refreshes, `/compact` and full summaries, and summaries before expiry (with `compactBeforeExpiryMeasured`) use the guarded endpoint **`POST /v1/provimux/keeper/responses`**, with the eligibility, pools, one-shot permit and redirect rules of Claude Messages above:
+
+- **Pin header:** `X-Provimux-Keeper-Pin: <marker>; entry="<entry>"; cache="<ttl>"`, where `cache` is the request's own `prompt_cache_options.ttl` as it leaves (`30m`, `12h`, …), held to the approved quote, and omitted when the request carries none. A request the gateway cannot pin (`prompt_cache_retention`, a `previous_response_id`, or `prompt_cache_options` other than a `ttl` alone) is refused before it leaves. `pi-provimux`'s `X-Provimux-Protocol: 3` and Pi's `X-Client-Request-Id` go out unchanged.
+- **Registered as `guarded_responses`:** only while the gateway lists Responses (checked again when the permit is registered). `pi-provimux` sends it once (`maxRetries: 0`), strips the `provimux_answered_attempt` receipt and reports it as a `keeper_paid` outcome; the send settles only when that receipt names the pinned account, entry and billing mode. Any other answer stops paid actions for the period, and a summary falls back to Pi.
+- **Clean `412` refusal:** sent once, at no cost, never retried or downgraded to `POST /v1/responses`: compacting before expiry is cancelled, `/compact` falls back to Pi, a refresh is taken back and warming ends for the period.
+- **A gateway that does not pin Responses** (an older `pi-provimux`, or a gateway that lists only Claude Messages) keeps the unpinned behaviour: refreshes and `/compact` go through `unpinned_responses`, and compacting before expiry stays off.
 
 ## Model data (`/api/v3/readings/{provider}`) & coalescing
 
@@ -197,7 +207,7 @@ Each factory resolves a canonical `(agentDir, instanceScope)` profile under a si
   jq -c 'select(.event == "compact") | {at, trigger, outcome, reason, cacheRead: .response.usage.cacheRead, piEstimate}' ~/.pi/agent/cache-keeper.jsonl
   ```
   (Rotates to `.jsonl.1` at 5 MB.)
-- **Guarded Claude refresh skipped (`412` / `400` / no proven answer):** send one normal turn to establish a fresh `provimux_account` binding (for example after a Provimux restart, account switch, a change of the account's billing, or `/tree`). Pooled/multi-model aliases and `unattributed_ordinary` turns are intentionally not pinned.
+- **Guarded refresh skipped (`412` / `400` / no proven answer, Claude Messages or Responses):** send one normal turn to establish a fresh account binding (for example after a Provimux restart, account switch, a change of the account's billing, or `/tree`). Pooled/multi-model aliases and `unattributed_ordinary` turns are intentionally not pinned.
 - **Keep-warm paused after two misses:** footer shows `⚠ keep-warm: Pi's after 2 refreshes without a hit (/cache-keeper-warm)`. Run `/cache-keeper-warm` to re-enable warming.
 - **Warming stuck stopped:** `/cache-keeper-stop` stays active per window until that window receives a user message (not a slash command). If `<agentDir>/cache-keeper-stop.json` is unreadable, run `/cache-keeper-stop` again to overwrite it cleanly.
 - **Offline or unreachable `providers.dev`:** cached data stays in use; unset `PI_OFFLINE` and run `/cache-keeper-refresh` when back online.

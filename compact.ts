@@ -34,8 +34,10 @@ import * as triggers from "./compact-triggers.ts";
 import { MIN_SUMMARY_TOKENS, summaryBudget } from "./config.ts";
 import { FETCH_APIS, type Quote, type Verdict } from "./dispatch.ts";
 import { formatTokens } from "./format.ts";
+import type { KeeperTurnOutcome } from "./bridge-client.ts";
 import {
 	describeGuardedFailure,
+	isGuarded,
 	KeeperPinError,
 	summaryAttemptKey,
 	type GuardedDispatchHandle,
@@ -254,7 +256,13 @@ export class Compactor {
 		const checkedFetch = sendChecked(checkAtSend, () => {
 			leftThroughSend = true;
 		});
-		if (eligibility?.mode === "guarded_messages") {
+		// The `keeper_paid` outcome of a Responses summary, pinned or not: the account and entry that answered it.
+		const onKeeperPaid = (keeperOutcome: KeeperTurnOutcome) => {
+			if (this.state.sessionId !== originSessionId || keeperOutcome.kind === "unattributed") return;
+			responsesUpstreams = this.routes.answers.applyKeeperOutcome(keeperOutcome).upstreams;
+			ifSessionAlive(() => this.clock.showData(ctx));
+		};
+		if (isGuarded(eligibility)) {
 			if (!eligibility.ok) return refused(eligibility.reason);
 			const key = summaryAttemptKey({
 				sessionId,
@@ -279,13 +287,10 @@ export class Compactor {
 					const why = checkAtSend();
 					return why ? { ok: false, reason: why } : { ok: true, quote: sentQuote };
 				},
+				onKeeperOutcome: onKeeperPaid,
 			});
 		} else if (eligibility?.mode === "unpinned_responses") {
-			responsesGuard = this.keeperPin!.prepareResponses(checkedFetch, (keeperOutcome) => {
-				if (this.state.sessionId !== originSessionId || keeperOutcome.kind === "unattributed") return;
-				responsesUpstreams = this.routes.answers.applyKeeperOutcome(keeperOutcome).upstreams;
-				ifSessionAlive(() => this.clock.showData(ctx));
-			});
+			responsesGuard = this.keeperPin!.prepareResponses(checkedFetch, onKeeperPaid);
 		}
 		const sendFetch = guarded?.fetch ?? responsesGuard?.fetch ?? checkedFetch;
 		const exitOnPinFailure = (failure: NonNullable<ReturnType<typeof describeGuardedFailure>>) => {
@@ -351,22 +356,23 @@ export class Compactor {
 			response.usage &&
 			response.usage.input + response.usage.cacheRead + response.usage.cacheWrite + response.usage.output > 0;
 		const sameSession = this.state.sessionId === originSessionId;
+		const tracked = responsesGuard ?? guarded?.tracked;
 		const unattributed = this.gate.checkKeeperOutcome(
 			"summary",
 			request.model,
-			responsesGuard,
+			tracked,
 			Boolean(usageReported),
 			response.stopReason !== "aborted" && response.stopReason !== "error",
 			sameSession,
 			response.stopReason,
 		);
 		if (unattributed && sameSession) ifSessionAlive(() => this.clock.showData(ctx));
-		const responsesOutcome = responsesGuard?.outcome();
+		const keeperOutcome = tracked?.outcome();
 		const attributed =
-			responsesOutcome?.kind === "attributed"
-				? { receipt: responsesOutcome.receipt, upstreams: responsesUpstreams }
+			keeperOutcome?.kind === "attributed"
+				? { receipt: keeperOutcome.receipt, upstreams: responsesUpstreams }
 				: undefined;
-		const paid = responsesGuard ? attributed : this.routes.answers.paidOutcomeSince(request.model, beforeSeq);
+		const paid = tracked ? attributed : this.routes.answers.paidOutcomeSince(request.model, beforeSeq);
 		if (usageReported && !leftThroughSend && sameSession) this.state.paidHalted = BYPASSED_SEND;
 		if (usageReported && !unattributed)
 			this.gate.fellToFallback("summary", sentQuote, request.model, paid?.upstreams, sameSession);

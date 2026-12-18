@@ -1,48 +1,53 @@
 /**
- * Instance-scoped guarded Claude Messages controller (`POST /v1/provimux/keeper/messages`).
+ * Instance-scoped guarded keeper controller: Claude Messages (`POST /v1/provimux/keeper/messages`) and, where the
+ * gateway pins them, OpenAI Responses (`POST /v1/provimux/keeper/responses`).
  *
  * Enforces fail-closed one-shot fetch permits via `bridge.registerKeeperFetch`, blocks unregistered
  * and duplicate/replayed sends locally with zero network I/O, disables redirects, classifies HTTP
- * `412`/`400` refusals without falling back to unpinned `/v1/messages`, verifies terminal
- * `message_stop` `provimux_account` receipts (and reads the `provimux_billing_mode` beside them) via Pi 1.8's
- * `onProviderStreamEvent`, deduplicates guarded compaction summaries across hooks, and registers Provimux HTTP
- * Responses as `"unpinned_responses"`.
+ * `412`/`400` refusals without falling back to an unpinned send, verifies the answer's receipt and reads the billing mode
+ * stamped beside it (`keeper-pin-receipt.ts`),
+ * deduplicates guarded compaction summaries across hooks, and registers other Provimux HTTP Responses sends as
+ * `"unpinned_responses"`.
  */
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { KeeperTurnOutcome, ProvimuxBridgeClient } from "./bridge-client.ts";
-import { isPlainObject } from "./cached-request.ts";
 import type { Quote } from "./dispatch.ts";
+import {
+	checkGuardedEligibility,
+	GUARDED_MODES,
+	isGuarded,
+	keeperPinUrl,
+	pinFormatOf,
+	type KeeperEligibility,
+} from "./keeper-pin-eligibility.ts";
+import { messageStopReceipt, verifyKeeperOutcome, type SentPin } from "./keeper-pin-receipt.ts";
 import {
 	buildGuardedHeaders,
 	decodeSyncBody,
 	formatKeeperPinHeader,
 	isGuardedRequestLike,
-	isValidKeeperMarker,
 	KEEPER_PIN_HEADER,
 	requestUrlOf,
 	rewriteGuardedUrl,
 } from "./keeper-pin-request.ts";
 import {
-	checkGuardedEligibility,
 	classifyKeeperHttpError,
 	deriveKeeperPinCache,
+	deriveResponsesPinCache,
 	isRedirectRejection,
-	KEEPER_BILLING_FIELD,
-	KEEPER_RECEIPT_FIELD,
 	KeeperPinError,
 	type GuardedDispatchHandle,
 	type GuardedDispatchOptions,
-	type KeeperEligibility,
 	type KeeperHttpRefusal,
 	type KeeperPinErrorCode,
 	type SummaryReservation,
+	SummaryReservations,
 } from "./keeper-pin-wire.ts";
 import type { ProvenAnswer } from "./state-types.ts";
 
+export * from "./keeper-pin-eligibility.ts";
 export * from "./keeper-pin-request.ts";
 export * from "./keeper-pin-wire.ts";
-
-const MAX_SUMMARY_RESERVATIONS = 512;
 
 interface GuardedPermit {
 	registered: boolean;
@@ -54,10 +59,9 @@ interface GuardedPermit {
 export class KeeperPinController {
 	private readonly bridge: ProvimuxBridgeClient;
 	private readonly getProven: (model: { provider: string; id: string }) => ProvenAnswer | undefined;
-	private readonly summaryAttempts: Map<string, "in_flight" | "sent">;
+	private readonly summaries: SummaryReservations;
 	private readonly activeReleases = new Set<() => void>();
 	private readonly activePermits = new WeakMap<typeof fetch, GuardedPermit>();
-	private readonly localInFlight = new Set<string>();
 	private disposed = false;
 
 	constructor(
@@ -67,11 +71,18 @@ export class KeeperPinController {
 	) {
 		this.bridge = bridge;
 		this.getProven = getProven;
-		this.summaryAttempts = summaryAttempts;
+		this.summaries = new SummaryReservations(summaryAttempts);
 	}
 
 	eligibility(model: Pick<Model<Api>, "provider" | "id" | "api">): KeeperEligibility {
 		return this.disposed ? { mode: "none" } : checkGuardedEligibility(model, this.bridge, this.getProven(model));
+	}
+
+	/** True when the gateway pins a Keeper send of `model`'s format at the moment it leaves (keeper-pin). */
+	pinsAtSend(model: Pick<Model<Api>, "provider" | "api">): boolean {
+		if (this.disposed || this.bridge.providerId() !== model.provider) return false;
+		const format = pinFormatOf(model.api);
+		return format !== undefined && keeperPinUrl(this.bridge.getCapabilities(), format) !== null;
 	}
 
 	isRegisteredFetch(transport: typeof fetch): boolean {
@@ -90,52 +101,25 @@ export class KeeperPinController {
 	}
 
 	isSummaryReserved(key: string): boolean {
-		return this.summaryAttempts.has(key);
+		return this.summaries.has(key);
 	}
 
 	acquireSummary(key: string): { ok: true; reservation: SummaryReservation } | { ok: false } {
-		if (this.summaryAttempts.has(key)) return { ok: false };
-		if (this.summaryAttempts.size >= MAX_SUMMARY_RESERVATIONS) {
-			for (const [oldKey, status] of this.summaryAttempts) {
-				if (status === "sent") {
-					this.summaryAttempts.delete(oldKey);
-					break;
-				}
-			}
-		}
-		this.summaryAttempts.set(key, "in_flight");
-		this.localInFlight.add(key);
-		let settled = false;
-		return {
-			ok: true,
-			reservation: {
-				key,
-				markSent: () => {
-					settled = true;
-					this.localInFlight.delete(key);
-					this.summaryAttempts.set(key, "sent");
-				},
-				releaseUnsent: () => {
-					if (settled) return;
-					settled = true;
-					this.localInFlight.delete(key);
-					if (this.summaryAttempts.get(key) === "in_flight") this.summaryAttempts.delete(key);
-				},
-			},
-		};
+		return this.summaries.acquire(key);
 	}
 
-	/** Create an initially UNREGISTERED guarded handle (invoking `fetch` before `register()` fails closed). */
+	/**
+	 * Create an initially UNREGISTERED guarded handle for `options.model`'s format (invoking `fetch` before `register()`
+	 * fails closed). A pinned Responses send is tracked by pi-provimux, which reports its receipt as a `keeper_paid`
+	 * outcome; a Claude Messages one is read from its own `message_stop`.
+	 */
 	createUnregisteredGuardedFetch(options: GuardedDispatchOptions): GuardedDispatchHandle {
 		const permit: GuardedPermit = { registered: false, consumed: false, released: false };
 		const baseFetch = options.baseFetch ?? globalThis.fetch;
-		const receipt = {
-			marker: null as string | null,
-			billingMode: null as string | null,
-			stopCount: 0,
-			invalidated: false,
-			errorEvent: undefined as string | undefined,
-		};
+		const pinned = pinFormatOf(options.model.api);
+		const format = pinned ?? "messages";
+		const mode = GUARDED_MODES[format];
+		const stopReceipt = messageStopReceipt();
 		let unregisterBridge: (() => void) | undefined;
 		let sent = false;
 		let blockedCode: KeeperPinErrorCode | undefined;
@@ -143,8 +127,9 @@ export class KeeperPinController {
 		let httpRefusal: KeeperHttpRefusal | undefined;
 		let redirectBlocked = false;
 		let pinHeader: string | undefined;
-		let sentMarker: string | undefined;
+		let sentPin: SentPin | undefined;
 		let sentQuote: Quote | undefined;
+		let keeperOutcome: KeeperTurnOutcome | undefined;
 		let duplicateBlockedCount = 0;
 
 		const failLocal = (code: KeeperPinErrorCode, reason: string): Promise<Response> => {
@@ -173,15 +158,17 @@ export class KeeperPinController {
 			if (method !== "POST")
 				return failLocal("invalid_target", `guarded keeper request must be POST (got ${method})`);
 			const eligibility = this.eligibility(options.model);
-			if (eligibility.mode !== "guarded_messages" || !eligibility.ok) {
+			if (!isGuarded(eligibility) || eligibility.mode !== mode || !eligibility.ok) {
 				return failLocal(
 					"ineligible",
-					eligibility.mode === "guarded_messages" ? eligibility.reason : "keeper-pin is not active for this model",
+					isGuarded(eligibility) && !eligibility.ok
+						? eligibility.reason
+						: "keeper-pin is not active for this model",
 				);
 			}
-			const targetUrl = rewriteGuardedUrl(requestUrlOf(input), eligibility.keeperMessagesUrl);
+			const targetUrl = rewriteGuardedUrl(requestUrlOf(input), eligibility.keeperUrl);
 			if (!targetUrl)
-				return failLocal("invalid_target", "guarded keeper request URL is not a same-origin Messages endpoint");
+				return failLocal("invalid_target", `guarded keeper request URL is not a same-origin ${format} endpoint`);
 			const decoded = decodeSyncBody(init?.body);
 			if (!decoded)
 				return failLocal(
@@ -193,7 +180,13 @@ export class KeeperPinController {
 					"invalid_body",
 					`guarded keeper body model (${String(decoded.parsed.model)}) differs from ${options.model.id}`,
 				);
-			const guardedHeaders = buildGuardedHeaders(input, init, this.bridge.getAuthHeaders(), options.sessionId);
+			const guardedHeaders = buildGuardedHeaders(
+				input,
+				init,
+				this.bridge.getAuthHeaders(),
+				options.sessionId,
+				format,
+			);
 			if ("error" in guardedHeaders) return failLocal("invalid_headers", guardedHeaders.error);
 			let verdict: ReturnType<GuardedDispatchOptions["beforeSend"]>;
 			try {
@@ -204,7 +197,10 @@ export class KeeperPinController {
 			if (!verdict.ok) return failLocal("ineligible", verdict.reason);
 			if (verdict.quote.marker !== eligibility.proven.account || verdict.quote.entry !== eligibility.proven.entry)
 				return failLocal("ineligible", "the approved quote no longer matches the proven ordinary answer");
-			const pinCache = deriveKeeperPinCache(eligibility.proven, decoded.parsed, verdict.quote);
+			const pinCache =
+				format === "messages"
+					? deriveKeeperPinCache(eligibility.proven, decoded.parsed, verdict.quote)
+					: deriveResponsesPinCache(decoded.parsed, verdict.quote);
 			if (!pinCache.ok) return failLocal("ineligible", pinCache.reason);
 			const formatted = formatKeeperPinHeader({
 				marker: eligibility.proven.account,
@@ -219,7 +215,8 @@ export class KeeperPinController {
 			permit.consumed = true;
 			sent = true;
 			pinHeader = formatted;
-			sentMarker = eligibility.proven.account;
+			const { account, entry, billingMode } = eligibility.proven;
+			sentPin = { marker: account, entry, billingMode };
 			sentQuote = verdict.quote;
 
 			const nextInit: RequestInit = {
@@ -288,17 +285,31 @@ export class KeeperPinController {
 			if (!sent) options.reservation?.releaseUnsent();
 		};
 
+		const onKeeperOutcome = (outcome: KeeperTurnOutcome): void => {
+			if (keeperOutcome !== undefined) return;
+			keeperOutcome = outcome;
+			try {
+				options.onKeeperOutcome?.(outcome);
+			} catch {}
+		};
+
+		// A pi-provimux that does not pin the format would track an unknown mode as an ordinary turn: never register.
 		const register = (): boolean => {
 			if (
 				this.disposed ||
 				permit.released ||
 				permit.registered ||
 				!this.bridge.isConnected() ||
-				this.bridge.isRebindPending()
+				this.bridge.isRebindPending() ||
+				pinned === undefined ||
+				keeperPinUrl(this.bridge.getCapabilities(), pinned) === null
 			)
 				return false;
 			try {
-				unregisterBridge = this.bridge.registerKeeperFetch(guardedFetch, "guarded_messages");
+				unregisterBridge =
+					format === "responses"
+						? this.bridge.registerKeeperFetch(guardedFetch, mode, onKeeperOutcome)
+						: this.bridge.registerKeeperFetch(guardedFetch, mode);
 			} catch {
 				return false;
 			}
@@ -309,78 +320,44 @@ export class KeeperPinController {
 		};
 
 		const onProviderStreamEvent = (data: unknown, model: Model<Api>): void | Promise<void> => {
-			if (isPlainObject(data)) {
-				const type = typeof data.type === "string" ? data.type : undefined;
-				if (type === "error" || (Object.hasOwn(data, "error") && data.error !== undefined && data.error !== null)) {
-					receipt.invalidated = true;
-					receipt.errorEvent =
-						isPlainObject(data.error) && typeof data.error.message === "string"
-							? data.error.message
-							: "stream error event";
-				} else if (type === "message_stop") {
-					receipt.stopCount++;
-					const rawMarker = Object.hasOwn(data, KEEPER_RECEIPT_FIELD) ? data[KEEPER_RECEIPT_FIELD] : undefined;
-					if (receipt.stopCount > 1 || (rawMarker !== undefined && !isValidKeeperMarker(rawMarker)))
-						receipt.invalidated = true;
-					else if (rawMarker !== undefined) receipt.marker = rawMarker;
-					const rawBilling = data[KEEPER_BILLING_FIELD];
-					if (receipt.stopCount === 1) receipt.billingMode = typeof rawBilling === "string" ? rawBilling : null;
-				} else if (receipt.stopCount > 0 && type !== "ping") {
-					receipt.invalidated = true;
-				}
-			}
+			if (format === "messages") stopReceipt.onEvent(data);
 			return options.existingOnProviderStreamEvent?.(data, model);
 		};
 
-		const verifyReceipt: GuardedDispatchHandle["verifyReceipt"] = (response, aborted) => {
-			if (aborted || !response || response.stopReason === "aborted")
-				return { ok: false, reason: "guarded keeper stream was aborted before terminal confirmation" };
-			if (response.stopReason === "error")
-				return { ok: false, reason: response.errorMessage ?? "guarded keeper stream ended with an error" };
-			if (receipt.invalidated) {
-				return {
-					ok: false,
-					reason: receipt.errorEvent
-						? `guarded keeper stream error: ${receipt.errorEvent}`
-						: "guarded keeper stream received duplicate, malformed, or post-stop terminal data",
-				};
-			}
-			if (receipt.stopCount !== 1 || !sentMarker || receipt.marker !== sentMarker) {
-				return {
-					ok: false,
-					reason:
-						receipt.marker === null
-							? "guarded keeper response lacked a terminal provimux_account receipt on message_stop"
-							: `guarded keeper receipt account (${receipt.marker}) did not match pinned account (${sentMarker ?? "none"})`,
-				};
-			}
-			return { ok: true, marker: receipt.marker };
-		};
+		const verifyReceipt: GuardedDispatchHandle["verifyReceipt"] = (response, aborted) =>
+			format === "messages"
+				? stopReceipt.verify(response, aborted, sentPin?.marker)
+				: verifyKeeperOutcome(response, aborted, keeperOutcome, sentPin);
 
+		const outcomesSupported = this.bridge.supportsKeeperOutcomes();
 		return {
 			fetch: guardedFetch,
 			onProviderStreamEvent,
+			...(format === "responses"
+				? { tracked: { outcome: () => keeperOutcome, outcomesSupported, pinned: true } }
+				: {}),
 			register,
 			release,
 			verifyReceipt,
 			outcome: () => ({
-				mode: "guarded_messages",
+				mode,
 				registered: permit.registered,
 				sent,
 				redirectBlocked,
-				receipt: { ...receipt },
+				receipt: stopReceipt.snapshot(),
 				duplicateBlockedCount,
+				...(keeperOutcome ? { keeperOutcome } : {}),
 				...(blockedCode ? { blockedCode } : {}),
 				...(blockedReason ? { blockedReason } : {}),
 				...(httpRefusal ? { httpRefusal } : {}),
 				...(pinHeader ? { pinHeader } : {}),
-				...(sentMarker ? { marker: sentMarker } : {}),
+				...(sentPin ? { marker: sentPin.marker } : {}),
 				...(sentQuote ? { quote: sentQuote } : {}),
 			}),
 		};
 	}
 
-	/** Create and register a one-shot guarded dispatch handle via `bridge.registerKeeperFetch(..., "guarded_messages")`. */
+	/** Create and register a one-shot guarded dispatch handle via `bridge.registerKeeperFetch` in its format's mode. */
 	prepareGuarded(options: GuardedDispatchOptions): GuardedDispatchHandle {
 		const handle = this.createUnregisteredGuardedFetch(options);
 		handle.register();
@@ -437,8 +414,6 @@ export class KeeperPinController {
 		this.disposed = true;
 		for (const release of [...this.activeReleases]) release();
 		this.activeReleases.clear();
-		for (const key of [...this.localInFlight])
-			if (this.summaryAttempts.get(key) === "in_flight") this.summaryAttempts.delete(key);
-		this.localInFlight.clear();
+		this.summaries.releaseUnsent();
 	}
 }

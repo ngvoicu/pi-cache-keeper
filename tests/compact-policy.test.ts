@@ -61,17 +61,23 @@ const MINUTE = 60_000;
 
 // ------------------------------------------------------------------------------------------------------ the pure rule
 
-test("the capability table: four formats; FETCH_APIS is derived from it, only the use formats take the opt-in, and only Claude Messages has Provimux's send-time pin", () => {
-	const use = { wire: "use", keeperPin: false } as const;
+test("the capability table: four formats; FETCH_APIS is derived from it, only the use formats take the opt-in, and only Claude Messages and OpenAI Responses have a Provimux send-time pin format", () => {
+	const use = { wire: "use", pinFormat: null } as const;
 	assert.deepEqual(ADAPTERS, {
 		"anthropic-messages": {
 			prefixKey: "messages",
 			wire: "tier",
 			toolChoiceNone: false,
 			effortCap: undefined,
-			keeperPin: true,
+			pinFormat: "messages",
 		},
-		"openai-responses": { ...use, prefixKey: "input", toolChoiceNone: true, effortCap: "low" },
+		"openai-responses": {
+			...use,
+			prefixKey: "input",
+			toolChoiceNone: true,
+			effortCap: "low",
+			pinFormat: "responses",
+		},
 		"azure-openai-responses": { ...use, prefixKey: "input", toolChoiceNone: true, effortCap: "low" },
 		"openai-completions": { ...use, prefixKey: "messages", toolChoiceNone: false, effortCap: undefined },
 	});
@@ -87,6 +93,7 @@ const FACTS: ExpiryFacts = {
 	measured: true,
 	model: { key: "openai/gpt", api: "openai-responses" },
 	viaGateway: false,
+	gatewayPin: false,
 	lifetime: { seconds: 1800, source: "measured", hitRate: 0.83 },
 	cacheUse: "used",
 	keepWarm: false,
@@ -115,16 +122,16 @@ test("the one rule reads its facts in order: settings, the route, lifetime and r
 		`blocked: ${REFUSED.pool}`,
 	);
 	// Through Provimux a format with no send-time pin is blocked before the route's own state, opted in or not; Claude
-	// Messages, pinned at send, is not.
+	// Messages, pinned at send, is not, nor OpenAI Responses where the gateway pins it.
 	for (const measured of [true, false])
 		assert.equal(
 			kindOf({ measured, viaGateway: true, routeBlock: REFUSED.pool, cacheUse: "none" }),
 			`blocked: ${unpinnedGateway("openai-responses")}`,
 		);
-	assert.equal(
-		kindOf({ viaGateway: true, model: { key: "provimux/claude", api: "anthropic-messages" } }),
-		"available: tier",
-	);
+	const viaClaude = { key: "provimux/claude", api: "anthropic-messages" };
+	assert.equal(kindOf({ viaGateway: true, gatewayPin: true, model: viaClaude }), "available: tier");
+	assert.equal(kindOf({ viaGateway: true, gatewayPin: true }), "available: measured");
+	assert.equal(kindOf({ viaGateway: true, gatewayPin: true, routeBlock: REFUSED.pool }), `blocked: ${REFUSED.pool}`);
 	// Lifetime and reuse come before what the next answer, request or context may change.
 	assert.equal(
 		kindOf({ lifetime: { seconds: 1800, source: "models.dev", hitRate: null }, cacheUse: "none", context: "small" }),

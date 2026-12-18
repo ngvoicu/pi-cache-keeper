@@ -154,22 +154,23 @@ export function settleRefresh(
 	const aborted = controller.signal.aborted || response?.stopReason === "aborted";
 	const withheld = attempt.held || attempt.settling || attempt.waitingOut || Boolean(attempt.refused) || attempt.late;
 	const baseFailed = !aborted && !withheld && (!response || response.stopReason === "error");
+	const tracked = responsesGuard ?? guarded?.tracked;
 	const unattributed = runner.gate.checkKeeperOutcome(
 		"refresh",
 		request.model,
-		responsesGuard,
+		tracked,
 		billed,
 		!aborted && !baseFailed,
 		sameSession,
 		response?.stopReason,
 	);
 	if (unattributed && sameSession) ifSessionAlive(() => runner.clock.showData(ctx));
-	const responsesOutcome = responsesGuard?.outcome();
+	const keeperOutcome = tracked?.outcome();
 	const attributed =
-		responsesOutcome?.kind === "attributed"
-			? { receipt: responsesOutcome.receipt, upstreams: attempt.responsesUpstreams }
+		keeperOutcome?.kind === "attributed"
+			? { receipt: keeperOutcome.receipt, upstreams: attempt.responsesUpstreams }
 			: undefined;
-	const paid = responsesGuard ? attributed : runner.routes.answers.paidOutcomeSince(request.model, orderBefore);
+	const paid = tracked ? attributed : runner.routes.answers.paidOutcomeSince(request.model, orderBefore);
 	const fallbackAnswer =
 		!unattributed && attempt.out && reportedPrompt > 0 && reportedUsage
 			? runner.gate.fellToFallback("refresh", attempt.sentQuote, request.model, paid?.upstreams, sameSession)

@@ -4,7 +4,7 @@
  * warm-settle.ts.
  *
  * Exposes `FetchDecorator` so `keeper-pin.ts` can plug guarded
- * `POST /v1/provimux/keeper/messages` routing directly in via `bridge.registerKeeperFetch`
+ * `POST /v1/provimux/keeper/{messages,responses}` routing directly in via `bridge.registerKeeperFetch`
  * without modifying `index.ts` or rewriting `bridge-client.ts`.
  */
 import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
@@ -14,7 +14,8 @@ import type { Payload } from "./cached-request.ts";
 import type { ClockView } from "./clock-view.ts";
 import { REFUSED, type Quote } from "./dispatch.ts";
 import { gateAllows, payloadThinking, wantsWarm, warmLeadMs, warmPayload } from "./keep-warm.ts";
-import { KeeperPinError, type GuardedDispatchHandle, type KeeperPinController } from "./keeper-pin.ts";
+import type { KeeperTurnOutcome } from "./bridge-client.ts";
+import { isGuarded, KeeperPinError, type GuardedDispatchHandle, type KeeperPinController } from "./keeper-pin.ts";
 import { dispatchStream, type PaidGate } from "./paid-gate.ts";
 import { EXPIRY_LEAD_MS, ifSessionAlive, SETTLING_REASON, type KeeperState, type QuoteAsk } from "./profile-state.ts";
 import type { RouteReader } from "./route-reader.ts";
@@ -230,8 +231,14 @@ export class WarmRunner {
 			return checked.ok ? leafFetch(input, init) : rejectSend(checked);
 		};
 		const eligibility = this.keeperPin?.eligibility(request.model);
+		// The `keeper_paid` outcome of a Responses refresh, pinned or not: the account and entry that answered it.
+		const onKeeperPaid = (keeperOutcome: KeeperTurnOutcome) => {
+			if (this.state.sessionId !== originSessionId || keeperOutcome.kind === "unattributed") return;
+			attempt.responsesUpstreams = this.routes.answers.applyKeeperOutcome(keeperOutcome).upstreams;
+			ifSessionAlive(() => this.clock.showData(ctx));
+		};
 		const guarded: GuardedDispatchHandle | undefined =
-			eligibility?.mode === "guarded_messages" && eligibility.ok
+			isGuarded(eligibility) && eligibility.ok
 				? this.keeperPin!.prepareGuarded({
 						model: request.model,
 						sessionId: ctx.sessionManager.getSessionId(),
@@ -245,15 +252,12 @@ export class WarmRunner {
 							}
 							return checked;
 						},
+						onKeeperOutcome: onKeeperPaid,
 					})
 				: undefined;
 		const responsesGuard =
 			!guarded && eligibility?.mode === "unpinned_responses"
-				? this.keeperPin!.prepareResponses(checkedFetch, (keeperOutcome) => {
-						if (this.state.sessionId !== originSessionId || keeperOutcome.kind === "unattributed") return;
-						attempt.responsesUpstreams = this.routes.answers.applyKeeperOutcome(keeperOutcome).upstreams;
-						ifSessionAlive(() => this.clock.showData(ctx));
-					})
+				? this.keeperPin!.prepareResponses(checkedFetch, onKeeperPaid)
 				: undefined;
 		const sendFetch = guarded?.fetch ?? responsesGuard?.fetch ?? checkedFetch;
 

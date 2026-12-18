@@ -511,6 +511,8 @@ export function harness(options: Options = {}) {
 		thinkingLevel,
 		release: () => pending?.(),
 		signal,
+		/** The fake Provimux bridge `useGateway` set up, if any. */
+		gateway: bridge,
 	};
 }
 
@@ -562,7 +564,10 @@ let gatewayBridgeSetup:
 
 const deliverGatewayReport = (bridge: ReturnType<typeof createFakeProvimuxBridge> | undefined, report: unknown) => {
 	if (!bridge || !report || typeof report !== "object") return;
-	const r = report as { model: string; upstreams?: Array<{ account?: string; entry?: string | null }> };
+	const r = report as {
+		model: string;
+		upstreams?: Array<{ account?: string; entry?: string | null; billingMode?: string }>;
+	};
 	const list = r.upstreams ?? [];
 	if (list.length === 0) {
 		bridge.emitUnattributed({ modelId: r.model, reason: "no_receipt" });
@@ -573,6 +578,7 @@ const deliverGatewayReport = (bridge: ReturnType<typeof createFakeProvimuxBridge
 		modelId: r.model,
 		account: first.account ?? "a.unknown",
 		entry: (first.entry ?? null) as `${string}/${string}` | null,
+		...(first.billingMode !== undefined ? { billingMode: first.billingMode } : {}),
 	});
 };
 
@@ -657,6 +663,7 @@ export const useGateway = (
 		routes: NonNullable<Parameters<typeof createFakeProvimuxBridge>[1]["routes"]>;
 		report: unknown;
 		keeperPinSupported?: boolean;
+		keeperPinFormats?: readonly ("messages" | "responses")[];
 	},
 ) => {
 	const path = readingsCachePath(dir);
@@ -666,6 +673,7 @@ export const useGateway = (
 		createFakeProvimuxBridge(events, {
 			agentDir: dir,
 			keeperPinSupported: setup.keeperPinSupported ?? false,
+			...(setup.keeperPinFormats ? { keeperPinFormats: setup.keeperPinFormats } : {}),
 			catalog: createReadingsCatalog(
 				disk.meta.body,
 				Object.values(disk.providers).map((p) => p.body.data),
@@ -678,6 +686,129 @@ export const useGateway = (
 		gatewayBridgeSetup = undefined;
 	});
 	gatewayReport = setup.report;
+};
+
+// GPT through Provimux: on one account, or on a pool of two, each answering the model's own entry per use.
+export const PMX_GPT = { provider: "provimux", id: "gpt-6.1-sol", api: "openai-responses" };
+export const PMX_GPT_REF = `openai/${PMX_GPT.id}`;
+export const PMX_ACCOUNT = "a.oooooooooooooooooooo";
+export const PMX_OTHER = "a.pppppppppppppppppppp";
+/** The fake bridge's gateway origin, and its keeper Responses route. */
+export const GATEWAY_ORIGIN = "http://127.0.0.1:8787";
+export const KEEPER_RESPONSES_URL = `${GATEWAY_ORIGIN}/v1/provimux/keeper/responses`;
+
+/** The gateway: the formats it pins at send (none listed: a pi-provimux before per-format pins), and its accounts. */
+export const responsesGateway = (
+	t: { after: (fn: () => void) => void },
+	reading: ReturnType<typeof summary>,
+	pins?: readonly ("messages" | "responses")[],
+	pool = false,
+) =>
+	useGateway(t, {
+		readings: [reading],
+		// It pins Claude Messages at send in any case.
+		keeperPinSupported: true,
+		...(pins ? { keeperPinFormats: pins } : {}),
+		report: {
+			provider: "provimux",
+			model: PMX_GPT.id,
+			upstreams: [{ account: PMX_ACCOUNT, entry: PMX_GPT_REF, billingMode: "per_use" }],
+		},
+		routes: {
+			[PMX_GPT.id]: {
+				modelId: PMX_GPT.id,
+				ownedBy: "openai",
+				registeredApi: "openai-responses",
+				accounts: (pool ? [PMX_ACCOUNT, PMX_OTHER] : [PMX_ACCOUNT]).map((account) => ({
+					provider: "openai",
+					kind: "apikey" as const,
+					priority: 10,
+					host: null,
+					forecast: {
+						gateway_protocol: 3 as const,
+						account,
+						model: PMX_GPT.id,
+						answered: [PMX_GPT_REF as never],
+						expected: PMX_GPT_REF as never,
+						adds: {},
+						billing_mode: "per_use",
+					},
+				})),
+			},
+		},
+	});
+
+/** The gateway now lists the GPT route's accounts as billed on `billingMode` (a change of billing since the answer). */
+export const listGptBilling = (bridge: ReturnType<typeof createFakeProvimuxBridge>, billingMode: string) => {
+	const route = bridge.bridge.getModelRoute(PMX_GPT.id)!;
+	bridge.setRoutes({
+		[PMX_GPT.id]: {
+			...route,
+			accounts: route.accounts.map((account) => ({
+				...account,
+				forecast: { ...account.forecast!, billing_mode: billingMode },
+			})),
+		},
+	});
+};
+
+/** A request as it reached the gateway. */
+export interface WireRequest {
+	url: string;
+	headers: Headers;
+	body: Record<string, unknown>;
+}
+
+/**
+ * Send a Responses request through the extension's `fetch` as Pi's adapter does through Provimux (to `/v1/responses`,
+ * the session id as `x-client-request-id`, pi-provimux's protocol header), the gateway answering with `answer`.
+ */
+export const sendResponses = (
+	caller: typeof fetch,
+	payload: unknown,
+	sessionId: string,
+	answer: (request: WireRequest) => Response,
+) =>
+	viaCaller(caller, async (input, init) =>
+		answer({ url: String(input), headers: new Headers(init?.headers), body: JSON.parse(String(init?.body)) }),
+	)(`${GATEWAY_ORIGIN}/v1/responses`, {
+		method: "POST",
+		headers: { "x-provimux-protocol": "3", "x-client-request-id": sessionId },
+		body: JSON.stringify(payload),
+	});
+
+/** The gateway answers a pinned send, and pi-provimux reports its `provimux_answered_attempt` receipt to Keeper. */
+export const pinnedAnswer =
+	(
+		bridge: () => ReturnType<typeof createFakeProvimuxBridge> | undefined,
+		sent: WireRequest[],
+		receipt: { account?: string; entry?: string; billingMode?: string } = {},
+	) =>
+	(request: WireRequest) => {
+		sent.push(request);
+		bridge()!.emitKeeperOutcome({
+			modelId: PMX_GPT.id,
+			account: receipt.account ?? PMX_ACCOUNT,
+			entry: (receipt.entry ?? PMX_GPT_REF) as never,
+			billingMode: receipt.billingMode ?? "per_use",
+			usage: { input: 2, output: 5, cacheRead: 600_000 },
+		});
+		return new Response("{}");
+	};
+
+/** The gateway refuses the pin before any send (412): nothing reaches an account, nothing is reported. */
+export const pinRefused = (sent: WireRequest[]) => (request: WireRequest) => {
+	sent.push(request);
+	return new Response(
+		JSON.stringify({
+			type: "error",
+			error: {
+				type: "provimux_keeper_pin_refused",
+				message: "The requested account cannot serve this conversation.",
+			},
+		}),
+		{ status: 412, headers: { "content-type": "application/json" } },
+	);
 };
 
 export const gateway = (

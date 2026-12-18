@@ -44,7 +44,7 @@ export interface GatewayServing {
 	model: string;
 	rows: readonly ListedAccount[] | undefined;
 	answer: { marker: string | null; entry: string | null; billingMode?: string | null } | undefined;
-	/** True when Provimux guarded Claude Messages (`keeper-pin`) enforces single-account admission at the gateway. */
+	/** True when a Provimux guarded send (`keeper-pin`) enforces single-account admission at the gateway. */
 	pinned?: boolean;
 }
 

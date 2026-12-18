@@ -1,16 +1,18 @@
 /**
- * The guarded dispatch's types and outcome, and pure eligibility, cache-term, HTTP refusal, receipt, and
- * summary-digest helpers for Provimux guarded Claude Messages (`POST /v1/provimux/keeper/messages`,
- * `v8.1.15-pmx.2`). The request itself (pin header, target, headers, body) is in `keeper-pin-request.ts`.
+ * The guarded dispatch's types and outcome, and pure cache-term, HTTP refusal, receipt, and summary-digest helpers
+ * for Provimux guarded sends (`POST /v1/provimux/keeper/messages` and `/v1/provimux/keeper/responses`). Whether a
+ * send goes guarded is in `keeper-pin-eligibility.ts`; the request itself (pin header, target, headers, body) is in
+ * `keeper-pin-request.ts`.
  */
 import { createHash } from "node:crypto";
 import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import type { GatewayCapabilities, ModelRouteView, ProvimuxBridgeClient } from "./bridge-client.ts";
+import type { KeeperTurnOutcome } from "./bridge-client.ts";
 import { cacheSites } from "./cache-sites.ts";
 import { isPlainObject, type Payload } from "./cached-request.ts";
 import type { Quote } from "./dispatch.ts";
-import { isValidKeeperMarker, KEEPER_PIN_HEADER } from "./keeper-pin-request.ts";
+import type { GuardedMode } from "./keeper-pin-eligibility.ts";
+import { isPinToken, isValidKeeperMarker, KEEPER_PIN_HEADER } from "./keeper-pin-request.ts";
 import * as R from "./readings/index.ts";
 import { canonical, type ProvenAnswer } from "./state-types.ts";
 
@@ -39,17 +41,6 @@ export class KeeperPinError extends Error {
 		this.code = code;
 	}
 }
-
-export type KeeperEligibility =
-	| { readonly mode: "none" }
-	| { readonly mode: "unpinned_responses" }
-	| {
-			readonly mode: "guarded_messages";
-			readonly ok: true;
-			readonly keeperMessagesUrl: string;
-			readonly proven: ProvenAnswer & { readonly entry: R.Ref };
-	  }
-	| { readonly mode: "guarded_messages"; readonly ok: false; readonly reason: string };
 
 export interface KeeperHttpRefusal {
 	readonly status: 412 | 400;
@@ -80,7 +71,7 @@ export interface KeeperReceiptSnapshot {
 	readonly errorEvent?: string;
 }
 export interface GuardedOutcome {
-	readonly mode: "guarded_messages";
+	readonly mode: GuardedMode;
 	readonly registered: boolean;
 	readonly sent: boolean;
 	readonly blockedCode?: KeeperPinErrorCode;
@@ -91,6 +82,8 @@ export interface GuardedOutcome {
 	readonly marker?: string;
 	readonly quote?: Quote;
 	readonly receipt: KeeperReceiptSnapshot;
+	/** A pinned Responses send: the outcome pi-provimux reported for it (its `provimux_answered_attempt` receipt). */
+	readonly keeperOutcome?: KeeperTurnOutcome;
 	readonly duplicateBlockedCount: number;
 }
 export interface SummaryReservation {
@@ -105,10 +98,22 @@ export interface GuardedDispatchOptions {
 	readonly beforeSend: (body: Payload) => { ok: true; quote: Quote } | { ok: false; reason: string };
 	readonly reservation?: SummaryReservation;
 	readonly existingOnProviderStreamEvent?: (data: unknown, model: Model<Api>) => void | Promise<void>;
+	/** A pinned Responses send: called once with the `keeper_paid` outcome pi-provimux reports for it. */
+	readonly onKeeperOutcome?: (outcome: KeeperTurnOutcome) => void;
+}
+
+/** A send pi-provimux tracks, whose `keeper_paid` outcome settles it (`PaidGate.checkKeeperOutcome`). */
+export interface TrackedKeeperSend {
+	readonly outcome: () => KeeperTurnOutcome | undefined;
+	readonly outcomesSupported: boolean;
+	/** Pinned: settled by its receipt alone, never by an older gateway's leniency. */
+	readonly pinned?: boolean;
 }
 export interface GuardedDispatchHandle {
 	readonly fetch: typeof fetch;
 	readonly onProviderStreamEvent: (data: unknown, model: Model<Api>) => void | Promise<void>;
+	/** A pinned Responses send, which pi-provimux tracks; undefined for Claude Messages. */
+	readonly tracked?: TrackedKeeperSend;
 	register(): boolean;
 	release(): void;
 	outcome(): GuardedOutcome;
@@ -139,104 +144,6 @@ export function isRedirectRejection(error: unknown): boolean {
 	if (!(error instanceof Error)) return false;
 	const cause = (error as { cause?: unknown }).cause;
 	return /redirect/i.test(error.message) || (cause instanceof Error && /redirect/i.test(cause.message));
-}
-
-const modelBaseOf = (ref: string): string => ref.slice(ref.lastIndexOf("/") + 1);
-
-/**
- * Verify `route` is a single-model route matching `proven` (never a pooled or multi-model alias).
- * Mirrors `provimux_expected.go:40` (pooled/multi-model aliases emit `expected: null`) and rejects
- * multi-entry `answered` lists or divergent physical model names across rows.
- */
-export function isSingleModelRoute(
-	route: ModelRouteView | undefined,
-	proven: Pick<ProvenAnswer, "account" | "entry">,
-): { ok: true } | { ok: false; reason: string } {
-	if (!isValidKeeperMarker(proven.account)) {
-		return { ok: false, reason: "the latest answer's account marker is not a valid keeper-pin marker" };
-	}
-	if (!proven.entry || !R.isRef(proven.entry)) {
-		return {
-			ok: false,
-			reason: "the latest answer named its account but no providers.dev entry, so its price is not known",
-		};
-	}
-	if (!route || route.accounts.length === 0) {
-		return { ok: false, reason: "the gateway lists no accounts for the model, so keeper-pin cannot verify it" };
-	}
-	const own = route.accounts.filter((listed) => listed.forecast?.account === proven.account);
-	if (own.length !== 1 || !own[0]!.forecast) {
-		return { ok: false, reason: "the account that answered is not uniquely listed for this model" };
-	}
-	const forecast = own[0]!.forecast;
-	if (forecast.expected === null) {
-		return {
-			ok: false,
-			reason:
-				"this Provimux model is a pooled or multi-model alias (no single expected entry), so keeper-pin refuses it",
-		};
-	}
-	if (forecast.expected !== proven.entry) {
-		return {
-			ok: false,
-			reason: "the answering entry differs from the route's single expected entry (remapped or multi-model alias)",
-		};
-	}
-	if (forecast.answered.some((ref) => ref !== proven.entry)) {
-		return {
-			ok: false,
-			reason: "the answering account served multiple entries under this model (pooled or multi-model alias)",
-		};
-	}
-	const models = new Set<string>([modelBaseOf(proven.entry)]);
-	for (const listed of route.accounts) {
-		const rowForecast = listed.forecast;
-		if (!rowForecast) continue;
-		if (rowForecast.expected) models.add(modelBaseOf(rowForecast.expected));
-		for (const ref of rowForecast.answered) models.add(modelBaseOf(ref));
-	}
-	if (models.size > 1) {
-		return {
-			ok: false,
-			reason: "this Provimux route spans multiple models (multi-model alias), so keeper-pin refuses it",
-		};
-	}
-	return { ok: true };
-}
-
-/** Determine keeper fetch mode and fail-closed guarded eligibility for a model. */
-export function checkGuardedEligibility(
-	model: Pick<Model<Api>, "provider" | "id" | "api">,
-	bridge: Pick<ProvimuxBridgeClient, "providerId" | "isRebindPending" | "getCapabilities" | "getModelRoute">,
-	proven: ProvenAnswer | undefined,
-): KeeperEligibility {
-	if (bridge.providerId() !== model.provider) return { mode: "none" };
-	if (model.api === "openai-responses") return { mode: "unpinned_responses" };
-	if (model.api !== "anthropic-messages") return { mode: "none" };
-	if (bridge.isRebindPending()) {
-		return {
-			mode: "guarded_messages",
-			ok: false,
-			reason: "the Provimux bridge is still settling startup authentication (rebind pending)",
-		};
-	}
-	const capabilities: GatewayCapabilities | undefined = bridge.getCapabilities();
-	if (!capabilities || !capabilities.keeperPinSupported || !capabilities.keeperMessagesUrl) return { mode: "none" };
-	if (!proven) {
-		return {
-			mode: "guarded_messages",
-			ok: false,
-			reason: "no confirmed ordinary Provimux answer establishes a keeper pin for this model",
-		};
-	}
-	const single = isSingleModelRoute(bridge.getModelRoute(model.id), proven);
-	if (!single.ok) return { mode: "guarded_messages", ok: false, reason: single.reason };
-	return {
-		mode: "guarded_messages",
-		ok: true,
-		keeperMessagesUrl: capabilities.keeperMessagesUrl,
-		proven: proven as ProvenAnswer & { readonly entry: R.Ref },
-	};
 }
 
 const quoteExpectedTtl = (quote: Pick<Quote, "lifetime">): R.ClaudeTtl | null => {
@@ -337,6 +244,34 @@ export function deriveKeeperPinCache(
 	return { ok: false, reason: "the request carries no cache_control breakpoint to pin" };
 }
 
+/**
+ * Derive `cache` for a pinned Responses request: the literal `prompt_cache_options.ttl` it carries, which the gateway
+ * compares with the final request's (null where it carries no `prompt_cache_options`), held to the approved quote's
+ * lifetime. The gateway names no terms for a request with `prompt_cache_retention`, a `previous_response_id`, or
+ * `prompt_cache_options` other than a `ttl` alone, so each is refused here before it leaves.
+ */
+export function deriveResponsesPinCache(
+	body: Payload,
+	quote: Pick<Quote, "lifetime">,
+): { ok: true; cache: string | null } | { ok: false; reason: string } {
+	if (body.previous_response_id !== undefined)
+		return { ok: false, reason: "a guarded keeper Responses request cannot continue a previous response" };
+	if (body.prompt_cache_retention !== undefined)
+		return { ok: false, reason: "the gateway pins no Responses request that carries prompt_cache_retention" };
+	const options = body.prompt_cache_options;
+	if (options === undefined) return { ok: true, cache: null };
+	const ttl = isPlainObject(options) && Object.keys(options).length === 1 ? options.ttl : undefined;
+	if (!isPinToken(ttl) || ttl.trim() !== ttl)
+		return { ok: false, reason: "the gateway pins a Responses request's prompt_cache_options only as a ttl alone" };
+	if (quote.lifetime.value !== ttl) {
+		return {
+			ok: false,
+			reason: `quoted cache lifetime (${quote.lifetime.value ?? "none"}) differs from the outgoing prompt_cache_options.ttl (${ttl})`,
+		};
+	}
+	return { ok: true, cache: ttl };
+}
+
 /** Classify HTTP `412` / `400` responses; only the gateway's exact pre-attempt errors certify zero cost. */
 export function classifyKeeperHttpError(
 	status: number,
@@ -416,6 +351,64 @@ const normalizeMessage = (message: unknown): unknown => {
 		content: normalizeContent(message.content),
 	};
 };
+
+const MAX_SUMMARY_RESERVATIONS = 512;
+
+/**
+ * The guarded summaries attempted by `summaryAttemptKey`: one in flight or sent per key, so no other hook sends the
+ * same summary again. `attempts` is the profile's, so it outlives /reload; this instance's unsent reservations are
+ * released when it shuts down.
+ */
+export class SummaryReservations {
+	private readonly attempts: Map<string, "in_flight" | "sent">;
+	private readonly localInFlight = new Set<string>();
+
+	constructor(attempts: Map<string, "in_flight" | "sent">) {
+		this.attempts = attempts;
+	}
+
+	has(key: string): boolean {
+		return this.attempts.has(key);
+	}
+
+	acquire(key: string): { ok: true; reservation: SummaryReservation } | { ok: false } {
+		if (this.attempts.has(key)) return { ok: false };
+		if (this.attempts.size >= MAX_SUMMARY_RESERVATIONS) {
+			for (const [oldKey, status] of this.attempts) {
+				if (status === "sent") {
+					this.attempts.delete(oldKey);
+					break;
+				}
+			}
+		}
+		this.attempts.set(key, "in_flight");
+		this.localInFlight.add(key);
+		let settled = false;
+		return {
+			ok: true,
+			reservation: {
+				key,
+				markSent: () => {
+					settled = true;
+					this.localInFlight.delete(key);
+					this.attempts.set(key, "sent");
+				},
+				releaseUnsent: () => {
+					if (settled) return;
+					settled = true;
+					this.localInFlight.delete(key);
+					if (this.attempts.get(key) === "in_flight") this.attempts.delete(key);
+				},
+			},
+		};
+	}
+
+	/** Release every reservation of this instance that is still in flight (`session_shutdown`). */
+	releaseUnsent(): void {
+		for (const key of this.localInFlight) if (this.attempts.get(key) === "in_flight") this.attempts.delete(key);
+		this.localInFlight.clear();
+	}
+}
 
 /**
  * Compute a session-level deduplication digest across `session_before_compact` hooks (`keeper-pin.md`).

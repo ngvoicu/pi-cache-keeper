@@ -25,7 +25,7 @@ import {
 	type Quote,
 	type Verdict,
 } from "./dispatch.ts";
-import type { KeeperPinController } from "./keeper-pin.ts";
+import { isGuarded, type KeeperPinController, type TrackedKeeperSend } from "./keeper-pin.ts";
 import { estimate, type Estimate } from "./ledger.ts";
 import { written } from "./lifetime-evidence.ts";
 import type { KeeperState, QuoteAsk } from "./profile-state.ts";
@@ -113,11 +113,11 @@ export class PaidGate {
 		const held = this.routes.catalog();
 		const isGateway = this.routes.isGatewayProvider(ask.model.provider);
 		const elig = isGateway && !forLedger ? this.keeperPin?.eligibility(ask.model) : undefined;
-		if (elig?.mode === "guarded_messages" && !elig.ok) {
+		if (isGuarded(elig) && !elig.ok) {
 			const transient = elig.reason.includes("rebind pending") || elig.reason.includes("no confirmed ordinary");
 			return { ok: false as const, reason: elig.reason, halt: !transient };
 		}
-		const pinnedProven = elig?.mode === "guarded_messages" && elig.ok ? elig.proven : undefined;
+		const pinnedProven = isGuarded(elig) && elig.ok ? elig.proven : undefined;
 		if (pinnedProven && ask.served) {
 			const s = ask.served.length === 1 ? ask.served[0] : undefined;
 			if (
@@ -310,6 +310,9 @@ export class PaidGate {
 			: undefined;
 	};
 
+	/** True when the gateway pins a Keeper send of `model`'s format at the moment it leaves (keeper-pin). */
+	pinsAtSend = (model: Pick<Model<Api>, "provider" | "api">): boolean => this.keeperPin?.pinsAtSend(model) ?? false;
+
 	/** Permit legacy protocol-3 gateways lacking SSE receipts on `response.incomplete` (`max_output_tokens`) strictly on a single-account route matching any recorded answering account. */
 	private allowLegacySingleAccountLength = (
 		model: Model<Api>,
@@ -329,13 +332,11 @@ export class PaidGate {
 		return true;
 	};
 
-	/** Fail closed when a billed `unpinned_responses` dispatch returns unattributed or lacks an expected per-fetch outcome. */
+	/** Fail closed when a billed tracked Responses dispatch returns unattributed or lacks an expected per-fetch outcome. */
 	checkKeeperOutcome = (
 		kind: PaidKind,
 		model: Model<Api>,
-		handle:
-			| { readonly outcome: () => KeeperTurnOutcome | undefined; readonly outcomesSupported: boolean }
-			| undefined,
+		handle: TrackedKeeperSend | undefined,
 		billed: boolean,
 		completedCleanly: boolean,
 		sameSession: boolean,
@@ -353,7 +354,7 @@ export class PaidGate {
 		}
 		if (out?.kind === "attributed") return undefined;
 		if (out === undefined && (!handle.outcomesSupported || !completedCleanly)) return undefined;
-		if (this.allowLegacySingleAccountLength(model, out, stopReason)) return undefined;
+		if (!handle.pinned && this.allowLegacySingleAccountLength(model, out, stopReason)) return undefined;
 		const why = out?.kind === "unattributed" ? out.reason : "no_outcome";
 		if (matchesSession) this.routes.answers.clearAnsweredOnUnattributed(model, why);
 		const reason = `the ${kind} completed without an attributed protocol-3 receipt (${why}); ${REFUSED.fallback}`;

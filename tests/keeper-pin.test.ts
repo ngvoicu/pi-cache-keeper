@@ -35,7 +35,7 @@ import {
 	formatKeeperPinHeader,
 	isSingleModelRoute,
 	KEEPER_PIN_HEADER,
-	KEEPER_PIN_PATH,
+	KEEPER_PIN_PATHS,
 	KEEPER_PIN_REFUSAL_TYPE,
 	KeeperPinController,
 	KeeperPinError,
@@ -373,7 +373,7 @@ async function startFakeGateway() {
 			res.end(sseAnthropic({ marker: null }));
 			return;
 		}
-		if (parsedUrl.pathname === KEEPER_PIN_PATH) {
+		if (parsedUrl.pathname === KEEPER_PIN_PATHS.messages) {
 			keeperReqs.push(rec);
 			const rawPin = req.headers["x-provimux-keeper-pin"];
 			const pinVals = rawPin === undefined ? [] : Array.isArray(rawPin) ? rawPin : [rawPin];
@@ -488,7 +488,7 @@ function makeProven(
 	};
 }
 
-test("wire header format/parse matches Provimux v8.1.15-pmx.2 keeperpin.Parse strictly", () => {
+test("wire header format/parse matches Provimux's keeperpin.Parse strictly", () => {
 	const h1 = formatKeeperPinHeader({ marker: MARKER_A, entry: SUB_ENTRY, cache: "1h" });
 	assert.equal(h1, `${MARKER_A}; entry="claude-subscription/claude-sonnet-4-6"; cache="1h"`);
 	assert.deepEqual(parseKeeperPinHeader([h1!]), { marker: MARKER_A, entry: SUB_ENTRY, cache: "1h" });
@@ -510,8 +510,18 @@ test("wire header format/parse matches Provimux v8.1.15-pmx.2 keeperpin.Parse st
 	assert.equal(parseKeeperPinHeader([`${MARKER_A}; entry="${SUB_ENTRY}"; entry="${SUB_ENTRY}"`]), null);
 	assert.equal(parseKeeperPinHeader([`${MARKER_A}; entry="${SUB_ENTRY}"; extra="1"`]), null);
 	assert.equal(parseKeeperPinHeader([`${MARKER_A}; cache="1h"`]), null);
-	assert.equal(parseKeeperPinHeader([`${MARKER_A}; entry="${SUB_ENTRY}"; cache="24h"`]), null);
+	assert.equal(parseKeeperPinHeader([`${MARKER_A}; entry="${SUB_ENTRY}"; cache=""`]), null);
+	assert.equal(parseKeeperPinHeader([`${MARKER_A}; entry="${SUB_ENTRY}"; cache="1h"; cache="1h"`]), null);
 	assert.equal(parseKeeperPinHeader([`${MARKER_A}; entry=""`]), null);
+	// `cache` is a lifetime as the request states it, any printable value (Responses' 30m and 12h alike): the gateway
+	// holds it to the final request's own, never to a list of its own.
+	for (const cache of ["30m", "12h", "24h"]) {
+		const header = formatKeeperPinHeader({ marker: MARKER_A, entry: OPENAI_ENTRY, cache });
+		assert.equal(header, `${MARKER_A}; entry="${OPENAI_ENTRY}"; cache="${cache}"`);
+		assert.deepEqual(parseKeeperPinHeader([header!]), { marker: MARKER_A, entry: OPENAI_ENTRY, cache });
+	}
+	assert.equal(formatKeeperPinHeader({ marker: MARKER_A, entry: OPENAI_ENTRY, cache: "" }), null);
+	assert.equal(formatKeeperPinHeader({ marker: MARKER_A, entry: OPENAI_ENTRY, cache: "30\nm" }), null);
 
 	// URL rewrite preserves query + base prefix and rejects cross-origin / non-Messages paths
 	assert.equal(
@@ -638,7 +648,7 @@ test("MANDATORY (unregistered guarded send): blocked locally with 0 upstream net
 	// 2. Direct call to /v1/provimux/keeper/messages or carrying X-Provimux-Keeper-Pin through guardUnregistered
 	const guardedRaw = controller.guardUnregistered(spyFetch);
 	await assert.rejects(
-		() => guardedRaw(`http://127.0.0.1:9999${KEEPER_PIN_PATH}`, { method: "POST", body: validBody }),
+		() => guardedRaw(`http://127.0.0.1:9999${KEEPER_PIN_PATHS.messages}`, { method: "POST", body: validBody }),
 		(err: unknown) => err instanceof KeeperPinError && err.code === "unregistered",
 	);
 	await assert.rejects(
@@ -916,7 +926,7 @@ test("real loopback gateway + Pi 1.8 anthropic-messages adapter: 200 (cloaked 1h
 		(err: unknown) => err instanceof KeeperPinError && err.code === "permit_reused",
 	);
 	assert.equal(hOnce.outcome().duplicateBlockedCount, 1);
-	assert.equal(gw.keeperReqs.at(-1)!.url, `${KEEPER_PIN_PATH}?beta=true`, "query string preserved");
+	assert.equal(gw.keeperReqs.at(-1)!.url, `${KEEPER_PIN_PATHS.messages}?beta=true`, "query string preserved");
 	hOnce.release();
 
 	// 2. Implicit 5m (block_ttls: null -> omits cache=) HTTP 200 on K when K answered

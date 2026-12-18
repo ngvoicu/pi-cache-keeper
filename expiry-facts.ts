@@ -85,6 +85,7 @@ export function expiryFacts(
 		measured: compactBeforeExpiryMeasured,
 		settingBlock: piBlocked ?? dataOff,
 		viaGateway: false,
+		gatewayPin: false,
 		lifetime: { seconds: null, source: null, hitRate: null },
 		cacheUse: "none",
 		context:
@@ -103,6 +104,9 @@ export function expiryFacts(
 	const adapter = adapterOf(model.api);
 	const viaGateway = routes.isGatewayProvider(model.provider);
 	if (!adapter) return { ...facts, model: { key, api: model.api }, viaGateway };
+	// Claude Messages is relied on as pinned, as always; Responses only while the gateway lists its keeper-pin (read live,
+	// as pi-provimux read the gateway's model list).
+	const gatewayPin = viaGateway && (adapter.pinFormat === "messages" || gate.pinsAtSend(model));
 	const branch = ctx.sessionManager.getBranch();
 	const request = routes.requestOf(model);
 	const read = routes.readFor(
@@ -137,6 +141,7 @@ export function expiryFacts(
 		...facts,
 		model: { key, api: model.api },
 		viaGateway,
+		gatewayPin,
 		routeBlock: refusal !== undefined && FOR_GOOD.has(refusal) ? refusal : undefined,
 		lifetime: {
 			seconds: read.values.lifetime_s,

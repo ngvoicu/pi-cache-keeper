@@ -22,7 +22,13 @@ export type GatewayProtocolStatus =
 				| "not_configured";
 	  };
 
-export type KeeperFetchMode = "guarded_messages" | "unpinned_responses";
+/** A request format a Provimux keeper pin can guard: Claude Messages or OpenAI Responses. */
+export type KeeperPinFormat = "messages" | "responses";
+/**
+ * How a fetch Keeper registers is carried: `guarded_messages` untracked (Keeper reads its own receipt),
+ * `guarded_responses` (a pinned Responses send) and `unpinned_responses` tracked as `keeper_paid`.
+ */
+export type KeeperFetchMode = "guarded_messages" | "guarded_responses" | "unpinned_responses";
 export type TurnOperationKind = "ordinary" | "builtin_warm";
 export type UnattributedReason = "no_receipt" | "uncorrelated" | "invalid_receipt" | "protocol_unnegotiated";
 
@@ -47,15 +53,25 @@ export interface GatewayEndpointsView {
 	readonly responsesBaseUrl: string;
 	readonly inferenceBaseUrl: string;
 	readonly keeperMessagesUrl: string;
+	readonly keeperResponsesUrl?: string;
 }
 
+/**
+ * What the gateway can do for Keeper. `keeperPinFormats` and `keeperResponsesUrl` are absent from a pi-provimux that
+ * predates per-format pins: it pins Claude Messages alone, as `keeperPinSupported` says.
+ */
 export interface GatewayCapabilities {
 	readonly protocol: GatewayProtocolStatus;
 	readonly rebindPending: boolean;
+	/** The gateway pins Claude Messages. */
 	readonly keeperPinSupported: boolean;
+	/** Every format the gateway pins (its model list's `keeper_pin`). */
+	readonly keeperPinFormats?: readonly KeeperPinFormat[];
 	readonly keeperOutcomesSupported?: boolean;
 	readonly sessionRouteSupported: boolean;
+	/** The guarded endpoint of each format; whether the gateway pins it is `keeperPinFormats`. */
 	readonly keeperMessagesUrl: string | null;
+	readonly keeperResponsesUrl?: string | null;
 	readonly endpoints: GatewayEndpointsView | null;
 	getAuthHeaders(): { readonly Authorization: string } | null;
 }

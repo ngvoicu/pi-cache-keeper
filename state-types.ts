@@ -48,7 +48,7 @@ export interface NamedAnswer {
 	receipt?: R.AnsweredAttempt;
 }
 
-/** Proven protocol-3 ordinary answer state exposed for guarded Claude Messages (`keeper-pin.ts`) as well as gating. */
+/** Proven protocol-3 ordinary answer state exposed for guarded Provimux sends (`keeper-pin.ts`) as well as gating. */
 export interface ProvenAnswer {
 	readonly modelKey: string;
 	readonly account: string;

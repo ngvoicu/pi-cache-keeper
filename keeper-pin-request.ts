@@ -1,23 +1,37 @@
 /**
- * The guarded Claude Messages request as it leaves (`POST /v1/provimux/keeper/messages`): the
- * `X-Provimux-Keeper-Pin` header's format and parse, the target URL, the guarded headers and the body check.
+ * The guarded request as it leaves (`POST /v1/provimux/keeper/messages` for Claude Messages,
+ * `POST /v1/provimux/keeper/responses` for OpenAI Responses): the `X-Provimux-Keeper-Pin` header's format and parse,
+ * the target URL, the guarded headers and the body check.
  */
+import type { KeeperPinFormat } from "./bridge-contract.ts";
 import { isPlainObject, type Payload } from "./cached-request.ts";
-import * as R from "./readings/index.ts";
 
 export const KEEPER_PIN_HEADER = "X-Provimux-Keeper-Pin" as const;
-export const KEEPER_PIN_PATH = "/v1/provimux/keeper/messages" as const;
+/** The guarded endpoint of each format, and the ordinary one a guarded send is rewritten from. */
+export const KEEPER_PIN_PATHS = {
+	messages: "/v1/provimux/keeper/messages",
+	responses: "/v1/provimux/keeper/responses",
+} as const satisfies Record<KeeperPinFormat, string>;
+const ORDINARY_PATHS = { messages: "/v1/messages", responses: "/v1/responses" } as const satisfies Record<
+	KeeperPinFormat,
+	string
+>;
 export const KEEPER_MARKER_RE = /^[as]\.[a-z2-7]{20}$/;
-export const KEEPER_PIN_TARGET_RE = /\/v1\/provimux\/keeper\/messages\/?(?:[?#]|$)/;
+export const KEEPER_PIN_TARGET_RE = /\/v1\/provimux\/keeper\/(?:messages|responses)\/?(?:[?#]|$)/;
 
 const MAX_PIN_HEADER_LENGTH = 4096;
-const SESSION_HEADERS = ["x-claude-code-session-id", "x-session-affinity", "x-session-id"] as const;
+/** The session identities the gateway reads; a Pi Responses turn carries its session as `x-client-request-id`. */
+const SESSION_HEADERS: Readonly<Record<KeeperPinFormat, readonly string[]>> = {
+	messages: ["x-claude-code-session-id", "x-session-affinity", "x-session-id"],
+	responses: ["x-claude-code-session-id", "x-session-affinity", "x-session-id", "x-client-request-id"],
+};
 const TEXT_DECODER = new TextDecoder();
 
+/** The pin's terms: `cache` is the lifetime the request carries, as the gateway reads it from the final request. */
 export interface KeeperPinQuote {
 	readonly marker: string;
 	readonly entry: string;
-	readonly cache: R.ClaudeTtl | null;
+	readonly cache: string | null;
 }
 
 /** True when `value` matches Provimux's strict `[as]\.[a-z2-7]{20}` installation marker format. */
@@ -31,6 +45,10 @@ const isPrintableAscii = (value: string): boolean => {
 	}
 	return true;
 };
+
+/** True when `value` can be a quoted pin parameter: non-empty printable ASCII, as `keeperpin.Parse` accepts. */
+export const isPinToken = (value: unknown): value is string =>
+	typeof value === "string" && value.length > 0 && isPrintableAscii(value);
 
 /** True when `value` is a non-empty bounded identity string with no control chars or outer whitespace. */
 export const isValidIdentityValue = (value: string): boolean => {
@@ -46,9 +64,9 @@ const escapeStructuredFieldString = (value: string): string => value.replaceAll(
 
 /** Format one structured-field `X-Provimux-Keeper-Pin` header matching `keeperpin.Parse`. */
 export function formatKeeperPinHeader(quote: KeeperPinQuote): string | null {
-	if (!isValidKeeperMarker(quote.marker) || !quote.entry || !isPrintableAscii(quote.entry)) return null;
-	if (quote.cache !== null && !R.isClaudeTtl(quote.cache)) return null;
-	const cachePart = quote.cache === null ? "" : `; cache="${quote.cache}"`;
+	if (!isValidKeeperMarker(quote.marker) || !isPinToken(quote.entry)) return null;
+	if (quote.cache !== null && !isPinToken(quote.cache)) return null;
+	const cachePart = quote.cache === null ? "" : `; cache="${escapeStructuredFieldString(quote.cache)}"`;
 	const header = `${quote.marker}; entry="${escapeStructuredFieldString(quote.entry)}"${cachePart}`;
 	return header.length <= MAX_PIN_HEADER_LENGTH ? header : null;
 }
@@ -63,8 +81,7 @@ export function parseKeeperPinHeader(values: readonly string[]): KeeperPinQuote 
 	if (!isValidKeeperMarker(marker)) return null;
 	let rest = trimmed.slice(semicolon + 1);
 	let entry = "";
-	let cache: R.ClaudeTtl | null = null;
-	let sawCache = false;
+	let cache: string | null = null;
 	for (;;) {
 		rest = rest.replace(/^ +/, "");
 		const equals = rest.indexOf("=");
@@ -88,9 +105,8 @@ export function parseKeeperPinHeader(values: readonly string[]): KeeperPinQuote 
 		if (index >= input.length || decoded.length === 0) return null;
 		if (name === "entry" && !entry) {
 			entry = decoded;
-		} else if (name === "cache" && !sawCache && R.isClaudeTtl(decoded)) {
+		} else if (name === "cache" && cache === null) {
 			cache = decoded;
-			sawCache = true;
 		} else {
 			return null;
 		}
@@ -101,15 +117,22 @@ export function parseKeeperPinHeader(values: readonly string[]): KeeperPinQuote 
 	}
 }
 
-/** Validate a same-origin Claude Messages URL and rewrite it to `keeperMessagesUrl`, preserving `?query`. */
-export function rewriteGuardedUrl(inputUrl: string, keeperMessagesUrl: string): string | null {
+/**
+ * Validate a same-origin URL of the ordinary endpoint of `keeperUrl`'s format (`/v1/messages` or `/v1/responses`) and
+ * rewrite it to `keeperUrl`, preserving `?query`.
+ */
+export function rewriteGuardedUrl(inputUrl: string, keeperUrl: string): string | null {
 	try {
 		const requested = new URL(inputUrl);
-		const keeper = new URL(keeperMessagesUrl);
-		if (!keeper.pathname.endsWith(KEEPER_PIN_PATH)) return null;
-		const prefix = keeper.pathname.slice(0, -KEEPER_PIN_PATH.length);
+		const keeper = new URL(keeperUrl);
+		const format = (Object.keys(KEEPER_PIN_PATHS) as KeeperPinFormat[]).find((name) =>
+			keeper.pathname.endsWith(KEEPER_PIN_PATHS[name]),
+		);
+		if (!format) return null;
+		const prefix = keeper.pathname.slice(0, -KEEPER_PIN_PATHS[format].length);
 		if (requested.origin !== keeper.origin) return null;
-		if (requested.pathname !== `${prefix}/v1/messages` && requested.pathname !== keeper.pathname) return null;
+		if (requested.pathname !== `${prefix}${ORDINARY_PATHS[format]}` && requested.pathname !== keeper.pathname)
+			return null;
 		return `${keeper.origin}${keeper.pathname}${requested.search}`;
 	} catch {
 		return null;
@@ -123,7 +146,7 @@ export function requestUrlOf(input: Parameters<typeof fetch>[0]): string {
 	return String(input);
 }
 
-/** True when a `fetch` call targets `/v1/provimux/keeper/messages` or carries `X-Provimux-Keeper-Pin`. */
+/** True when a `fetch` call targets a guarded keeper endpoint or carries `X-Provimux-Keeper-Pin`. */
 export function isGuardedRequestLike(input: Parameters<typeof fetch>[0], init?: RequestInit): boolean {
 	if (KEEPER_PIN_TARGET_RE.test(requestUrlOf(input))) return true;
 	if (input instanceof Request && input.headers.has(KEEPER_PIN_HEADER)) return true;
@@ -151,20 +174,22 @@ export function decodeSyncBody(raw: BodyInit | null | undefined): { rawBody: Bod
 }
 
 /**
- * The headers a guarded request leaves with (the caller's, minus any pin, plus the gateway's `Authorization` when
- * the caller sent no key, and exactly one valid session identity), or why they are refused.
+ * The headers a guarded request of `format` leaves with (the caller's, minus any pin, plus the gateway's
+ * `Authorization` when the caller sent no key, and exactly one valid session identity), or why they are refused.
  */
 export function buildGuardedHeaders(
 	input: Parameters<typeof fetch>[0],
 	init: RequestInit | undefined,
 	auth: { readonly Authorization: string } | null,
 	sessionId: string | undefined,
+	format: KeeperPinFormat,
 ): { headers: Headers } | { error: string } {
+	const sessionHeaders = SESSION_HEADERS[format];
 	if (Array.isArray(init?.headers)) {
 		const seen = new Set<string>();
 		for (const pair of init.headers) {
 			const lowerName = String(pair[0]).toLowerCase();
-			if ((SESSION_HEADERS as readonly string[]).includes(lowerName)) {
+			if (sessionHeaders.includes(lowerName)) {
 				if (seen.has(lowerName)) return { error: "duplicate session identity header on guarded keeper request" };
 				seen.add(lowerName);
 			}
@@ -189,7 +214,7 @@ export function buildGuardedHeaders(
 		if (existingAuth === null && existingKey === null) headers.set("Authorization", auth.Authorization);
 	}
 	const sessionValues = new Set<string>();
-	for (const name of SESSION_HEADERS) {
+	for (const name of sessionHeaders) {
 		const value = headers.get(name);
 		if (value === null) continue;
 		if (!isValidIdentityValue(value)) return { error: `invalid ${name} header on guarded keeper request` };

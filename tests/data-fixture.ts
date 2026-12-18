@@ -10,6 +10,7 @@ import {
 	type ConfirmedTurnOutcomeEvent,
 	type GatewayCapabilities,
 	type KeeperFetchMode,
+	type KeeperPinFormat,
 	type KeeperTurnOutcome,
 	type ModelRouteView,
 	type ProvimuxBridgeMessage,
@@ -554,6 +555,8 @@ export interface FakeBridgeOptions {
 	routes?: Record<string, ModelRouteView>;
 	rebindPending?: boolean;
 	keeperPinSupported?: boolean;
+	/** The formats the gateway pins, as a pi-provimux with per-format pins reports them; absent: an older one. */
+	keeperPinFormats?: readonly KeeperPinFormat[];
 	keeperOutcomesSupported?: boolean;
 	sessionRouteSupported?: boolean;
 	rootOrigin?: string;
@@ -665,6 +668,12 @@ export function createFakeProvimuxBridge(
 			protocol: rebindPending ? { supported: false, reason: "rebind_pending" } : { supported: true, version: 3 },
 			rebindPending,
 			keeperPinSupported: !rebindPending && (opts.keeperPinSupported ?? true),
+			...(opts.keeperPinFormats !== undefined
+				? {
+						keeperPinFormats: rebindPending ? [] : opts.keeperPinFormats,
+						keeperResponsesUrl: rebindPending ? null : `${rootOrigin}/v1/provimux/keeper/responses`,
+					}
+				: {}),
 			...(opts.keeperOutcomesSupported !== undefined
 				? { keeperOutcomesSupported: !rebindPending && opts.keeperOutcomesSupported }
 				: {}),
@@ -854,7 +863,8 @@ export function createFakeProvimuxBridge(
 						});
 			let delivered = 0;
 			for (const rec of [...registeredFetches]) {
-				if (rec.active && rec.mode === "unpinned_responses" && rec.onOutcome) {
+				// pi-provimux tracks both Responses modes as `keeper_paid` and reports each to its own fetch.
+				if (rec.active && rec.mode !== "guarded_messages" && rec.onOutcome) {
 					rec.onOutcome(event);
 					delivered += 1;
 				}
