@@ -5,6 +5,7 @@
 // - zero legacy model-upstreams: protocol strings or /api/v1/ providers.dev references
 // - at most one Symbol.for runtime host key (pi-cache-keeper.runtime.v3)
 // - zero writes or deletions of process.env.PI_CACHE_RETENTION (or RETENTION_MARKER)
+// - zero reads of Pi's built-in model catalog (`providers/all`, `getBuiltinModel`, `builtinProviders`)
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, posix, resolve } from "node:path";
@@ -110,6 +111,17 @@ test("zero legacy model-upstreams:, /api/v1/, or PI_CACHE_RETENTION mutation in 
 	}
 
 	assert.deepEqual(symbolForSites, ['runtime.ts:"pi-cache-keeper.runtime.v3"']);
+});
+
+test("zero production .ts files read Pi's built-in catalog: providers.dev's readings are the only model data", () => {
+	// pi-provimux's own guard names the same modules and lookups (its test/request-facts.test.ts, test 1).
+	const catalogUse = /providers\/(all|anthropic|openai)|getBuiltinModel|builtinProviders/;
+	const hits = listProdFiles().flatMap((rel) =>
+		readProd(rel)
+			.split("\n")
+			.flatMap((line, index) => (catalogUse.test(line) ? [`${rel}:${index + 1}: ${line.trim()}`] : [])),
+	);
+	assert.deepEqual(hits, []);
 });
 
 test("legacy reading.ts and model-data.ts are deleted", () => {

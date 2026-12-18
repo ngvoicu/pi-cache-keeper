@@ -31,6 +31,7 @@ import type {
 	Profile,
 	Reading,
 	ReadingJSON,
+	RequestFacts,
 	Rule,
 	Table,
 	UtcWindow,
@@ -208,6 +209,8 @@ const readingFieldsSchema = fieldsShape(
 		service_tiers: arrayOf(isStr, 1),
 		price: priceSchema,
 		cache: cacheSchema,
+		// Open: a block's facts are read by `decodeRequestFacts`, so a fact added later refuses no reading.
+		request: recordOf(isObj),
 	},
 	false,
 );
@@ -297,9 +300,42 @@ export function isValidReading(value: unknown): boolean {
 	return isCoherentCache(reading.cache);
 }
 
+const booleanFact = (value: unknown): boolean | null => (typeof value === "boolean" ? value : null);
+const textFact = (value: unknown): string | null => (isStr(value) ? value : null);
+const listFact = (value: unknown): readonly string[] | null =>
+	Array.isArray(value) && value.every((item) => typeof item === "string") ? value : null;
+
+/** The `thinking.type` values a block states, each accepted or refused; `null` when it states none. */
+function thinkingTypesFact(value: unknown): Readonly<Record<string, boolean>> | null {
+	if (!isObj(value)) return null;
+	const stated = Object.entries(value).filter((entry): entry is [string, boolean] => typeof entry[1] === "boolean");
+	return stated.length > 0 ? Object.fromEntries(stated) : null;
+}
+
+/**
+ * The facts a client reads from one `request` block. A fact left out, `null` or of another type is `null`; `false`
+ * and an empty list are kept. Facts this reader does not know are left on the wire.
+ */
+function decodeRequestFacts(block: Readonly<Record<string, unknown>>): RequestFacts {
+	const cacheRules = block.cache_rules;
+	const explicit = isObj(cacheRules) ? cacheRules.explicit : undefined;
+	return {
+		api_version: textFact(block.api_version),
+		thinking_types: thinkingTypesFact(block.thinking_types),
+		temperature: booleanFact(block.temperature),
+		tools_strict: booleanFact(block.tools_strict),
+		tools_updates: listFact(block.tools_updates),
+		tools_freeform: listFact(block.tools_freeform),
+		tools_search: booleanFact(block.tools_search),
+		system_updates: booleanFact(block.system_updates),
+		cache_targets: isObj(explicit) ? listFact(explicit.targets) : null,
+	};
+}
+
 /** A valid wire reading of `provider` as the catalog holds it: every field it leaves out spelled out. */
 export function decodeReading(provider: string, reading: ReadingJSON): Reading {
 	const price = reading.price;
+	const request = reading.request;
 	return {
 		provider,
 		model: reading.model,
@@ -329,6 +365,13 @@ export function decodeReading(provider: string, reading: ReadingJSON): Reading {
 			promotional: price?.promotional === true,
 		},
 		cache: expandCache(reading.cache),
+		...(request
+			? {
+					request: Object.fromEntries(
+						Object.entries(request).map(([api, block]) => [api, decodeRequestFacts(block)]),
+					),
+				}
+			: {}),
 	};
 }
 

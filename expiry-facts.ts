@@ -17,12 +17,14 @@ import {
 	NO_CACHED_ANSWER,
 	NO_REQUEST,
 	NOT_CACHED,
+	STATED_LIFETIME_DIFFERS,
 	type ExpiryFacts,
 	type ExpiryVerdict,
 } from "./compact-policy.ts";
 import { REFUSED } from "./dispatch.ts";
 import { expiryMissOf } from "./expiry-miss.ts";
 import { formatTokens } from "./format.ts";
+import { requestCache } from "./keep-warm.ts";
 import type { PaidGate } from "./paid-gate.ts";
 import { EXPIRY_UNKNOWN, type CapturedRequest, type KeeperState } from "./profile-state.ts";
 import type { RouteReader } from "./route-reader.ts";
@@ -53,6 +55,41 @@ function requestProblem(captured: boolean, view: CacheView | undefined): string 
  */
 export const publishedLifetime = (routes: RouteReader, model: Model<Api>, request: CapturedRequest): number | null =>
 	routes.readFor(model, undefined, { request }, undefined, routes.liveCatalog()).values.lifetime_s;
+
+/** The lifetimes, in ms, a request's own cache markers state (OpenAI's and Kimi's `ttl`); none for an implied one. */
+function statedLifetimes(routes: RouteReader, request: CapturedRequest): number[] {
+	const cache =
+		request.cache ??
+		(request.payload ? requestCache(request.payload, routes.longFor(request.model)?.value) : undefined);
+	return cache?.markers.flatMap((marker) => (marker.ms !== undefined && !marker.implied ? [marker.ms] : [])) ?? [];
+}
+
+/**
+ * The use rule's doubt about the cache in use, if any. It is held to the request whose answer used it (`written`, kept
+ * as it settles), not to a later one that failed or was aborted before using it: the lifetime published for that
+ * request and for the current one must both be the lifetime the cache was written with (`settled`), and the lifetime
+ * either request states itself must be that one too, both ways, as keep-warm's start requires (lifetime-evidence.ts's
+ * `agrees`): a cache asked for 30 minutes is not timed on a published 40, nor on 25. A request that states several
+ * (Pi's 30 minutes beside the 12-hour shared prefix) is the price gate's to refuse, as carrying more than one. With no
+ * such answer since the model or branch changed, which cache is alive is not known.
+ */
+function useRuleDoubt(
+	routes: RouteReader,
+	model: Model<Api>,
+	written: CapturedRequest | undefined,
+	request: CapturedRequest,
+): string | undefined {
+	const settled = written?.settledLifetime;
+	if (written === undefined || settled === undefined) return NO_CACHED_ANSWER;
+	const asked = [written, request];
+	if (asked.some((one) => publishedLifetime(routes, model, one) !== settled)) return LIFETIME_CHANGED;
+	const settledMs = settled === null ? null : settled * 1000;
+	const statesAnother = (one: CapturedRequest) => {
+		const stated = new Set<number | null>(statedLifetimes(routes, one));
+		return stated.size === 1 && !stated.has(settledMs);
+	};
+	return asked.some(statesAnother) ? STATED_LIFETIME_DIFFERS : undefined;
+}
 
 /** How the gate's own facts (model data, the route's binding, prices and limits) are read. */
 export type GateFacts = "preview" | "quote";
@@ -115,22 +152,10 @@ export function expiryFacts(
 		undefined,
 		routes.liveCatalog(),
 	);
-	// The use rule holds the cache to the request whose answer used it (`answerRequest`, kept as it settles), not to a
-	// later one that failed or was aborted before using it: that request's lifetime (another retention, say) and the one
-	// published now must both be the lifetime the cache was written with. With no such answer since the model or branch
-	// changed, which cache is alive is not known.
 	const answered = state.answerRequest;
 	const written = answered?.model.provider === model.provider && answered.model.id === model.id ? answered : undefined;
-	const settled = written?.settledLifetime;
-	const heldTo = (asked: CapturedRequest) => publishedLifetime(routes, model, asked) === settled;
 	const cacheUnknown =
-		adapter.wire !== "use" || request === undefined
-			? undefined
-			: written === undefined || settled === undefined
-				? NO_CACHED_ANSWER
-				: heldTo(written) && heldTo(request)
-					? undefined
-					: LIFETIME_CHANGED;
+		adapter.wire !== "use" || request === undefined ? undefined : useRuleDoubt(routes, model, written, request);
 	const preview = previewed
 		? gate.preview("summary", ctx, { model, request, size: tokens ?? 0, timed: true })
 		: undefined;

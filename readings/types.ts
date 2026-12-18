@@ -31,11 +31,11 @@ export type When = {
 	utc_window?: UtcWindow;
 	date_range?: DateRange;
 };
-export type RequestFacts = Omit<When, "context_tokens_gt" | "utc_window" | "date_range"> & {
+/** The facts of one request, matched against a rule's `when`. */
+export type Facts = Omit<When, "context_tokens_gt" | "utc_window" | "date_range"> & {
 	input_tokens?: number;
 	at?: Instant;
 };
-export type Facts = RequestFacts;
 export type Rule<T> = { when: When; value: T };
 export type Table<T> = readonly Rule<T>[];
 export type Card = {
@@ -109,6 +109,8 @@ export type ReadingJSON = {
 	service_tiers?: readonly string[];
 	price?: PriceJSON;
 	cache?: CacheJSON;
+	/** Per API: what that API accepts in a request for this model. Open: a reader reads the facts it knows. */
+	request?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
 };
 export type ProviderReadings = { provider: string; readings: readonly ReadingJSON[] };
 
@@ -128,6 +130,31 @@ export type Cache = {
 		options: readonly RetentionOption[];
 	};
 };
+/**
+ * What one API of a provider accepts in a request for a model, as providers.dev states it. A block exists only for a
+ * provider and API providers.dev has checked, so its presence says the provider serves the model on that protocol.
+ * Each fact is `null` when no source states it or providers.dev withholds it; `false` and empty lists are stated.
+ */
+export interface RequestFacts {
+	/** The provider API version the facts hold for, where it versions by request header (`anthropic-version`). */
+	api_version: string | null;
+	/** Each `thinking.type` wire value: `true` accepted, `false` refused; a value not named is unknown. */
+	thinking_types: Readonly<Record<string, boolean>> | null;
+	/** A non-default `temperature` is accepted. */
+	temperature: boolean | null;
+	/** A tool definition may carry `strict`. */
+	tools_strict: boolean | null;
+	/** How the tool list may change mid-conversation (`add`, `remove`, `replace`); empty: it may not. */
+	tools_updates: readonly string[] | null;
+	/** The free-form tool input formats accepted (`text`, `lark`, `regex`). */
+	tools_freeform: readonly string[] | null;
+	/** The API's tool search is offered. */
+	tools_search: boolean | null;
+	/** System or developer messages are accepted after the first turn. */
+	system_updates: boolean | null;
+	/** Where an explicit cache marker may sit (`tools`, `system`, `messages`). */
+	cache_targets: readonly string[] | null;
+}
 export type Price = {
 	text: Table<Card | null>;
 	other: readonly Meter[];
@@ -160,6 +187,8 @@ export type Reading = {
 	service_tiers: readonly string[] | null;
 	price: Price;
 	cache: Cache;
+	/** Per API, what it accepts in a request; left out when the wire reading has no `request`. */
+	request?: Readonly<Record<string, RequestFacts>>;
 };
 export type WriteTokens = { "5m": number | null; "1h": number | null };
 export type AccountForecast = {
@@ -199,6 +228,8 @@ export type Registration = {
 	effort_levels: readonly string[] | null;
 	effort_default: string | null;
 	effort_updates: boolean | null;
+	/** What the request's API accepts for the model; `null` when providers.dev states no block for it. */
+	request: RequestFacts | null;
 };
 /** Hits and checks of the qualifying cache checks. */
 export type CheckTotals = { hits: number; checks: number };

@@ -13,10 +13,11 @@
  *   `PI_CACHE_RETENTION` unset, Pi would refresh a one-hour cache every 4.5 minutes; the other way round, a five-minute
  *   cache 54 minutes in, long after it expired. Where neither the answers nor the request say, nothing is claimed;
  * - the lifetime Pi times by is one this extension had written into `models.json` when this process loaded it, and no
- *   longer writes (published-override.ts): the model data now has it from models.dev only, or more than one entry may
- *   serve the model, so which one's lifetime applies is not known. Pi keeps it until it reads `models.json` again (its
- *   next start), after a model data refresh took it out. One from pi.dev is Pi's own catalog's value, which Pi's model
- *   most likely has anyway: Pi warms on it as without this extension.
+ *   longer writes (published-override.ts): the model data now has it only from a source nobody checked (models.dev or
+ *   pi.dev, `R.isImportedSource`, the rule that keeps it out of `models.json`), or more than one entry may serve the
+ *   model, so which one's lifetime applies is not known. Pi keeps it until it reads `models.json` again (its next start),
+ *   after a model data refresh took it out. A pi.dev value is not taken to be one Pi's model already has: the readings
+ *   decide what is written, never Pi's catalog.
  * Otherwise Pi warms as it would without this extension. Nothing is kept between asks: each reads the current model,
  * its own answers on the branch and its own last request, so a model switched to never inherits another's answer.
  */
@@ -26,6 +27,7 @@ import { cacheTier } from "./cache-state.ts";
 import { formatDuration } from "./format.ts";
 import type { KeeperState } from "./profile-state.ts";
 import { servedBySeveralEntries } from "./published-override.ts";
+import * as R from "./readings/index.ts";
 import type { RouteReader } from "./route-reader.ts";
 import { reached, tierEvidence } from "./shown.ts";
 
@@ -68,20 +70,20 @@ export function tierMisfit(promptCache: Lifetimes, inUse: Tier, scheduled: Tier)
 /**
  * Why Pi's warmer times by a lifetime this extension had written into `models.json` when this process loaded it
  * (`owned`, still Pi's `scheduledSeconds`) and no longer writes, else undefined: more than one entry may serve the model
- * now (`severalEntries`), or the model data has that tier from models.dev only (`source`).
+ * now (`severalEntries`), or the model data has that tier only from a source nobody checked (`source`).
  */
 export function staleWriteMisfit(
 	tier: Tier,
 	scheduledSeconds: number | undefined,
 	owned: number | undefined,
-	source: string | null,
+	source: R.ProfileSource | null,
 	severalEntries = false,
 ): PiWarmMisfit | undefined {
 	if (scheduledSeconds === undefined || owned !== scheduledSeconds) return undefined;
 	const why = severalEntries
 		? "more than one providers.dev entry may serve this model now, and this extension writes no lifetime where it cannot tell which entry's applies"
-		: source === "models.dev"
-			? "the model data has that tier from models.dev only now, which nobody checked and this extension no longer writes"
+		: R.isImportedSource(source)
+			? `the model data has that tier from ${source} only now, which nobody checked and this extension no longer writes`
 			: undefined;
 	if (why === undefined) return undefined;
 	return {

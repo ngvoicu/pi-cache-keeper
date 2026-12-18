@@ -4,8 +4,10 @@
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
 import { EXPIRY_MISSED } from "../expiry-miss.ts";
+import { cachedShare } from "../format.ts";
 import { comparison, describeTrace } from "../trace-log.ts";
-import type { CompactTrace, TraceRecord } from "../trace.ts";
+import type { CompactTrace, TraceRecord, WarmTrace } from "../trace.ts";
+import { noticeOf } from "../warm-notice.ts";
 import { CARD_TYPE } from "../state-types.ts";
 import {
 	FIVE_MINUTE_SLICE,
@@ -36,6 +38,33 @@ const compactRecord = (outcome: string, usage: Partial<CompactTrace["response"] 
 const USED = { input: 2_000, cacheRead: 598_000, cacheWrite: 0, output: 900, cost: 0.2 };
 const NOTHING_READ = { input: 600_000, cacheRead: 0, cacheWrite: 0, output: 900, cost: 1.81 };
 const NOT_REPORTED = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, cost: 0 };
+
+test("a read too small to reach one percent says <1%, never 0%: a summary and a refresh that read from the cache", () => {
+	assert.deepEqual(
+		[cachedShare(2, 100_000), cachedShare(999, 100_000), cachedShare(1_000, 100_000), cachedShare(0, 100_000)],
+		["<1%", "<1%", "1%", "0%"],
+	);
+	const line = (record: Logged) => describeTrace(record).replace(/^\S+ /, "");
+	const twoTokens = { input: 99_998, cacheRead: 2, cacheWrite: 0, output: 900, cost: 0.3 };
+	const summary = line(compactRecord("cached", twoTokens));
+	assert.match(summary, /^compact before expiry: cached, <1% of 100k from cache, 900 out/);
+	assert.doesNotMatch(summary, /cached, 0%/);
+	assert.match(
+		line(compactRecord("cached", { ...twoTokens, cacheRead: 0, input: 100_000 })),
+		/read nothing from the cache/,
+	);
+	const refresh = {
+		event: "warm",
+		action: "warm",
+		at: "2026-12-18T12:00:00.000Z",
+		session: "s1",
+		model: "openai/gpt",
+		secondsLeft: 60,
+		usage: { ...twoTokens, output: 1 },
+	} as unknown as WarmTrace;
+	assert.match(describeTrace(refresh as never), /kept the cache warm: <1% of 100k from cache, 1 out/);
+	assert.match(noticeOf(refresh)?.text ?? "", /: <1% of 100k from the cache/);
+});
 
 test("the log tells the three apart, also on a record written before they were (outcome cached, nothing read); a cold record of 0.11 still reads", () => {
 	const line = (record: Logged) => describeTrace(record).replace(/^\S+ /, "");

@@ -23,10 +23,12 @@ import {
 	NO_CACHED_ANSWER,
 	NO_REQUEST,
 	QUOTA_WARNING,
+	STATED_LIFETIME_DIFFERS,
 	summaryEffort,
 	unpinnedGateway,
 	type ExpiryFacts,
 } from "../compact-policy.ts";
+import { withSharedPrefixCache } from "../cached-request.ts";
 import { compactBeforeExpiry } from "../compact-triggers.ts";
 import { readSessionSettings } from "../config.ts";
 import { publishedLifetime } from "../expiry-facts.ts";
@@ -1223,6 +1225,61 @@ test("the use rule holds a cache to the lifetime it was written with: one that g
 	writeStore(claude.dir, store([summary("anthropic/claude-opus-5-5", { ...MEASURED, short: 600, long: 3600 })]));
 	const after = claude.status();
 	assert.ok(after.kind !== "waiting" || after.reason !== LIFETIME_CHANGED, JSON.stringify(after));
+});
+
+test("the use rule refuses a request that states a lifetime other than the published one, longer or shorter, with keep-warm off", (t) => {
+	// The request asks `prompt_cache_options.ttl: "30m"`: its cache lasts 30 minutes, whatever is published. Timed on a
+	// published 40 minutes, the summary would leave after that cache expired; on 25, it is still a timed send on a
+	// contradiction. Keep-warm refuses both at its start (lifetime-evidence.ts's `agrees`); so does this rule.
+	const stated30m = { ...responses("gpt-6.2-sol"), prompt_cache_options: { ttl: "30m" } };
+	const differs = (model: string) => ({ kind: "waiting", cause: "answer", reason: STATED_LIFETIME_DIFFERS, model });
+	for (const [label, published] of [
+		["published 40 min > stated 30 min", 2400],
+		["published 25 min < stated 30 min", 1500],
+	] as const) {
+		const c = connection({ api: "openai-responses", payload: stated30m, reading: { short: published } });
+		t.after(c.cleanup);
+		assert.equal(c.state.answerRequest?.settledLifetime, published, `${label}: the published lifetime, as settled`);
+		assert.deepEqual(agree(label, c), differs("openai/gpt-6.2-sol"), label);
+		assert.equal(c.trigger().compacts, 0, `${label}: nothing timed`);
+	}
+	// The controls: the request states the published lifetime, or states none (the published one then holds).
+	const same = connection({ api: "openai-responses", payload: stated30m });
+	t.after(same.cleanup);
+	assert.equal(agree("stated 30 min = published 30 min", same).kind, "available");
+	const unstated = connection({ api: "openai-responses", reading: { short: 2400 } });
+	t.after(unstated.cleanup);
+	assert.equal(agree("no stated lifetime, published 40 min", unstated).kind, "available");
+	// The cache in use was written by the answered request, which stated 30 minutes; a later request that failed before
+	// using it states none. The cache is still the 30-minute one, so a published 40 minutes is still refused.
+	const later = connection({ api: "openai-responses", payload: stated30m, reading: { short: 2400 } });
+	t.after(later.cleanup);
+	const unstatedSince = responses("gpt-6.2-sol");
+	later.state.captured = {
+		...later.state.captured!,
+		at: Date.now(),
+		payload: unstatedSince,
+		cache: requestCache(unstatedSince, "12h"),
+		answeredAt: undefined,
+		settledLifetime: undefined,
+	};
+	assert.deepEqual(agree("the answered request stated 30 min, a failed one since none", later), differs(OPENAI_REF));
+	// Pi's 30 minutes beside the 12-hour shared prefix (cached-request.ts): two lifetimes, which the price gate refuses
+	// as before; this rule names no one of them.
+	const withShared = withSharedPrefixCache(
+		{ ...stated30m, input: [{ role: "developer", content: "s" }, ...stated30m.input.slice(1)] },
+		"pi-shared",
+		"12h",
+	);
+	assert.notEqual(withShared.input, stated30m.input, "the shared prefix applies");
+	const twoLifetimes = connection({ api: "openai-responses", payload: withShared });
+	t.after(twoLifetimes.cleanup);
+	assert.deepEqual(agree("30 min and the 12 h shared prefix", twoLifetimes), {
+		kind: "blocked",
+		scope: "route",
+		reason: "the request carries more than one cache lifetime",
+		model: OPENAI_REF,
+	});
 });
 
 test("the rule reads the lifetime from the catalog on disk now, not from the one the session started with: a new source changes only its words, none since blocks", (t) => {

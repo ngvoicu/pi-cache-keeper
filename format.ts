@@ -22,6 +22,15 @@ export function formatTokens(count: number): string {
 	return count >= 1000 ? `${Math.round(count / 1000)}k` : String(count);
 }
 
+/**
+ * The share of a prompt read from the cache, in whole percent rounded down: "99%", "0%"; "<1%" for a read too small to
+ * reach one percent, so a prompt that read from the cache never reads as 0%. `prompt` is above zero.
+ */
+export function cachedShare(read: number, prompt: number): string {
+	const percent = Math.floor((100 * read) / prompt);
+	return percent === 0 && read > 0 ? "<1%" : `${percent}%`;
+}
+
 /** A context window: "1M", "1.05M", "200k". */
 export function formatWindow(tokens: number): string {
 	return tokens >= 1_000_000 ? `${Number((tokens / 1_000_000).toPrecision(3))}M` : formatTokens(tokens);

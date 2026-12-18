@@ -9,8 +9,8 @@ import {
 	type ClaudeObservation,
 	type ClaudeSettled,
 	type ClaudeTtl,
+	type Facts,
 	type Reading,
-	type RequestFacts,
 	type Setting,
 	type WriteTokens,
 } from "./types.ts";
@@ -35,12 +35,7 @@ function atPointer(root: unknown, pointer: string): unknown {
  * The cache facts a request body states: its cache hint (the most specific retention option whose settings it
  * carries, else `none`) and, for Vercel, its caching option.
  */
-export function observeCacheBody(
-	reading: Reading,
-	facts: RawFacts,
-	body: unknown,
-	block?: unknown,
-): Partial<RequestFacts> {
+export function observeCacheBody(reading: Reading, facts: RawFacts, body: unknown, block?: unknown): Partial<Facts> {
 	if (!isObj(body)) return {};
 	const normalized = normalizeFacts(facts);
 	if (reading.provider === "vercel") {

@@ -33,14 +33,16 @@ export function piInput(input: readonly string[] | null): ("text" | "image")[] {
 }
 
 /**
- * What Pi registers for a reading: its input kinds and effort levels, and on an API it is served on, the default
- * effort and whether that API takes an effort change mid-session.
+ * What Pi registers for a reading: its input kinds and effort levels; on an API it is served on, the default effort
+ * and whether that API takes an effort change mid-session; and what the request's API accepts, where providers.dev
+ * states it (a listing-only reading names no APIs but may have a block).
  */
 export function registration(
-	reading: Pick<Reading, "apis" | "modalities" | "effort_levels" | "effort_default" | "effort_updates">,
+	reading: Pick<Reading, "apis" | "modalities" | "effort_levels" | "effort_default" | "effort_updates" | "request">,
 	api: string | null,
 ): Registration {
 	const served = api !== null && reading.apis.includes(api) ? api : null;
+	const blocks = reading.request;
 	return {
 		input_kinds: reading.modalities.input,
 		effort_levels: reading.effort_levels,
@@ -51,6 +53,7 @@ export function registration(
 				: Object.hasOwn(reading.effort_updates, served)
 					? reading.effort_updates[served]!
 					: false,
+		request: api !== null && blocks && Object.hasOwn(blocks, api) ? blocks[api]! : null,
 	};
 }
 

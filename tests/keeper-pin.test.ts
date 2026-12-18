@@ -350,6 +350,10 @@ async function startFakeGateway() {
 		});
 
 	const server = createServer(async (req, res) => {
+		// Each answer closes its connection. A mocked tick can block the loop past the server's 5 s keep-alive (a loaded
+		// full suite); the client then writes its next request on the pooled socket in the same turn the server's idle
+		// timer destroys it, and that request is reset (`read ECONNRESET`) instead of answered.
+		res.setHeader("connection", "close");
 		const rawUrl = req.url ?? "/";
 		const parsedUrl = new URL(rawUrl, "http://127.0.0.1");
 		const body = await readBody(req);

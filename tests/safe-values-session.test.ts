@@ -9,6 +9,8 @@ import { dir, inWindow, lineOf, until, writeDefaults } from "./session-runtime.t
 process.env.ANTHROPIC_API_KEY = "sk-fixture";
 
 const MODEL = "claude-sonnet-4-6";
+/** The entry publishes the 1-hour cache on Messages: Keeper writes the switch that lets Pi's long tier ask it. */
+const LONG_CACHE = { supportsLongCacheRetention: true };
 let dataset: { version: string; generatedAt: string; window: number | null } = {
 	version: "d1",
 	generatedAt: "1970-01-01T00:00:00.000Z",
@@ -65,8 +67,8 @@ test("a first catalog supplies the compaction threshold, and a removed window ta
 			);
 			assert.deepEqual(
 				modelsFile().providers?.anthropic?.modelOverrides?.[MODEL],
-				{ contextWindow: 400_000 },
-				"providers.dev's window replaces Pi's; nothing else is published",
+				{ contextWindow: 400_000, compat: LONG_CACHE },
+				"providers.dev's window replaces Pi's, with the cache switch its 1-hour cache sets; nothing else is published",
 			);
 			await w.answer();
 			const menu = await w.menu();
@@ -80,9 +82,9 @@ test("a first catalog supplies the compaction threshold, and a removed window ta
 			// The next catalog publishes no window. The process still calculates its threshold on the 400k window.
 			dataset = { version: "d2", generatedAt: "1970-01-01T00:00:01.000Z", window: null };
 			assert.match(await w.refreshData(), /Restart Pi to use them$/);
-			assert.equal(
+			assert.deepEqual(
 				modelsFile().providers?.anthropic?.modelOverrides?.[MODEL],
-				undefined,
+				{ compat: LONG_CACHE },
 				"no window is pinned in models.json",
 			);
 			const saved = JSON.parse(readFileSync(readingsCachePath(dir), "utf8"));

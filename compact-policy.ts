@@ -18,6 +18,8 @@ export const NO_CACHED_ANSWER =
 	"no answer of this model used the prompt cache since the session started or compacted, or since the model or branch changed, so which cache is alive is not known";
 export const LIFETIME_CHANGED =
 	"the cache lifetime providers.dev publishes for this request changed after the last answer wrote the cache, so when that cache expires is not known";
+export const STATED_LIFETIME_DIFFERS =
+	"the request states a cache lifetime other than the one providers.dev publishes for it, so when that cache expires is not known";
 
 /**
  * Why a format without a send-time pin is not compacted before expiry through Provimux: pi-provimux reads the gateway's

@@ -34,12 +34,19 @@ export interface Cost {
 	tiers?: CostTier[];
 }
 
+/** Pi's two cache switches, the only `compat` keys this extension writes (published-override.ts's `cacheSwitches`). */
+export interface CacheSwitches {
+	supportsExplicitPromptCacheMode?: boolean;
+	supportsLongCacheRetention?: boolean;
+}
+
 /** What this extension put into `models.json` for one model. */
 export interface Written {
 	contextWindow?: number;
 	maxTokens?: number;
 	promptCache?: { short?: number; long?: number };
 	cost?: Cost;
+	compat?: CacheSwitches;
 }
 
 export type WrittenMap = Record<string, Record<string, Written>>;
@@ -116,13 +123,38 @@ const validCost = (value: unknown): boolean =>
 				(tier) => isPlainObject(tier) && finite(tier.inputTokensAbove) && RATES.every((rate) => finite(tier[rate])),
 			)));
 
-const SLOTS: Array<{
+type Slot = {
 	get: (o: Written) => unknown;
 	set: (o: Json, value: unknown) => void;
 	remove: (o: Json) => void;
 	read: (o: Json) => unknown;
 	valid: (value: unknown) => boolean;
-}> = [
+};
+
+/** One key of a nested object (`promptCache`, `compat`): the object is made on the first key and dropped with the last. */
+function nestedSlot<Parent extends "promptCache" | "compat">(
+	parent: Parent,
+	key: keyof NonNullable<Written[Parent]>,
+	valid: (value: unknown) => boolean,
+): Slot {
+	return {
+		valid,
+		get: (o) => (o[parent] as Record<string, unknown> | undefined)?.[key as string],
+		read: (o) => (isPlainObject(o[parent]) ? o[parent][key as string] : undefined),
+		set: (o, value) => {
+			if (!isPlainObject(o[parent])) o[parent] = {};
+			(o[parent] as Json)[key as string] = value;
+		},
+		remove: (o) => {
+			const node = o[parent];
+			if (!isPlainObject(node)) return;
+			delete node[key as string];
+			if (Object.keys(node).length === 0) delete o[parent];
+		},
+	};
+}
+
+const SLOTS: Slot[] = [
 	...(["contextWindow", "maxTokens", "cost"] as const).map((key) => ({
 		valid: key === "cost" ? validCost : positiveNumber,
 		get: (o: Written) => o[key],
@@ -130,20 +162,10 @@ const SLOTS: Array<{
 		set: (o: Json, value: unknown) => void (o[key] = value),
 		remove: (o: Json) => void delete o[key],
 	})),
-	...(["short", "long"] as const).map((tier) => ({
-		valid: positiveNumber,
-		get: (o: Written) => o.promptCache?.[tier],
-		read: (o: Json) => (isPlainObject(o.promptCache) ? o.promptCache[tier] : undefined),
-		set: (o: Json, value: unknown) => {
-			if (!isPlainObject(o.promptCache)) o.promptCache = {};
-			(o.promptCache as Json)[tier] = value;
-		},
-		remove: (o: Json) => {
-			if (!isPlainObject(o.promptCache)) return;
-			delete o.promptCache[tier];
-			if (Object.keys(o.promptCache).length === 0) delete o.promptCache;
-		},
-	})),
+	nestedSlot("promptCache", "short", positiveNumber),
+	nestedSlot("promptCache", "long", positiveNumber),
+	nestedSlot("compat", "supportsExplicitPromptCacheMode", (value) => typeof value === "boolean"),
+	nestedSlot("compat", "supportsLongCacheRetention", (value) => typeof value === "boolean"),
 ];
 
 /** The values of `written` still present verbatim in `models.json`. Anything changed belongs to the user. */

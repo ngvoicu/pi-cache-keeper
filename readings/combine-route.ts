@@ -10,6 +10,7 @@ import type {
 	Reading,
 	ReadingsCatalog,
 	Ref,
+	RequestFacts,
 	RouteAccount,
 	RouteEstimate,
 } from "./types.ts";
@@ -62,6 +63,28 @@ function intersect(lists: readonly (readonly string[] | null)[]): string[] | nul
 	if (first.length === 0 && others.every((list) => list.length === 0)) return [];
 	const shared = [...new Set(first)].filter((value) => others.every((list) => list.includes(value)));
 	return shared.length > 0 ? shared : null;
+}
+
+/**
+ * The request facts of a route: each the value every block agrees on, else `null`; no facts at all (`null`) when a
+ * candidate has no block, since one reading never speaks for another entry the route may answer with.
+ */
+function combineRequest(blocks: readonly (RequestFacts | null)[]): RequestFacts | null {
+	if (blocks.length === 0 || blocks.some((block) => block === null)) return null;
+	const stated = blocks as readonly RequestFacts[];
+	const fact = <Fact extends keyof RequestFacts>(name: Fact): RequestFacts[Fact] =>
+		agreed(stated.map((block) => block[name]));
+	return {
+		api_version: fact("api_version"),
+		thinking_types: fact("thinking_types"),
+		temperature: fact("temperature"),
+		tools_strict: fact("tools_strict"),
+		tools_updates: fact("tools_updates"),
+		tools_freeform: fact("tools_freeform"),
+		tools_search: fact("tools_search"),
+		system_updates: fact("system_updates"),
+		cache_targets: fact("cache_targets"),
+	};
 }
 
 /** The service tiers a reading offers; `null` when not known. */
@@ -196,6 +219,7 @@ export function combineRoute(
 		effort_default: agreed(evaluations.map((evaluation) => evaluation?.registration.effort_default ?? null)),
 		effort_updates: agreed(evaluations.map((evaluation) => evaluation?.registration.effort_updates ?? null)),
 		input_kinds: intersect(evaluations.map((evaluation) => evaluation?.registration.input_kinds ?? null)),
+		request: combineRequest(evaluations.map((evaluation) => evaluation?.registration.request ?? null)),
 		service_tiers: agreed(candidates.map((candidate) => candidate.tiers)),
 		from_listing,
 		ambiguous: candidates.length > 1 || candidates.some((candidate) => candidate.ref === null),

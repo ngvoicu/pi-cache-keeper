@@ -87,22 +87,28 @@ test("tier misfit: both directions stop; the same tier, the same lifetime, or no
 });
 
 test("stale write: only a lifetime this extension wrote, still Pi's, and no longer written", () => {
-	const stale = staleWriteMisfit("short", 300, 300, "models.dev");
-	assert.match(
-		stale?.reason ?? "",
-		/^Pi times its refreshes by the short tier, 5 min .*, a lifetime this extension wrote into models\.json; the model data has that tier from models\.dev only now, .*a model data refresh takes it out and Pi drops it at its next start$/,
-	);
-	assert.equal(stale?.lifetimeSeconds, 300);
-	for (const source of ["measured", "providers.dev", "provider-docs", null])
+	// Either imported source: the rule that keeps a lifetime out of models.json (published-override.ts) decides, never
+	// whether Pi's own catalog may hold the same value.
+	for (const source of ["models.dev", "pi.dev"] as const) {
+		const stale = staleWriteMisfit("short", 300, 300, source);
+		assert.match(
+			stale?.reason ?? "",
+			new RegExp(
+				`^Pi times its refreshes by the short tier, 5 min .*, a lifetime this extension wrote into models\\.json; the model data has that tier from ${source.replace(".", "\\.")} only now, .*a model data refresh takes it out and Pi drops it at its next start$`,
+			),
+			source,
+		);
+		assert.equal(stale?.lifetimeSeconds, 300);
+	}
+	for (const source of ["measured", "providers.dev", "provider-docs", null] as const)
 		assert.equal(staleWriteMisfit("short", 300, 300, source), undefined, `${source}: still written`);
-	assert.equal(staleWriteMisfit("short", 300, 300, "pi.dev"), undefined, "Pi's own catalog's value");
 	assert.equal(staleWriteMisfit("short", 300, undefined, "models.dev"), undefined, "not written by this extension");
 	assert.equal(staleWriteMisfit("short", 120, 300, "models.dev"), undefined, "the user's value over it");
 	assert.equal(staleWriteMisfit("short", undefined, 300, "models.dev"), undefined, "Pi has no lifetime: no warming");
 });
 
 test("stale write: a route more than one entry may serve now, whatever the lifetime's source", () => {
-	for (const source of ["measured", "providers.dev", "pi.dev", null]) {
+	for (const source of ["measured", "providers.dev", "pi.dev", null] as const) {
 		const stale = staleWriteMisfit("short", 300, 300, source, true);
 		assert.match(
 			stale?.reason ?? "",
@@ -567,7 +573,7 @@ function idleAfterWrite(o: {
 	return h;
 }
 
-test("a lifetime this extension wrote and writes no longer (imported) stops Pi until Pi next starts; a checked one, Pi's own catalog's or the user's does not", async (t) => {
+test("a lifetime this extension wrote and writes no longer (imported) stops Pi until Pi next starts; a checked one or the user's does not", async (t) => {
 	t.after(() => mock.timers.reset());
 	t.after(() => rmSync(OVERRIDES, { force: true }));
 	noNetwork(t);
@@ -588,11 +594,7 @@ test("a lifetime this extension wrote and writes no longer (imported) stops Pi u
 	);
 	assert.match(shown, /imported/, "the status still reads the imported lifetime, marked");
 	assert.equal(ask("measured", WRITTEN).decide(), undefined, "checked: still written");
-	assert.equal(
-		ask("pi.dev", WRITTEN).decide(),
-		undefined,
-		"Pi's own catalog's value: Pi warms as without this extension",
-	);
+	assert.deepEqual(ask("pi.dev", WRITTEN).decide(), { action: "stop" }, "pi.dev is imported too: no longer written");
 	assert.equal(ask("models.dev", undefined).decide(), undefined, "Pi's own lifetime (or a new Pi process)");
 	assert.equal(ask("models.dev", WRITTEN, 240).decide(), undefined, "the user's value over the written one");
 });

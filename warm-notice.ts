@@ -1,5 +1,5 @@
 // What keeping warm says in the transcript: a `warm` record's notice, and why warming ended, in a few words.
-import { formatTokens } from "./format.ts";
+import { cachedShare, formatTokens } from "./format.ts";
 import { formatUsd, type WarmBudget, type WarmSpending } from "./keep-warm.ts";
 import type { TraceBilling, TraceUsage, WarmStop, WarmTrace } from "./trace.ts";
 
@@ -99,8 +99,10 @@ export function noticeOf(record: WarmTrace, limit?: string): Notice | undefined 
 	const amounts = budget ? amountsText(budget, record.billing) : undefined;
 	const tail = amounts ? `; ${amounts}` : "";
 	const prompt = usage ? usage.input + usage.cacheRead + usage.cacheWrite : 0;
-	const readPercent = usage && prompt > 0 ? Math.floor((100 * usage.cacheRead) / prompt) : undefined;
-	const read = readPercent === undefined ? undefined : `${readPercent}% of ${formatTokens(prompt)} from the cache`;
+	const read =
+		usage && prompt > 0
+			? `${cachedShare(usage.cacheRead, prompt)} of ${formatTokens(prompt)} from the cache`
+			: undefined;
 	// The cost, for a model with prices only.
 	const priced = budget?.unit === "usd" || budget?.unit === "count";
 	const cost = usage && priced ? costBeside(refreshCost(usage), record.billing, amounts !== undefined) : undefined;

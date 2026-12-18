@@ -1,5 +1,5 @@
 // The `/cache-keeper` log: one line per trace record, the details under a compaction, and its comparison with Pi's.
-import { formatDuration, formatTokens, formatWindow } from "./format.ts";
+import { cachedShare, formatDuration, formatTokens, formatWindow } from "./format.ts";
 import { formatUsd } from "./keep-warm.ts";
 import {
 	cachedPathOutcome,
@@ -28,8 +28,8 @@ function formatCost(cost: number): string {
 
 function cacheShare(usage: TraceUsage): string {
 	const prompt = usage.input + usage.cacheRead + usage.cacheWrite;
-	const percent = prompt > 0 ? Math.floor((100 * usage.cacheRead) / prompt) : 0;
-	return `${percent}% of ${formatTokens(prompt)} from cache, ${formatTokens(usage.output)} out`;
+	const share = prompt > 0 ? cachedShare(usage.cacheRead, prompt) : "0%";
+	return `${share} of ${formatTokens(prompt)} from cache, ${formatTokens(usage.output)} out`;
 }
 
 /** A call's estimated cost, as the texts say it. */

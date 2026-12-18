@@ -426,6 +426,8 @@ test("paired session start fetches via provimux bridge without writing cache-kee
 					maxTokens: 128_000,
 					promptCache: { short: 3600 },
 					cost: priced,
+					// Its entry publishes the 1-hour cache on Messages: Pi's long tier may ask it (published-override.ts).
+					compat: { supportsLongCacheRetention: true },
 				},
 			},
 		},

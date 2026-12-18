@@ -87,7 +87,7 @@ export interface ConfirmedTurnBase {
 	readonly operation: TurnOperationKind;
 	readonly dispatchAt: R.Instant;
 	readonly completedAt: R.Instant;
-	readonly sentFacts: Readonly<Partial<R.RequestFacts>>;
+	readonly sentFacts: Readonly<Partial<R.Facts>>;
 	readonly usage: Readonly<Record<"input" | "output" | "cacheRead" | "cacheWrite", number>>;
 }
 

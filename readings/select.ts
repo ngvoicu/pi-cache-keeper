@@ -1,5 +1,5 @@
 import { instantKey, isInstant, isNonNegInt, isRequestOption, isStr, structuralKey } from "./guards.ts";
-import { FACT_KEYS, REQUEST_OPTIONS, type RequestFacts, type Table, type When } from "./types.ts";
+import { FACT_KEYS, type Facts, REQUEST_OPTIONS, type Table, type When } from "./types.ts";
 
 type Fact = (typeof FACT_KEYS)[number];
 
@@ -20,13 +20,13 @@ function isValidFact(fact: Fact, value: unknown): boolean {
 	return isStr(value);
 }
 
-export function normalizeFacts(input: RawFacts): RequestFacts {
+export function normalizeFacts(input: RawFacts): Facts {
 	const facts: Record<string, unknown> = {};
 	for (const fact of FACT_KEYS) {
 		const value = input[fact];
 		if (isValidFact(fact, value)) facts[fact] = value;
 	}
-	return facts as RequestFacts;
+	return facts as Facts;
 }
 
 /** Whether a condition says anything about this fact. */
@@ -37,7 +37,7 @@ function testsFact(when: When, fact: Fact): boolean {
 }
 
 /** Whether a fact the request states meets a condition that tests it. */
-function matchesFact(when: When, facts: RequestFacts, fact: Fact): boolean {
+function matchesFact(when: When, facts: Facts, fact: Fact): boolean {
 	if (fact === "input_tokens") return facts.input_tokens! > when.context_tokens_gt!;
 	if (fact !== "at") return facts[fact] === when[fact];
 	const at = facts.at!;
@@ -56,7 +56,7 @@ function matchesFact(when: When, facts: RequestFacts, fact: Fact): boolean {
 }
 
 /** `true` when every fact the condition tests matches, `false` when one does not, `null` when one is missing. */
-export function match(when: When, facts: RequestFacts): boolean | null {
+export function match(when: When, facts: Facts): boolean | null {
 	let missing = false;
 	for (const fact of FACT_KEYS) {
 		if (!testsFact(when, fact)) continue;
@@ -118,7 +118,7 @@ function representativeValues(fact: Fact, rows: readonly When[]): Iterable<strin
 function selectFrom<Value, Projected>(
 	table: Table<Value>,
 	start: number,
-	facts: RequestFacts,
+	facts: Facts,
 	project: (value: Value) => Projected,
 ): Projected | null {
 	for (let index = start; index < table.length; index++) {
