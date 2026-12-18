@@ -724,6 +724,15 @@ async function session(s: Setup) {
 	return {
 		notes,
 		routes: (payload: unknown) => updateRoutes(payload),
+		/** The readings the gateway's pi-provimux holds from now on (its own refresh, or another window's). */
+		gatewayReadings: (held: Any) =>
+			bridge?.setCatalog(
+				R.createReadingsCatalog(
+					held.meta.body,
+					Object.values(held.providers as Record<string, Any>).map((p) => p.body.data),
+					true,
+				),
+			),
 		ctx,
 		emit,
 		wires,
@@ -2470,9 +2479,10 @@ test("the account's addition changes while idle (adds 1h becomes nothing, or 5m 
 	}
 });
 
-// Another Pi window saves providers.dev's shorter 3,300 s for a period that started on 3,600 s.
-// Live disk check detects the shorter lifetime and stops keep-warm (0 refreshes) while status keeps `dataset fixture`.
-test("a shorter lifetime saved while idle (3,600 s, then 3,300 s): keep-warm stops while heldCatalog stays pinned", async () => {
+// pi-provimux takes its gateway's shorter 3,300 s (its own refresh, or another window's) for a period that started on
+// 3,600 s. The live check reads the gateway's readings through the bridge, sees the shorter lifetime and stops
+// keep-warm (0 refreshes); /cache-keeper names the gateway's dataset now read.
+test("a shorter lifetime the gateway's readings take while idle (3,600 s, then 3,300 s): keep-warm stops", async () => {
 	const hour = structuredClone(fableLogin);
 	for (const item of hour.cache_lifetime.lifetimes)
 		if (item.retention_profile === "long" && item.client === "agent+cliproxyapi") item.lifetime_s = 3600;
@@ -2498,9 +2508,9 @@ test("a shorter lifetime saved while idle (3,600 s, then 3,300 s): keep-warm sto
 			disk.snapshot.dataset_version = "with-3300";
 			disk.meta.body.dataset_version = "with-3300";
 			for (const shard of Object.values(disk.providers) as Any[]) shard.body.meta.dataset_version = "with-3300";
-			writeFileSync(R.readingsCachePath(dir), JSON.stringify(disk));
+			w.gatewayReadings(disk);
 			await w.until(62);
-			assert.match(await w.command(), /dataset fixture/, label);
+			assert.match(await w.command(), /dataset with-330, read through the Provimux gateway/, label);
 			await w.until(7000);
 			assert.deepEqual(paid(w), warm ? [] : [["summary", 3280]], label);
 		} finally {
@@ -2509,9 +2519,9 @@ test("a shorter lifetime saved while idle (3,600 s, then 3,300 s): keep-warm sto
 	}
 });
 
-// Both at once, or one after the other, while Pi is idle: `adds` drifts AND a shorter 3,300 s is saved on disk.
+// Both at once, or one after the other, while Pi is idle: `adds` drifts AND the gateway's readings take a shorter 3,300 s.
 // `adds` drift invalidates the period so neither refresh nor compaction leaves.
-test("an account addition drift and a shorter lifetime saved while idle stop warming and compaction", async () => {
+test("an account addition drift and a shorter lifetime the gateway's readings take while idle stop warming and compaction", async () => {
 	const hour = structuredClone(fableLogin);
 	for (const item of hour.cache_lifetime.lifetimes)
 		if (item.retention_profile === "long" && item.client === "agent+cliproxyapi") item.lifetime_s = 3600;
@@ -2556,9 +2566,9 @@ test("an account addition drift and a shorter lifetime saved while idle stop war
 			disk.snapshot.dataset_version = "with-3300";
 			disk.meta.body.dataset_version = "with-3300";
 			for (const shard of Object.values(disk.providers) as Any[]) shard.body.meta.dataset_version = "with-3300";
-			writeFileSync(R.readingsCachePath(dir), JSON.stringify(disk));
+			w.gatewayReadings(disk);
 			await w.until(100);
-			assert.match(await w.command(), /dataset fixture/, mode);
+			assert.match(await w.command(), /dataset with-330, read through the Provimux gateway/, mode);
 			await w.until(7600);
 			assert.deepEqual(paid(w), [], mode);
 		} finally {

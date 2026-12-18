@@ -64,9 +64,9 @@ export class AnswerLedger {
 
 	private readonly state: KeeperState;
 	private readonly bridge: ProvimuxBridgeClient;
-	private readonly catalog: () => R.ReadingsCatalog;
+	private readonly catalog: (provider: string) => R.ReadingsCatalog;
 
-	constructor(state: KeeperState, bridge: ProvimuxBridgeClient, catalog: () => R.ReadingsCatalog) {
+	constructor(state: KeeperState, bridge: ProvimuxBridgeClient, catalog: (provider: string) => R.ReadingsCatalog) {
 		this.state = state;
 		this.bridge = bridge;
 		this.catalog = catalog;
@@ -238,7 +238,7 @@ export class AnswerLedger {
 		}
 		this.takenClockOf(key)?.served(identity);
 		const entryRef = receipt.entry ? R.splitRef(receipt.entry) : null;
-		const unheld = entryRef !== null && !this.catalog().hasProvider(entryRef.provider);
+		const unheld = entryRef !== null && !this.catalog(providerId).hasProvider(entryRef.provider);
 		return { unheldProviders: unheld ? [entryRef.provider] : [], upstreams };
 	};
 

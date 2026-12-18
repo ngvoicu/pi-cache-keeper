@@ -10,10 +10,10 @@ import { PaidGate } from "../paid-gate.ts";
 import { KeeperState } from "../profile-state.ts";
 import type * as R from "../readings/index.ts";
 import { RouteReader } from "../route-reader.ts";
-import { getProfileRuntime } from "../runtime.ts";
+import { getProfileRuntime, resetProfileRuntime } from "../runtime.ts";
 import { accountsRoute, piRoute, reached, regionFromPayload, resolveRegion, shownValues } from "../shown.ts";
 import { piApiToReadingsApi } from "../shown-routes.ts";
-import { catalogOf, createFakeProvimuxBridge, type FixtureReading, summary } from "./data-fixture.ts";
+import { catalogOf, type FixtureReading, summary } from "./data-fixture.ts";
 
 const AT = "2026-12-01T12:00:00.000Z";
 
@@ -282,15 +282,11 @@ test("endpoint-region-gated providers fail closed while anthropic/openai, Vertex
 	// End-to-end RouteReader.readFor and PaidGate.ledger extraction of request payload.inference_geo + model.baseUrl.
 	const dir = withTempDir(t, "pck-f4-");
 	const bus = makeBus();
-	const bridge = createFakeProvimuxBridge(bus, {
-		agentDir: dir,
-		rootOrigin: "http://127.0.0.1:19004",
-		catalog: cat,
-		routes: {},
-	});
-	t.after(() => bridge.dispose());
 	const profile = getProfileRuntime(dir);
 	profile.start.at = AT;
+	// A direct model reads the providers.dev readings this process holds.
+	profile.start.heldCatalog = cat;
+	t.after(() => resetProfileRuntime(dir));
 	const pi = { events: bus, appendEntry: () => {}, getThinkingLevel: () => "off" } as never;
 	const client = new ProvimuxBridgeClient({ pi, profile });
 	client.register();

@@ -1,10 +1,12 @@
 /**
- * Shared-first `providers.dev` shard refresh and direct-provider `models.json` override sync.
+ * Model data refresh, each model's readings from where it is served, and the direct models' `models.json` overrides.
  *
- * - Paired with `pi-provimux`: calls `bridge.ensureReadingsProviders(...)` so both extensions share
- *   one `/api/v3/meta`, one `/api/v3/readings/<provider>` per shared shard, and one disk write to
- *   `providers-dev-readings.json` — ZERO `cache-keeper-readings.json` written!
- * - Standalone: uses `pi-cache-keeper`'s lazy `ReadingsClient` saving `cache-keeper-readings.json` (`0600`).
+ * - The connected Provimux gateway's models: `bridge.ensureGatewayReadings(...)`, so `pi-provimux` loads their shards
+ *   from its gateway's `/v1/provimux/readings/v3/` (`provimux-readings.json`) and both extensions read one generation.
+ *   providers.dev is never asked for them, whether the gateway answers or not.
+ * - Every other model (Pi's own providers): this extension's own `ReadingsClient` on providers.dev, saving
+ *   `cache-keeper-readings.json` (`0600`). Created at the first such model, so a session of the gateway's models alone
+ *   asks providers.dev nothing and writes no such file.
  */
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -19,7 +21,6 @@ import {
 	readModelsFile,
 	saveWrittenOverrides,
 	writeModelsFile,
-	type GatewayRouteSnapshot,
 } from "./models-overrides.ts";
 import {
 	canonical,
@@ -32,15 +33,35 @@ import {
 } from "./profile-state.ts";
 import * as R from "./readings/index.ts";
 import type { RouteReader } from "./route-reader.ts";
-import { diskStampOf } from "./runtime.ts";
+import { diskStampOf, getDirectClient } from "./runtime.ts";
 import { publishedOverride } from "./published-override.ts";
-import { describeValues, lowerBounds, piRoute, piRouteProviders, shownValues } from "./shown.ts";
+import { describeValues, EMPTY_CATALOG, lowerBounds, piRoute, piRouteProviders, shownValues } from "./shown.ts";
 
 export type CatalogModel = { model: Model<Api>; subscribed: boolean };
+
+/** One source's part of a refresh: its catalog before and after, and the shards asked of it. */
+type SourceRound = { before: R.ReadingsCatalog; after: R.ReadingsCatalog; providers: string[] };
+
+/** The gateway's models were refreshed, and `pi-provimux` holds none of its gateway's readings. */
+class GatewayReadingsUnread extends Error {
+	constructor() {
+		super("pi-provimux holds none of its gateway's readings (/v1/provimux/readings/v3/) yet");
+	}
+}
 
 function isOfflineEnv(): boolean {
 	return ["1", "true", "yes"].includes(process.env.PI_OFFLINE?.trim().toLowerCase() ?? "");
 }
+
+/** The shards of `needed` a catalog lacks: all of them before its `/meta`, else those it lists and does not hold. */
+const unheld = (catalog: R.ReadingsCatalog, needed: readonly string[]): string[] =>
+	catalog.meta === null
+		? [...needed]
+		: needed.filter((provider) => catalog.isListedProvider(provider) && !catalog.hasProvider(provider));
+
+const snapshotMoved = (round: SourceRound): boolean =>
+	round.before.snapshot?.dataset_version !== round.after.snapshot?.dataset_version ||
+	round.before.snapshot?.generated_at !== round.after.snapshot?.generated_at;
 
 export class CatalogSync {
 	private readonly state: KeeperState;
@@ -65,36 +86,49 @@ export class CatalogSync {
 		return ctx.modelRegistry.getAvailable().map((model) => ({ model, subscribed: subscribed(model) }));
 	};
 
-	/** Compute sorted `providers.dev` v3 provider shard ids required by available models, gateway routes, and answered entries. */
-	neededProviders = (
-		models: readonly CatalogModel[],
-		catalog: R.ReadingsCatalog,
-		gatewayRoutes: Record<string, Record<string, GatewayRouteSnapshot>>,
-	): string[] => {
+	/** The models Pi lists, by where their readings come from: the connected gateway's, else providers.dev's. */
+	private bySource = (models: readonly CatalogModel[]): { gateway: CatalogModel[]; direct: CatalogModel[] } => {
+		const gateway = models.filter(({ model }) => this.routes.isGatewayProvider(model.provider));
+		return { gateway, direct: models.filter((one) => !gateway.includes(one)) };
+	};
+
+	/**
+	 * Whether this extension's own client is asked: for a direct model, and always unpaired, where every model is direct
+	 * and a refresh runs as without pi-provimux, none listed included.
+	 */
+	private readsDirect = (direct: readonly CatalogModel[]): boolean => direct.length > 0 || !this.bridge.isConnected();
+
+	/** Shards the gateway's models need: the entries their routes list, and those the gateway's answers named. */
+	private gatewayProviders = (models: readonly CatalogModel[]): string[] => {
 		const needed = new Set<string>();
 		const addRef = (ref: string | null | undefined) => {
 			const split = ref ? R.splitRef(ref) : null;
 			if (split) needed.add(split.provider);
 		};
+		const routes = this.routes.gatewayRoutes();
+		for (const { model } of models) {
+			const own = Object.hasOwn(routes, model.provider) ? routes[model.provider]?.[model.id] : undefined;
+			for (const upstream of [...(own?.upstreams ?? []), ...(own?.fallbacks ?? [])]) addRef(upstream.entry);
+			for (const row of own?.accounts ?? []) for (const ref of [...row.answered, row.expected]) addRef(ref);
+		}
+		for (const upstreams of this.routes.answers.answeredBy.values()) {
+			for (const upstream of upstreams) addRef(upstream.entry);
+		}
+		return [...needed].sort();
+	};
+
+	/** Shards the direct models need: providers.dev's match of their Pi providers. */
+	private directProviders = (models: readonly CatalogModel[], catalog: R.ReadingsCatalog): string[] => {
+		const needed = new Set<string>();
 		for (const { model, subscribed } of models) {
-			const route = Object.hasOwn(gatewayRoutes, model.provider) ? gatewayRoutes[model.provider] : undefined;
-			if (route || this.routes.isGatewayProvider(model.provider)) {
-				const own = route?.[model.id];
-				for (const upstream of [...(own?.upstreams ?? []), ...(own?.fallbacks ?? [])]) addRef(upstream.entry);
-				for (const row of own?.accounts ?? []) for (const ref of [...row.answered, row.expected]) addRef(ref);
-				continue;
-			}
 			const mapped = piRouteProviders(catalog, model.provider, subscribed);
 			if (mapped) {
 				for (const id of mapped) if (R.isProviderId(id)) needed.add(id);
 			} else if (catalog.meta === null && R.isProviderId(model.provider)) {
 				// Before meta arrives on a cold start, pass direct provider ids that may already match a shard
-				// (so cold paired boot coalesces `/meta` + `/readings/<provider>` in a single round).
+				// (so a cold start asks `/meta` + `/readings/<provider>` in a single round).
 				needed.add(model.provider);
 			}
-		}
-		for (const upstreams of this.routes.answers.answeredBy.values()) {
-			for (const upstream of upstreams) addRef(upstream.entry);
 		}
 		return [...needed].sort();
 	};
@@ -131,7 +165,7 @@ export class CatalogSync {
 	removeOverrides = (): void => {
 		withSettingsLock(settingsPath(this.state.agentDir), () => {
 			if (!this.state.config.modelData) {
-				this.writeOverrides(R.createReadingsCatalog(null, [], true), [], new Date().toISOString());
+				this.writeOverrides(EMPTY_CATALOG, [], new Date().toISOString());
 			}
 		});
 	};
@@ -155,10 +189,62 @@ export class CatalogSync {
 
 	canRefreshData = (ctx: ExtensionContext): boolean => this.state.config.modelData && ctx.hasUI && !isOfflineEnv();
 
-	missingProviders = (ctx: ExtensionContext, catalog: R.ReadingsCatalog): string[] => {
-		const needed = this.neededProviders(this.catalogModels(ctx), catalog, this.routes.gatewayRoutes());
-		if (catalog.meta === null) return needed;
-		return needed.filter((provider) => catalog.isListedProvider(provider) && !catalog.hasProvider(provider));
+	/** The catalogs the listed models read now, each with the shards it lacks for them. */
+	private held = (models: readonly CatalogModel[]): Array<{ catalog: R.ReadingsCatalog; missing: string[] }> => {
+		const { gateway, direct } = this.bySource(models);
+		const held: Array<{ catalog: R.ReadingsCatalog; missing: string[] }> = [];
+		if (gateway.length > 0) {
+			const catalog = this.bridge.gatewayReadings();
+			held.push({ catalog, missing: unheld(catalog, this.gatewayProviders(gateway)) });
+		}
+		if (this.readsDirect(direct)) {
+			const catalog = getDirectClient(this.state.profile).getCatalog();
+			held.push({ catalog, missing: unheld(catalog, this.directProviders(direct, catalog)) });
+		}
+		return held;
+	};
+
+	/** The gateway's part of a refresh: through `pi-provimux`, from its gateway alone. */
+	private refreshGateway = async (
+		models: readonly CatalogModel[],
+		options: R.EnsureProvidersOptions,
+	): Promise<SourceRound> => {
+		const before = this.bridge.gatewayReadings();
+		const providers = this.gatewayProviders(models);
+		const after = await this.bridge.ensureGatewayReadings(providers, options);
+		return { before, after, providers };
+	};
+
+	/** The direct models' part of a refresh: this extension's own client on providers.dev; a warning fails it. */
+	private refreshDirect = async (
+		models: readonly CatalogModel[],
+		options: R.EnsureProvidersOptions,
+		checkOn: () => void,
+	): Promise<SourceRound> => {
+		const start = this.state.profile.start;
+		const client = getDirectClient(this.state.profile);
+		const ensure = async (providers: readonly string[], force: boolean) => {
+			start.lastWarning = undefined;
+			const catalog = await client.ensureProviders(providers, { ...options, force });
+			checkOn();
+			const warning = start.lastWarning;
+			start.lastWarning = undefined;
+			if (warning) throw new Error(warning);
+			return catalog;
+		};
+		const before = client.getCatalog();
+		const initial = this.directProviders(models, before);
+		let after = await ensure(initial, options.force === true);
+		// If meta was just loaded (or updated) and pi_routes reveals additional shards (e.g. `claude-subscription`),
+		// fetch only those missing shards on the already-fresh generation (zero extra `/meta` round-trips).
+		const followUp = this.directProviders(models, after).filter(
+			(p) => after.isListedProvider(p) && !after.hasProvider(p),
+		);
+		if (followUp.length > 0) after = await ensure(followUp, false);
+		if (after.snapshot === null && !isOfflineEnv()) {
+			throw new Error("providers.dev v3 catalog could not be fetched");
+		}
+		return { before, after, providers: [...initial, ...followUp] };
 	};
 
 	refreshData = (ctx: ExtensionContext, force: boolean): Promise<DataSummary> => {
@@ -170,89 +256,61 @@ export class CatalogSync {
 		const run = (async (): Promise<DataSummary> => {
 			checkOn();
 			const available = this.catalogModels(ctx);
+			const { gateway, direct } = this.bySource(available);
 			const currentModel = force ? ctx.model : undefined;
 			const currentSubscription = currentModel !== undefined && subscriptionReader(ctx)(currentModel);
-			const beforeCatalog = this.bridge.getReadingsCatalog();
-			const beforeSnap = beforeCatalog.snapshot;
-			const beforeRoutes = canonical(beforeCatalog.meta?.directory.pi_routes ?? null);
-			const gwRoutes = this.routes.gatewayRoutes();
-			const initialNeeded = this.neededProviders(available, beforeCatalog, gwRoutes);
+			const options = { force, signal: controller.signal, shouldCommit: () => this.state.dataOnNow() };
 
-			let nextCatalog = await this.bridge.ensureReadingsProviders(initialNeeded, {
-				force,
-				signal: controller.signal,
-				shouldCommit: () => this.state.dataOnNow(),
-			});
+			const gatewayRound = gateway.length > 0 ? await this.refreshGateway(gateway, options) : undefined;
 			checkOn();
-			if (!this.bridge.isConnected() && this.state.profile.start.lastWarning) {
-				const warning = this.state.profile.start.lastWarning;
-				this.state.profile.start.lastWarning = undefined;
-				throw new Error(warning);
-			}
-
-			// If meta was just loaded (or updated) and pi_routes reveals additional shards (e.g. `claude-subscription`),
-			// fetch only those missing shards on the already-fresh generation (zero extra `/meta` round-trips).
-			const afterGwRoutes = this.routes.gatewayRoutes();
-			const followUpNeeded = this.neededProviders(available, nextCatalog, afterGwRoutes).filter(
-				(p) => nextCatalog.isListedProvider(p) && !nextCatalog.hasProvider(p),
-			);
-			if (followUpNeeded.length > 0) {
-				nextCatalog = await this.bridge.ensureReadingsProviders(followUpNeeded, {
-					signal: controller.signal,
-					shouldCommit: () => this.state.dataOnNow(),
-				});
-				checkOn();
-				if (!this.bridge.isConnected() && this.state.profile.start.lastWarning) {
-					const warning = this.state.profile.start.lastWarning;
-					this.state.profile.start.lastWarning = undefined;
-					throw new Error(warning);
-				}
-			}
-
-			if (nextCatalog.snapshot === null && !isOfflineEnv()) {
-				throw new Error("providers.dev v3 catalog could not be fetched");
-			}
+			const directRound = this.readsDirect(direct) ? await this.refreshDirect(direct, options, checkOn) : undefined;
 
 			const at = new Date().toISOString();
-			const hadStandaloneHeld =
-				this.state.profile.start.heldCatalog?.snapshot !== null &&
-				this.state.profile.start.heldCatalog !== undefined;
-			if (!this.bridge.isConnected() && !hadStandaloneHeld && nextCatalog.snapshot !== null) {
-				this.state.profile.start.heldCatalog = nextCatalog;
-				this.state.profile.start.at = at;
+			const start = this.state.profile.start;
+			if (directRound && !start.heldCatalog?.snapshot && directRound.after.snapshot !== null) {
+				start.heldCatalog = directRound.after;
+				start.at = at;
 				const stamp = diskStampOf(R.readingsCachePath(this.state.agentDir));
-				if (stamp !== undefined) this.state.profile.start.liveDisk = { stamp, catalog: nextCatalog };
+				if (stamp !== undefined) start.liveDisk = { stamp, catalog: directRound.after };
 			}
-			this.state.profile.start.checkedAt = Date.now();
+			start.checkedAt = Date.now();
 
 			const models = withSettingsLock(settingsPath(this.state.agentDir), () => {
 				try {
-					return this.writeOverrides(nextCatalog, available, at);
+					return this.writeOverrides(directRound?.after ?? EMPTY_CATALOG, available, at);
 				} catch (error) {
 					throw new DataNotApplied("models.json unchanged", error);
 				}
 			});
+			if (gatewayRound && gatewayRound.after.snapshot === null && !isOfflineEnv()) throw new GatewayReadingsUnread();
 
-			const changedSnap =
-				beforeSnap?.dataset_version !== nextCatalog.snapshot?.dataset_version ||
-				beforeSnap?.generated_at !== nextCatalog.snapshot?.generated_at;
-			const allProviders = [...new Set([...initialNeeded, ...followUpNeeded])].sort();
-			const providers = allProviders.filter(
-				(p) => nextCatalog.hasProvider(p) && (!beforeCatalog.hasProvider(p) || changedSnap),
+			const rounds = [gatewayRound, directRound].filter((round): round is SourceRound => round !== undefined);
+			const providers = rounds.flatMap((round) =>
+				round.providers.filter(
+					(p) => round.after.hasProvider(p) && (!round.before.hasProvider(p) || snapshotMoved(round)),
+				),
 			);
-			const matchChanged = beforeRoutes !== canonical(nextCatalog.meta?.directory.pi_routes ?? null);
+			const routesOf = (catalog: R.ReadingsCatalog) => canonical(catalog.meta?.directory.pi_routes ?? null);
+			const datasets = rounds.flatMap((round) => round.after.snapshot?.dataset_version ?? []);
 			let current: string | undefined;
 			if (currentModel) {
+				const round = this.routes.isGatewayProvider(currentModel.provider) ? gatewayRound : directRound;
+				const beforeCatalog = round?.before ?? this.routes.catalog(currentModel.provider);
 				const before = this.describeModelInCatalog(currentModel, currentSubscription, beforeCatalog, at);
-				const after = this.describeModelInCatalog(currentModel, currentSubscription, nextCatalog, at);
+				const after = this.describeModelInCatalog(
+					currentModel,
+					currentSubscription,
+					round?.after ?? beforeCatalog,
+					at,
+				);
 				current = before === after ? after : `Before: ${before}\nNext start: ${after}`;
 			}
 			return {
 				models,
-				dataset: nextCatalog.snapshot?.dataset_version,
-				downloaded: changedSnap || providers.length > 0 || (beforeSnap === null && nextCatalog.snapshot !== null),
-				providers,
-				matchChanged,
+				dataset: datasets.length > 0 ? [...new Set(datasets)].join(", ") : undefined,
+				downloaded: rounds.some(snapshotMoved) || providers.length > 0,
+				providers: [...new Set(providers)].sort(),
+				matchChanged: directRound !== undefined && routesOf(directRound.before) !== routesOf(directRound.after),
 				current,
 			};
 		})().finally(() => {
@@ -297,8 +355,9 @@ export class CatalogSync {
 		} catch (error) {
 			if (error instanceof RefreshAborted || !this.state.config.modelData) return;
 			this.state.dataError = error instanceof Error ? error.message : String(error);
+			const source = error instanceof GatewayReadingsUnread ? "the Provimux gateway" : "providers.dev";
 			const text = !(error instanceof DataNotApplied)
-				? `pi-cache-keeper could not fetch the model data from providers.dev: ${this.state.dataError}. The data fetched before stays in use; /cache-keeper-refresh tries again.`
+				? `pi-cache-keeper could not fetch the model data from ${source}: ${this.state.dataError}. The data fetched before stays in use; /cache-keeper-refresh tries again.`
 				: error.stage === "not saved"
 					? `pi-cache-keeper fetched the model data from providers.dev but could not save it: ${this.state.dataError}. /cache-keeper-refresh tries again.`
 					: `pi-cache-keeper fetched and saved the model data from providers.dev but could not update ${modelsPathLabel(this.state.agentDir)}: ${this.state.dataError}. /cache-keeper-refresh tries again.\nRestart Pi to use them`;
@@ -312,8 +371,8 @@ export class CatalogSync {
 
 	fetchMissingProviders = (ctx: ExtensionContext): void => {
 		if (this.state.dataRefresh || !this.canRefreshData(ctx)) return;
-		const catalog = this.bridge.getReadingsCatalog();
-		if (this.missingProviders(ctx, catalog).length > 0) void this.refreshAndReport(ctx, false, false);
+		const held = this.held(this.catalogModels(ctx));
+		if (held.some(({ missing }) => missing.length > 0)) void this.refreshAndReport(ctx, false, false);
 	};
 
 	refreshDataIfDue = (ctx: ExtensionContext): void => {
@@ -324,14 +383,15 @@ export class CatalogSync {
 			return;
 		}
 		if (!this.canRefreshData(ctx)) return;
-		const live = this.bridge.getReadingsCatalog();
-		const checkedAt = this.state.profile.start.checkedAt ?? this.bridge.getCheckedAtMs();
-		if (this.state.profile.start.checkedAt === undefined && checkedAt !== undefined) {
-			this.state.profile.start.checkedAt = checkedAt;
+		const models = this.catalogModels(ctx);
+		const start = this.state.profile.start;
+		// Before this process refreshed: when the direct cache was last checked, where a direct model reads it.
+		if (start.checkedAt === undefined && this.readsDirect(this.bySource(models).direct)) {
+			start.checkedAt = getDirectClient(this.state.profile).getCheckedAtMs();
 		}
-		const missing = this.missingProviders(ctx, live);
-		const stale = checkedAt !== undefined && Date.now() - checkedAt > DATA_MAX_AGE_MS;
-		const due = live.snapshot === null || stale || missing.length > 0;
+		const stale = start.checkedAt !== undefined && Date.now() - start.checkedAt > DATA_MAX_AGE_MS;
+		const due =
+			stale || this.held(models).some(({ catalog, missing }) => catalog.snapshot === null || missing.length > 0);
 		if (due && !this.state.dataRefresh) void this.refreshAndReport(ctx, false, false);
 	};
 }

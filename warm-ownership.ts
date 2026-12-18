@@ -95,9 +95,12 @@ export function evaluatePeriodOwnership(
 	const request = answerRequest && answerRequest.answeredAt === facts.answeredAt ? answerRequest : undefined;
 	const activeApi = request?.model.api ?? model?.api;
 	const supportedApi = activeApi !== undefined && FETCH_APIS.has(activeApi);
-	const liveCatalog = routes.liveCatalog();
+	const liveCatalog = model ? routes.liveCatalog(model.provider) : undefined;
 	const knownEntry =
-		liveCatalog.snapshot !== null && currentRoute !== undefined && reached(liveCatalog, currentRoute).length > 0;
+		liveCatalog !== undefined &&
+		liveCatalog.snapshot !== null &&
+		currentRoute !== undefined &&
+		reached(liveCatalog, currentRoute).length > 0;
 	if (!facts.lifetime) {
 		const askedLong =
 			answerRequest !== undefined && (answerRequest.tier === "long" || answerRequest.cache?.tier === "long");

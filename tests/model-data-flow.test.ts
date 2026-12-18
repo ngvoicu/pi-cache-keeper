@@ -390,6 +390,9 @@ function harness(
 
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 
+const shardsIn = (path: string): string[] =>
+	Object.keys((JSON.parse(readFileSync(path, "utf8")) as R.ReadingsDiskCache).providers).sort();
+
 const providersAsked = (h: ReturnType<typeof harness>) =>
 	[
 		...new Set(
@@ -401,7 +404,7 @@ const providersAsked = (h: ReturnType<typeof harness>) =>
 		),
 	].sort();
 
-test("paired session start fetches via provimux bridge without writing cache-keeper-readings.json, writes overrides only for direct models", async () => {
+test("paired session start reads the gateway's models through the provimux bridge and Pi's own from providers.dev into cache-keeper-readings.json, writes overrides only for direct models", async () => {
 	const h = harness({ withBridge: true });
 	assert.equal(h.requests.length, 0);
 	h.handlers.get("session_start")!({ reason: "startup" }, h.ctx);
@@ -413,8 +416,9 @@ test("paired session start fetches via provimux bridge without writing cache-kee
 	assert.ok(providersAsked(h).includes("devin"));
 	assert.ok(providersAsked(h).includes("openai"));
 	assert.ok(providersAsked(h).includes("openai-codex"));
-	assert.equal(existsSync(sharedCachePath), true, "paired host writes providers-dev-readings.json");
-	assert.equal(existsSync(cachePath), false, "paired mode writes zero cache-keeper-readings.json");
+	// Each source holds its own models' shards: the gateway's (through pi-provimux's host), and Pi's own providers'.
+	assert.deepEqual(shardsIn(sharedCachePath), ["claude-subscription", "devin", "openai", "openai-codex"]);
+	assert.deepEqual(shardsIn(cachePath), ["anthropic", "claude-subscription", "openai-codex"]);
 
 	assert.deepEqual(h.overrides(), {
 		"openai-codex": {

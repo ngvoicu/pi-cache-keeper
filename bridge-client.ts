@@ -2,9 +2,9 @@
  * Consumer side of `provimux:bridge:v4` over `pi.events` (matching `pi-provimux` `extensions/bridge.ts`).
  *
  * Strictly filters by `(canonicalAgentDir, instanceScope)`, supports order-independent handshake
- * (`provimux-first` via `discover` and `keeper-first` via `ready`), coalesces readings shards
- * through `pi-provimux` while paired (zero `cache-keeper-readings.json` written), gates routes /
- * capabilities / auth headers / outcomes while `rebindPending` is true, and exposes
+ * (`provimux-first` via `discover` and `keeper-first` via `ready`), reads the gateway's readings
+ * through `pi-provimux` (its gateway's `/v1/provimux/readings/v3/`, for the gateway's own models only),
+ * gates routes / capabilities / auth headers / outcomes while `rebindPending` is true, and exposes
  * `registerKeeperFetch` passthrough for guarded keeper sends (`keeper-pin.ts`).
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -28,7 +28,8 @@ import {
 	type Upstream,
 } from "./models-overrides.ts";
 import * as R from "./readings/index.ts";
-import { getStandaloneClient, type ProfileRuntime } from "./runtime.ts";
+import type { ProfileRuntime } from "./runtime.ts";
+import { EMPTY_CATALOG } from "./shown-routes.ts";
 
 export { PROVIMUX_BRIDGE_CHANNEL, PROVIMUX_BRIDGE_VERSION } from "./bridge-contract.ts";
 export type {
@@ -162,10 +163,9 @@ export function upstreamFromReceipt(receipt: R.AnsweredAttempt, route: ModelRout
 export interface BridgeClientOptions {
 	readonly pi: ExtensionAPI;
 	readonly profile: ProfileRuntime;
-	readonly standaloneFetch?: typeof fetch;
 }
 
-/** Instance-scoped `provimux:bridge:v4` consumer with lazy standalone `ReadingsClient` fallback. */
+/** Instance-scoped `provimux:bridge:v4` consumer. */
 export class ProvimuxBridgeClient {
 	private readonly agentDir: string;
 	private readonly instanceScope?: string;
@@ -271,39 +271,24 @@ export class ProvimuxBridgeClient {
 		return this.disposed || !this.bridge || this.isRebindPending() ? EMPTY_ROUTES : this.bridge.getAllModelRoutes();
 	}
 
-	/** Shared-first v3 `ReadingsCatalog`: paired host first, else lazy standalone `ReadingsClient`. */
-	getReadingsCatalog(): R.ReadingsCatalog {
-		return this.bridge
-			? this.bridge.getReadingsCatalog()
-			: getStandaloneClient(this.clientOptions.profile, this.clientOptions.standaloneFetch).getCatalog();
+	/** The gateway's v3 readings as `pi-provimux` holds them; none while unpaired. */
+	gatewayReadings(): R.ReadingsCatalog {
+		return this.getBridge()?.getReadingsCatalog() ?? EMPTY_CATALOG;
 	}
 
-	/** Shared-first shard coalescing: reuses `pi-provimux`'s live `ReadingsClient` when paired. */
-	getCheckedAtMs(): number | undefined {
-		if (this.bridge) return undefined;
-		return getStandaloneClient(this.clientOptions.profile, this.clientOptions.standaloneFetch).getCheckedAtMs();
-	}
-
-	async ensureReadingsProviders(
+	/** Loads the gateway's shards through `pi-provimux`, which asks its gateway alone; none while unpaired. */
+	async ensureGatewayReadings(
 		providers: readonly string[],
 		options?: Readonly<R.EnsureProvidersOptions>,
 	): Promise<R.ReadingsCatalog> {
-		if (this.bridge) {
-			const forwarded: R.EnsureProvidersOptions = {
-				...(options?.force !== undefined ? { force: options.force } : {}),
-				...(options?.signal !== undefined ? { signal: options.signal } : {}),
-				...(options?.shouldCommit !== undefined ? { shouldCommit: options.shouldCommit } : {}),
-			};
-			return this.bridge.ensureReadingsProviders(
-				providers,
-				Object.keys(forwarded).length > 0 ? forwarded : undefined,
-			);
-		}
-		this.clientOptions.profile.start.lastWarning = undefined;
-		return getStandaloneClient(this.clientOptions.profile, this.clientOptions.standaloneFetch).ensureProviders(
-			providers,
-			options,
-		);
+		const bridge = this.getBridge();
+		if (!bridge) return EMPTY_CATALOG;
+		const forwarded: R.EnsureProvidersOptions = {
+			...(options?.force !== undefined ? { force: options.force } : {}),
+			...(options?.signal !== undefined ? { signal: options.signal } : {}),
+			...(options?.shouldCommit !== undefined ? { shouldCommit: options.shouldCommit } : {}),
+		};
+		return bridge.ensureReadingsProviders(providers, Object.keys(forwarded).length > 0 ? forwarded : undefined);
 	}
 
 	supportsKeeperOutcomes(): boolean {

@@ -480,7 +480,7 @@ export function catalogOf(readings: readonly FixtureReading[], extra: StoreExtra
 
 function clearStartState(p: ReturnType<typeof getProfileRuntime>): void {
 	p.start.at = new Date().toISOString();
-	p.start.standaloneClient = undefined;
+	p.start.directClient = undefined;
 	p.start.heldCatalog = undefined;
 	p.start.checkedAt = undefined;
 	p.start.lastWarning = undefined;

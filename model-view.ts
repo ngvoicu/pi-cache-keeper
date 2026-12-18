@@ -84,7 +84,7 @@ export function modelViewOf(
 	clock.state.lastCtx = ctx;
 	const entries = ctx.sessionManager.getBranch();
 	const bridge = model.api === BRIDGE_API;
-	const catalog = clock.routes.catalog();
+	const catalog = clock.routes.catalog(model.provider);
 	const fetched = catalog.snapshot !== null;
 	const request = clock.routes.requestOf(model);
 	const lastAnswer = clock.routes.answers.lastServed(ctx, model);

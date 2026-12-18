@@ -114,7 +114,7 @@ export class PaidGate {
 		forLedger = false,
 		peek = false,
 	): DispatchInput | Extract<Verdict, { ok: false }> => {
-		const held = this.routes.catalog();
+		const held = this.routes.catalog(ask.model.provider);
 		const isGateway = this.routes.isGatewayProvider(ask.model.provider);
 		if (isGateway && !forLedger && this.routes.gatewayUnconfirmed(ask.model.provider))
 			return { ok: false as const, reason: REFUSED.gatewayUnconfirmed, halt: false };
@@ -265,7 +265,7 @@ export class PaidGate {
 		const input = this.dispatchInput(kind, ctx, ask);
 		let verdict = this.billedAsAtIdle(ask, "ok" in input ? input : mayDispatch(input));
 		if (verdict.ok && kind === "refresh" && !("ok" in input)) {
-			const liveRefusal = this.liveRefreshLifetimeRefusal(input, this.routes.liveCatalog());
+			const liveRefusal = this.liveRefreshLifetimeRefusal(input, this.routes.liveCatalog(ask.model.provider));
 			if (liveRefusal) verdict = liveRefusal;
 		}
 		if (!verdict.ok && verdict.halt) this.state.paidHalted = verdict.reason;

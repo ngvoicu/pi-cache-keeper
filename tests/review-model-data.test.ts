@@ -370,7 +370,7 @@ test("the ownership record is merged under the settings lock across windows, and
 	rmSync(modelsPath, { force: true });
 });
 
-test("turning model data on in the menu fetches via shared provimux:bridge:v4 and updates gateway footer in the same session", async () => {
+test("turning model data on in the menu fetches the gateway's readings via provimux:bridge:v4, Pi's own from providers.dev, and updates gateway footer in the same session", async () => {
 	rmSync(cachePath, { force: true });
 	rmSync(R.readingsCachePath(dir, "providers-dev-readings.json"), { force: true });
 	rmSync(modelsPath, { force: true });
@@ -384,7 +384,12 @@ test("turning model data on in the menu fetches via shared provimux:bridge:v4 an
 	assert.equal(read(settingsPath).cacheKeeper.modelData, true);
 	assert.ok(h.emitted.includes(PROVIMUX_BRIDGE_CHANNEL));
 	assert.ok(h.requests.length > 0);
-	assert.equal(existsSync(cachePath), false, "paired mode writes zero cache-keeper-readings.json");
+	// Pi's own providers' models read providers.dev's readings into this extension's file, paired or not.
+	assert.deepEqual(Object.keys((read(cachePath) as R.ReadingsDiskCache).providers).sort(), [
+		"anthropic",
+		"claude-subscription",
+		"openai-codex",
+	]);
 	assert.equal(
 		h.statuses.get("cache-keeper"),
 		"short 5m · long unknown · sub or api $2/$10 per M, billing not established",

@@ -13,7 +13,7 @@ import { mayDispatch, REFUSED } from "../dispatch.ts";
 import { FIVE_MINUTES_MS, ONE_HOUR_MS, written } from "../lifetime-evidence.ts";
 import { PaidGate } from "../paid-gate.ts";
 import * as R from "../readings/index.ts";
-import { diskStampOf, readStandaloneLiveCatalog } from "../runtime.ts";
+import { diskStampOf, readDirectLiveCatalog } from "../runtime.ts";
 import { claudeBlockFromPayload, EMPTY_CATALOG, piRoute } from "../shown.ts";
 import { describeTrace } from "../trace-log.ts";
 import {
@@ -727,7 +727,7 @@ test("paired live catalog shrink, zero, or null stops warming and keeps Pi stopp
 	}
 });
 
-test("readStandaloneLiveCatalog caches by statSync stamp (0 re-reads when unchanged, re-reads same-size shrink)", () => {
+test("readDirectLiveCatalog caches by statSync stamp (0 re-reads when unchanged, re-reads same-size shrink)", () => {
 	const tmp = mkdtempSync(join(tmpdir(), "pck-live-stat-"));
 	try {
 		const r3600 = summary(SONNET_ENTRY, {
@@ -754,16 +754,16 @@ test("readStandaloneLiveCatalog caches by statSync stamp (0 re-reads when unchan
 				liveDisk: undefined as { stamp: string; catalog: R.ReadingsCatalog } | undefined,
 			},
 		};
-		const first = readStandaloneLiveCatalog(profile as never, EMPTY_CATALOG, EMPTY_CATALOG);
+		const first = readDirectLiveCatalog(profile as never, EMPTY_CATALOG, EMPTY_CATALOG);
 		assert.equal(first.snapshot?.dataset_version, "v1");
 		const stamp1 = diskStampOf(cacheFile);
 		assert.ok(stamp1);
 		// Second call with unchanged file returns the exact same object reference (zero re-parse).
-		const second = readStandaloneLiveCatalog(profile as never, first, EMPTY_CATALOG);
+		const second = readDirectLiveCatalog(profile as never, first, EMPTY_CATALOG);
 		assert.strictEqual(second, first, "unchanged disk file returns exact cached catalog reference");
 		// Overwrite with same byte length (3600 -> 1800, "v1" -> "v2").
 		writeStore(tmp, store([r1800], { datasetVersion: "v2" }));
-		const third = readStandaloneLiveCatalog(profile as never, first, EMPTY_CATALOG);
+		const third = readDirectLiveCatalog(profile as never, first, EMPTY_CATALOG);
 		assert.notStrictEqual(third, first, "changed disk file re-reads catalog");
 		assert.equal(third.snapshot?.dataset_version, "v2");
 	} finally {

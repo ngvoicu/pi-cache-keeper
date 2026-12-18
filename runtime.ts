@@ -53,15 +53,18 @@ export interface StopSeen {
 /** Cached startup state surviving `/reload`, `/new`, `/resume`, and `/fork` for one `(agentDir, instanceScope)`. */
 export interface StartState {
 	at: string;
-	/** Lazily created standalone v3 client — never instantiated while paired with `pi-provimux`. */
-	standaloneClient?: ReadingsClient;
-	/** Held standalone catalog fixed for this process once first populated (updated only on initial cold fill). */
+	/**
+	 * This extension's own providers.dev v3 client, for the models no Provimux gateway serves: created lazily, at the first
+	 * such model, so a session of the gateway's models alone asks providers.dev nothing and writes no cache file.
+	 */
+	directClient?: ReadingsClient;
+	/** Held direct catalog fixed for this process once first populated (updated only on initial cold fill). */
 	heldCatalog?: ReadingsCatalog;
-	/** Disk cache stat stamp + parsed catalog, re-read strictly when `statSync` detects a change. */
+	/** Direct disk cache stat stamp + parsed catalog, re-read strictly when `statSync` detects a change. */
 	liveDisk?: { stamp: string; catalog: ReadingsCatalog; source?: ReadingsCatalog };
-	/** Snapshot timestamp when standalone cache was last checked (ms since epoch), if known. */
+	/** When this process last refreshed the model data (ms since epoch), else when the direct cache was, if known. */
 	checkedAt?: number;
-	/** Most recent warning emitted by standalone `ReadingsClient.ensureProviders`. */
+	/** Most recent warning emitted by the direct `ReadingsClient.ensureProviders`. */
 	lastWarning?: string;
 	/**
 	 * What this extension owned in `models.json` (`cache-keeper-overrides.json`) when this process first loaded it. Pi's
@@ -169,22 +172,22 @@ export function getProfileRuntime(agentDir: string, instanceScope?: string): Pro
 	return profile;
 }
 
-/** Lazily obtain the standalone `ReadingsClient` saving `tmp/cache-keeper-readings.json` (`0600`). */
-export function getStandaloneClient(profile: ProfileRuntime, fetchImpl?: typeof fetch): ReadingsClient {
-	if (!profile.start.standaloneClient) {
-		profile.start.standaloneClient = new ReadingsClient({
+/** Lazily obtain the direct providers.dev `ReadingsClient` saving `tmp/cache-keeper-readings.json` (`0600`). */
+export function getDirectClient(profile: ProfileRuntime): ReadingsClient {
+	if (!profile.start.directClient) {
+		profile.start.directClient = new ReadingsClient({
 			agentDir: profile.agentDir,
-			fetch: fetchImpl ?? ((input, init) => globalThis.fetch(input, init)),
+			fetch: (input, init) => globalThis.fetch(input, init),
 			now: () => Date.now(),
 			onWarning: (message) => {
 				profile.start.lastWarning = message;
 			},
 		});
 	}
-	return profile.start.standaloneClient;
+	return profile.start.directClient;
 }
 
-/** Cheap `statSync` stamp for standalone disk cache change detection (zero file reads when unchanged). */
+/** Cheap `statSync` stamp for direct disk cache change detection (zero file reads when unchanged). */
 export function diskStampOf(path: string): string | undefined {
 	try {
 		const st = statSync(path, { bigint: true });
@@ -195,10 +198,10 @@ export function diskStampOf(path: string): string | undefined {
 }
 
 /**
- * Live standalone `ReadingsCatalog` for period-validity, expiry, and dispatch checks: checks `statSync(cachePath)`
+ * Live direct `ReadingsCatalog` for period-validity, expiry, and dispatch checks: checks `statSync(cachePath)`
  * and re-reads/parses the disk file ONLY when its `mtimeNs`/`ctimeNs`/`size`/`ino` changed (zero timers, zero watch).
  */
-export function readStandaloneLiveCatalog(
+export function readDirectLiveCatalog(
 	profile: ProfileRuntime,
 	held: ReadingsCatalog,
 	inMemory: ReadingsCatalog,

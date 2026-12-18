@@ -59,7 +59,7 @@ function requestProblem(captured: boolean, view: CacheView | undefined): string 
  * (30 min to 12 h, say) cannot time a cache written under the old one.
  */
 export const publishedLifetime = (routes: RouteReader, model: Model<Api>, request: CapturedRequest): number | null =>
-	routes.readFor(model, undefined, { request }, undefined, routes.liveCatalog()).values.lifetime_s;
+	routes.readFor(model, undefined, { request }, undefined, routes.liveCatalog(model.provider)).values.lifetime_s;
 
 /**
  * The lifetimes, in ms, a request's own cache markers state (OpenAI's and Kimi's `ttl`), each as it is timed: a published
@@ -159,7 +159,7 @@ export function expiryFacts(
 		routes.servedNow(model),
 		{ request, ...(tokens !== undefined ? { tokens } : {}) },
 		undefined,
-		routes.liveCatalog(),
+		routes.liveCatalog(model.provider),
 	);
 	const answered = state.answerRequest;
 	const written = answered?.model.provider === model.provider && answered.model.id === model.id ? answered : undefined;

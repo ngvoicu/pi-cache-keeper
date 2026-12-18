@@ -32,6 +32,7 @@ import {
 	type KeeperState,
 } from "./profile-state.ts";
 import { piWarmMisfit } from "./pi-warm-fit.ts";
+import type * as R from "./readings/index.ts";
 import { profileFacts, writePrices } from "./request-retention.ts";
 import type { RouteReader } from "./route-reader.ts";
 import {
@@ -348,22 +349,23 @@ export class StatusNotes {
 		return `by /cache-keeper-stop at ${hhmm(p.stopped.at)}, until your next message: nothing is sent to keep this window's cache warm, and Pi's own warming is told to stop when it asks${expiry}${amounts}`;
 	};
 
-	describeRead = (read: { route: Route; values: ShownValues }): string =>
-		describeValues(read.values, lowerBounds(this.routes.catalog(), read.route, read.values));
+	describeRead = (read: { route: Route; values: ShownValues; catalog: R.ReadingsCatalog }): string =>
+		describeValues(read.values, lowerBounds(read.catalog, read.route, read.values));
 
 	dataNote = (ctx: ExtensionContext): string => {
 		if (!this.state.config.modelData) {
 			return "off. Model data is off, so pi-cache-keeper knows no lifetimes or prices; compaction and warming are left to Pi.";
 		}
+		const model = ctx.model;
+		if (!model) return "no model";
 		const failed = this.state.dataError ? `; the last refresh failed: ${this.state.dataError}` : "";
-		const catalog = this.routes.catalog();
+		const catalog = this.routes.catalog(model.provider);
 		const snap = catalog.snapshot;
 		const checkedAt = this.state.profile.start.checkedAt ?? (snap ? Date.parse(snap.generated_at) : undefined);
+		const via = this.routes.isGatewayProvider(model.provider) ? ", read through the Provimux gateway" : "";
 		const checked = !snap
-			? `not fetched yet${failed}; /cache-keeper-refresh fetches it`
-			: `dataset ${snap.dataset_version.slice(0, 8) || "unknown"}, checked ${formatDuration(Math.max(0, Date.now() - (checkedAt ?? Date.now())))} ago${failed}; /cache-keeper-refresh fetches it again`;
-		const model = ctx.model;
-		if (!model) return `no model (${checked})`;
+			? `not fetched yet${via}${failed}; /cache-keeper-refresh fetches it`
+			: `dataset ${snap.dataset_version.slice(0, 8) || "unknown"}${via}, checked ${formatDuration(Math.max(0, Date.now() - (checkedAt ?? Date.now())))} ago${failed}; /cache-keeper-refresh fetches it again`;
 		const size = inputTokensOf(ctx.sessionManager.getBranch(), model);
 		const configured = this.routes.readFor(model, undefined, {
 			request: this.routes.requestOf(model),

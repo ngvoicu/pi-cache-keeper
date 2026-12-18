@@ -1,8 +1,9 @@
 // Milestone B coverage (PCKC-02 / PCKC-03 / PCKC-04):
 // - readings/cache.ts activeRound / roundUsers cold-coalescing (1 meta, 1 shard/provider, 1 disk write)
 // - provimux:bridge:v4 order-independent handshake (provimux-first & keeper-first) with real loopback server
-// - shared-first shard coalescing (providers-dev-readings.json only; zero cache-keeper-readings.json)
-// - standalone mode writes cache-keeper-readings.json with mode 0600
+// - the gateway's readings through the bridge, coalesced with pi-provimux's own (provimux-readings.json only; zero
+//   cache-keeper-readings.json and no direct client while only the gateway's shards are asked)
+// - the direct client writes cache-keeper-readings.json with mode 0600
 // - strict (canonicalAgentDir, instanceScope) filtering including symlink realpath resolution
 // - rebindPending / rebind_pending gating + settlement
 // - onConfirmedTurnOutcome: attributed (ordinary), unattributed_ordinary (clears without advancing clock), builtin_warm (isolated)
@@ -37,7 +38,7 @@ import { KeeperState } from "../profile-state.ts";
 import * as R from "../readings/index.ts";
 import { bindRuntimeRetention, resolveEffectiveRetention, streamRetentionOverride } from "../retention.ts";
 import { RouteReader } from "../route-reader.ts";
-import { getProfileRuntime } from "../runtime.ts";
+import { getDirectClient, getProfileRuntime } from "../runtime.ts";
 import { accountsRoute, claudeBlockFromPayload, piRoute, savingsPrice, shownValues } from "../shown.ts";
 import { readStop, writeStop } from "../stop-record.ts";
 import { createFakeProvimuxBridge, store, summary } from "./data-fixture.ts";
@@ -280,7 +281,7 @@ test("ReadingsClient activeRound / roundUsers coalesces staggered callers after 
 });
 
 for (const order of ["provimux-first", "keeper-first"] as const) {
-	test(`paired provimux:bridge:v4 handshake (${order}) shares 1 meta, 1 shard/provider, 1 disk write & zero keeper cache`, async (t) => {
+	test(`paired provimux:bridge:v4 handshake (${order}): the gateway's readings through the bridge share 1 meta, 1 shard, 1 disk write & zero keeper cache`, async (t) => {
 		const dir = mkdtempSync(join(tmpdir(), `pck-pair-${order}-`));
 		t.after(() => {
 			resetProfileRuntime(dir);
@@ -308,7 +309,7 @@ for (const order of ["provimux-first", "keeper-first"] as const) {
 		const srv = await startReadingsServer(disk);
 		t.after(() => srv.close());
 
-		const sharedPath = join(R.canonicalDir(dir), "tmp", "providers-dev-readings.json");
+		const sharedPath = join(R.canonicalDir(dir), "tmp", "provimux-readings.json");
 		const keeperPath = R.readingsCachePath(dir);
 		const sharedClient = new R.ReadingsClient({ cachePath: sharedPath, baseUrl: srv.baseUrl });
 
@@ -359,19 +360,32 @@ for (const order of ["provimux-first", "keeper-first"] as const) {
 		assert.equal(client.isConnected(), true);
 		assert.deepEqual(host.keeperActiveHistory, []);
 
-		// Issue concurrent provimux + keeper ensures for both paired subscription and direct Pi anthropic shard.
+		// Concurrent pi-provimux and keeper ensures of the gateway's subscription shard (and its price reference).
 		const [cProv, cKeep] = await Promise.all([
 			sharedClient.ensureProviders(["claude-subscription"]),
-			client.ensureReadingsProviders(["claude-subscription", "anthropic"]),
+			client.ensureGatewayReadings(["claude-subscription", "anthropic"]),
 		]);
 		assert.equal(cProv.hasProvider("claude-subscription"), true);
 		assert.equal(cKeep.hasProvider("claude-subscription"), true);
-		assert.equal(cKeep.hasProvider("anthropic"), true);
+		assert.equal(
+			client.gatewayReadings(),
+			sharedClient.getCatalog(),
+			"read through the bridge, as pi-provimux holds it",
+		);
 
-		// Direct non-Provimux anthropic reading resolves cleanly from the shared catalog.
-		const directVals = shownValues(
-			client.getReadingsCatalog(),
-			piRoute({ provider: "anthropic", id: "claude-fable-5-2" }, false),
+		// The gateway's model reads the gateway's readings.
+		const gatewayVals = shownValues(
+			client.gatewayReadings(),
+			accountsRoute({ id: "claude-fable-5-2" }, [
+				{
+					account: "acct-sub",
+					subscription: true,
+					answered: ["claude-subscription/claude-fable-5-2"],
+					expected: "claude-subscription/claude-fable-5-2",
+					adds: {},
+					billingMode: "included",
+				},
+			]),
 			{
 				input_tokens: 10_000,
 				lifetime: "1h",
@@ -380,24 +394,16 @@ for (const order of ["provimux-first", "keeper-first"] as const) {
 				api: "anthropic-messages",
 			},
 		);
-		assert.deepEqual(directVals.entries, ["anthropic/claude-fable-5-2"]);
-		assert.equal(directVals.lifetime_s, 3600);
+		assert.deepEqual(gatewayVals.entries, ["claude-subscription/claude-fable-5-2"]);
+		assert.equal(gatewayVals.lifetime_s, 3600);
 
-		// Exactly 1 /meta, 1 fetch per shard, shared file exists, keeper standalone cache NEVER created.
+		// Exactly 1 /meta, 1 fetch per shard, the gateway's file exists, the keeper's own cache NEVER created.
 		assert.equal(srv.hits.filter((h) => h === "/api/v3/meta").length, 1);
 		assert.equal(srv.hits.filter((h) => h === "/api/v3/readings/claude-subscription").length, 1);
 		assert.equal(srv.hits.filter((h) => h === "/api/v3/readings/anthropic").length, 1);
 		assert.equal(existsSync(sharedPath), true);
-		assert.equal(
-			existsSync(keeperPath),
-			false,
-			"standalone cache-keeper-readings.json must not be written when paired",
-		);
-		assert.equal(
-			profile.start.standaloneClient,
-			undefined,
-			"standalone ReadingsClient must never be created while paired",
-		);
+		assert.equal(existsSync(keeperPath), false, "cache-keeper-readings.json is not written for the gateway's shards");
+		assert.equal(profile.start.directClient, undefined, "no direct client for the gateway's shards");
 	});
 }
 
@@ -423,7 +429,7 @@ test("paired forced refresh forwards force and shouldCommit to bridge host withi
 	const srv = await startReadingsServer(disk);
 	t.after(() => srv.close());
 
-	const sharedPath = join(R.canonicalDir(dir), "tmp", "providers-dev-readings.json");
+	const sharedPath = join(R.canonicalDir(dir), "tmp", "provimux-readings.json");
 	const keeperPath = R.readingsCachePath(dir);
 	const sharedClient = new R.ReadingsClient({ cachePath: sharedPath, baseUrl: srv.baseUrl });
 
@@ -447,14 +453,14 @@ test("paired forced refresh forwards force and shouldCommit to bridge host withi
 	assert.equal(client.isConnected(), true);
 
 	// Warm initial cache (checked < 24h ago).
-	await client.ensureReadingsProviders(["anthropic"]);
+	await client.ensureGatewayReadings(["anthropic"]);
 	assert.equal(seenOpts[0], undefined);
 	assert.equal(srv.hits.filter((h) => h === "/api/v3/meta").length, 1);
 	assert.equal(srv.hits.filter((h) => h === "/api/v3/readings/anthropic").length, 1);
 	assert.equal((JSON.parse(readFileSync(sharedPath, "utf8")) as R.ReadingsDiskCache).snapshot.dataset_version, "v1");
 
 	// Unforced call inside the 24h window serves from cache without hitting the server.
-	await client.ensureReadingsProviders(["anthropic"]);
+	await client.ensureGatewayReadings(["anthropic"]);
 	assert.equal(srv.hits.filter((h) => h === "/api/v3/meta").length, 1);
 	assert.equal(srv.hits.filter((h) => h === "/api/v3/readings/anthropic").length, 1);
 
@@ -467,7 +473,7 @@ test("paired forced refresh forwards force and shouldCommit to bridge host withi
 		denyCalls++;
 		return false;
 	};
-	const deniedCat = await client.ensureReadingsProviders(["anthropic"], {
+	const deniedCat = await client.ensureGatewayReadings(["anthropic"], {
 		force: true,
 		signal: ac.signal,
 		shouldCommit: denyCommit,
@@ -491,7 +497,7 @@ test("paired forced refresh forwards force and shouldCommit to bridge host withi
 		allowCalls++;
 		return true;
 	};
-	await client.ensureReadingsProviders(["anthropic"], {
+	await client.ensureGatewayReadings(["anthropic"], {
 		force: true,
 		shouldCommit: allowCommit,
 	});
@@ -505,7 +511,7 @@ test("paired forced refresh forwards force and shouldCommit to bridge host withi
 	assert.equal(existsSync(keeperPath), false);
 });
 
-test("standalone mode writes cache-keeper-readings.json with mode 0600", async (t) => {
+test("the direct client writes cache-keeper-readings.json with mode 0600; unpaired, the bridge holds and asks no gateway readings", async (t) => {
 	const dir = mkdtempSync(join(tmpdir(), "pck-standalone-"));
 	t.after(() => {
 		resetProfileRuntime(dir);
@@ -517,20 +523,30 @@ test("standalone mode writes cache-keeper-readings.json with mode 0600", async (
 	const srv = await startReadingsServer(disk);
 	t.after(() => srv.close());
 
+	// Redirect providers.dev's base URL to the ephemeral loopback server: the direct client sends through
+	// globalThis.fetch as it is at each request.
+	const realFetch = globalThis.fetch;
+	globalThis.fetch = (input, init) => {
+		const raw = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+		return realFetch(raw.replace(R.PROVIDERS_DEV_V3_API, srv.baseUrl), init);
+	};
+	t.after(() => {
+		globalThis.fetch = realFetch;
+	});
+
 	const bus = makeBus();
 	const pi = makeFakePi(bus, { agentDir: dir });
 	const profile = getProfileRuntime(dir);
-	// Redirect providers.dev base URL to our ephemeral loopback server via custom fetch.
-	const routedFetch: typeof fetch = (input, init) => {
-		const raw = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-		return globalThis.fetch(raw.replace(R.PROVIDERS_DEV_V3_API, srv.baseUrl), init);
-	};
-	const client = new ProvimuxBridgeClient({ pi, profile, standaloneFetch: routedFetch });
+	const client = new ProvimuxBridgeClient({ pi, profile });
 	client.register();
 	t.after(() => client.dispose());
 
 	assert.equal(client.isConnected(), false);
-	const cat = await client.ensureReadingsProviders(["anthropic"]);
+	assert.equal((await client.ensureGatewayReadings(["anthropic"])).snapshot, null);
+	assert.equal(client.gatewayReadings().snapshot, null);
+	assert.deepEqual(srv.hits, [], "no gateway, no request");
+
+	const cat = await getDirectClient(profile).ensureProviders(["anthropic"]);
 	assert.equal(cat.hasProvider("anthropic"), true);
 	const keeperPath = R.readingsCachePath(dir);
 	assert.equal(existsSync(keeperPath), true);

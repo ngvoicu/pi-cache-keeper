@@ -15,7 +15,7 @@ import { carriedLifetime } from "./shown.ts";
 
 export function routedRequestCache(routes: RouteReader, model: Model<Api>, payload: Payload) {
 	const cache = requestCache(payload, routes.longFor(model)?.value);
-	const option = carriedLifetime(routes.catalog(), routes.routeOf(model), payload, model.api);
+	const option = carriedLifetime(routes.catalog(model.provider), routes.routeOf(model), payload, model.api);
 	const optionMs = ttlMs(option);
 	const written = (["short", "long"] as const).some((tier) => {
 		const wire = routes.wireFor(model, tier);

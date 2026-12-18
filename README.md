@@ -191,14 +191,14 @@ pi-provimux serves Codex accounts through a stream handler of its own, a copy of
 - **Over HTTP:** pi-provimux sends a request whose pinned permit it took over HTTP SSE through the `fetch` passed, once, whatever `PROVIMUX_TRANSPORT` says; Codex's own path, `POST /backend-api/codex/responses`, is rewritten to `POST /v1/provimux/keeper/responses` on the same origin with the pin header (no `cache`: Codex's body states no lifetime). The body must leave as plain JSON: a `Content-Encoding` header or a compressed body is refused locally. If pi-provimux does not take the permit, the stream is not called.
 - The refresh cap (16 output tokens, Codex's floor), the reuse checks (a refresh or a summary before expiry that reads nothing from the cache) and the receipt checks are those of OpenAI Responses. On an included plan, refreshes are counted against the plan, not in money.
 
-## Model data (`/api/v3/readings/{provider}`) & coalescing
+## Model data (`/api/v3/readings/{provider}`) by where a model is served
 
 `pi-cache-keeper` reads **providers.dev API v3** (`/api/v3/meta` directory + per-provider `/api/v3/readings/{provider}` shards with ETag revalidation). Only provider names are sent — no keys, prompts, model IDs, or session text.
 
 - **Conditional pricing & cache regimes:** resolves size-tiered rates (e.g. OpenAI `<= 272K` vs `> 272K`), scheduled price changes, service tiers, billing regimes (e.g. Claude quota `1h` vs usage credits `5m`), and inherited subscription reference prices (`sub, counted at $…/M`).
 - **Conservative multi-entry merge (R8):** when more than one entry can serve a model before an answer resolves it, takes the smallest window, output limit, and lifetime and the dearest whole price.
-- **Shared coalescing with `pi-provimux`:** when paired over `provimux:bridge:v4`, `pi-cache-keeper` shares `pi-provimux`'s readings fetch and cache (`providers-dev-readings.json`) and writes **zero** standalone cache file.
-- **Standalone cache:** when unpaired, lazily persists readings to `<agentDir>/tmp/cache-keeper-readings.json` (mode `0600`).
+- **The Provimux gateway's models read the gateway's readings:** paired over `provimux:bridge:v4`, a model of the gateway's reads them through `pi-provimux`, which loads them from its gateway's copy of the dataset (`/v1/provimux/readings/v3/`, saved in `provimux-readings.json`); both extensions read one generation. providers.dev is never asked for them, whether the gateway serves its readings, is down, holds no shard of an entry, or holds an older copy.
+- **Pi's own providers' models read providers.dev's:** every other model (an Anthropic key, Z.ai, Vercel…) reads them from providers.dev through this extension's own client, persisted to `<agentDir>/tmp/cache-keeper-readings.json` (mode `0600`) and written into `models.json`, paired or not, whatever the gateway does. The client starts at the first such model: a session of the gateway's models alone asks providers.dev nothing and writes no `cache-keeper-readings.json`.
 - **Process-fixed snapshot:** a running Pi process keeps its startup catalog snapshot across `/new`, `/resume`, `/fork`, and `/reload`. An empty catalog is filled once on the first successful fetch; later updates stage to disk for the next Pi start. Automatic refreshes require a UI and stop when `PI_OFFLINE` is set.
 
 ## Multi-folder SDK usage
