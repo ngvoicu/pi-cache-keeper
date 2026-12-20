@@ -33,7 +33,7 @@ export {
 	isDirectCodexModel,
 } from "./codex-wire.ts";
 
-const ALLOWED_CODEX_TRANSPORTS = new Set(["sse", "websocket", "websocket-cached", "auto"]);
+const ALLOWED_CODEX_TRANSPORTS = new Set(["sse", "ws", "websocket", "websocket-cached", "auto"]);
 
 interface PendingProbe {
 	readonly sessionId: string;

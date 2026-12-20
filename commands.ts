@@ -12,7 +12,7 @@ import { DATA_LIFETIME, lifetimeSourceText } from "./cache-state.ts";
 import { markerMs } from "./lifetime-evidence.ts";
 import { sourceWords } from "./compact-policy.ts";
 import { readSessionSettings, SESSION_SETTINGS_TYPE } from "./config.ts";
-import { unsentApi } from "./adapters.ts";
+import { isDirectCodexSseApi, unsentApi } from "./adapters.ts";
 import { FETCH_APIS, REFUSED } from "./dispatch.ts";
 import { formatDuration, formatRemaining } from "./format.ts";
 import { StatusNotes } from "./notes.ts";
@@ -274,7 +274,8 @@ export function registerCommands(deps: CommandDeps): void {
 			}
 			const found = clock.checkCachedPath(ctx, entries, model);
 			const check =
-				"reason" in found || (found.prefix && FETCH_APIS.has(found.request.model.api))
+				"reason" in found ||
+				(found.prefix && (FETCH_APIS.has(found.request.model.api) || isDirectCodexSseApi(found.request.model.api)))
 					? found
 					: { reason: unsentApi(found.request.model.api) };
 			// The price gate /compact asks first, read only: nothing is quoted or latched.

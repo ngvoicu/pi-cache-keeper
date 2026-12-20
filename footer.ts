@@ -365,20 +365,17 @@ export function footerParts(view: FooterView): Part[] {
 				: "⚠ pi-provimux bridge mismatch (update & restart Pi)";
 		parts.push(plainPart(PRIORITY.dataAlert, [wide, "⚠ update pi-provimux", ALERT], "warning"));
 	}
+	const source = data?.gateway ? "Provimux gateway" : "providers.dev";
 	if (data?.fetch === "failed")
 		parts.push(
-			plainPart(
-				PRIORITY.dataAlert,
-				["⚠ providers.dev: no data, fetch failed", "⚠ providers.dev failed", ALERT],
-				"warning",
-			),
+			plainPart(PRIORITY.dataAlert, [`⚠ ${source}: no data, fetch failed`, `⚠ ${source} failed`, ALERT], "warning"),
 		);
 	if (data?.staleMs !== undefined) {
 		parts.push(
 			plainPart(
 				PRIORITY.dataAlert,
 				[
-					`⚠ providers.dev refresh failed: data ${ageText(data.staleMs)} old`,
+					`⚠ ${data.gateway ? "Provimux" : source} refresh failed: data ${ageText(data.staleMs)} old`,
 					`⚠ data ${ageText(data.staleMs)} old`,
 					ALERT,
 				],
@@ -396,7 +393,7 @@ export function footerParts(view: FooterView): Part[] {
 	if (view.sent) parts.push(sentPart(view.sent));
 	if (view.price) parts.push(pricePart(view.price));
 	if (data?.fetch === "offline")
-		parts.push(plainPart(PRIORITY.offline, ["providers.dev: no data (PI_OFFLINE)", "PI_OFFLINE"], "muted"));
+		parts.push(plainPart(PRIORITY.offline, [`${source}: no data (PI_OFFLINE)`, "PI_OFFLINE"], "muted"));
 	if (data?.noData) {
 		const named = data.noData.filter((entry): entry is string => entry !== null);
 		const wide =

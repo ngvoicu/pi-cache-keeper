@@ -360,11 +360,12 @@ export class StatusNotes {
 		}
 		const model = ctx.model;
 		if (!model) return "no model";
-		const failed = this.state.dataError ? `; the last refresh failed: ${this.state.dataError}` : "";
+		const gateway = this.routes.isGatewayProvider(model.provider, model.api);
 		const catalog = this.routes.catalog(model.provider, model.api);
 		const snap = catalog.snapshot;
-		const checkedAt = this.state.profile.start.checkedAt ?? (snap ? Date.parse(snap.generated_at) : undefined);
-		const via = this.routes.isGatewayProvider(model.provider, model.api) ? ", read through the Provimux gateway" : "";
+		const { error, checkedAt } = this.state.dataStatus(gateway, snap?.generated_at);
+		const failed = error !== undefined ? `; the last refresh failed: ${error}` : "";
+		const via = gateway ? ", read through the Provimux gateway" : "";
 		const checked = !snap
 			? `not fetched yet${via}${failed}; /cache-keeper-refresh fetches it`
 			: `dataset ${snap.dataset_version.slice(0, 8) || "unknown"}${via}, checked ${formatDuration(Math.max(0, Date.now() - (checkedAt ?? Date.now())))} ago${failed}; /cache-keeper-refresh fetches it again`;

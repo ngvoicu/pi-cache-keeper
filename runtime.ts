@@ -62,7 +62,7 @@ export interface StartState {
 	heldCatalog?: ReadingsCatalog;
 	/** Direct disk cache stat stamp + parsed catalog, re-read strictly when `statSync` detects a change. */
 	liveDisk?: { stamp: string; catalog: ReadingsCatalog; source?: ReadingsCatalog };
-	/** When this process last refreshed the model data (ms since epoch), else when the direct cache was, if known. */
+	/** Last successful check of the direct catalog (ms since epoch), including the saved cache on startup. */
 	checkedAt?: number;
 	/** Most recent warning emitted by the direct `ReadingsClient.ensureProviders`. */
 	lastWarning?: string;

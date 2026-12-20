@@ -246,7 +246,7 @@ Each factory resolves a canonical `(agentDir, instanceScope)` profile under a si
 
 - [docs/keep-warm.md](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/keep-warm.md) — idle period ownership, refresh budget, guarded `keeper-pin`, `/cache-keeper-stop`, notices, and who warms what
 - [docs/keep-warm-coverage.md](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/keep-warm-coverage.md) — generated coverage sweep for every model in Pi's catalog
-- [docs/reference.md](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/reference.md) — commands, settings, footer, compaction, providers, Provimux bridge v4, v3 readings, measured costs, and limitations
+- [docs/reference.md](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/reference.md) — commands, settings, footer, compaction, providers, Provimux bridge v5, v3 readings, measured costs, and limitations
 - [docs/maintainers.md](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/maintainers.md) — module map, architecture invariants, checks, and npm trusted publishing
 - [docs/working-day-2026-12-01](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/working-day-2026-12-01/README.md) — raw records from the 9-hour GPT-6.2 Astra benchmark
 - [CHANGELOG.md](https://github.com/ngvoicu/pi-cache-keeper/blob/main/CHANGELOG.md) — version history

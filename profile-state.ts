@@ -92,7 +92,9 @@ export class KeeperState {
 	lastBooked?: number | null;
 	dataRefresh?: Promise<DataSummary>;
 	dataAbort?: AbortController;
-	dataError?: string;
+	directDataError?: string;
+	gatewayDataError?: string;
+	gatewayCheckedAt?: number;
 	sessionCtx?: ExtensionContext;
 	lastCtx?: ExtensionContext;
 
@@ -236,6 +238,14 @@ export class KeeperState {
 		}
 		if (!this.config.modelData || !onDisk) this.modelDataSeenOff = true;
 		return !this.modelDataSeenOff;
+	};
+
+	dataStatus = (gateway: boolean, generatedAt?: string) => {
+		const checkedAt = gateway ? this.gatewayCheckedAt : this.profile.start.checkedAt;
+		return {
+			error: gateway ? this.gatewayDataError : this.directDataError,
+			checkedAt: checkedAt ?? (generatedAt ? Date.parse(generatedAt) : undefined),
+		};
 	};
 
 	dataOnNow = (): boolean => {

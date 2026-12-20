@@ -732,6 +732,16 @@ test("a countdown on another model's tier is said to be so, right after it, and 
 	assert.equal(formatFooter(warm(59 * MIN, kimi), 14), "warm 59m · ⚠");
 });
 
+test("gateway failure alerts name Provimux at wide and narrow widths", () => {
+	const failed: FooterView = { data: { gateway: true, fetch: "failed" } };
+	assert.equal(formatFooter(failed), "⚠ Provimux gateway: no data, fetch failed");
+	assert.equal(formatFooter(failed, 28), "⚠ Provimux gateway failed");
+	assert.equal(
+		formatFooter({ data: { gateway: true, staleMs: 40 * MIN } }),
+		"⚠ Provimux refresh failed: data 40m old",
+	);
+});
+
 test("providers.dev in the footer: an answer from elsewhere, no data, stale data, PI_OFFLINE", () => {
 	const values = { lifetimes: claude.lifetimes, price: claude.price };
 	assert.equal(

@@ -26,6 +26,7 @@ import {
 	decodeCodexBody,
 	isCanonicalCodexEndpoint,
 } from "../codex-sse.ts";
+import { notExplicitSseReason } from "../codex-wire.ts";
 import { FETCH_APIS, mayDispatch, REFUSED, WEBSOCKET_APIS } from "../dispatch.ts";
 import { createCacheKeeperExtension, resetProfileRuntime } from "../index.ts";
 import { warmPayload } from "../keep-warm.ts";
@@ -542,16 +543,6 @@ test("Direct Codex explicit SSE enables keep-warm, /compact, and compact-before-
 	writeCfg(120, false);
 
 	const model = codexModel();
-	const reading = summary("openai-codex/gpt-6-astra", {
-		window: 200_000,
-		maxOutput: 16_384,
-		short: 1200,
-		apis: ["responses"],
-		access: "subscription",
-		billing: "not_applicable",
-		retention: null,
-		cost: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2 },
-	});
 	// Give complete per_use rates so keep-warm can budget refreshes cleanly.
 	const pricedReading = summary("openai-codex/gpt-6-astra", {
 		window: 200_000,
@@ -563,7 +554,6 @@ test("Direct Codex explicit SSE enables keep-warm, /compact, and compact-before-
 		retention: null,
 		cost: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2 },
 	});
-	void reading;
 	writeStore(dir, store([pricedReading], { generatedAt: "1970-01-01T00:00:00.000Z" }));
 
 	const realFetch = globalThis.fetch;
@@ -652,8 +642,10 @@ test("Direct Codex explicit SSE enables keep-warm, /compact, and compact-before-
 			return { result: () => result };
 		},
 	};
+	const commands = new Map<string, (args: string, ctx: unknown) => Promise<void>>();
+	const notices: string[] = [];
 	const ctx = {
-		hasUI: false,
+		hasUI: true,
 		cwd: dir,
 		model,
 		isIdle: () => true,
@@ -687,7 +679,11 @@ test("Direct Codex explicit SSE enables keep-warm, /compact, and compact-before-
 			getBranch: () => branch,
 			getEntries: () => branch,
 		},
-		ui: { theme: { fg: (_t: string, s: string) => s }, setStatus: () => {}, notify: () => {} },
+		ui: {
+			theme: { fg: (_t: string, s: string) => s },
+			setStatus: () => {},
+			notify: (text: string) => notices.push(text),
+		},
 		modelRegistry: {
 			runtime,
 			streamSimple: runtime.streamSimple,
@@ -701,13 +697,26 @@ test("Direct Codex explicit SSE enables keep-warm, /compact, and compact-before-
 	createCacheKeeperExtension({ agentDir: dir })({
 		events: { on: () => () => {}, emit: () => {} },
 		on: (ev: string, fn: (...args: unknown[]) => unknown) => handlers.set(ev, fn),
-		registerCommand: () => {},
+		registerCommand: (name: string, command: { handler: (args: string, ctx: unknown) => Promise<void> }) =>
+			commands.set(name, command.handler),
 		registerEntryRenderer: () => {},
 		appendEntry: () => {},
 		getThinkingLevel: () => "off",
 	} as never);
 
-	const runOrdinaryTurn = async (transport: "sse" | "websocket") => {
+	const nextCompaction = async () => {
+		const before = fetchCalls.length;
+		await commands.get("cache-keeper")!("", ctx);
+		assert.equal(fetchCalls.length, before, "preview sends nothing");
+		return (
+			notices
+				.at(-1)
+				?.split("\n")
+				.find((line) => line.startsWith("next compaction: ")) ?? ""
+		);
+	};
+
+	const runOrdinaryTurn = async (transport?: string, verified = true) => {
 		handlers.get("context_with_system")?.({ messages: [userMsg] }, ctx);
 		const msg = await runtime
 			.streamSimple(
@@ -715,7 +724,7 @@ test("Direct Codex explicit SSE enables keep-warm, /compact, and compact-before-
 				{ messages: [userMsg] },
 				{
 					sessionId,
-					transport,
+					...(transport ? { transport } : {}),
 					maxTokens: 4096,
 					onPayload: (p: unknown) => {
 						handlers.get("before_provider_request")?.({ payload: p }, ctx);
@@ -724,6 +733,7 @@ test("Direct Codex explicit SSE enables keep-warm, /compact, and compact-before-
 				},
 			)
 			.result();
+		if (!verified) msg.responseId = "different-receipt";
 		handlers.get("message_end")?.({ message: msg }, ctx);
 		branch.push({
 			type: "message",
@@ -741,6 +751,9 @@ test("Direct Codex explicit SSE enables keep-warm, /compact, and compact-before-
 	handlers.get("session_start")?.({}, ctx);
 	await runOrdinaryTurn("sse");
 	handlers.get("agent_settled")?.({}, ctx);
+	await t.test("/cache-keeper previews a cached compaction after proven direct Codex SSE", async () => {
+		assert.match(await nextCompaction(), /^next compaction: from the cache, as far as can be told now/);
+	});
 	// 1. Keep-warm owns the proven explicit SSE period (stops Pi's warmer) and sends 1 forced-SSE refresh at 1140s.
 	assert.deepEqual(handlers.get("cache_warming_decision")?.({ action: "warm" }, ctx), { action: "stop" });
 	for (let elapsed = 0; elapsed < 1_160_000; elapsed += 10_000) {
@@ -753,23 +766,25 @@ test("Direct Codex explicit SSE enables keep-warm, /compact, and compact-before-
 	assert.equal(fetchCalls.at(-1)?.body.max_output_tokens, 16);
 
 	// 2. Manual /compact uses forced-SSE cached summary path with redirect: "error".
-	const compactRes = (await handlers.get("session_before_compact")?.(
-		{
-			reason: "manual",
-			signal: new AbortController().signal,
-			branchEntries: [...branch],
-			preparation: {
-				tokensBefore: 150_000,
-				firstKeptEntryId: "u1",
-				messagesToSummarize: [userMsg],
-				turnPrefixMessages: [],
-				isSplitTurn: false,
-				fileOps: { read: new Set(), written: new Set(), edited: new Set() },
-				settings: { reserveTokens: 16_384, keepRecentTokens: 20_000 },
+	const manualCompact = async () =>
+		(await handlers.get("session_before_compact")?.(
+			{
+				reason: "manual",
+				signal: new AbortController().signal,
+				branchEntries: [...branch],
+				preparation: {
+					tokensBefore: 150_000,
+					firstKeptEntryId: "u1",
+					messagesToSummarize: [userMsg],
+					turnPrefixMessages: [],
+					isSplitTurn: false,
+					fileOps: { read: new Set(), written: new Set(), edited: new Set() },
+					settings: { reserveTokens: 16_384, keepRecentTokens: 20_000 },
+				},
 			},
-		},
-		ctx,
-	)) as { compaction?: { summary: string } } | undefined;
+			ctx,
+		)) as { compaction?: { summary: string } } | undefined;
+	const compactRes = await manualCompact();
 	assert.equal(compactRes?.compaction?.summary, "Summary text");
 	assert.equal(keeperCalls.at(-1)?.transport, "sse");
 	assert.equal(keeperCalls.at(-1)?.maxRetries, 0);
@@ -796,28 +811,18 @@ test("Direct Codex explicit SSE enables keep-warm, /compact, and compact-before-
 	assert.equal(keeperCalls.at(-1)?.transport, "sse");
 	assert.equal(fetchCalls.at(-1)?.redirect, "error");
 
-	// 4. Subsequent WS turn invalidates SSE proof immediately — keep-warm & /compact refuse with 0 Keeper sends.
-	const afterExpiryCount = keeperCalls.length;
-	await runOrdinaryTurn("websocket");
-	handlers.get("agent_settled")?.({}, ctx);
-	const wsCompact = await handlers.get("session_before_compact")?.(
-		{
-			reason: "manual",
-			signal: new AbortController().signal,
-			branchEntries: [...branch],
-			preparation: {
-				tokensBefore: 150_000,
-				firstKeptEntryId: "u1",
-				messagesToSummarize: [userMsg],
-				turnPrefixMessages: [],
-				isSplitTurn: false,
-				fileOps: { read: new Set(), written: new Set(), edited: new Set() },
-				settings: { reserveTokens: 16_384, keepRecentTokens: 20_000 },
-			},
-		},
-		ctx,
-	);
-	assert.equal(wsCompact, undefined, "WS turn declines cached compaction");
-	assert.equal(keeperCalls.length, afterExpiryCount, "0 Keeper sends after WS turn");
+	// Every unproven turn must invalidate the previous proof, in both the preview and the actual manual hook.
+	for (const transport of ["websocket", "websocket-cached", "ws", "auto", undefined, "sse"]) {
+		const label = transport === "sse" ? "unverified SSE" : (transport ?? "omitted transport");
+		await t.test(`/cache-keeper and /compact refuse ${label} on direct Codex`, async () => {
+			const before = keeperCalls.length;
+			await runOrdinaryTurn(transport, transport !== "sse");
+			handlers.get("agent_settled")?.({}, ctx);
+			const reason = transport === "sse" ? CODEX_REFUSED.unverified : notExplicitSseReason(transport ?? "omitted");
+			assert.equal(await nextCompaction(), `next compaction: Pi's own compaction, because ${reason}`);
+			assert.equal(await manualCompact(), undefined);
+			assert.equal(keeperCalls.length, before);
+		});
+	}
 	handlers.get("session_shutdown")?.({}, ctx);
 });

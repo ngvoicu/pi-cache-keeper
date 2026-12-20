@@ -431,7 +431,7 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 		unsubOutcome();
 		keeperPin?.disposeAll();
 		bridge.dispose();
-		if (!state.config.modelData) state.dataAbort?.abort();
+		state.dataAbort?.abort();
 		state.dataAbort = undefined;
 		if (state.onResize) process.stdout.off("resize", state.onResize);
 		state.onResize = undefined;

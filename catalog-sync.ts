@@ -12,10 +12,10 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { ProvimuxBridgeClient } from "./bridge-client.ts";
 import { describeBridgeBlock } from "./bridge-guard.ts";
+import { failureNotice, GatewayReadingsUnread, successNotice } from "./catalog-report.ts";
 import { settingsPath, withSettingsLock } from "./config.ts";
 import {
 	DATA_MAX_AGE_MS,
-	DATA_SOURCE,
 	loadWrittenOverrides,
 	modelsPathLabel,
 	planOverrides,
@@ -42,13 +42,6 @@ export type CatalogModel = { model: Model<Api>; subscribed: boolean };
 
 /** One source's part of a refresh: its catalog before and after, and the shards asked of it. */
 type SourceRound = { before: R.ReadingsCatalog; after: R.ReadingsCatalog; providers: string[] };
-
-/** The gateway's models were refreshed, and `pi-provimux` holds none of its gateway's readings. */
-class GatewayReadingsUnread extends Error {
-	constructor(reason = "pi-provimux holds none of its gateway's readings (/v1/provimux/readings/v3/) yet") {
-		super(reason);
-	}
-}
 
 function isOfflineEnv(): boolean {
 	return ["1", "true", "yes"].includes(process.env.PI_OFFLINE?.trim().toLowerCase() ?? "");
@@ -215,6 +208,11 @@ export class CatalogSync {
 		const before = this.bridge.gatewayReadings();
 		const providers = this.gatewayProviders(models);
 		const after = await this.bridge.ensureGatewayReadings(providers, options);
+		if (after.snapshot === null && !isOfflineEnv()) {
+			throw new GatewayReadingsUnread(
+				this.bridge.isConnected() ? undefined : describeBridgeBlock(this.bridge.mismatch()).refreshError,
+			);
+		}
 		return { before, after, providers };
 	};
 
@@ -250,6 +248,30 @@ export class CatalogSync {
 		return { before, after, providers: [...initial, ...followUp] };
 	};
 
+	/** Hold the first direct catalog for this process. Later rounds update live safety checks and the next start. */
+	private applyDirect(after: R.ReadingsCatalog, available: CatalogModel[], checkOn: () => void): number {
+		const start = this.state.profile.start;
+		const at = new Date().toISOString();
+		if (after.snapshot !== null) {
+			if (!start.heldCatalog?.snapshot) {
+				start.heldCatalog = after;
+				start.at = at;
+			}
+			const stamp = diskStampOf(R.readingsCachePath(this.state.agentDir));
+			if (stamp !== undefined) start.liveDisk = { stamp, catalog: after, source: after };
+			start.checkedAt = Date.now();
+		}
+		try {
+			return withSettingsLock(settingsPath(this.state.agentDir), () => {
+				checkOn();
+				return this.writeOverrides(after, available, at);
+			});
+		} catch (error) {
+			if (error instanceof RefreshAborted) throw error;
+			throw new DataNotApplied("models.json unchanged", error);
+		}
+	}
+
 	refreshData = (ctx: ExtensionContext, force: boolean): Promise<DataSummary> => {
 		const controller = new AbortController();
 		this.state.dataAbort = controller;
@@ -264,35 +286,54 @@ export class CatalogSync {
 			const currentSubscription = currentModel !== undefined && subscriptionReader(ctx)(currentModel);
 			const options = { force, signal: controller.signal, shouldCommit: () => this.state.dataOnNow() };
 
-			const gatewayRound = gateway.length > 0 ? await this.refreshGateway(gateway, options) : undefined;
-			checkOn();
-			const directRound = this.readsDirect(gateway, direct)
-				? await this.refreshDirect(direct, options, checkOn)
-				: undefined;
-
-			const at = new Date().toISOString();
-			const start = this.state.profile.start;
-			if (directRound && !start.heldCatalog?.snapshot && directRound.after.snapshot !== null) {
-				start.heldCatalog = directRound.after;
-				start.at = at;
-				const stamp = diskStampOf(R.readingsCachePath(this.state.agentDir));
-				if (stamp !== undefined) start.liveDisk = { stamp, catalog: directRound.after };
-			}
-			start.checkedAt = Date.now();
-
-			const models = withSettingsLock(settingsPath(this.state.agentDir), () => {
+			let models = 0;
+			const refresh = async (source: "gateway" | "direct"): Promise<SourceRound> => {
 				try {
-					return this.writeOverrides(directRound?.after ?? EMPTY_CATALOG, available, at);
+					let round: SourceRound;
+					if (source === "gateway") {
+						round = await this.refreshGateway(gateway, options);
+						checkOn();
+						this.state.gatewayCheckedAt = Date.now();
+						this.state.gatewayDataError = undefined;
+					} else {
+						round = await this.refreshDirect(direct, options, checkOn);
+						checkOn();
+						models = this.applyDirect(round.after, available, checkOn);
+						this.state.directDataError = undefined;
+					}
+					return round;
 				} catch (error) {
-					throw new DataNotApplied("models.json unchanged", error);
+					if (error instanceof RefreshAborted) controller.abort();
+					checkOn();
+					const message = error instanceof Error ? error.message : String(error);
+					if (source === "direct") {
+						this.state.directDataError = message;
+						throw error;
+					}
+					this.state.gatewayDataError = message;
+					throw error instanceof GatewayReadingsUnread ? error : new GatewayReadingsUnread(message);
+				} finally {
+					if (!controller.signal.aborted && this.state.dataOnNow()) ifSessionAlive(() => this.onShowData(ctx));
 				}
-			});
-			if (gatewayRound && gatewayRound.after.snapshot === null && !isOfflineEnv()) {
-				throw new GatewayReadingsUnread(
-					this.bridge.isConnected() ? undefined : describeBridgeBlock(this.bridge.mismatch()).refreshError,
+			};
+
+			const [gatewayResult, directResult] = await Promise.allSettled([
+				gateway.length > 0 ? refresh("gateway") : undefined,
+				this.readsDirect(gateway, direct) ? refresh("direct") : undefined,
+			]);
+			checkOn();
+			if (gatewayResult.status === "rejected" && directResult.status === "rejected") {
+				throw new AggregateError(
+					[gatewayResult.reason, directResult.reason],
+					"Both the Provimux gateway and providers.dev failed",
 				);
 			}
+			if (gatewayResult.status === "rejected") throw gatewayResult.reason;
+			if (directResult.status === "rejected") throw directResult.reason;
 
+			const gatewayRound = gatewayResult.value;
+			const directRound = directResult.value;
+			const at = new Date().toISOString();
 			const rounds = [gatewayRound, directRound].filter((round): round is SourceRound => round !== undefined);
 			const providers = rounds.flatMap((round) =>
 				round.providers.filter(
@@ -334,9 +375,12 @@ export class CatalogSync {
 
 	refreshAndReport = async (ctx: ExtensionContext, force: boolean, announce: boolean): Promise<void> => {
 		try {
-			if (force && this.state.dataRefresh) await this.state.dataRefresh.catch(() => {});
+			if (force && this.state.dataRefresh) {
+				await this.state.dataRefresh.catch((error) => {
+					if (error instanceof RefreshAborted) throw error;
+				});
+			}
 			const summary = await (this.state.dataRefresh ?? this.refreshData(ctx, force));
-			this.state.dataError = undefined;
 			ifSessionAlive(() => {
 				const changed = summary.models > 0 || summary.providers.length > 0 || summary.matchChanged;
 				this.state.trace(ctx, {
@@ -346,36 +390,15 @@ export class CatalogSync {
 					dataset: summary.dataset,
 					downloaded: summary.downloaded,
 				});
-				this.onShowData(ctx);
 				if (!ctx.hasUI || (!announce && !changed)) return;
-				const models =
-					summary.models > 0
-						? `${summary.models} model${summary.models === 1 ? "" : "s"} updated in ${modelsPathLabel(this.state.agentDir)}`
-						: `no model's values changed in ${modelsPathLabel(this.state.agentDir)}`;
-				const providers =
-					summary.providers.length > 0
-						? `Provider data changed for ${summary.providers.join(", ")}.`
-						: "Provider data is unchanged.";
-				const matches = summary.matchChanged ? "\nThe Pi provider match changed." : "";
-				const current = summary.current ? `\nThis model:\n${summary.current}` : "";
-				ctx.ui.notify(
-					`Model data from ${DATA_SOURCE}: ${models}\n${providers}${matches}${current}\nRestart Pi to use them`,
-					"info",
-				);
+				ctx.ui.notify(successNotice(summary, this.state.agentDir), "info");
 			});
 		} catch (error) {
 			if (error instanceof RefreshAborted || !this.state.config.modelData) return;
-			this.state.dataError = error instanceof Error ? error.message : String(error);
-			const source = error instanceof GatewayReadingsUnread ? "the Provimux gateway" : "providers.dev";
-			const text = !(error instanceof DataNotApplied)
-				? `pi-cache-keeper could not fetch the model data from ${source}: ${this.state.dataError}. The data fetched before stays in use; /cache-keeper-refresh tries again.`
-				: error.stage === "not saved"
-					? `pi-cache-keeper fetched the model data from providers.dev but could not save it: ${this.state.dataError}. /cache-keeper-refresh tries again.`
-					: `pi-cache-keeper fetched and saved the model data from providers.dev but could not update ${modelsPathLabel(this.state.agentDir)}: ${this.state.dataError}. /cache-keeper-refresh tries again.\nRestart Pi to use them`;
+			const reason = error instanceof Error ? error.message : String(error);
 			ifSessionAlive(() => {
-				this.state.trace(ctx, { event: "data", action: "failed", reason: this.state.dataError });
-				this.onShowData(ctx);
-				if (ctx.hasUI && announce) ctx.ui.notify(text, "warning");
+				this.state.trace(ctx, { event: "data", action: "failed", reason });
+				if (ctx.hasUI && announce) ctx.ui.notify(failureNotice(error, this.state.agentDir), "warning");
 			});
 		}
 	};
@@ -398,12 +421,15 @@ export class CatalogSync {
 		const { gateway, direct } = this.bySource(models);
 		const start = this.state.profile.start;
 		// Before this process refreshed: when the direct cache was last checked, where a direct model reads it.
-		if (start.checkedAt === undefined && this.readsDirect(gateway, direct)) {
+		const readsDirect = this.readsDirect(gateway, direct);
+		if (start.checkedAt === undefined && readsDirect) {
 			start.checkedAt = getDirectClient(this.state.profile).getCheckedAtMs();
 		}
-		const stale = start.checkedAt !== undefined && Date.now() - start.checkedAt > DATA_MAX_AGE_MS;
+		const stale = (at?: number) => at !== undefined && Date.now() - at > DATA_MAX_AGE_MS;
 		const due =
-			stale || this.held(models).some(({ catalog, missing }) => catalog.snapshot === null || missing.length > 0);
+			(readsDirect && stale(start.checkedAt)) ||
+			(gateway.length > 0 && stale(this.state.gatewayCheckedAt)) ||
+			this.held(models).some(({ catalog, missing }) => catalog.snapshot === null || missing.length > 0);
 		if (due && !this.state.dataRefresh) void this.refreshAndReport(ctx, false, false);
 	};
 }

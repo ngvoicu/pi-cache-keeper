@@ -14,6 +14,7 @@ import test from "node:test";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { createCacheKeeperExtension, resetProfileRuntime } from "../index.ts";
 import * as R from "../readings/index.ts";
+import { getProfileRuntime } from "../runtime.ts";
 import { createFakeProvimuxBridge, type FixtureRoute, store, summary } from "./data-fixture.ts";
 
 const GATEWAY = "http://127.0.0.1:9";
@@ -190,6 +191,7 @@ async function piProvimux(dir: string, bus: Bus): Promise<{ dispose(): void }> {
 }
 
 interface Setup {
+	beforeMeta?: (source: "gateway" | "direct") => Promise<void>;
 	models: Model<Api>[];
 	/** pi-provimux paired and what its gateway's readings route does; absent: no pi-provimux; "v4": retired v4 host. */
 	gateway?: GatewayState | "v4";
@@ -223,11 +225,13 @@ async function session(t: { after: (fn: () => void) => void }, s: Setup) {
 		if (url.href.startsWith(`${GATEWAY_READINGS}/`)) {
 			const path = url.pathname.slice(new URL(GATEWAY_READINGS).pathname.length);
 			asked.gateway.push(path);
+			if (path === "/meta") await s.beforeMeta?.("gateway");
 			return gatewayAnswer(s.gateway && s.gateway !== "v4" ? s.gateway : "unreachable", held, path);
 		}
 		if (url.origin === "https://providers.dev") {
 			const path = url.pathname.replace(/^\/api\/v3/, "");
 			asked.providersDev.push(path);
+			if (path === "/meta") await s.beforeMeta?.("direct");
 			return serve(held, path);
 		}
 		throw new Error(`no network in tests: ${url.href}`);
@@ -331,11 +335,16 @@ async function session(t: { after: (fn: () => void) => void }, s: Setup) {
 				: {}),
 		},
 	};
+	let stopped = false;
+	const shutdown = () => {
+		if (!stopped) handlers.get("session_shutdown")?.({ reason: "quit" }, ctx);
+		stopped = true;
+	};
 	let closed = false;
 	const close = () => {
 		if (closed) return;
 		closed = true;
-		handlers.get("session_shutdown")?.({}, ctx);
+		shutdown();
 		activeHost?.dispose();
 		globalThis.fetch = realFetch;
 		resetProfileRuntime(dir);
@@ -353,6 +362,13 @@ async function session(t: { after: (fn: () => void) => void }, s: Setup) {
 		fake,
 		v4Late,
 		close,
+		shutdown,
+		footer: () => statuses.at(-1) ?? "",
+		select: (on: Model<Api>) => {
+			current = on;
+			handlers.get("model_select")?.({}, ctx);
+			return statuses.at(-1) ?? "";
+		},
 		/** Pi starts the session; a refresh that falls due runs in the background. */
 		start: async () => {
 			handlers.get("session_start")?.({}, ctx);
@@ -525,6 +541,8 @@ test("unpaired gateway-only session: 0 providers.dev calls, 0 cache writes, stop
 	assert.deepEqual(s.asked.providersDev, [], "forced refresh still makes 0 providers.dev calls");
 	assert.equal(existsSync(s.keeperFile), false);
 
+	assert.match(s.footer(), /⚠ Provimux gateway: no data, fetch failed/);
+	assert.doesNotMatch(s.footer(), /providers\.dev/);
 	const line = await s.dataLine(GATEWAY_MODEL);
 	assert.match(line, /read through the Provimux gateway/);
 	assert.doesNotMatch(line, /Pi's provimux with an API key/);
@@ -586,7 +604,10 @@ for (const state of ["absent", "v4"] as const) {
 		assert.equal(overridesOf(s.modelsFile, "zai", "glm-5")?.contextWindow, 200_000);
 		assert.equal(overridesOf(s.modelsFile, "provimux", "claude-fable-5-2"), undefined);
 		assert.match(said, /could not fetch the model data from the Provimux gateway/);
-		assert.match(await s.dataLine(DIRECT_MODEL), /zai-coding-plan\/glm-5: [^\n]*window 200,000/);
+		assert.doesNotMatch(s.select(DIRECT_MODEL), /failed|⚠/);
+		const line = await s.dataLine(DIRECT_MODEL);
+		assert.match(line, /zai-coding-plan\/glm-5: [^\n]*window 200,000/);
+		assert.doesNotMatch(line, /failed|bridge:v4/);
 	});
 }
 
@@ -604,3 +625,167 @@ test("custom gateway provider using provimux-* API stays isolated from providers
 	assert.deepEqual(s.asked.providersDev, []);
 	assert.equal(existsSync(s.keeperFile), false);
 });
+
+function hold() {
+	let release!: () => void;
+	const pending = new Promise<void>((resolve) => (release = resolve));
+	return { pending, release };
+}
+
+const mixed = [DIRECT_MODEL, GATEWAY_MODEL];
+
+test("held gateway: direct catalog, models.json and footer update before the gateway responds", async (t) => {
+	const gate = hold();
+	const s = await session(t, {
+		models: mixed,
+		gateway: "serving",
+		beforeMeta: async (source) => {
+			if (source === "gateway") await gate.pending;
+		},
+	});
+	try {
+		await s.start();
+		assert.deepEqual(s.asked.gateway, ["/meta"]);
+		assert.deepEqual(s.asked.providersDev, ["/meta", "/readings/zai-coding-plan"]);
+		const { heldCatalog, liveDisk, checkedAt } = getProfileRuntime(s.dir).start;
+		assert.ok(heldCatalog?.hasProvider("zai-coding-plan"));
+		assert.equal(liveDisk?.catalog, heldCatalog);
+		assert.ok(checkedAt);
+		assert.equal(overridesOf(s.modelsFile, "zai", "glm-5")?.contextWindow, 200_000);
+		assert.match(s.footer(), /5m/);
+		assert.doesNotMatch(s.footer(), /failed/);
+		assert.doesNotMatch(await s.dataLine(DIRECT_MODEL), /failed/);
+		assert.equal(existsSync(s.gatewayFile), false);
+	} finally {
+		gate.release();
+		await s.settle();
+	}
+	assert.ok(existsSync(s.gatewayFile));
+});
+
+test("rejected bridge on startup and manual refresh: only the gateway fails, direct overrides still apply", async (t) => {
+	const s = await session(t, { models: mixed, gateway: "serving" });
+	const bridge = s.fake!.bridge;
+	const previous = await bridge.ensureReadingsProviders(["claude-subscription"]);
+	const reject = t.mock.method(bridge, "ensureReadingsProviders", async () => {
+		throw new Error("mirror rejected");
+	});
+	await s.start();
+	assert.equal(reject.mock.callCount(), 1);
+	assert.equal(overridesOf(s.modelsFile, "zai", "glm-5")?.contextWindow, 200_000);
+	assert.doesNotMatch(s.footer(), /failed/);
+	assert.match(s.select(GATEWAY_MODEL), /⚠ Provimux refresh failed: data /);
+	assert.match(await s.dataLine(GATEWAY_MODEL), /window 400,000.*last refresh failed: mirror rejected/);
+
+	rmSync(s.modelsFile);
+	const said = await s.refresh();
+	assert.equal(reject.mock.callCount(), 2);
+	assert.match(said, /could not fetch the model data from the Provimux gateway: mirror rejected/);
+	assert.doesNotMatch(said, /providers\.dev/);
+	assert.equal(s.asked.providersDev.filter((path) => path === "/meta").length, 2);
+	assert.equal(overridesOf(s.modelsFile, "zai", "glm-5")?.contextWindow, 200_000);
+	assert.equal(bridge.getReadingsCatalog(), previous);
+	assert.doesNotMatch(s.select(DIRECT_MODEL), /failed/);
+	assert.doesNotMatch(await s.dataLine(DIRECT_MODEL), /failed|mirror rejected/);
+	reject.mock.restore();
+	await s.refresh();
+	assert.doesNotMatch(s.select(GATEWAY_MODEL), /failed/);
+	assert.doesNotMatch(await s.dataLine(GATEWAY_MODEL), /failed/);
+});
+
+test("held providers.dev: gateway data and footer update before the direct request finishes", async (t) => {
+	const gate = hold();
+	const s = await session(t, {
+		models: mixed,
+		gateway: "serving",
+		beforeMeta: async (source) => {
+			if (source === "direct") await gate.pending;
+		},
+	});
+	try {
+		s.select(GATEWAY_MODEL);
+		await s.start();
+		assert.deepEqual(s.asked.providersDev, ["/meta"]);
+		assert.deepEqual(s.asked.gateway, ["/meta", "/readings/claude-subscription"]);
+		assert.ok(existsSync(s.gatewayFile));
+		assert.equal(existsSync(s.keeperFile), false);
+		assert.equal(getProfileRuntime(s.dir).start.checkedAt, undefined);
+		assert.match(s.footer(), /5m/);
+		assert.doesNotMatch(s.footer(), /failed/);
+		assert.match(await s.dataLine(GATEWAY_MODEL), /window 400,000/);
+	} finally {
+		gate.release();
+		await s.settle();
+	}
+	assert.equal(overridesOf(s.modelsFile, "zai", "glm-5")?.contextWindow, 200_000);
+});
+
+test("rejected providers.dev: gateway refresh succeeds and the direct model keeps its last good data", async (t) => {
+	let reject = false;
+	const s = await session(t, {
+		models: mixed,
+		gateway: "serving",
+		beforeMeta: async (source) => {
+			if (source === "direct" && reject) throw new Error("direct unavailable");
+		},
+	});
+	await s.start();
+	const previous = getProfileRuntime(s.dir).start.heldCatalog;
+	const saved = readFileSync(s.keeperFile);
+	const models = readFileSync(s.modelsFile);
+	reject = true;
+	const said = await s.refresh();
+	assert.match(said, /could not fetch the model data from providers\.dev: .*direct unavailable/);
+	assert.doesNotMatch(said, /Provimux gateway/);
+	assert.equal(s.asked.gateway.filter((path) => path === "/meta").length, 2);
+	assert.equal(getProfileRuntime(s.dir).start.heldCatalog, previous);
+	assert.deepEqual(readFileSync(s.keeperFile), saved);
+	assert.deepEqual(readFileSync(s.modelsFile), models);
+	assert.match(s.footer(), /⚠ providers\.dev refresh failed: data /);
+	assert.match(await s.dataLine(DIRECT_MODEL), /window 200,000.*last refresh failed: .*direct unavailable/);
+	assert.doesNotMatch(s.select(GATEWAY_MODEL), /failed/);
+	assert.doesNotMatch(await s.dataLine(GATEWAY_MODEL), /failed|direct unavailable/);
+});
+
+test("both sources fail: one warning names both sources and model notes separate their errors", async (t) => {
+	const s = await session(t, {
+		models: mixed,
+		gateway: "serving",
+		beforeMeta: async (source) => {
+			if (source === "direct") throw new Error("direct unavailable");
+		},
+	});
+	t.mock.method(s.fake!.bridge, "ensureReadingsProviders", async () => {
+		throw new Error("mirror rejected");
+	});
+	await s.start();
+	const said = await s.refresh();
+	assert.match(said, /the Provimux gateway: mirror rejected/);
+	assert.match(said, /providers\.dev: .*direct unavailable/);
+	const direct = await s.dataLine(DIRECT_MODEL);
+	const gateway = await s.dataLine(GATEWAY_MODEL);
+	assert.match(direct, /direct unavailable/);
+	assert.doesNotMatch(direct, /mirror rejected/);
+	assert.match(gateway, /mirror rejected/);
+	assert.doesNotMatch(gateway, /direct unavailable/);
+});
+
+for (const cancel of ["shutdown", "modelData off"] as const) {
+	test(`mixed refresh cancelled by ${cancel} while both requests are held: no writes or notifications`, async (t) => {
+		const gate = hold();
+		const s = await session(t, { models: mixed, gateway: "serving", beforeMeta: () => gate.pending });
+		await s.start();
+		assert.deepEqual(s.asked, { gateway: ["/meta"], providersDev: ["/meta"] });
+		const queued = s.refresh();
+		if (cancel === "shutdown") s.shutdown();
+		else writeFileSync(join(s.dir, "settings.json"), JSON.stringify({ cacheKeeper: { modelData: false } }));
+		gate.release();
+		await queued;
+		await s.settle();
+		assert.deepEqual(s.notices, []);
+		for (const file of [s.keeperFile, s.gatewayFile, s.modelsFile, join(s.dir, "cache-keeper.jsonl")]) {
+			assert.equal(existsSync(file), false, file);
+		}
+		assert.equal(getProfileRuntime(s.dir).start.heldCatalog, undefined);
+	});
+}

@@ -135,11 +135,12 @@ export interface PriceView {
 }
 
 /**
- * providers.dev: never fetched because the fetch failed or Pi runs with PI_OFFLINE, the saved data shown after a refresh
+ * Model data: never fetched because the fetch failed or Pi runs with PI_OFFLINE, the saved data shown after a refresh
  * failed (`staleMs`: its age), no entry for this model, and an answer from another kind of credential than the values
  * are for.
  */
 export interface DataView {
+	gateway?: boolean;
 	bridgeMismatch?: number | "malformed";
 	fetch?: "failed" | "offline";
 	staleMs?: number;

@@ -119,7 +119,9 @@ export class RouteReader {
 		if (start.heldCatalog && start.heldCatalog.snapshot !== null) return start.heldCatalog;
 		const client = getDirectClient(this.state.profile);
 		const live = client.getCatalog();
-		if (live.snapshot !== null) {
+		// A gateway repaint can land between the direct directory and its follow-up shards. Only applyDirect
+		// can fix the starting catalog while a refresh is in flight.
+		if (!this.state.dataRefresh && live.snapshot !== null) {
 			start.heldCatalog = live;
 			const stamp = diskStampOf(R.readingsCachePath(this.state.agentDir));
 			if (stamp !== undefined) start.liveDisk = { stamp, catalog: live, source: live };

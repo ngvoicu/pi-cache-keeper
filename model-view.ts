@@ -177,17 +177,16 @@ export function modelViewOf(
 	const dataView: DataView = {};
 	if (clock.state.config.modelData) {
 		const mismatch = clock.routes.bridgeMismatch(model.provider, model.api);
+		const gateway = clock.routes.isGatewayProvider(model.provider, model.api);
+		if (gateway) dataView.gateway = true;
+		const { error, checkedAt } = clock.state.dataStatus(gateway, catalog.snapshot?.generated_at);
 		if (mismatch) {
 			dataView.bridgeMismatch = mismatch.kind === "version" ? mismatch.detectedVersion : "malformed";
-		} else if (!fetched && clock.state.dataError !== undefined) {
+		} else if (!fetched && error !== undefined) {
 			dataView.fetch = "failed";
 		} else if (!fetched && process.env.PI_OFFLINE) {
 			dataView.fetch = "offline";
-		}
-		const checkedAt =
-			clock.state.profile.start.checkedAt ??
-			(catalog.snapshot ? Date.parse(catalog.snapshot.generated_at) : undefined);
-		if (fetched && clock.state.dataError !== undefined && checkedAt !== undefined && Number.isFinite(checkedAt)) {
+		} else if (fetched && error !== undefined && checkedAt !== undefined && Number.isFinite(checkedAt)) {
 			dataView.staleMs = Math.max(0, Date.now() - checkedAt);
 		}
 		if (fetched && values.entries.length === 0) {
