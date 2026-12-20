@@ -38,7 +38,7 @@ import type {
 	When,
 } from "./types.ts";
 
-const sourceSchema = oneOf("measured", "providers.dev", "provider-docs", "models.dev", "pi.dev", "listing");
+const sourceSchema: Validator = (value) => typeof value === "string" && value.trim().length > 0;
 
 const dateRangeShape = shape({ from: dayOrNull, until: dayOrNull });
 
@@ -159,14 +159,15 @@ const limitSchema = fieldsShape(
 	{ date: isDay, at_least: oneOf(true) },
 );
 /**
- * A cache profile's lifetimes; what it publishes beside them (source, date, hit rate, check totals) is read by
- * `profile-evidence.ts`, which turns anything unreadable into `null`, so it does not refuse the reading here.
+ * A cache profile's lifetimes and optional non-blank `source`; what it publishes beside them (date, hit rate, check
+ * totals) is read by `profile-evidence.ts`, which turns anything unreadable into `null`.
  */
 const profileSchema = fieldsShape(
 	{},
 	{
 		rely_on_s: isNonNegInt,
 		retention_s: isNonNegInt,
+		source: sourceSchema,
 		through: recordOf(fieldsShape({ rely_on_s: isNonNegInt }, {}, false)),
 	},
 	false,

@@ -1,5 +1,6 @@
 // The retention option each request states (retention.ts, request-retention.ts): the option providers.dev publishes
 // for the tier, written at Pi's model runtime over what Pi's adapter built, `short` by default.
+import { sourceWords } from "../compact-policy.ts";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -408,7 +409,10 @@ test("a published option measured under its value is timed on what is published:
 	const h = harness({ model, sent, stream: viaRealAdapter(model), started: true, ui: true });
 	h.emit("agent_settled");
 	const shown = await h.command("cache-keeper");
-	assert.match(shown, /\ncache: 25m left \(lifetime 25 min, published by providers\.dev, asked by the request\)\n/);
+	assert.match(
+		shown,
+		/\ncache: 25m left \(lifetime 25 min, published by providers\.dev: stated by providers\.dev, asked by the request\)\n/,
+	);
 	const footer = h.statuses.at(-1)?.text ?? "";
 	// The countdown and the tier at the published 25 min; the request as it states its option, no warning.
 	assert.equal(
@@ -537,5 +541,25 @@ test("within a session, each request states the option the route publishes at th
 		);
 		fake.setCatalog(catalogOf([summary(ref, GATEWAY_LIFETIMES)]));
 		assert.deepEqual(lifetimes(await through(h)), { options: { ttl }, retention: undefined }, `${label}: again`);
+	}
+});
+
+test("a retention note only attributes checked sources to providers.dev", () => {
+	const route = piRoute({ provider: "acme", id: "model" }, false);
+	for (const [source, words] of [
+		["litellm", "imported from litellm, not checked"],
+		["providers.dev", "stated by providers.dev"],
+		["future-x", "source not checked"],
+		[undefined, "source not checked"],
+	] as const) {
+		const data = catalogOf([summary("acme/model", { short: 300, source: { short: source } })]);
+		const values = shownValues(data, route, {
+			input_tokens: 0,
+			lifetime: null,
+			service_tier: null,
+			at: new Date().toISOString(),
+		});
+		assert.equal(values.lifetime_s, 300);
+		assert.equal(sourceWords(values.rely_on_source), words);
 	}
 });

@@ -73,7 +73,7 @@ export interface EntryValues {
 	rate?: { short?: unknown; long?: unknown };
 	/** Published `hits` and `checks` of each profile; omitted: none published. */
 	checks?: { short?: Counts; long?: Counts };
-	/** Published `source` of each profile (any value); omitted: none published. */
+	/** Profile source (defaults to providers.dev for published lifetimes). Explicit undefined omits the field. */
 	source?: { short?: unknown; long?: unknown };
 	/** `cache.support`; omitted: `"yes"` with a profile, else `"unknown"`. */
 	support?: "yes" | "no" | "unknown";
@@ -231,7 +231,7 @@ export function summary(ref: string, values: EntryValues = {}): FixtureReading {
 		const clients = Object.keys(through[tier]).length > 0;
 		if (!hasOption(id) && rely[tier] === null && !clients) continue;
 		const retentionSeconds = hasOption(id) ? defaultRetentionSeconds(id, provider, tier) : rely[tier];
-		// What a profile publishes beside its lifetime is read leniently by readings/profile-evidence.ts: any value here.
+		// A fixture lifetime is checked unless the caller supplies a source (including explicit omission).
 		const published: Record<string, unknown> = {
 			...(rely[tier] !== null ? { rely_on_s: rely[tier] } : {}),
 			...(retentionSeconds !== null ? { retention_s: retentionSeconds } : {}),
@@ -241,9 +241,9 @@ export function summary(ref: string, values: EntryValues = {}): FixtureReading {
 		const counts = values.checks?.[tier];
 		if (counts) Object.assign(published, counts);
 		if (values.source && Object.hasOwn(values.source, tier)) {
-			published.source = values.source[tier];
+			if (values.source[tier] !== undefined) published.source = values.source[tier];
 			published.date = "2026-12-08";
-		}
+		} else if (rely[tier] !== null) published.source = "providers.dev";
 		profiles[id] = published as R.Profile;
 	}
 	// Every profile a retention option names is published.

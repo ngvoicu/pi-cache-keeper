@@ -1,5 +1,5 @@
-// What a cache profile publishes beside its lifetime. None of these keys is part of the validated profile shape, so a
-// shard without them, or with a malformed value, still loads; these readers turn anything unreadable into `null`.
+// Profiles may name any non-blank source. Only known lifetime sources contribute to trust.
+// Optional hit rates and check totals are read here, with unreadable values treated as unknown.
 import { isNonNegInt, isObj } from "./guards.ts";
 import type { CheckTotals, EvalResult, Profile, ProfileSource } from "./types.ts";
 
@@ -11,7 +11,8 @@ type EvidencePart = Pick<EvalResult, "rely_on_s" | "hit_rate_inside" | "rely_on_
 /**
  * How far a lifetime's source is trusted, by the three tiers of the providers.dev truth standard; higher is trusted
  * more. Tier 1, empirical (3): `measured`, providers.dev ran the measurement. Tier 2, verified (2): `providers.dev` and
- * `provider-docs`, stated with evidence. Tier 3, imported (1): `models.dev` and `pi.dev`, catalog data nobody checked.
+ * `provider-docs`, stated with evidence. Tier 3, imported (1): `models.dev`, `pi.dev` and `litellm`, catalog data
+ * nobody checked.
  */
 export const SOURCE_TRUST_RANK: Readonly<Record<ProfileSource, number>> = Object.freeze({
 	measured: 3,
@@ -19,6 +20,7 @@ export const SOURCE_TRUST_RANK: Readonly<Record<ProfileSource, number>> = Object
 	"provider-docs": 2,
 	"models.dev": 1,
 	"pi.dev": 1,
+	litellm: 1,
 });
 
 /** The sources in their published order, the first that states a value giving it. It runs down the tiers. */
@@ -28,14 +30,24 @@ const PUBLISHED_ORDER: readonly ProfileSource[] = [
 	"provider-docs",
 	"models.dev",
 	"pi.dev",
+	"litellm",
 ];
 
 /**
- * Whether a lifetime rests on an imported source (Tier 3: `models.dev`, `pi.dev`) that nobody checked. An unknown
- * source (`null`) is not called imported; a caller that must not trust an unknown checks for `null` itself.
+ * Whether a lifetime rests on a checked source: empirical (Tier 1: `measured`) or verified with evidence (Tier 2:
+ * `providers.dev`, `provider-docs`). Imported (Tier 3) and unknown (`null`) sources return `false`.
  */
-export const isImportedSource = (source: ProfileSource | null): boolean =>
-	source === "models.dev" || source === "pi.dev";
+export const isCheckedSource = (
+	source: ProfileSource | null,
+): source is "measured" | "providers.dev" | "provider-docs" =>
+	source === "measured" || source === "providers.dev" || source === "provider-docs";
+
+/**
+ * Whether a lifetime rests on an imported source (Tier 3: `models.dev`, `pi.dev`, `litellm`) that nobody checked. An
+ * unknown source (`null`) is not called imported; callers that require a checked source test `isCheckedSource`.
+ */
+export const isImportedSource = (source: ProfileSource | null): source is "models.dev" | "pi.dev" | "litellm" =>
+	source === "models.dev" || source === "pi.dev" || source === "litellm";
 
 /** `value` when it names a source a profile may rest on, else `null` (`listing` included: it gives no lifetime). */
 const asProfileSource = (value: unknown): ProfileSource | null =>
@@ -54,7 +66,7 @@ export function hitRateInside(profile: Profile | undefined): number | null {
 	return typeof rate === "number" && Number.isFinite(rate) && rate >= 0 && rate <= 1 ? rate : null;
 }
 
-/** The source the profile names for its lifetime; `null` when there is no profile or it names none of the five. */
+/** The profile's known lifetime source, or `null` when missing or unrecognized. */
 export const profileSource = (profile: Profile | undefined): ProfileSource | null => asProfileSource(profile?.source);
 
 /**
@@ -85,8 +97,8 @@ export function checkTotals(profile: Profile | undefined, client: string | null)
  *   counts are unknown, so a pair from the others would claim too much), or when two of them differ.
  * - `rely_on_source`: the least trusted source among the parts with a lifetime, the same parts as the rate, since the
  *   combined lifetime holds only if each of theirs does. Least trusted is the lowest tier of `SOURCE_TRUST_RANK`,
- *   then the later in the published order (`provider-docs` is below `providers.dev`, `pi.dev` below `models.dev`). It
- *   fails closed: an imported source (Tier 3) on any part is given even beside a part whose source is unknown;
+ *   then the later in the published order (`provider-docs` below `providers.dev`, `litellm` below `pi.dev` and
+ *   `models.dev`). An imported source (Tier 3) is given even beside a part whose source is unknown;
  *   otherwise one unknown (`null`, or not given) makes it `null`, so an unknown never passes as verified. `null` when
  *   no part has a lifetime.
  */

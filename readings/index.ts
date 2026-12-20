@@ -36,6 +36,7 @@ export {
 	checkTotals,
 	combineEvidence,
 	hitRateInside,
+	isCheckedSource,
 	isImportedSource,
 	profileSource,
 	SOURCE_TRUST_RANK,

@@ -241,7 +241,10 @@ test("a 12-hour system-first turn on Provimux GPT-6.3 Astra under long: the turn
 	assert.deepEqual(h.decide(), { action: "stop" }, "Pi's warming is stopped: this extension keeps the cache warm");
 	const shown = await h.command("cache-keeper");
 	assert.doesNotMatch(shown, NOT_MIXED);
-	assert.match(shown, /\ncache: 12h left \(lifetime 12 h, published by providers\.dev, asked by the request\)/);
+	assert.match(
+		shown,
+		/\ncache: 12h left \(lifetime 12 h, published by providers\.dev: stated by providers\.dev, asked by the request\)/,
+	);
 	assert.match(shown, /This session asks 12h\./);
 	// The turn went out at 1 s: one refresh 41,040 s after it, 36 minutes before the 12 hours end.
 	await h.idle(41_042_000);

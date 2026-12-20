@@ -18,10 +18,7 @@ import {
 	type TierStates,
 } from "./shown.ts";
 
-/**
- * A tier's state from the evidence of its lifetime: imported where the source it rests on is models.dev or pi.dev, and
- * then never best effort, as no measurement's rate is the rate of an imported lifetime.
- */
+/** Only a checked lifetime can carry the best-effort mark, even when another account has a measured rate. */
 function stateOf(evidence: Evidence): TierState {
 	if (evidence.seconds === null) return { kind: "unknown" };
 	if (evidence.seconds === 0) {
@@ -33,7 +30,7 @@ function stateOf(evidence: Evidence): TierState {
 	return {
 		kind: "timed",
 		seconds: evidence.seconds,
-		approx: !imported && rate !== null && rate < APPROX_BELOW,
+		approx: R.isCheckedSource(evidence.rely_on_source) && rate !== null && rate < APPROX_BELOW,
 		imported,
 	};
 }

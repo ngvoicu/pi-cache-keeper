@@ -220,7 +220,7 @@ type Published = {
 	through?: R.Profile["through"];
 };
 const profileOf = ({ seconds, rate, hits, checks, through }: Published): R.Profile => ({
-	...(seconds !== null ? { rely_on_s: seconds } : {}),
+	...(seconds !== null ? { rely_on_s: seconds, source: "measured" } : {}),
 	...(through ? { through } : {}),
 	...(rate !== undefined ? { hit_rate_inside: rate } : {}),
 	...(hits !== undefined ? { hits } : {}),

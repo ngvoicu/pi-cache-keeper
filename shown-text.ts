@@ -66,7 +66,7 @@ function outputWords(values: ShownValues, bounds: LowerBounds): string {
 	return `output ${atLeast}${values.max_output.toLocaleString("en-US")}${listingNote(values, "max_output")}`;
 }
 
-/** A lifetime above 0 that rests on an imported source nobody checked (models.dev, pi.dev): said, with the source. */
+/** A lifetime above 0 that rests on an imported source nobody checked (models.dev, pi.dev, litellm): said, with the source. */
 function lifetimeSourceWords(values: ShownValues): string {
 	const source = values.rely_on_source;
 	const imported = values.lifetime_s !== null && values.lifetime_s > 0 && R.isImportedSource(source);

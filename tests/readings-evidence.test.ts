@@ -18,6 +18,7 @@ import {
 	evaluateReading,
 	hitRateInside,
 	isImportedSource,
+	isCheckedSource,
 	type ProfileSource,
 	type ProviderReadings,
 	parseAccountForecast,
@@ -47,8 +48,15 @@ function profileJson(rely: number | null, extra: Record<string, unknown> = {}): 
 
 const asProfile = (json: Record<string, unknown>) => json as Profile;
 
-/** The five sources a profile may rest on, in their published order. */
-const SOURCES: readonly ProfileSource[] = ["measured", "providers.dev", "provider-docs", "models.dev", "pi.dev"];
+/** The six sources a profile may rest on, in their published order. */
+const SOURCES: readonly ProfileSource[] = [
+	"measured",
+	"providers.dev",
+	"provider-docs",
+	"models.dev",
+	"pi.dev",
+	"litellm",
+];
 
 /** The source a profile names for its lifetime, and its date, as JSON. */
 const sourced = (source: unknown, date: unknown = "2026-12-04") => ({ source, date });
@@ -162,7 +170,7 @@ describe("checkTotals", () => {
 describe("profileSource", () => {
 	const sourceOf = (extra: Record<string, unknown>) => profileSource(asProfile(profileJson(1800, extra)));
 
-	it("gives each of the five sources a profile may rest on, with or without a date", () => {
+	it("gives each of the six sources a profile may rest on, with or without a date", () => {
 		for (const source of SOURCES) {
 			assert.equal(sourceOf(sourced(source)), source);
 			assert.equal(sourceOf(sourced(source, null)), source);
@@ -185,16 +193,18 @@ describe("profileSource", () => {
 });
 
 describe("SOURCE_TRUST_RANK and isImportedSource", () => {
-	it("ranks the three tiers: measured, above providers.dev and provider-docs, above models.dev and pi.dev", () => {
+	it("ranks the three tiers: measured, above providers.dev and provider-docs, above imported catalogs", () => {
 		assert.deepEqual(
 			{ ...SOURCE_TRUST_RANK },
-			{ measured: 3, "providers.dev": 2, "provider-docs": 2, "models.dev": 1, "pi.dev": 1 },
+			{ measured: 3, "providers.dev": 2, "provider-docs": 2, "models.dev": 1, "pi.dev": 1, litellm: 1 },
 		);
 		assert.ok(Object.isFrozen(SOURCE_TRUST_RANK));
 	});
 
-	it("calls only models.dev and pi.dev imported, and not an unknown source", () => {
-		assert.deepEqual(SOURCES.filter(isImportedSource), ["models.dev", "pi.dev"]);
+	it("classifies imported and checked lifetimes independently", () => {
+		assert.deepEqual(SOURCES.filter(isImportedSource), ["models.dev", "pi.dev", "litellm"]);
+		assert.deepEqual(SOURCES.filter(isCheckedSource), ["measured", "providers.dev", "provider-docs"]);
+		assert.equal(isCheckedSource(null), false);
 		assert.equal(isImportedSource(null), false);
 	});
 });
@@ -293,6 +303,13 @@ describe("combineEvidence: the source the combined lifetime rests on", () => {
 		["models.dev", null, "models.dev"],
 		["pi.dev", "pi.dev", "pi.dev"],
 		["pi.dev", null, "pi.dev"],
+		["measured", "litellm", "litellm"],
+		["providers.dev", "litellm", "litellm"],
+		["provider-docs", "litellm", "litellm"],
+		["models.dev", "litellm", "litellm"],
+		["pi.dev", "litellm", "litellm"],
+		["litellm", "litellm", "litellm"],
+		["litellm", null, "litellm"],
 		[null, null, null],
 	];
 
@@ -316,6 +333,9 @@ describe("combineEvidence: the source the combined lifetime rests on", () => {
 	});
 
 	it("fails closed over three parts: an imported source wins over an unknown one, an unknown over a verified one", () => {
+		const future = profileSource({ source: "future-x" });
+		assert.equal(sourceOf([at(1800, "measured"), at(1800, "litellm"), at(1800, future)]), "litellm");
+		assert.equal(sourceOf([at(1800, "models.dev"), at(1800, "pi.dev"), at(1800, "litellm")]), "litellm");
 		assert.equal(sourceOf([at(1800, "measured"), at(1800, "provider-docs"), at(3600, null)]), null);
 		assert.equal(sourceOf([at(1800, "measured"), at(3600, null), at(1800, "pi.dev")]), "pi.dev");
 		assert.equal(sourceOf([at(1800, null), at(1800, "models.dev"), at(3600, "measured")]), "models.dev");
@@ -432,16 +452,22 @@ describe("evaluateReading with published evidence", () => {
 		assert.deepEqual([other.rely_on_s, other.rely_on_source], [1800, "models.dev"]);
 		const anyone = evaluateReading(profile, {}, GENERATED_AT);
 		assert.deepEqual([anyone.rely_on_s, anyone.rely_on_source], [1800, "models.dev"]);
-		const unstated = reading(profileJson(null, { ...sourced(null, null), through: { pi: { rely_on_s: 150 } } }));
+		const unstated = reading(profileJson(null, { through: { pi: { rely_on_s: 150 } } }));
 		const ownOnly = evaluateReading(unstated, {}, GENERATED_AT, "pi");
 		assert.deepEqual([ownOnly.rely_on_s, ownOnly.rely_on_source], [150, "measured"]);
 		const nobody = evaluateReading(unstated, {}, GENERATED_AT, "direct");
 		assert.deepEqual([nobody.rely_on_s, nobody.rely_on_source], [null, null]);
 	});
 
-	it("still validates a shard whose profile carries a malformed source, and reads it as unknown", () => {
-		const malformed = [sourced("bad"), sourced(123), sourced(null), sourced([]), sourced("listing"), { date: "x" }];
-		for (const bad of malformed) {
+	it("rejects malformed sources and preserves unrecognized names without trusting them", () => {
+		for (const source of [123, null, [], "", "   "])
+			assert.throws(
+				() => parseProviderReadings(shardJson([readingJson("x", profileJson(1800, sourced(source)))])),
+				/Invalid v3 ProviderReadings/,
+			);
+		for (const source of ["future-x", "listing"]) {
+			const bad = sourced(source);
+			assert.equal(reading(profileJson(1800, bad)).cache.profiles.short.source, source);
 			const shard = parseProviderReadings(shardJson([readingJson("x", profileJson(1800, bad))]), "synth");
 			assert.equal(shard.readings.length, 1);
 			const result = evaluateReading(reading(profileJson(1800, bad)), {}, GENERATED_AT);

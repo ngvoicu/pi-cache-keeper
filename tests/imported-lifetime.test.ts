@@ -1,5 +1,5 @@
-// The trust tier of a cache lifetime (the source its profile's `stamp` names): a lifetime imported from models.dev or
-// pi.dev, which nobody checked, is marked "(imported)" in the footer and `/cache-keeper`. The mark is shown, never a
+// The trust tier of a cache lifetime (the source its profile's `stamp` names): a lifetime imported from models.dev,
+// pi.dev or litellm, which nobody checked, is marked "(imported)" in the footer and `/cache-keeper`. The mark is shown, never a
 // reason: the gate quotes a refresh and a summary on it as on a measured lifetime (Tier 1), providers.dev's or the
 // provider's docs' (Tier 2), or an unknown source. Only models.json keeps it out (pi-warm-fit.test.ts).
 import assert from "node:assert/strict";
@@ -77,7 +77,7 @@ function quoted(input: DispatchInput, seconds: number, label = "") {
 	return verdict.ok ? verdict.quote : undefined;
 }
 
-const IMPORTED = ["models.dev", "pi.dev"] as const;
+const IMPORTED = ["models.dev", "pi.dev", "litellm"] as const;
 const VERIFIED = ["measured", "providers.dev", "provider-docs"] as const;
 
 test("the neon shape (5m from models.dev, per use): imported in the tier state, the footer and /cache-keeper", () => {
@@ -107,6 +107,13 @@ test("the neon shape (5m from models.dev, per use): imported in the tier state, 
 test("the neon shape, paid per use: the gate quotes a refresh and a summary on an imported lifetime as on a measured one", () => {
 	const measured = quoted(neonInput("measured"), 300, "measured");
 	for (const source of IMPORTED) {
+		const data = neonData(source);
+		assert.equal(formatFooter(neonView(data, {})), "cache 5m (imported)");
+		assert.ok(
+			describeValues(shownValues(data, NEON_ROUTE, AT_REST)).includes(
+				`cache 5 min (imported from ${source}, not checked)`,
+			),
+		);
 		const refresh = quoted(neonInput(source), 300, source);
 		assert.deepEqual([refresh?.lifetime, refresh?.price], [measured?.lifetime, measured?.price], source);
 		const summaryQuote = quoted(neonInput(source, { kind: "summary" }), 300, source);
@@ -116,7 +123,7 @@ test("the neon shape, paid per use: the gate quotes a refresh and a summary on a
 });
 
 test("Tier 1 and Tier 2 lifetimes, and a lifetime with no readable source: no mark, and a paid refresh is quoted", () => {
-	for (const source of [...VERIFIED, null, "listing", 42, undefined]) {
+	for (const source of [...VERIFIED, "listing", "future-x", undefined]) {
 		const label = String(source);
 		const data = neonData(source);
 		assert.deepEqual(tierStates(data, NEON_ROUTE, AT), { short: timed(300), long: ABSENT }, label);
@@ -314,14 +321,15 @@ test("regression: a measured best-effort account beside an imported one never pu
 		rate: { short: 0.8182 },
 		source: { short: "measured" },
 	});
-	const imported = summary("moonshotai/kimi-k3.1-pro", {
-		window: 262_144,
-		maxOutput: 65_536,
-		short: 300,
-		cost: COST,
-		source: { short: "models.dev" },
-	});
-	const data = catalogOf([measured, imported]);
+	const second = (source: string) =>
+		summary("moonshotai/kimi-k3.1-pro", {
+			window: 262_144,
+			maxOutput: 65_536,
+			short: 300,
+			cost: COST,
+			source: { short: source },
+		});
+	const data = catalogOf([measured, second("models.dev")]);
 	const route: Route = accountsRoute({ id: "kimi-k3.1-pro" }, [
 		{
 			account: "or",
@@ -332,6 +340,11 @@ test("regression: a measured best-effort account beside an imported one never pu
 		},
 		{ account: "ms", subscription: false, answered: ["moonshotai/kimi-k3.1-pro"], expected: null, adds: {} },
 	]);
+	for (const source of ["litellm", "future-x"]) {
+		const states = tierStates(catalogOf([measured, second(source)]), route, AT);
+		assert.deepEqual(states.short, timed(300, source === "litellm"));
+		assert.doesNotMatch(formatFooter({ lifetimes: lifetimesView({ short: 300 }, {}, states) }) ?? "", /~/);
+	}
 	const values = shownValues(data, route, AT_REST);
 	assert.deepEqual(
 		[values.lifetime_s, values.hit_rate_inside, values.rely_on_source],

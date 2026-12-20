@@ -3,8 +3,7 @@
  * the prices with their size tiers, and the cache lifetime of each tier whose evidence rests on a checked source.
  *
  * Pi's own warmer refreshes any model whose `promptCache` gives a lifetime for the tier it times by (pi-ai's
- * `getPromptCacheTtlMs`). A lifetime imported from models.dev or pi.dev that nobody checked is not written: this
- * extension does not pay to keep it warm (dispatch.ts, paid-gate.ts), and writing it would start Pi's warmer on it
+ * `getPromptCacheTtlMs`). Writing an unchecked lifetime would start Pi's warmer on it
  * where Pi alone has none. Nor is any lifetime written for a route more than one entry may serve (a Pi provider whose
  * route providers.dev maps to two providers, as Pi's `openai` with Sign in with ChatGPT): which entry's lifetime applies
  * is not known, which is why the gate refuses such a route (dispatch.ts's `severalEntries`), and a lifetime written from
@@ -37,7 +36,7 @@ const BASE_AT = new Date(0).toISOString();
 
 /** A tier's lifetime where its evidence rests on a checked source; null where it is unknown or imported. */
 const checked = (evidence: Evidence): number | null =>
-	R.isImportedSource(evidence.rely_on_source) ? null : evidence.seconds;
+	R.isCheckedSource(evidence.rely_on_source) ? evidence.seconds : null;
 
 /**
  * The tier lifetimes `models.json` gets for a route: the short tier's and, where it gains over the short one, the long

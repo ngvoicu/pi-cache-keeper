@@ -8,9 +8,18 @@ export type Access = "api" | "subscription" | null;
 export type Billing = "per_use" | "included" | null;
 export type ClaudeTtl = "5m" | "1h";
 export type RequestOption = "caching:auto" | "caching:other" | "cache:explicit" | "cache:implicit";
-export type Source = "measured" | "providers.dev" | "provider-docs" | "models.dev" | "pi.dev" | "listing";
-/** A source a cache profile may name: any but a provider's listing, which gives no lifetime. */
-export type ProfileSource = Exclude<Source, "listing">;
+export type KnownSource =
+	| "measured"
+	| "providers.dev"
+	| "provider-docs"
+	| "models.dev"
+	| "pi.dev"
+	| "litellm"
+	| "listing";
+export type Source = KnownSource | (string & {});
+/** A known source a cache profile's lifetime may rest on: any known source except `"listing"`, which gives no lifetime. */
+export type KnownProfileSource = Exclude<KnownSource, "listing">;
+export type ProfileSource = KnownProfileSource;
 
 export type Snapshot = { contract_version: 3; dataset_version: string; generated_at: Instant };
 export type PiWay = { pi_provider: string; api_key: readonly string[] | null; login: readonly string[] | null };
@@ -68,7 +77,7 @@ export type Setting = {
 export type Profile = {
 	rely_on_s?: number;
 	retention_s?: number;
-	source?: ProfileSource;
+	source?: Source;
 	date?: string;
 	hit_rate_inside?: number;
 	hits?: number;

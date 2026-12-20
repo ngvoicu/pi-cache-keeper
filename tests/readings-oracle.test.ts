@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
@@ -28,6 +29,9 @@ import {
 	parseAccountForecast,
 	parseAnsweredAttempt,
 	parseMeta,
+	parseDiskCache,
+	READINGS_CACHE_FORMAT,
+	writeDiskCacheAtomic,
 	parseProviderReadingEnvelope,
 	parseProviderReadings,
 	parseWhen,
@@ -42,8 +46,8 @@ import {
 
 process.env.PI_CODING_AGENT_DIR ??= "/nonexistent-pi-cache-keeper-tests";
 
-const EXPECTED_SHA256 = "aa1989a86ca7386d060d45adc20e1f0d5c4f463b2a321ab5da8fa9cf7559866a";
-const EXPECTED_BYTES = 1_920_851;
+const EXPECTED_SHA256 = "421077f1fc4548da8c169857d9f478fbdd79cdb429440316e15ad4b3774631c8";
+const EXPECTED_BYTES = 1_934_503;
 const FIXTURE_PATH = join(import.meta.dirname, "fixtures", "examples.json");
 
 type ExampleCase = {
@@ -205,6 +209,7 @@ describe("v3 offline oracle conformance (examples.json)", () => {
 		assert.equal(rawSha256, EXPECTED_SHA256);
 		assert.equal(rawBytes.byteLength, EXPECTED_BYTES);
 		assert.equal(rootMeta.contract_version, 3);
+		assert.equal(rootMeta.dataset_version, "ae57dc5cfefd7fa6");
 		assert.deepEqual(
 			parsedProviders.map((p) => p.provider),
 			fixture.directory.providers,
@@ -734,7 +739,7 @@ describe("v3 decoding of the pinned readings", () => {
 		const bareYes = rawRows.filter(
 			({ reading }) => reading.cache?.support === "yes" && reading.cache.profiles === undefined,
 		);
-		assert.equal(bareYes.length, 450);
+		assert.equal(bareYes.length, 452);
 		for (const { ref, reading } of bareYes) {
 			assert.deepEqual(reading.cache, { support: "yes" }, ref);
 			const { cache } = decoded(ref);
@@ -835,5 +840,53 @@ describe("v3 decoding of the pinned readings", () => {
 			evaluateReading(opus, { at, api: "responses" }, fixture.generated_at).registration.effort_updates,
 			null,
 		);
+	});
+});
+
+describe("source validation and disk cache", () => {
+	const sample = (source: string) => ({
+		model: "sample",
+		name: "Sample",
+		limits: { input_window: { value: 8192, source }, max_output: { value: 512, source } },
+		price: { source },
+		cache: { support: "yes", short_profile: "short", profiles: { short: { source, rely_on_s: 300 } } },
+	});
+	it("keeps all source names verbatim through the catalog and disk cache", (t) => {
+		const dir = mkdtempSync(join(tmpdir(), "keeper-sources-"));
+		t.after(() => rmSync(dir, { recursive: true, force: true }));
+		const file = join(dir, "cache.json");
+		const { contract_version, dataset_version, generated_at } = rootMeta;
+		const snapshot = { contract_version, dataset_version, generated_at };
+		for (const source of ["litellm", "future-x", " measured "]) {
+			const shard = parseProviderReadings({ provider: "openai", readings: [sample(source)] });
+			assert.ok(
+				writeDiskCacheAtomic(file, {
+					format: READINGS_CACHE_FORMAT,
+					checked_at: generated_at,
+					snapshot,
+					meta: { body: rootMeta, etag: null },
+					providers: { openai: { body: { meta: snapshot, data: shard }, etag: null } },
+				}),
+			);
+			const disk = parseDiskCache(JSON.parse(readFileSync(file, "utf8")));
+			assert.ok(disk);
+			for (const data of [shard, disk.providers.openai.body.data]) {
+				const { limits, price, cache } = createReadingsCatalog(rootMeta, [data]).lookup("openai/sample")!;
+				for (const field of [limits.input_window, limits.max_output, price, cache.profiles.short])
+					assert.equal(field?.source, source);
+			}
+		}
+	});
+	it("rejects malformed source fields independently", () => {
+		const reading = sample("measured");
+		const parse = () => parseProviderReadings({ provider: "openai", readings: [reading] });
+		parse();
+		for (const field of [...Object.values(reading.limits), reading.price, reading.cache.profiles.short]) {
+			for (const source of ["", " ", "\t\n", null, 123, true, [], {}]) {
+				Object.assign(field, { source });
+				assert.throws(parse, /Invalid v3 ProviderReadings/);
+			}
+			field.source = "measured";
+		}
 	});
 });

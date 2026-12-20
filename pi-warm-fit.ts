@@ -84,7 +84,9 @@ export function staleWriteMisfit(
 		? "more than one providers.dev entry may serve this model now, and this extension writes no lifetime where it cannot tell which entry's applies"
 		: R.isImportedSource(source)
 			? `the model data has that tier from ${source} only now, which nobody checked and this extension no longer writes`
-			: undefined;
+			: !R.isCheckedSource(source)
+				? "the model data no longer has a checked source for that tier, and this extension writes only checked lifetimes"
+				: undefined;
 	if (why === undefined) return undefined;
 	return {
 		reason: `${timedBy(tier, scheduledSeconds)}, a lifetime this extension wrote into models.json; ${why}, so a model data refresh takes it out and Pi drops it at its next start`,

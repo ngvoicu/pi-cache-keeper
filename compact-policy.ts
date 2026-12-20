@@ -168,7 +168,8 @@ export function sourceWords(source: ProfileSource | null): string {
 	if (source === "measured") return "measured by providers.dev";
 	if (source === "provider-docs") return "from the provider's documentation";
 	if (isImportedSource(source)) return `imported from ${source}, not checked`;
-	return "stated by providers.dev";
+	if (source === "providers.dev") return "stated by providers.dev";
+	return "source not checked";
 }
 
 const spanText = (seconds: number) =>

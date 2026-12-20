@@ -192,7 +192,15 @@ test("the one rule reads its facts in order: settings, the route, lifetime and r
 		assert.equal(kindOf({ ...wire, ...none, lifetime: { seconds: 0, source: "measured", hitRate: null } }), ZERO);
 	}
 	// Its source is shown, never a reason: every source arms alike, on either wire.
-	for (const source of ["measured", "providers.dev", "provider-docs", "models.dev", "pi.dev", null] as const) {
+	for (const source of [
+		"measured",
+		"providers.dev",
+		"provider-docs",
+		"models.dev",
+		"pi.dev",
+		"litellm",
+		null,
+	] as const) {
 		assert.equal(kindOf({ lifetime: { seconds: 300, source, hitRate: null } }), "available: use", String(source));
 		assert.equal(kindOf({ ...claude, lifetime: { seconds: 300, source, hitRate: null } }), "available: tier");
 	}
@@ -238,7 +246,8 @@ test("the use rule's caveats: the published lifetime and its source, the rate, n
 		["provider-docs", "from the provider's documentation"],
 		["models.dev", "imported from models.dev, not checked"],
 		["pi.dev", "imported from pi.dev, not checked"],
-		[null, "stated by providers.dev"],
+		["litellm", "imported from litellm, not checked"],
+		[null, "source not checked"],
 	];
 	for (const [source, words] of sourced)
 		assert.ok(
