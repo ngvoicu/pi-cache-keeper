@@ -102,6 +102,7 @@ export function bindRuntimeRetention(
 	getSessionId: () => string | undefined,
 	getRetention: (model?: unknown) => RetentionTier | undefined,
 	rewrite?: RetentionInstance["rewrite"],
+	observeCall?: RetentionInstance["observeCall"],
 ): () => void {
 	const runtime =
 		typeof modelRegistry === "object" && modelRegistry !== null
@@ -123,6 +124,10 @@ export function bindRuntimeRetention(
 			const opts =
 				typeof rawOptions === "object" && rawOptions !== null ? (rawOptions as Record<string, unknown>) : undefined;
 			const entry = selectInstance(boundHook, opts?.sessionId);
+			const exactEntry =
+				opts && typeof opts.sessionId === "string" && opts.sessionId.length > 0
+					? [...boundHook.instances.values()].find((one) => one.getSessionId() === opts.sessionId)
+					: undefined;
 			const asked = opts?.cacheRetention;
 			const tier = asked ?? entry?.getRetention(model);
 			const override =
@@ -131,18 +136,26 @@ export function bindRuntimeRetention(
 				entry?.rewrite && (tier === "short" || tier === "long")
 					? (payload: Payload) => entry.rewrite!(model, tier, payload)
 					: undefined;
-			if (!write && override === undefined)
+			const observed = opts && exactEntry?.observeCall ? exactEntry.observeCall(model, opts) : undefined;
+			if (!write && override === undefined && !observed)
 				return Reflect.apply(boundHook.original, this, [model, context, rawOptions]);
+			const baseOnPayload = observed?.onPayload ?? opts?.onPayload;
 			const nextOptions = {
 				...opts,
+				...(observed ?? {}),
 				...(override !== undefined ? { cacheRetention: override } : {}),
-				...(write ? { onPayload: rewriteFirst(write, opts?.onPayload) } : {}),
+				...(write ? { onPayload: rewriteFirst(write, baseOnPayload) } : {}),
 			};
 			return Reflect.apply(boundHook.original, this, [model, context, nextOptions]);
 		};
 		target.streamSimple = wrapped;
 	}
-	hook.instances.set(instanceId, { getSessionId, getRetention, ...(rewrite ? { rewrite } : {}) });
+	hook.instances.set(instanceId, {
+		getSessionId,
+		getRetention,
+		...(rewrite ? { rewrite } : {}),
+		...(observeCall ? { observeCall } : {}),
+	});
 	let detached = false;
 	return () => {
 		if (detached) return;

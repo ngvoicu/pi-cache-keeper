@@ -1,11 +1,12 @@
 /** Paid-action gate (`mayDispatch`): pure function of `ReadingsCatalog` + protocol-3 route facts. */
-import { ADAPTERS, adapterOf } from "./adapters.ts";
+import { adapterOf, FETCH_APIS } from "./adapters.ts";
 import { sameAdds } from "./lifetime-evidence.ts";
 import * as R from "./readings/index.ts";
 import {
 	accountsRoute,
 	addsUnknown,
 	askedLifetimeFor,
+	entrySupportsApi,
 	implicitWrite,
 	namesOf,
 	optionValue,
@@ -331,6 +332,7 @@ function gate(input: DispatchInput): Verdict {
 		return shownValues(input.data, withoutAdds(route), optionSituation).price;
 	});
 	const reading = R.isRef(entry) ? input.data.lookup(entry) : undefined;
+	if (reading && input.api && !entrySupportsApi(reading, input.api)) return refuse(REFUSED.noEntry);
 	// A summary on an implicit cache (answers show only its use, and the entry publishes no write price anywhere) pays
 	// its write as plain input. A refresh there is refused for that price without halting: the summary stays allowed.
 	const asInput = { ...values.price, cache_write: values.price.input };
@@ -443,7 +445,5 @@ export const situationOf = (quote: Quote, at: string): Situation => ({
 	...(quote.billingMode !== undefined ? { billing_mode: quote.billingMode } : {}),
 });
 
-/** The formats a paid request is sent and checked on: those with a capability row (compact-policy.ts's `ADAPTERS`). */
-export const FETCH_APIS: ReadonlySet<string> = new Set(Object.keys(ADAPTERS));
-
+export { FETCH_APIS };
 export const WEBSOCKET_APIS: ReadonlySet<string> = new Set(["openai-codex-responses"]);

@@ -81,9 +81,34 @@ export function trailingMessages(
 	return { messages };
 }
 
-function canonical(value: unknown): string {
-	// Pi moves the cache breakpoint to the newest message on every request.
-	return JSON.stringify(value, (key, field) => (key === "cache_control" ? undefined : field)) ?? "undefined";
+const SCHEMA_KEYS = new Set(["input_schema", "parameters", "properties", "patternProperties", "definitions", "$defs"]);
+
+/** Deterministic sorted-key JSON serialization that NEVER strips `cache_control` or any other property. */
+export function canonicalStrict(value: unknown): string {
+	if (Array.isArray(value)) return `[${value.map(canonicalStrict).join(",")}]`;
+	if (isPlainObject(value)) {
+		const keys = Object.keys(value)
+			.filter((k) => value[k] !== undefined)
+			.sort();
+		return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalStrict(value[k])}`).join(",")}}`;
+	}
+	return JSON.stringify(value) ?? "undefined";
+}
+
+function canonical(value: unknown, inSchema = false): string {
+	if (Array.isArray(value)) return `[${value.map((item) => canonical(item, inSchema)).join(",")}]`;
+	if (isPlainObject(value)) {
+		// Pi moves Anthropic's cache breakpoint to the newest message, never inside JSON schemas (tool data).
+		const parts: string[] = [];
+		for (const key of Object.keys(value)) {
+			if (!inSchema && key === "cache_control") continue;
+			const field = value[key];
+			if (field === undefined) continue;
+			parts.push(`${JSON.stringify(key)}:${canonical(field, inSchema || SCHEMA_KEYS.has(key))}`);
+		}
+		return `{${parts.join(",")}}`;
+	}
+	return JSON.stringify(value) ?? "undefined";
 }
 
 export interface PrefixMismatch {
@@ -108,6 +133,8 @@ function fieldDifference(
 	rebuilt: Payload,
 	skip: (field: string) => boolean,
 	uncached: readonly PayloadPath[],
+	serialize: (value: unknown) => string,
+	redactValues: boolean,
 	at = "",
 ): PrefixMismatch | undefined {
 	for (const field of new Set([...Object.keys(captured), ...Object.keys(rebuilt)])) {
@@ -115,12 +142,16 @@ function fieldDifference(
 		const below = uncached.filter((path) => path.length > 1 && path[0] === field).map((path) => path.slice(1));
 		const [was, now] = [captured[field], rebuilt[field]];
 		if (below.length > 0 && isPlainObject(was) && isPlainObject(now)) {
-			const found = fieldDifference(was, now, () => false, below, `${at}${field}.`);
+			const found = fieldDifference(was, now, () => false, below, serialize, redactValues, `${at}${field}.`);
 			if (found) return found;
 			continue;
 		}
-		const [wasText, nowText] = [canonical(was), canonical(now)];
-		if (wasText !== nowText) return difference(`request field "${at}${field}" differs`, wasText, nowText);
+		const [wasText, nowText] = [serialize(was), serialize(now)];
+		if (wasText !== nowText) {
+			return redactValues
+				? { reason: "strict request field mismatch" }
+				: difference(`request field "${at}${field}" differs`, wasText, nowText);
+		}
 	}
 	return undefined;
 }
@@ -130,24 +161,35 @@ function prefixMismatch(
 	rebuilt: Payload,
 	key: string,
 	cacheNeutral: ReadonlySet<string>,
+	strict = false,
 ): PrefixMismatch | undefined {
+	if (strict && Object.hasOwn(rebuilt, "previous_response_id") && rebuilt.previous_response_id !== undefined) {
+		return { reason: "continuation previous_response_id is not allowed" };
+	}
+	const serialize = strict ? canonicalStrict : canonical;
 	const differs = fieldDifference(
 		captured,
 		rebuilt,
-		(field) => field === key || cacheNeutral.has(field),
-		UNCACHED_PATHS,
+		(field) => field === key || (!strict && cacheNeutral.has(field)),
+		strict ? [["max_output_tokens"]] : UNCACHED_PATHS,
+		serialize,
+		strict,
 	);
 	if (differs) return differs;
 	const before = captured[key] as unknown[];
 	const after = rebuilt[key];
-	if (!Array.isArray(after)) return { reason: `request has no "${key}" array` };
+	if (!Array.isArray(after))
+		return { reason: strict ? "strict prefix array missing" : `request has no "${key}" array` };
 	let end = before.length;
-	// The active effort trails the cache breakpoint, and the next request moves it after the new turns.
-	while (end > 0 && isTrailingEffort(before[end - 1])) end--;
+	// For non-strict adapters, trailing effort may move after the new turns; strict mode forbids any prefix shift.
+	if (!strict) while (end > 0 && isTrailingEffort(before[end - 1])) end--;
 	if (after.length <= end) return { reason: "request is shorter than the cached one" };
 	for (let index = 0; index < end; index++) {
-		const [was, now] = [canonical(before[index]), canonical(after[index])];
-		if (was !== now) return difference(`message ${index} differs`, was, now);
+		const [was, now] = [serialize(before[index]), serialize(after[index])];
+		if (was !== now)
+			return strict
+				? { reason: `strict prefix item ${index} differs` }
+				: difference(`message ${index} differs`, was, now);
 	}
 	return undefined;
 }
@@ -225,16 +267,24 @@ export function withRetentionSettings(payload: Payload, wire: RetentionWire): Pa
 	return out;
 }
 
-/** The summary request: Pi's for the summary, with the fields of the cached request it lacks, checked against it. */
+/** The summary request: Pi's for the summary, checked against the cached request. Strict mode forbids missing-field fill, key stripping, trailing-item skipping, and continuation IDs. */
 export function summaryPayload(
 	params: unknown,
 	prefix: CachedPrefix,
 	cacheNeutral: ReadonlySet<string>,
+	strict = false,
 ): { payload: Payload } | PrefixMismatch {
 	if (!isPlainObject(params)) return { reason: "the provider payload is not an object" };
+	if (strict) {
+		const budget = params.max_output_tokens;
+		if (typeof budget !== "number" || !Number.isInteger(budget) || budget < 1) {
+			return { reason: "summary request lacks a valid positive max_output_tokens" };
+		}
+		return prefixMismatch(prefix.payload, params, prefix.key, new Set(), true) ?? { payload: params };
+	}
 	const missing = Object.keys(prefix.payload).filter((field) => !(field in params));
 	const payload = { ...params, ...Object.fromEntries(missing.map((field) => [field, prefix.payload[field]])) };
-	return prefixMismatch(prefix.payload, payload, prefix.key, cacheNeutral) ?? { payload };
+	return prefixMismatch(prefix.payload, payload, prefix.key, cacheNeutral, false) ?? { payload };
 }
 
 function messagePreview(message: Message): string | undefined {

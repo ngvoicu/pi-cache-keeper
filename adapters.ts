@@ -30,6 +30,8 @@ export interface AdapterCapability {
 	readonly refreshCap: number;
 	/** Per-request values the adapter puts in the payload, part of no cache: a resend takes them from its own request. */
 	readonly perRequestPaths: readonly PayloadPath[];
+	/** Requires a proven direct explicit SSE ordinary turn (`codex-sse.ts`); excluded from unconditional `FETCH_APIS`. */
+	readonly requiresProvenDirectSse?: true;
 }
 
 const OPENAI_RESPONSES = {
@@ -65,6 +67,20 @@ export const ADAPTERS: Readonly<Record<string, AdapterCapability>> = Object.free
 		perRequestPaths: [],
 	},
 	"openai-responses": { ...OPENAI_RESPONSES, pinFormat: "responses" },
+	// Direct Codex (Pi's ChatGPT OAuth adapter): uses WebSocket unless explicit `transport: "sse"`. Only an ordinary
+	// turn proven to have used explicit SSE may be replayed, forced to SSE with exact prefix/account/fetch checks
+	// (`codex-sse.ts`). Kept out of unconditional `FETCH_APIS` and inside `WEBSOCKET_APIS`.
+	"openai-codex-responses": {
+		prefixKey: "input",
+		wire: "use",
+		toolChoiceNone: false,
+		effortCap: undefined,
+		pinFormat: null,
+		limitPaths: [["max_output_tokens"]],
+		refreshCap: 16,
+		perRequestPaths: [],
+		requiresProvenDirectSse: true,
+	},
 	// pi-provimux's copy of Pi's Codex adapter (`openai-codex-responses.js`): the Responses body, which pi-provimux sends
 	// over HTTP through `options.fetch` once it took Keeper's pinned permit. It leaves pinned or not at all
 	// (keeper-pin-eligibility.ts).
@@ -109,6 +125,15 @@ export const ADAPTERS: Readonly<Record<string, AdapterCapability>> = Object.free
 /** The capability row of a Pi format, or undefined where it has none. */
 export const adapterOf = (api: string): AdapterCapability | undefined =>
 	Object.hasOwn(ADAPTERS, api) ? ADAPTERS[api] : undefined;
+
+/** Unconditional HTTP formats checked at send (excludes conditional `requiresProvenDirectSse` rows). */
+export const FETCH_APIS: ReadonlySet<string> = new Set(
+	Object.entries(ADAPTERS).flatMap(([api, row]) => (row.requiresProvenDirectSse ? [] : [api])),
+);
+
+/** True when `api` is the conditional direct Codex SSE format (`openai-codex-responses`). */
+export const isDirectCodexSseApi = (api: string | undefined): boolean =>
+	api !== undefined && adapterOf(api)?.requiresProvenDirectSse === true;
 
 /** Why a format without a capability row gets no summary or refresh of this extension's: what its requests do instead. */
 const UNSENT: Readonly<Record<string, string>> = Object.freeze({

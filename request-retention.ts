@@ -34,6 +34,8 @@ export function bindRequestRetention(
 			const m = modelOf(model);
 			return m ? withOneLifetime(payload, routes.wireFor(m, tier)) : payload;
 		},
+		(model, options) =>
+			state.codexSse.observeOrdinaryCall(ctx, model, options, state.sessionId, routes.isGatewayProvider),
 	);
 }
 

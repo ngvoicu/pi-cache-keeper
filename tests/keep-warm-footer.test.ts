@@ -93,7 +93,7 @@ test("footer: a GPT request counts the conversation's lifetime it asked for, Ope
 				store: false,
 				stream: true,
 			},
-			"cache warm · 30m left · keep-warm: Pi's (openai-codex-responses not re-sent) · short 30m (in use) · long 12h · sent default cache (retention long) · api $3/$15 per M",
+			"cache warm · 30m left · keep-warm: Pi's (codex unverified) · short 30m (in use) · long 12h · sent default cache (retention long) · api $3/$15 per M",
 		],
 		[
 			"on OpenAI's API, the conversation's stated 30 minutes",

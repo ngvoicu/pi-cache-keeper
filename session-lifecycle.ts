@@ -175,6 +175,7 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 	pi.on("message_end", (event, ctx) => {
 		const message = event.message;
 		if (message.role !== "assistant") return;
+		state.codexSse.finishOrdinary(message, state.captured, state.sessionId);
 		const corrected = writes.take(ctx, message);
 		if (message.stopReason !== "error" && message.stopReason !== "aborted") {
 			const key = `${message.provider}/${message.model}`;
@@ -204,6 +205,7 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 		state.paidHalted = undefined;
 		const nextSessionId = ctx.sessionManager.getSessionId();
 		if (state.sessionId !== undefined && state.sessionId !== nextSessionId) {
+			state.codexSse.clear();
 			routes.answers.provenAnswers.clear();
 			routes.answers.paidOutcomes.clear();
 			state.expiryMisses.clear();
@@ -325,6 +327,7 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 	pi.on("session_before_compact", (event, ctx) => compactor.handleBeforeCompact(event, ctx));
 
 	pi.on("session_compact", (event, ctx) => {
+		state.codexSse.clear();
 		const entry = event.compactionEntry;
 		const read =
 			ctx.model && routes.readFor(ctx.model, routes.servedNow(ctx.model), { request: routes.requestOf(ctx.model) });
@@ -389,6 +392,7 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 	});
 
 	pi.on("model_select", (_event, ctx) => {
+		state.codexSse.clear();
 		writes.clear();
 		routes.answers.answeredBy.clear();
 		routes.answers.paidOutcomes.clear();
@@ -399,6 +403,7 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 	});
 
 	pi.on("session_tree", (_event, ctx) => {
+		state.codexSse.clear();
 		writes.clear();
 		routes.answers.answeredBy.clear();
 		routes.answers.paidOutcomes.clear();
@@ -414,6 +419,7 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 	});
 
 	pi.on("session_shutdown", (_event, ctx) => {
+		state.codexSse.clear();
 		writes.clear();
 		state.sessionCtx = undefined;
 		if (state.sessionId !== undefined && state.lineWriters.get(state.sessionId) === state.ownWriter) {

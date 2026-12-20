@@ -3,18 +3,23 @@
  * context is full (`compactWhenFull`). Each takes a summary quote from the paid gate and asks Pi to compact; the
  * summary itself is written by `Compactor.handleBeforeCompact` in compact.ts.
  */
-import type { Api, Model } from "@earendil-works/pi-ai";
-import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
-import type { CacheView } from "./cache-clock.ts";
-import { unsentApi } from "./adapters.ts";
-import { EXPIRED, whyNot } from "./compact-policy.ts";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
+import type { ExtensionContext, SessionBeforeCompactEvent, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { autoCompactionEnabled, fullThreshold } from "./config.ts";
+import type { CacheView } from "./cache-clock.ts";
+import { isDirectCodexSseApi, unsentApi } from "./adapters.ts";
+import { EXPIRED, whyNot } from "./compact-policy.ts";
+import { piCompactionInput } from "./cached-request.ts";
+import { piEstimateOf } from "./shown.ts";
 import { FETCH_APIS } from "./dispatch.ts";
 import { expiryVerdict, type CompactorParts } from "./expiry-facts.ts";
 import { formatTokens } from "./format.ts";
 import { dispatchCompact } from "./paid-gate.ts";
-import { ifSessionAlive, type KeeperState } from "./profile-state.ts";
-import type { TimerContext } from "./trace.ts";
+import { responseBilling } from "./billing-watch.ts";
+import { ifSessionAlive, traceUsage, type CapturedRequest, type KeeperState, type QuoteAsk } from "./profile-state.ts";
+import type { CompactTrace, TimerContext } from "./trace.ts";
+import type { Quote } from "./dispatch.ts";
 
 export type { CompactorParts } from "./expiry-facts.ts";
 
@@ -89,7 +94,10 @@ export function compactBeforeExpiry(
 	if (!ctx.isIdle() || ctx.hasPendingMessages()) return skip("Pi is busy or has queued messages", "postponed");
 	const cachedPath = compactor.clock.checkCachedPath(ctx, ctx.sessionManager.getBranch(), ctx.model);
 	if ("reason" in cachedPath) return skip(cachedPath.reason);
-	if (!cachedPath.prefix || !FETCH_APIS.has(cachedPath.request.model.api))
+	if (
+		!cachedPath.prefix ||
+		(!FETCH_APIS.has(cachedPath.request.model.api) && !isDirectCodexSseApi(cachedPath.request.model.api))
+	)
 		return skip(unsentApi(cachedPath.request.model.api));
 	const verdict = ctx.model
 		? compactor.gate.quoteFor("summary", ctx, {
@@ -199,4 +207,57 @@ export function compactWhenFull(compactor: CompactorParts, ctx: ExtensionContext
 		},
 	});
 	return true;
+}
+
+/** Compute Pi's comparison cost estimate for a cached compaction summary record. */
+export function summaryPiEstimate(
+	parts: CompactorParts,
+	preparation: SessionBeforeCompactEvent["preparation"],
+	request: CapturedRequest,
+	sent: AgentMessage[],
+	usage: AssistantMessage["usage"],
+) {
+	const promptTokens = usage.input + usage.cacheRead + usage.cacheWrite;
+	if (promptTokens <= 0) return undefined;
+	const piInput = piCompactionInput(preparation, sent, promptTokens);
+	const read = parts.routes.readFor(request.model, parts.routes.servedNow(request.model), {
+		request,
+		tokens: piInput,
+	});
+	return piEstimateOf(read.values, read.model, usage, piInput);
+}
+
+/** Populate billing and response trace fields for a completed cached summary call. */
+export function fillSummaryResponse(
+	parts: CompactorParts,
+	record: CompactTrace,
+	request: CapturedRequest,
+	response: AssistantMessage,
+	opts: {
+		stamped: Parameters<typeof responseBilling>[0]["stamped"];
+		served: QuoteAsk["served"];
+		receipt: Parameters<typeof responseBilling>[0]["receipt"];
+		quote: Quote;
+		started: number;
+		usageReported: boolean;
+		summaryChars: number;
+		hideError: boolean;
+	},
+): void {
+	const period = parts.state.period;
+	record.billing = responseBilling({
+		stamped: opts.stamped,
+		read: (served) => parts.routes.readFor(request.model, served, { request }),
+		served: opts.served ?? parts.routes.answers.answeredFor(request.model),
+		receipt: opts.receipt,
+		quote: opts.quote,
+		period: period?.model === `${request.model.provider}/${request.model.id}` ? period : undefined,
+	});
+	record.response = {
+		stopReason: response.stopReason,
+		seconds: (Date.now() - opts.started) / 1000,
+		usage: traceUsage(response.usage, opts.usageReported ? (parts.state.lastBooked ?? null) : 0),
+		summaryChars: opts.summaryChars,
+		error: opts.hideError ? undefined : response.errorMessage,
+	};
 }

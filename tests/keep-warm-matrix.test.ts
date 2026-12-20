@@ -220,9 +220,11 @@ const ROUTES = {
 };
 
 type Retention = "short" | "long";
-// The APIs whose requests the extension re-sends: on every other one a period is Pi's whatever the data, so the two
-// routes above are swept on these only.
-const RESENT = new Set(["anthropic-messages", "openai-completions", "openai-responses"]);
+// Independent test capability table (never derived from production `ADAPTERS` / `FETCH_APIS`).
+// All 8 unconditional bundled HTTP formats are swept on the two extra routes below.
+// Conditional Direct Codex (`openai-codex-responses`) requires a proven explicit `transport: "sse"` turn and is
+// verified separately with real mock fetch / zstd / redirect / account-swap checks in `tests/direct-codex-sse.test.ts`.
+const UNCONDITIONAL_RESENT = (api: string): boolean => Object.hasOwn(API_CAPS, api);
 const dataOf = (data: Exclude<Data, "catalog">) => (data === "providers.dev" ? DATA : ROUTES[data]);
 type Data = "catalog" | "providers.dev" | keyof typeof ROUTES;
 type Thinking = "off" | "high";
@@ -686,7 +688,7 @@ function combos(models: CatalogModel[]): Combo[] {
 				[
 					"catalog",
 					"providers.dev",
-					...(RESENT.has(model.api) ? (Object.keys(ROUTES) as (keyof typeof ROUTES)[]) : []),
+					...(UNCONDITIONAL_RESENT(model.api) ? (Object.keys(ROUTES) as (keyof typeof ROUTES)[]) : []),
 				] as const
 			).flatMap((data) =>
 				(model.reasoning ? (["off", "high"] as const) : (["off"] as const)).map((thinking) => ({
@@ -1118,7 +1120,14 @@ function coverageDocument(): string {
 		`- model data: none from providers.dev (every lifetime unknown, whatever Pi's catalog says), or providers.dev's entry for the model with a cache lifetime for both tiers (the extension counts with providers.dev's values only; the sweep uses ${DATA.short} s and ${n(DATA.long)} s, so this shows the extension's behaviour with data, not the data);`,
 		"- thinking off, and `high` where the model has it.",
 		"",
-		"Each request is built by pi's own adapter for the model's API, with a system prompt, one tool and one user message, and passes through the extension as Pi sends it. Its answer reads the cached prompt and writes a little, reporting the 1-hour share of the write where pi's adapter reports one (Anthropic Messages, Bedrock). Keep-warm is on for 2 hours. \"Kept warm\" means the extension owns the idle period (Pi's own idle warming is told to stop) and sends one capped refresh before the cache expires; \"Stopped\" means the extension declined the period for lifetime safety and told Pi's own idle warming to stop too (neither warms, and no unproven countdown is shown); \"Pi\" means it is left to Pi's own warming and the extension sends nothing; where Pi would time its refreshes by another tier's lifetime than the cache in use (\`PI_CACHE_RETENTION\` names the tier Pi times by, the extension may ask for the other), the reason ends in what \`/cache-keeper\` says of it, and Pi's own warming is told to stop too.",
+		"Each request is built by pi's own adapter for the model's API, with a system prompt, one tool and one user message, and passes through the extension as Pi sends it. Its answer reads the cached prompt and writes a little, reporting the 1-hour share of the write where pi's adapter reports one (Anthropic Messages, Bedrock). Keep-warm is on for 2 hours. \"Kept warm\" means the extension owns the idle period (Pi's own idle warming is told to stop) and builds one capped refresh checked at the `onPayload`/transport boundary (this synthetic sweep throws at the transport without issuing HTTP; real mock-fetch send checks including zstd decode, `redirect: \"error\"`, and account-tag verification live in `tests/direct-codex-sse.test.ts` and `tests/adapter-replay.test.ts`); \"Stopped\" means the extension declined the period for lifetime safety and told Pi's own idle warmer to stop too (neither warms, and no unproven countdown is shown); \"Pi\" means it is left to Pi's own warming and the extension sends nothing; where Pi would time its refreshes by another tier's lifetime than the cache in use (`PI_CACHE_RETENTION` names the tier Pi times by, the extension may ask for the other), the reason ends in what `/cache-keeper` says of it, and Pi's own warming is told to stop too.",
+		"",
+		"## Transport & conditional coverage notes (V3 vs Pi)",
+		"",
+		"- **Bedrock Converse (`bedrock-converse-stream`):** disabled across Keep-warm, Cached compaction, and Compact before expiry — Pi 1.10.0 rejects custom `options.fetch` before `onPayload` on all 211/211 models, and the SDK exposes no per-attempt veto before signed dispatch. `piApiToReadingsApi` maps it to V3 `converse` and `mayDispatch` enforces explicit `reading.apis` membership so non-Converse or omitted-`apis` entries never falsely approve.",
+		'- **Direct Codex (`openai-codex-responses`):** conditional across Keep-warm, Cached compaction, and Compact before expiry **strictly** for an ordinary turn proven to have used explicit `transport: "sse"` against canonical `https://chatgpt.com/backend-api/codex/responses` with single POST, no redirect, matching terminal SSE receipt, and unchanged ephemeral account tag (`codex-sse.ts`). WebSocket, `websocket-cached`, `auto`, and omitted transport (defaults to WebSocket) are strictly refused at the send gate with zero Keeper sends. The synthetic sweep below omits explicit SSE proof so all direct Codex rows stay left to Pi; explicit SSE positive and negative witnesses run in `tests/direct-codex-sse.test.ts`.',
+		"- **Radius (`pi-messages`):** disabled — Pi posts a relay envelope with no mapped V3 provider.",
+		"- **Provimux Codex (`provimux-codex-responses`):** gateway-only pinned path (`keeper-pin` over `provimux:bridge:v5`) when the gateway vouches for it and pins Responses on the answering account.",
 		"",
 		"## Totals",
 		"",
@@ -1197,10 +1206,11 @@ function routesSection(push: (...l: string[]) => number) {
 	);
 	const label = ([r, d]: [Retention, Data]) => `${r}, ${d}`;
 	const extra = outcomes.filter((o) => o.data in ROUTES);
+	const routeApis = [...new Set(extra.map((o) => o.api))].sort();
 	push(
 		"## Routes whose tiers last otherwise",
 		"",
-		`The ${n(extra.length / 2)} combinations of the three APIs the extension re-sends (\`anthropic-messages\`, \`openai-completions\`, \`openai-responses\`; on every other API a period is Pi's whatever the data) on two more routes, with the lifetimes providers.dev would publish for them (the only ones counted with): *short tier 1 h* (${ROUTES["short tier 1 h"].short} s and ${n(ROUTES["short tier 1 h"].long)} s, as a subscription login serves Claude; its answers report the 1-hour write for any marker) and *long tier 30 min* (${ROUTES["long tier 30 min"].short} s and ${n(ROUTES["long tier 30 min"].long)} s; its answers report the bucket the markers name). A request's lifetime is the one a marker states, else the route's for the tier asked; a write bucket an answer reports is evidence of a lifetime, and a period is kept warm only where it agrees (otherwise warming is stopped and Pi's idle warmer is told to stop too, even when thinking is enabled or prices are missing).`,
+		`The ${n(extra.length)} combinations across the ${routeApis.length} unconditional HTTP APIs the extension re-sends (${routeApis.map((a) => `\`${a}\``).join(", ")}; conditional direct Codex SSE is tested separately in \`tests/direct-codex-sse.test.ts\`, and on every other API a period is Pi's whatever the data) on two more routes, with the lifetimes providers.dev would publish for them (the only ones counted with): *short tier 1 h* (${ROUTES["short tier 1 h"].short} s and ${n(ROUTES["short tier 1 h"].long)} s, as a subscription login serves Claude; its answers report the 1-hour write for any marker) and *long tier 30 min* (${ROUTES["long tier 30 min"].short} s and ${n(ROUTES["long tier 30 min"].long)} s; its answers report the bucket the markers name). A request's lifetime is the one a marker states, else the route's for the tier asked; a write bucket an answer reports is evidence of a lifetime, and a period is kept warm only where it agrees (otherwise warming is stopped and Pi's idle warmer is told to stop too, even when thinking is enabled or prices are missing).`,
 		"",
 		"| Retention, route | Combinations | Kept warm (lifetimes) | Stopped (Pi stopped) | Left to Pi |",
 		"| --- | --- | --- | --- | --- |",
@@ -1213,7 +1223,7 @@ function routesSection(push: (...l: string[]) => number) {
 		);
 	}
 	push("", `| API | ${setups.map(label).join(" | ")} |`, `| --- | ${setups.map(() => "---").join(" | ")} |`);
-	for (const api of [...new Set(extra.map((o) => o.api))].sort()) {
+	for (const api of routeApis) {
 		const cells = setups.map(([r, d]) => {
 			const t = sum(extra.filter((o) => o.api === api && o.retention === r && o.data === d));
 			const warm = t.warm ? `warm ${t.warm} (${t.lifetimes.join(", ")})` : "";
@@ -1293,8 +1303,19 @@ test("the table of who keeps a session warm (docs/keep-warm.md) holds for the mo
 		if (o.owned) assert.equal(o.lifetime, 300, o.key);
 	}
 	assert.ok(main.some((x) => added.includes(x.api) && x.owned));
-	// Codex, Amazon Bedrock, pi-messages and every other API without a proven cap: Pi.
+	// Codex (without explicit SSE proof), Amazon Bedrock, pi-messages and every other API without a proven cap: Pi.
 	for (const o of where((x) => !Object.hasOwn(API_CAPS, x.api))) assert.ok(!o.owned, o.key);
+	// Every unconditional API has a positive witness in the matrix; Bedrock and pi-messages have zero owned rows.
+	for (const api of Object.keys(API_CAPS)) {
+		assert.ok(
+			main.some((x) => x.api === api && x.owned) || api === "google-interactions",
+			`expected positive witness on ${api}`,
+		);
+	}
+	assert.deepEqual(
+		main.filter((x) => (x.api === "bedrock-converse-stream" || x.api === "pi-messages") && x.owned).map((x) => x.key),
+		[],
+	);
 	// Without providers.dev data nothing is kept warm: a refresh is paid, and neither its price nor the miss it avoids is
 	// published (not even where the request states the hour and the answer reports writing it).
 	assert.deepEqual(

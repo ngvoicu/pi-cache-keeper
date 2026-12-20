@@ -83,6 +83,11 @@ export interface RetentionInstance {
 		tier: "short" | "long",
 		payload: Record<string, unknown>,
 	) => Record<string, unknown>;
+	/** Optional transparent observer for ordinary calls whose exact `sessionId` matches `getSessionId()`. */
+	readonly observeCall?: (
+		model: unknown,
+		options: Record<string, unknown>,
+	) => Partial<Record<"onPayload" | "fetch" | "onProviderStreamEvent", unknown>> | undefined;
 }
 
 /** Wrapped `ModelRuntime.streamSimple` hook stored in a `WeakMap` keyed by `ModelRuntime` object. */

@@ -95,6 +95,17 @@ test("the capability table: one row per format, naming no model; FETCH_APIS is d
 			perRequestPaths: [],
 		},
 		"openai-responses": { ...responses, pinFormat: "responses" },
+		"openai-codex-responses": {
+			prefixKey: "input",
+			wire: "use",
+			toolChoiceNone: false,
+			effortCap: undefined,
+			pinFormat: null,
+			limitPaths: [["max_output_tokens"]],
+			refreshCap: 16,
+			perRequestPaths: [],
+			requiresProvenDirectSse: true,
+		},
 		"provimux-codex-responses": { ...responses, pinFormat: "responses" },
 		"azure-openai-responses": responses,
 		"openai-completions": {
@@ -125,7 +136,12 @@ test("the capability table: one row per format, naming no model; FETCH_APIS is d
 		"google-vertex": gemini,
 	});
 	assert.ok(Object.isFrozen(ADAPTERS));
-	assert.deepEqual([...FETCH_APIS].sort(), Object.keys(ADAPTERS).sort());
+	assert.deepEqual(
+		[...FETCH_APIS].sort(),
+		Object.keys(ADAPTERS)
+			.filter((api) => !ADAPTERS[api]!.requiresProvenDirectSse)
+			.sort(),
+	);
 	for (const api of ["openai-codex-responses", "bedrock-converse-stream", "pi-messages", "claude-bridge", "toString"])
 		assert.ok(!FETCH_APIS.has(api), api);
 });
@@ -602,6 +618,15 @@ function connection(setup: Setup) {
 		const values: EntryValues = {
 			...MEASURED,
 			...(setup.api === "anthropic-messages" ? { short: 300, long: 3600 } : {}),
+			...(setup.api === "google-generative-ai" || setup.api === "google-vertex"
+				? { apis: ["generate-content"] }
+				: setup.api === "google-interactions"
+					? { apis: ["interactions"] }
+					: setup.api === "mistral-conversations"
+						? { apis: ["chat-completions"] }
+						: setup.api === "azure-openai-responses"
+							? { apis: ["responses"] }
+							: {}),
 			...(setup.login
 				? {
 						access: "subscription" as const,

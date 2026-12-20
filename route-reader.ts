@@ -3,6 +3,8 @@
  * What answered each model is kept by `answer-ledger.ts` (`RouteReader.answers`).
  */
 import type { Api, Model } from "@earendil-works/pi-ai";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { isDirectCodexSseApi } from "./adapters.ts";
 import { AnswerLedger } from "./answer-ledger.ts";
 import { toGatewayRouteSnapshot, type ProvimuxBridgeClient } from "./bridge-client.ts";
 import { describeBridgeBlock, isProvimuxApi, PROVIMUX_PROVIDER_ID, type BridgeMismatch } from "./bridge-guard.ts";
@@ -10,7 +12,14 @@ import type { Payload, RetentionWire } from "./cached-request.ts";
 import { REFUSED } from "./dispatch.ts";
 import { payloadTier } from "./keep-warm.ts";
 import type { AccountRow, GatewayRouteSnapshot, Upstream } from "./models-overrides.ts";
-import { canonical, subscriptionReader, type Asked, type KeeperState } from "./profile-state.ts";
+import {
+	canonical,
+	subscriptionReader,
+	type Asked,
+	type CapturedRequest,
+	type KeeperState,
+	type QuoteAsk,
+} from "./profile-state.ts";
 import * as R from "./readings/index.ts";
 import type { RetentionTier } from "./retention.ts";
 import { diskStampOf, getDirectClient, readDirectLiveCatalog } from "./runtime.ts";
@@ -165,6 +174,23 @@ export class RouteReader {
 	/** Whether `provider` is a gateway route that is mismatched, disconnected, rebinding, or without protocol 3. */
 	gatewayUnconfirmed = (provider: string, api?: string): boolean =>
 		this.gatewayUnconfirmedReason(provider, api) !== undefined;
+
+	/** Pre-dispatch block for direct Codex SSE or unconfirmed Provimux gateway routes. */
+	dispatchBlock = (ctx: ExtensionContext | undefined, ask: QuoteAsk): string | undefined => {
+		if (isDirectCodexSseApi(ask.model.api)) {
+			const why = this.state.codexSse.refusal(
+				ctx,
+				ask.model,
+				ask.request as CapturedRequest | undefined,
+				this.state.sessionId,
+				this.isGatewayProvider,
+			);
+			if (why) return why;
+		}
+		return this.isGatewayProvider(ask.model.provider, ask.model.api)
+			? this.gatewayUnconfirmedReason(ask.model.provider, ask.model.api)
+			: undefined;
+	};
 
 	/** Snapshot for a single gateway model (returns `undefined` while `rebindPending` or not listed). */
 	gatewayModelRoute = (provider: string, modelId: string, api?: string): GatewayRouteSnapshot | undefined => {

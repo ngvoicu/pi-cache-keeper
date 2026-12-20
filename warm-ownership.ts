@@ -18,6 +18,7 @@
  */
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { isDirectCodexSseApi } from "./adapters.ts";
 import { listedBillingOf } from "./billing-watch.ts";
 import { PeriodClock, startFacts, type StartFacts } from "./cache-clock.ts";
 import { messageArrayKey } from "./cached-request.ts";
@@ -94,7 +95,11 @@ export function evaluatePeriodOwnership(
 	const answerRequest = state.answerRequest;
 	const request = answerRequest && answerRequest.answeredAt === facts.answeredAt ? answerRequest : undefined;
 	const activeApi = request?.model.api ?? model?.api;
-	const supportedApi = activeApi !== undefined && FETCH_APIS.has(activeApi);
+	const supportedApi = activeApi !== undefined && (FETCH_APIS.has(activeApi) || isDirectCodexSseApi(activeApi));
+	if (model && activeApi && isDirectCodexSseApi(activeApi)) {
+		const codexRefusal = state.codexSse.refusal(ctx, model, request, state.sessionId, routes.isGatewayProvider);
+		if (codexRefusal) return no(refusalLabel(codexRefusal), codexRefusal);
+	}
 	const liveCatalog = model ? routes.liveCatalog(model.provider, model.api) : undefined;
 	const knownEntry =
 		liveCatalog !== undefined &&
@@ -185,7 +190,7 @@ export function evaluatePeriodOwnership(
 	if (!request.payload) {
 		return no("no request to re-send", `${request.model.api} requests cannot be re-sent`);
 	}
-	if (!FETCH_APIS.has(request.model.api)) {
+	if (!FETCH_APIS.has(request.model.api) && !isDirectCodexSseApi(request.model.api)) {
 		return no(
 			`${request.model.api} not re-sent`,
 			`this API's requests are not re-sent by the extension (${request.model.api})`,

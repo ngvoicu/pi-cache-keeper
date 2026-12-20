@@ -250,7 +250,7 @@ test("pi-provimux's own stream: a row of its own (Responses, pinned), leaves onl
 	assert.ok(!WEBSOCKET_APIS.has(PROVIMUX_STREAM_API));
 	assert.ok(onlyPinned(PROVIMUX_STREAM_API));
 	for (const api of ["openai-responses", "anthropic-messages", "openai-codex-responses"]) assert.ok(!onlyPinned(api));
-	assert.equal(adapterOf("openai-codex-responses"), undefined);
+	assert.equal(adapterOf("openai-codex-responses")?.requiresProvenDirectSse, true);
 	assert.ok(!FETCH_APIS.has("openai-codex-responses"));
 	assert.ok(WEBSOCKET_APIS.has("openai-codex-responses"));
 	assert.match(unsentApi("openai-codex-responses"), /go over a WebSocket/);

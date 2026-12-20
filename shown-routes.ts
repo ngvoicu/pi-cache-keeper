@@ -136,9 +136,17 @@ export function piApiToReadingsApi(api: string | undefined): string | undefined 
 	}
 	if (api === "google-generative-ai" || api === "google-vertex") return "generate-content";
 	if (api === "google-interactions") return "interactions";
+	if (api === "bedrock-converse-stream") return "converse";
 	if (api === "openai-decisions" || api === "decisions") return "decisions";
 	return api;
 }
+
+/** Whether `reading` explicitly advertises `api` (mapped to its providers.dev v3 API name). */
+export const entrySupportsApi = (reading: R.Reading | undefined, api: string | undefined): boolean => {
+	const mapped = piApiToReadingsApi(api);
+	if (!mapped || !reading) return true;
+	return reading.apis.includes(mapped);
+};
 
 const ENDPOINTS: Record<string, string> = {
 	"anthropic-messages": "/messages",

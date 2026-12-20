@@ -8,7 +8,14 @@ Who keeps an idle cache warm, for every model in the catalog of pi-ai 1.9.0 (1,7
 - model data: none from providers.dev (every lifetime unknown, whatever Pi's catalog says), or providers.dev's entry for the model with a cache lifetime for both tiers (the extension counts with providers.dev's values only; the sweep uses 300 s and 3,600 s, so this shows the extension's behaviour with data, not the data);
 - thinking off, and `high` where the model has it.
 
-Each request is built by pi's own adapter for the model's API, with a system prompt, one tool and one user message, and passes through the extension as Pi sends it. Its answer reads the cached prompt and writes a little, reporting the 1-hour share of the write where pi's adapter reports one (Anthropic Messages, Bedrock). Keep-warm is on for 2 hours. "Kept warm" means the extension owns the idle period (Pi's own idle warming is told to stop) and sends one capped refresh before the cache expires; "Stopped" means the extension declined the period for lifetime safety and told Pi's own idle warming to stop too (neither warms, and no unproven countdown is shown); "Pi" means it is left to Pi's own warming and the extension sends nothing; where Pi would time its refreshes by another tier's lifetime than the cache in use (`PI_CACHE_RETENTION` names the tier Pi times by, the extension may ask for the other), the reason ends in what `/cache-keeper` says of it, and Pi's own warming is told to stop too.
+Each request is built by pi's own adapter for the model's API, with a system prompt, one tool and one user message, and passes through the extension as Pi sends it. Its answer reads the cached prompt and writes a little, reporting the 1-hour share of the write where pi's adapter reports one (Anthropic Messages, Bedrock). Keep-warm is on for 2 hours. "Kept warm" means the extension owns the idle period (Pi's own idle warming is told to stop) and builds one capped refresh checked at the `onPayload`/transport boundary (this synthetic sweep throws at the transport without issuing HTTP; real mock-fetch send checks including zstd decode, `redirect: "error"`, and account-tag verification live in `tests/direct-codex-sse.test.ts` and `tests/adapter-replay.test.ts`); "Stopped" means the extension declined the period for lifetime safety and told Pi's own idle warmer to stop too (neither warms, and no unproven countdown is shown); "Pi" means it is left to Pi's own warming and the extension sends nothing; where Pi would time its refreshes by another tier's lifetime than the cache in use (`PI_CACHE_RETENTION` names the tier Pi times by, the extension may ask for the other), the reason ends in what `/cache-keeper` says of it, and Pi's own warming is told to stop too.
+
+## Transport & conditional coverage notes (V3 vs Pi)
+
+- **Bedrock Converse (`bedrock-converse-stream`):** disabled across Keep-warm, Cached compaction, and Compact before expiry — Pi 1.10.0 rejects custom `options.fetch` before `onPayload` on all 211/211 models, and the SDK exposes no per-attempt veto before signed dispatch. `piApiToReadingsApi` maps it to V3 `converse` and `mayDispatch` enforces explicit `reading.apis` membership so non-Converse or omitted-`apis` entries never falsely approve.
+- **Direct Codex (`openai-codex-responses`):** conditional across Keep-warm, Cached compaction, and Compact before expiry **strictly** for an ordinary turn proven to have used explicit `transport: "sse"` against canonical `https://chatgpt.com/backend-api/codex/responses` with single POST, no redirect, matching terminal SSE receipt, and unchanged ephemeral account tag (`codex-sse.ts`). WebSocket, `websocket-cached`, `auto`, and omitted transport (defaults to WebSocket) are strictly refused at the send gate with zero Keeper sends. The synthetic sweep below omits explicit SSE proof so all direct Codex rows stay left to Pi; explicit SSE positive and negative witnesses run in `tests/direct-codex-sse.test.ts`.
+- **Radius (`pi-messages`):** disabled — Pi posts a relay envelope with no mapped V3 provider.
+- **Provimux Codex (`provimux-codex-responses`):** gateway-only pinned path (`keeper-pin` over `provimux:bridge:v5`) when the gateway vouches for it and pins Responses on the answering account.
 
 ## Totals
 
@@ -32,12 +39,13 @@ A period the extension keeps warm always sends its refresh: where the model's pr
 
 | Reason (as `/cache-keeper` says it) | short, no data | short, with lifetimes | long, no data | long, with lifetimes | All |
 | --- | --- | --- | --- | --- | --- |
-| the cache lifetime is unknown (*no lifetime*) | 3,202 | 0 | 2,261 | 0 | 5,463 |
-| this API's requests are not re-sent by the extension (*API not re-sent*) | 0 | 481 | 164 | 463 | 1,108 |
+| the cache lifetime is unknown (*no lifetime*) | 3,182 | 0 | 2,241 | 0 | 5,423 |
+| this API's requests are not re-sent by the extension (*API not re-sent*) | 0 | 461 | 164 | 443 | 1,068 |
 | the request turns thinking on (thinking: { type: "enabled" }), which a refresh capped at one output token cannot re-send as it was (*thinking enabled*) | 0 | 313 | 271 | 285 | 869 |
 | no providers.dev entry serves the request (*no entry*) | 0 | 0 | 506 | 0 | 506 |
 | providers.dev publishes no complete price for this request (input, output, cache read and cache write), so what a refresh costs and the miss it avoids are unknown; keeping the cache warm is left to Pi (*no price*) | 0 | 258 | 0 | 46 | 304 |
 | at this model's prices a refresh costs as much as a miss (*refresh costs a miss*) | 0 | 144 | 0 | 25 | 169 |
+| Keeper could not verify that the built-in Codex provider is free of custom or native overrides (*Keeper could not verify that the built-in Codex provider is free of custom or native overrides*) | 20 | 20 | 20 | 20 | 80 |
 | providers.dev publishes a cache-write price for this request that makes a miss cost nothing more than a read, so there is nothing to keep warm (*a miss costs nothing*) | 0 | 39 | 0 | 3 | 42 |
 | this API's requests are not re-sent by the extension (pi-messages); Pi's own warming is told to stop when it asks: Pi times its refreshes by the long tier, 60 min (PI_CACHE_RETENTION is "long"), but this session's cache is the short tier, 5 min: Pi's refresh would come after the cache expired, so it would write the cache again (*API not re-sent*) | 0 | 0 | 0 | 18 | 18 |
 
@@ -77,7 +85,7 @@ Counted in model setups: each model once with thinking off, and once more with t
 | moonshotai-cn | openai-completions | 6 | Pi 12 (no lifetime) | warm 9 (5 min) · Pi 3 (thinking enabled) | Pi 12 (no lifetime) | warm 9 (1 h) · Pi 3 (thinking enabled) |
 | moonshotai | openai-completions | 6 | Pi 12 (no lifetime) | warm 9 (5 min) · Pi 3 (thinking enabled) | Pi 12 (no lifetime) | warm 9 (1 h) · Pi 3 (thinking enabled) |
 | nvidia | openai-completions | 12 | Pi 24 (no lifetime) | Pi 24 (no price) | Pi 24 (no lifetime) | Pi 24 (no price) |
-| openai-codex | openai-codex-responses | 10 | Pi 20 (no lifetime) | Pi 20 (API not re-sent) | Pi 20 (no lifetime) | Pi 20 (API not re-sent) |
+| openai-codex | openai-codex-responses | 10 | Pi 20 (Keeper could not verify that the built-in Codex provider is free of custom or native overrides) | Pi 20 (Keeper could not verify that the built-in Codex provider is free of custom or native overrides) | Pi 20 (Keeper could not verify that the built-in Codex provider is free of custom or native overrides) | Pi 20 (Keeper could not verify that the built-in Codex provider is free of custom or native overrides) |
 | openai | openai-responses | 41 | Pi 76 (no lifetime) | warm 72 (5 min) · Pi 4 (refresh costs a miss) | Pi 76 (no lifetime) | warm 72 (1 h) · Pi 4 (refresh costs a miss) |
 | opencode-go | anthropic-messages | 7 | Pi 14 (no lifetime) | warm 8 (5 min) · Pi 6 (thinking enabled) | Pi 14 (no entry 8, thinking enabled 6) | warm 8 (1 h) · Pi 6 (thinking enabled) |
 | opencode-go | google-generative-ai | 1 | Pi 2 (no lifetime) | warm 2 (5 min) | Pi 2 (no lifetime) | warm 2 (5 min) |
@@ -106,17 +114,22 @@ Counted in model setups: each model once with thinking off, and once more with t
 
 ## Routes whose tiers last otherwise
 
-The 5,016 combinations of the three APIs the extension re-sends (`anthropic-messages`, `openai-completions`, `openai-responses`; on every other API a period is Pi's whatever the data) on two more routes, with the lifetimes providers.dev would publish for them (the only ones counted with): *short tier 1 h* (3600 s and 3,600 s, as a subscription login serves Claude; its answers report the 1-hour write for any marker) and *long tier 30 min* (300 s and 1,800 s; its answers report the bucket the markers name). A request's lifetime is the one a marker states, else the route's for the tier asked; a write bucket an answer reports is evidence of a lifetime, and a period is kept warm only where it agrees (otherwise warming is stopped and Pi's idle warmer is told to stop too, even when thinking is enabled or prices are missing).
+The 10,884 combinations across the 8 unconditional HTTP APIs the extension re-sends (`anthropic-messages`, `azure-openai-responses`, `google-generative-ai`, `google-interactions`, `google-vertex`, `mistral-conversations`, `openai-completions`, `openai-responses`; conditional direct Codex SSE is tested separately in `tests/direct-codex-sse.test.ts`, and on every other API a period is Pi's whatever the data) on two more routes, with the lifetimes providers.dev would publish for them (the only ones counted with): *short tier 1 h* (3600 s and 3,600 s, as a subscription login serves Claude; its answers report the 1-hour write for any marker) and *long tier 30 min* (300 s and 1,800 s; its answers report the bucket the markers name). A request's lifetime is the one a marker states, else the route's for the tier asked; a write bucket an answer reports is evidence of a lifetime, and a period is kept warm only where it agrees (otherwise warming is stopped and Pi's idle warmer is told to stop too, even when thinking is enabled or prices are missing).
 
 | Retention, route | Combinations | Kept warm (lifetimes) | Stopped (Pi stopped) | Left to Pi |
 | --- | --- | --- | --- | --- |
-| short, short tier 1 h | 2,508 | 1,650 (1 h) | 130 | 728 |
-| long, short tier 1 h | 2,508 | 730 (1 h) | 1,445 | 333 |
-| short, long tier 30 min | 2,508 | 1,770 (5 min) | 0 | 738 |
-| long, long tier 30 min | 2,508 | 306 (5 min, 30 min) | 2,152 | 50 |
+| short, short tier 1 h | 2,721 | 1,847 (1 h) | 130 | 744 |
+| long, short tier 1 h | 2,721 | 927 (1 h) | 1,445 | 349 |
+| short, long tier 30 min | 2,721 | 1,967 (5 min) | 0 | 754 |
+| long, long tier 30 min | 2,721 | 503 (5 min, 30 min) | 2,152 | 66 |
 
 | API | short, short tier 1 h | long, short tier 1 h | short, long tier 30 min | long, long tier 30 min |
 | --- | --- | --- | --- | --- |
 | anthropic-messages | warm 535 (1 h) · Pi 294 (thinking enabled 272, refresh costs a miss 13, no price 8, a miss costs nothing 1) | warm 535 (1 h) · Pi 294 (thinking enabled 272, refresh costs a miss 13, no price 8, a miss costs nothing 1) | warm 535 (5 min) · Pi 294 (thinking enabled 272, refresh costs a miss 13, no price 8, a miss costs nothing 1) | warm 51 (5 min) · stopped 777 (stated lifetime ≠ data) · Pi 1 (thinking enabled) |
+| azure-openai-responses | warm 72 (1 h) · Pi 4 (refresh costs a miss) | warm 72 (1 h) · Pi 4 (refresh costs a miss) | warm 72 (5 min) · Pi 4 (refresh costs a miss) | warm 72 (5 min) · Pi 4 (refresh costs a miss) |
+| google-generative-ai | warm 64 (1 h) · Pi 4 (no price) | warm 64 (1 h) · Pi 4 (no price) | warm 64 (5 min) · Pi 4 (no price) | warm 64 (5 min) · Pi 4 (no price) |
+| google-interactions | Pi 8 (no price) | Pi 8 (no price) | Pi 8 (no price) | Pi 8 (no price) |
+| google-vertex | warm 28 (1 h) | warm 28 (1 h) | warm 28 (5 min) | warm 28 (5 min) |
+| mistral-conversations | warm 33 (1 h) | warm 33 (1 h) | warm 33 (5 min) | warm 33 (5 min) |
 | openai-completions | warm 938 (1 h) · stopped 54 (route's lifetime unconfirmed 30, stated lifetime ≠ data 24) · Pi 416 (no price 228, refresh costs a miss 119, thinking enabled 35, a miss costs nothing 34) | warm 187 (1 h) · stopped 1182 (stated lifetime ≠ data) · Pi 39 (no price 26, thinking enabled 7, refresh costs a miss 4, a miss costs nothing 2) | warm 986 (5 min) · Pi 422 (no price 228, refresh costs a miss 119, thinking enabled 41, a miss costs nothing 34) | warm 175 (5 min, 30 min) · stopped 1188 (stated lifetime ≠ data) · Pi 45 (no price 26, thinking enabled 13, refresh costs a miss 4, a miss costs nothing 2) |
 | openai-responses | warm 177 (1 h) · stopped 76 (stated lifetime ≠ data) · Pi 18 (no price 10, a miss costs nothing 4, refresh costs a miss 4) | warm 8 (1 h) · stopped 263 (stated lifetime ≠ data) | warm 249 (5 min) · Pi 22 (no price 10, refresh costs a miss 8, a miss costs nothing 4) | warm 80 (5 min, 30 min) · stopped 187 (stated lifetime ≠ data) · Pi 4 (refresh costs a miss) |

@@ -512,11 +512,29 @@ export function writeStore(
 	return target;
 }
 
+const fixtureApiName = (api: string | undefined): string | undefined => {
+	if (!api) return undefined;
+	if (api === "anthropic-messages") return "messages";
+	if (
+		api === "openai-responses" ||
+		api === "azure-openai-responses" ||
+		api === "openai-codex-responses" ||
+		api === "provimux-codex-responses"
+	)
+		return "responses";
+	if (api === "openai-completions" || api === "mistral-conversations") return "chat-completions";
+	if (api === "google-generative-ai" || api === "google-vertex") return "generate-content";
+	if (api === "google-interactions") return "interactions";
+	if (api === "bedrock-converse-stream") return "converse";
+	return api;
+};
+
 /** Build a disk cache for Pi models: `<provider>/<id>` (API) and `<provider>-login/<id>` (subscription). */
 export function storeForModels(
 	models: Array<{
 		provider: string;
 		id: string;
+		api?: string;
 		contextWindow?: number;
 		maxTokens?: number;
 		promptCache?: { short?: number; long?: number };
@@ -527,13 +545,17 @@ export function storeForModels(
 ): R.ReadingsDiskCache & { __written?: Record<string, Record<string, Written>> } {
 	const readings = models.flatMap((model) => {
 		const values = valuesOfModel(model);
+		const mapped = fixtureApiName(model.api);
+		const apis = mapped ? [...new Set([mapped, ...defaultApis(model.provider)])] : undefined;
 		const apiReading = summary(`${model.provider}/${model.id}`, {
 			...values,
+			...(apis ? { apis } : {}),
 			retention: model.retention === undefined ? retentionOf(model.provider) : model.retention,
 		});
 		const priced = (apiReading.price?.text?.length ?? 0) > 0;
 		const loginReading = summary(`${model.provider}-login/${model.id}`, {
 			...values,
+			...(apis ? { apis } : {}),
 			retention: model.retention === undefined ? retentionOf(model.provider) : model.retention,
 			access: "subscription",
 			billing: priced ? "reference" : "not_applicable",

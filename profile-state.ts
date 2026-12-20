@@ -8,6 +8,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import type { BridgeMismatch } from "./bridge-guard.ts";
 import { describeMismatchNotice } from "./bridge-guard.ts";
 import type { CacheView } from "./cache-clock.ts";
+import { CodexSseTracker } from "./codex-sse.ts";
 import {
 	hasExplicitCacheRetention,
 	ignoredSettingsText,
@@ -86,6 +87,8 @@ export class KeeperState {
 	paidHalted?: string;
 	/** Routes whose timed summary read nothing from the cache in this session (expiry-miss.ts). */
 	readonly expiryMisses = new Set<string>();
+	/** Direct Codex explicit SSE ordinary-turn proof tracker (cleared on switch/reload/tree/compact/shutdown). */
+	readonly codexSse = new CodexSseTracker();
 	lastBooked?: number | null;
 	dataRefresh?: Promise<DataSummary>;
 	dataAbort?: AbortController;

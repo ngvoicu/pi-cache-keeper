@@ -586,8 +586,7 @@ test("all 5 UI surfaces separate saved preference from live route status cleanly
 			provider: "openai-codex",
 			id: "gpt-6.2-sol",
 			api: "openai-codex-responses",
-			blocker:
-				"its requests (openai-codex-responses) go over a WebSocket, which the gate can't check at the moment they are sent, and whether a summary sent over HTTP reads the cache a WebSocket turn wrote is unmeasured",
+			blocker: "Keeper could not verify that the built-in Codex provider is free of custom or native overrides",
 		},
 		{
 			provider: "openai",

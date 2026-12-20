@@ -114,11 +114,12 @@ export class PaidGate {
 		forLedger = false,
 		peek = false,
 	): DispatchInput | Extract<Verdict, { ok: false }> => {
+		if (!forLedger) {
+			const blocked = this.routes.dispatchBlock(ctx, ask);
+			if (blocked) return { ok: false as const, reason: blocked, halt: false };
+		}
 		const held = this.routes.catalog(ask.model.provider, ask.model.api);
 		const isGateway = this.routes.isGatewayProvider(ask.model.provider, ask.model.api);
-		const unconfirmed =
-			isGateway && !forLedger ? this.routes.gatewayUnconfirmedReason(ask.model.provider, ask.model.api) : undefined;
-		if (unconfirmed) return { ok: false as const, reason: unconfirmed, halt: false };
 		const elig = isGateway && !forLedger ? this.keeperPin?.eligibility(ask.model) : undefined;
 		if (isGuarded(elig) && !elig.ok)
 			return { ok: false as const, reason: elig.reason, halt: !elig.reason.includes("no confirmed ordinary") };
@@ -129,22 +130,14 @@ export class PaidGate {
 				!s ||
 				s.account !== pinnedProven.account ||
 				(s.entry !== null && s.entry !== undefined && s.entry !== pinnedProven.entry)
-			) {
+			)
 				return { ok: false as const, reason: REFUSED.routeChanged, halt: false };
-			}
 		}
 		const served = pinnedProven ? pinnedProven.upstreams : (ask.served ?? this.routes.servedNow(ask.model));
 		const route = this.routes.routeOf(ask.model, served);
-		const marker = pinnedProven
-			? pinnedProven.account
-			: served && served.length === 1
-				? (served[0]?.account ?? null)
-				: null;
-		const billingMode = pinnedProven
-			? pinnedProven.billingMode
-			: served && served.length === 1
-				? (served[0]?.billingMode ?? null)
-				: undefined;
+		const single = served?.length === 1 ? served[0] : undefined;
+		const marker = pinnedProven ? pinnedProven.account : (single?.account ?? null);
+		const billingMode = pinnedProven ? pinnedProven.billingMode : single ? (single.billingMode ?? null) : undefined;
 		const modelRoute = isGateway ? this.routes.gatewayModelRoute(ask.model.provider, ask.model.id) : undefined;
 		if (!forLedger && ask.timed) {
 			const flip = billingFlip(this.periodBilling(ask), marker, listedBillingOf(modelRoute?.accounts));
@@ -434,12 +427,7 @@ export class PaidGate {
 			const input = this.dispatchInput(
 				quote.kind,
 				ctx,
-				{
-					model: request.model,
-					request,
-					size,
-					...(answer ? { served: answer } : {}),
-				},
+				{ model: request.model, request, size, ...(answer ? { served: answer } : {}) },
 				true,
 			);
 			return "ok" in input ? false : samePriceAt(input, quote, size);

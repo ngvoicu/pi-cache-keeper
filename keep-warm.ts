@@ -1,5 +1,6 @@
 import { calculateCost, type Api, type Model, type Usage } from "@earendil-works/pi-ai";
 import { adapterOf, type PayloadPath } from "./adapters.ts";
+import { codexReasoningEffort, hasContinuationId } from "./codex-wire.ts";
 import { isPlainObject, type Payload } from "./cached-request.ts";
 import { cacheInstructions } from "./cache-sites.ts";
 import type * as R from "./readings/index.ts";
@@ -191,15 +192,7 @@ const THINKING_LEVELS: ReadonlySet<string> = new Set(["minimal", "low", "medium"
 const level = (value: unknown): ThinkingLevel =>
 	typeof value === "string" && THINKING_LEVELS.has(value) ? (value as ThinkingLevel) : "off";
 
-/**
- * The thinking level a refresh is built with, read from the captured payload as it was sent rather than from Pi's state
- * at some moment. Only the output limit is taken from what the adapter builds (the rest is the captured payload), and
- * the absolute cap stands behind it; where the payload shows no level, "off", which builds the smallest limit.
- * - anthropic-messages: `thinking.type` "adaptive" with `output_config.effort`; "disabled" or none is off (a budget,
- *   `thinking.type: "enabled"`, is never re-sent: see canReplay);
- * - openai-completions: `reasoning_effort`;
- * - openai-responses: `reasoning.effort`.
- */
+/** The thinking level a refresh is built with, read from the captured payload (defaults to "off"). */
 export function payloadThinking(api: string, payload: Payload): ThinkingLevel {
 	if (api === "anthropic-messages") {
 		const thinking = payload.thinking;
@@ -210,6 +203,7 @@ export function payloadThinking(api: string, payload: Payload): ThinkingLevel {
 	}
 	if (api === "openai-completions") return level(payload.reasoning_effort);
 	if (api === "openai-responses") return isPlainObject(payload.reasoning) ? level(payload.reasoning.effort) : "off";
+	if (api === "openai-codex-responses") return level(codexReasoningEffort(payload));
 	return "off";
 }
 
@@ -267,6 +261,8 @@ export function warmPayload(
 	if (!isPlainObject(params)) return { reason: "the provider payload is not an object" };
 	const row = adapterOf(api);
 	if (!row) return { reason: `this API's requests are not re-sent by the extension (${api})` };
+	if (row.requiresProvenDirectSse && (hasContinuationId(captured) || hasContinuationId(params)))
+		return { reason: "continuation previous_response_id is not allowed for direct Codex SSE replay" };
 	let payload: Payload = { ...captured };
 	for (const path of [...row.limitPaths, ...row.perRequestPaths])
 		payload = withValueAt(payload, path, valueAt(params, path));

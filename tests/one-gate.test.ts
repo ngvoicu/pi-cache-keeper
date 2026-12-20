@@ -626,7 +626,10 @@ test("every send path re-quotes at fetch, or is not used for a paid action", () 
 	assert.match(warmText, /quoteFor\("refresh", ctx, ask\(/, "warm refresh re-quotes inside fetch transport");
 	assert.match(warmText, /sentLifetimeDiffers\(\s*"refresh"/, "warm refresh re-checks lifetime at send");
 	assert.match(warmText, /fetch: sendFetch/, "warm dispatchStream passes checked fetch");
-	assert.match(source("warm-ownership.ts"), /if \(!FETCH_APIS\.has\(request\.model\.api\)\) \{/);
+	assert.match(
+		source("warm-ownership.ts"),
+		/if \(!FETCH_APIS\.has\(request\.model\.api\) && !isDirectCodexSseApi\(request\.model\.api\)\) \{/,
+	);
 
 	assert.match(compactText, /const ask = \(\): Verdict => this\.gate\.quoteFor\("summary"/);
 	assert.match(
@@ -637,7 +640,7 @@ test("every send path re-quotes at fetch, or is not used for a paid action", () 
 	assert.match(compactText, /fetch: sendFetch/, "summary dispatchStream passes checked fetch");
 	assert.match(
 		compactText,
-		/if \(!prefix \|\| !FETCH_APIS\.has\(request\.model\.api\)\) return fallBack\(unsentApi\(request\.model\.api\)\);/,
+		/if \(!prefix \|\| \(!FETCH_APIS\.has\(request\.model\.api\) && !isCodex\)\) return fallBack\(unsentApi\(request\.model\.api\)\);/,
 	);
 
 	assert.match(

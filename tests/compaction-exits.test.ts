@@ -473,7 +473,7 @@ test("/compact with instructions of your own: Pi's own compaction writes the sum
 test("the Codex adapters: no summary request of the extension's on openai-codex-responses; none on provimux-codex-responses without a pinned permit pi-provimux took", async (t) => {
 	const reasons: Record<string, string> = {
 		"openai-codex-responses":
-			"its requests (openai-codex-responses) go over a WebSocket, which the gate can't check at the moment they are sent, and whether a summary sent over HTTP reads the cache a WebSocket turn wrote is unmeasured, so this extension sends none",
+			"Keeper only replays direct Codex SSE at https://chatgpt.com/backend-api/codex/responses without custom origin, query, or redirect",
 		"provimux-codex-responses":
 			"pi-provimux is not connected on provimux:bridge:v5, so nothing paid is sent through the Provimux gateway until pi-provimux is loaded or updated and Pi is restarted",
 	};
@@ -482,13 +482,13 @@ test("the Codex adapters: no summary request of the extension's on openai-codex-
 			mock.timers.reset();
 			clock(t);
 			const h = harness({ api, settings: trigger === "full" ? { compactAtPercent: 50 } : {} });
-			if (api === "provimux-codex-responses" && trigger === "full") {
-				// Disconnected gateway refuses early in compactWhenFull before ctx.compact is even called.
+			if (trigger === "full") {
+				// Direct Codex (unverified endpoint) and disconnected gateway refuse early in compactWhenFull before ctx.compact.
 				assert.equal(h.calls.length, 0);
 				continue;
 			}
-			const result = await (trigger === "full" ? h.full() : h.compaction(trigger));
-			assert.deepEqual(result, trigger === "full" ? CANCEL : undefined, `${api}, ${trigger}`);
+			const result = await h.compaction(trigger);
+			assert.equal(result, undefined, `${api}, ${trigger}`);
 			assert.equal(h.calls.length, 0, `${api}: nothing sent, its stream never called`);
 			assert.equal(lastRecord().reason, reasons[api]);
 		}

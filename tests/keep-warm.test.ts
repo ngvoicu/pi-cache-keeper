@@ -296,7 +296,7 @@ test("the absolute cap: a refresh payload carries its limit where its format's r
 	});
 	assert.equal(outputLimitPath("openai-responses", { model: "gpt-6.3-astra", input: [] }), undefined);
 	assert.equal(outputLimitPath("google-vertex", { config: { maxOutputTokens: 8192 } }), "config.maxOutputTokens");
-	assert.equal(outputLimitPath("openai-codex-responses", { max_output_tokens: 8192 }), undefined);
+	assert.equal(outputLimitPath("openai-codex-responses", { max_output_tokens: 8192 }), "max_output_tokens");
 });
 
 test("the thinking level of a refresh is read from the captured payload", () => {

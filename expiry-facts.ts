@@ -8,7 +8,7 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { CacheView } from "./cache-clock.ts";
 import type { ClockView } from "./clock-view.ts";
-import { adapterOf } from "./adapters.ts";
+import { adapterOf, isDirectCodexSseApi } from "./adapters.ts";
 import {
 	cacheUse,
 	evaluateCompactBeforeExpiry,
@@ -170,6 +170,9 @@ export function expiryFacts(
 		? gate.preview("summary", ctx, { model, request, size: tokens ?? 0, timed: true })
 		: undefined;
 	const refusal = preview && !preview.ok ? preview.reason : undefined;
+	const codexRefusal = isDirectCodexSseApi(model.api)
+		? state.codexSse.refusal(ctx, model, request, state.sessionId, routes.isGatewayProvider)
+		: undefined;
 	const period = state.period;
 	const gatewayUnconfirmed = viaGateway ? routes.gatewayUnconfirmedReason(model.provider, model.api) : undefined;
 	return {
@@ -178,7 +181,7 @@ export function expiryFacts(
 		viaGateway,
 		gatewayPin,
 		...(gatewayUnconfirmed ? { gatewayUnconfirmed } : {}),
-		routeBlock: refusal !== undefined && forGood(refusal) ? refusal : undefined,
+		routeBlock: codexRefusal ?? (refusal !== undefined && forGood(refusal) ? refusal : undefined),
 		lifetime: {
 			seconds: read.values.lifetime_s,
 			source: read.values.rely_on_source,

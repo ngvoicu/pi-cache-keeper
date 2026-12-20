@@ -9,9 +9,11 @@
  */
 import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
 import { convertToLlm, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { isDirectCodexSseApi } from "./adapters.ts";
 import { isBillingChange } from "./billing-watch.ts";
 import type { Payload } from "./cached-request.ts";
 import type { ClockView } from "./clock-view.ts";
+import { CODEX_REFUSED, type KeeperCodexHandle } from "./codex-sse.ts";
 import { REFUSED, type Quote } from "./dispatch.ts";
 import { gateAllows, payloadThinking, wantsWarm, warmLeadMs, warmPayload } from "./keep-warm.ts";
 import type { KeeperTurnOutcome } from "./bridge-client.ts";
@@ -266,7 +268,33 @@ export class WarmRunner {
 			!guarded && eligibility?.mode === "unpinned_responses"
 				? this.keeperPin!.prepareResponses(checkedFetch, onKeeperPaid)
 				: undefined;
-		const sendFetch = guarded?.fetch ?? responsesGuard?.fetch ?? checkedFetch;
+		const isCodex = isDirectCodexSseApi(request.model.api);
+		let codexGuard: KeeperCodexHandle | undefined;
+		if (isCodex) {
+			const prepared = this.state.codexSse.prepareKeeperSend(
+				leafFetch,
+				() => {
+					const checked = runAtSendCheck();
+					if (!checked.ok) {
+						takeBack(this.parts, run, attempt);
+						attempt.refused = checked.reason;
+						attempt.refusedStop = checked.stop;
+						return checked.reason;
+					}
+					return undefined;
+				},
+				request.model,
+				ctx.sessionManager.getSessionId(),
+				() => attempt.builtPayload,
+			);
+			if ("reason" in prepared) {
+				endOn(prepared.reason);
+				decorated?.release();
+				return;
+			}
+			codexGuard = prepared;
+		}
+		const sendFetch = codexGuard?.fetch ?? guarded?.fetch ?? responsesGuard?.fetch ?? checkedFetch;
 		// pi-provimux's own stream leaves only through a pinned permit it took (it then sends over HTTP, through that fetch).
 		const notTaken = onlyPinned(request.model.api) && !guarded?.outcome().registered;
 
@@ -328,16 +356,32 @@ export class WarmRunner {
 							goesOut(this.parts, run, attempt);
 							return payload;
 						},
-						...(guarded ? { onProviderStreamEvent: guarded.onProviderStreamEvent } : {}),
+						...(codexGuard
+							? { transport: "sse", onProviderStreamEvent: codexGuard.onProviderStreamEvent }
+							: guarded
+								? { onProviderStreamEvent: guarded.onProviderStreamEvent }
+								: {}),
 						fetch: sendFetch,
 					},
 				).result();
 			} catch (caught) {
 				error = caught instanceof Error ? caught.message : String(caught);
+				if (codexGuard?.wasRedirected() && this.state.sessionId === originSessionId) {
+					this.state.paidHalted = CODEX_REFUSED.redirected;
+				}
 			} finally {
+				codexGuard?.release();
 				guarded?.release();
 				responsesGuard?.release();
 				decorated?.release();
+			}
+			if (codexGuard && response && response.stopReason !== "error" && response.stopReason !== "aborted") {
+				const codexErr = codexGuard.verifyTerminal(response);
+				if (codexErr) {
+					error = codexErr;
+					response = undefined;
+					if (this.state.sessionId === originSessionId) this.state.paidHalted = codexErr;
+				}
 			}
 			settleRefresh(this.parts, ctx, run, attempt, { response, error, orderBefore, guarded, responsesGuard });
 		})();

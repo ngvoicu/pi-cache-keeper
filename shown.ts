@@ -37,6 +37,7 @@ export {
 	CLIENT_PATH,
 	EMPTY_CATALOG,
 	endpointOf,
+	entrySupportsApi,
 	gatewayRoute,
 	namesOf,
 	piApiToReadingsApi,

@@ -1,10 +1,6 @@
 /**
  * The `session_before_compact` handler (`handleBeforeCompact`), and the compactor that hands the proactive triggers
  * (`compactBeforeExpiry`, `compactWhenFull`, in compact-triggers.ts) what they use.
- *
- * Uses inherited subscription reference prices (`piEstimateOf`) for compaction savings comparison
- * (`piEstimate`), passes effective per-session `cacheRetention` when overriding, and enforces
- * the single-exit invariant (`ownStarted ? { cancel: true } : undefined`).
  */
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { contentText, type AssistantMessage } from "@earendil-works/pi-ai";
@@ -17,19 +13,18 @@ import {
 	type SessionBeforeCompactEvent,
 	type SessionBeforeCompactResult,
 } from "@earendil-works/pi-coding-agent";
-import { responseBilling } from "./billing-watch.ts";
 import type { CacheView } from "./cache-clock.ts";
 import {
 	checkpointSummary,
 	keptStart,
-	piCompactionInput,
 	summaryInstruction,
 	summaryPayload,
 	type Payload,
 	type PrefixMismatch,
 } from "./cached-request.ts";
 import type { ClockView } from "./clock-view.ts";
-import { adapterOf, unsentApi } from "./adapters.ts";
+import { adapterOf, isDirectCodexSseApi, unsentApi } from "./adapters.ts";
+import { CODEX_REFUSED, type KeeperCodexHandle } from "./codex-sse.ts";
 import { effortAfterPrefix, summaryEffort } from "./compact-policy.ts";
 import * as triggers from "./compact-triggers.ts";
 import { MIN_SUMMARY_TOKENS, summaryBudget } from "./config.ts";
@@ -55,13 +50,11 @@ import {
 	ifSessionAlive,
 	OUTPUT_UNKNOWN,
 	PREFIX_MISMATCH,
-	traceUsage,
 	type KeeperState,
 	type QuoteAsk,
 } from "./profile-state.ts";
 import { streamRetentionOverride } from "./retention.ts";
 import type { RouteReader } from "./route-reader.ts";
-import { piEstimateOf } from "./shown.ts";
 import { cachedPathOutcome, type CompactTrace, type TimerContext, type Trigger } from "./trace.ts";
 
 export class Compactor {
@@ -147,7 +140,8 @@ export class Compactor {
 		const cachedPath = this.clock.checkCachedPath(ctx, event.branchEntries, ctx.model);
 		if ("reason" in cachedPath) return fallBack(cachedPath.reason);
 		const { request, prefix, trailing, cache } = cachedPath;
-		if (!prefix || !FETCH_APIS.has(request.model.api)) return fallBack(unsentApi(request.model.api));
+		const isCodex = isDirectCodexSseApi(request.model.api);
+		if (!prefix || (!FETCH_APIS.has(request.model.api) && !isCodex)) return fallBack(unsentApi(request.model.api));
 		record.lastRequest = {
 			secondsAgo: Math.round((Date.now() - request.at) / 1000),
 			messages: request.transcript.length,
@@ -235,10 +229,27 @@ export class Compactor {
 		const eligibility = this.keeperPin?.eligibility(request.model);
 		let guarded: GuardedDispatchHandle | undefined;
 		let responsesGuard: ReturnType<KeeperPinController["prepareResponses"]> | undefined;
+		let codexGuard: KeeperCodexHandle | undefined;
 		let responsesUpstreams: QuoteAsk["served"];
 		const checkedFetch = sendChecked(checkAtSend, () => {
 			leftThroughSend = true;
 		});
+		if (isCodex) {
+			const prepared = this.state.codexSse.prepareKeeperSend(
+				sendChecked(
+					() => undefined,
+					() => {
+						leftThroughSend = true;
+					},
+				),
+				checkAtSend,
+				request.model,
+				sessionId,
+				() => outgoing,
+			);
+			if ("reason" in prepared) return refused(prepared.reason);
+			codexGuard = prepared;
+		}
 		// The `keeper_paid` outcome of a Responses summary, pinned or not: the account and entry that answered it.
 		const onKeeperPaid = (keeperOutcome: KeeperTurnOutcome) => {
 			if (this.state.sessionId !== originSessionId || keeperOutcome.kind === "unattributed") return;
@@ -275,7 +286,7 @@ export class Compactor {
 		} else if (eligibility?.mode === "unpinned_responses") {
 			responsesGuard = this.keeperPin!.prepareResponses(checkedFetch, onKeeperPaid);
 		}
-		const sendFetch = guarded?.fetch ?? responsesGuard?.fetch ?? checkedFetch;
+		const sendFetch = codexGuard?.fetch ?? guarded?.fetch ?? responsesGuard?.fetch ?? checkedFetch;
 		// pi-provimux's own stream leaves only through a pinned permit it took (it then sends over HTTP, through that fetch).
 		if (onlyPinned(request.model.api) && !guarded?.outcome().registered) {
 			guarded?.release();
@@ -300,22 +311,24 @@ export class Compactor {
 				{
 					reasoning: level,
 					maxTokens,
-					...(guarded
-						? {
-								maxRetries: 0,
-								...({ disableContinuation: true } as object),
-								onProviderStreamEvent: guarded.onProviderStreamEvent,
-							}
-						: {}),
+					...(codexGuard
+						? { transport: "sse", maxRetries: 0, onProviderStreamEvent: codexGuard.onProviderStreamEvent }
+						: guarded
+							? {
+									maxRetries: 0,
+									...({ disableContinuation: true } as object),
+									onProviderStreamEvent: guarded.onProviderStreamEvent,
+								}
+							: {}),
 					sessionId,
 					signal: AbortSignal.any([event.signal, controller.signal]),
 					...(retentionOverride ? { cacheRetention: retentionOverride } : {}),
 					...(disableTools ? { toolChoice: "none" as const } : {}),
 					onPayload: (params: unknown) => {
-						if (guarded && leftThroughSend)
+						if ((guarded || codexGuard) && leftThroughSend)
 							throw new KeeperPinError("permit_reused", "guarded keeper summary already sent");
 						throwIfExpired();
-						const built = summaryPayload(params, prefix, cacheNeutral);
+						const built = summaryPayload(params, prefix, cacheNeutral, isCodex);
 						if ("reason" in built) {
 							mismatch = built;
 							throw new Error(PREFIX_MISMATCH);
@@ -327,12 +340,17 @@ export class Compactor {
 				},
 			).result();
 		} catch (error) {
+			if (codexGuard?.wasRedirected()) {
+				if (this.state.sessionId === originSessionId) this.state.paidHalted = CODEX_REFUSED.redirected;
+				return fallBack(CODEX_REFUSED.redirected);
+			}
 			if (expiredAtGate) return fallBack(expiredAtGate);
 			if (refusedAtSend) return refused(refusedAtSend);
 			const failure = describeGuardedFailure(guarded?.outcome(), "summary");
 			if (failure) return exitOnPinFailure(failure);
 			return fallBack(`the summary request failed: ${error instanceof Error ? error.message : String(error)}`);
 		} finally {
+			codexGuard?.release();
 			guarded?.release();
 			responsesGuard?.release();
 		}
@@ -369,23 +387,16 @@ export class Compactor {
 				? this.gate.ledger("summary", ctx, request.model, response.usage, request, paid?.upstreams, paid?.receipt)
 				: null;
 		this.state.lastBooked = cost ? cost.total : null;
-		// Billed as the response tells, else as quoted; a change of billing it shows refuses the idle period's timed sends.
-		const period = this.state.period;
-		record.billing = responseBilling({
+		triggers.fillSummaryResponse(this.parts, record, request, response, {
 			stamped: guarded?.outcome().receipt,
-			read: (served) => this.routes.readFor(request.model, served, { request }),
-			served: paid?.upstreams ?? this.routes.answers.answeredFor(request.model),
+			served: paid?.upstreams,
 			receipt: paid?.receipt,
 			quote: sentQuote,
-			period: period?.model === `${request.model.provider}/${request.model.id}` ? period : undefined,
-		});
-		record.response = {
-			stopReason: response.stopReason,
-			seconds: (Date.now() - started) / 1000,
-			usage: traceUsage(response.usage, usageReported ? this.state.lastBooked : 0),
+			started,
+			usageReported: Boolean(usageReported),
 			summaryChars: summary.length,
-			error: mismatch ? undefined : response.errorMessage,
-		};
+			hideError: Boolean(mismatch),
+		});
 		// A timed summary on a "use" format that read nothing from the cache: none is timed on this route again this session.
 		if (fromExpiry && sameSession) noteExpiryAnswer(this.state.expiryMisses, request.model, response.usage);
 
@@ -397,6 +408,13 @@ export class Compactor {
 		if (mismatch) return fallBack(mismatch.reason, mismatch);
 		if (pinFailure) return exitOnPinFailure(pinFailure);
 		if (response.stopReason === "error") return fallBack(response.errorMessage ?? "the summary request failed");
+		if (codexGuard) {
+			const codexErr = codexGuard.verifyTerminal(response);
+			if (codexErr) {
+				if (sameSession) this.state.paidHalted = codexErr;
+				return fallBack(codexErr);
+			}
+		}
 		if (guarded) {
 			const receipt = guarded.verifyReceipt(response, false);
 			if (!receipt.ok) {
@@ -413,15 +431,8 @@ export class Compactor {
 			preparation.fileOps,
 			getLatestCompactionEntry(event.branchEntries)?.details,
 		);
-		const promptTokens = response.usage.input + response.usage.cacheRead + response.usage.cacheWrite;
-		if (promptTokens > 0) {
-			const piInput = piCompactionInput(preparation, sent, promptTokens);
-			const read = this.routes.readFor(request.model, this.routes.servedNow(request.model), {
-				request,
-				tokens: piInput,
-			});
-			record.piEstimate = piEstimateOf(read.values, read.model, response.usage, piInput);
-		}
+		const piEstimate = triggers.summaryPiEstimate(this.parts, preparation, request, sent, response.usage);
+		if (piEstimate !== undefined) record.piEstimate = piEstimate;
 		this.state.decision = this.state.trace(ctx, { ...record, outcome: cachedPathOutcome(response.usage) });
 		return {
 			compaction: {
