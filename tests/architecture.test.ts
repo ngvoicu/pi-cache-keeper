@@ -81,7 +81,7 @@ test("zero circular imports across all production .ts files", () => {
 	}
 });
 
-test("zero legacy model-upstreams:, /api/v1/, or PI_CACHE_RETENTION mutation in production .ts files", () => {
+test("zero legacy model-upstreams:, /api/v1/, /api/v2, retired bridge channels, or PI_CACHE_RETENTION mutation in production .ts files", () => {
 	const files = listProdFiles();
 	const symbolForSites: string[] = [];
 
@@ -89,7 +89,18 @@ test("zero legacy model-upstreams:, /api/v1/, or PI_CACHE_RETENTION mutation in 
 		const text = readProd(rel);
 		assert.equal(text.includes("model-upstreams"), false, `${rel} references legacy model-upstreams`);
 		assert.equal(text.includes("/api/v1/"), false, `${rel} references legacy /api/v1/`);
+		assert.equal(text.includes("/api/v2"), false, `${rel} references legacy /api/v2`);
 		assert.equal(text.includes("RETENTION_MARKER"), false, `${rel} references RETENTION_MARKER`);
+		if (rel === "bridge-guard.ts") {
+			const withoutRetired = text.replace(/export const RETIRED_BRIDGE_CHANNELS = \[[\s\S]*?\] as const;/, "");
+			assert.doesNotMatch(
+				withoutRetired,
+				/provimux:bridge:v[0-4]\b/,
+				`${rel} references retired bridge channel outside RETIRED_BRIDGE_CHANNELS`,
+			);
+		} else {
+			assert.doesNotMatch(text, /provimux:bridge:v[0-4]\b/, `${rel} references retired bridge channel`);
+		}
 
 		// No assignment (`=`, `??=`, `||=`, `&&=`, etc. — excluding `===`/`!==`/`==`/`!=`) or `delete` on PI_CACHE_RETENTION.
 		assert.doesNotMatch(

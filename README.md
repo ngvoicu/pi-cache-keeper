@@ -15,7 +15,7 @@ Based on Nico Bailon's [pi-cached-compaction](https://github.com/nicobailon/pi-c
 
 - **Pi** `>= 1.8.0` (`@earendil-works/pi-*` peer dependencies; tested on `1.9.0`)
 - **Node.js** `>= 22.19.0` (zero runtime dependencies)
-- **Optional — Provimux gateway:** paired [pi-provimux](https://github.com/ngvoicu/pi-provimux) `>= 105.1.2` speaking `provimux:bridge:v4` and **Provimux `>= 8.1.15-pmx.2`** for guarded Claude Messages warming and compaction (`keeper-pin`); guarded OpenAI Responses wherever pi-provimux reports that the gateway pins Responses (`keeperPinFormats` includes `"responses"`); pi-provimux's own Codex stream (`provimux-codex-responses`) only where pi-provimux vouches for it (`keeperFetchSupportedApis`) and the gateway pins Responses on the answering account (`keeperPin`)
+- **Optional — Provimux gateway:** paired [pi-provimux](https://github.com/ngvoicu/pi-provimux) `>= 105.1.8` speaking `provimux:bridge:v5` and **Provimux `>= 8.1.25-pmx.3`** for gateway V3 readings and guarded Claude Messages warming and compaction (`keeper-pin`); guarded OpenAI Responses wherever pi-provimux reports that the gateway pins Responses (`keeperPinFormats` includes `"responses"`); pi-provimux's own Codex stream (`provimux-codex-responses`) only where pi-provimux vouches for it (`keeperFetchSupportedApis`) and the gateway pins Responses on the answering account (`keeperPin`)
 
 ## Install & quick start
 
@@ -48,7 +48,7 @@ Then run `/reload` in Pi (extensions load at startup or on `/reload`).
 | Global stop / two-miss resume | No | `/cache-keeper-stop` (all windows) and `/cache-keeper-warm` |
 | Settings & UI | 3 JSON keys | 7 keys, TUI menu (`/cache-keeper-settings`), per-session branch overrides |
 | Model data | Pi catalog / heuristics | `providers.dev` readings, conditional pricing/regimes, `/cache-keeper-refresh` |
-| Provimux integration | No | `provimux:bridge:v4` + guarded Claude Messages and OpenAI Responses `keeper-pin` |
+| Provimux integration | No | `provimux:bridge:v5` + guarded Claude Messages and OpenAI Responses `keeper-pin` |
 | Same-process SDK isolation | Process globals | `createCacheKeeperExtension({ agentDir, instanceScope })` |
 
 When switching from `pi-cached-compaction`, move settings from `cachedCompaction` to `cacheKeeper` in `settings.json` (the old key is ignored). Earlier cards stay in session files but are not rendered.
@@ -163,7 +163,7 @@ Common adjustments:
 
 ## Guarded Claude Messages warming (`keeper-pin`)
 
-When paired with `pi-provimux` (`provimux:bridge:v4`) and **Provimux `>= 8.1.15-pmx.2`**, Claude Messages refreshes and cached compaction summaries use the guarded endpoint **`POST /v1/provimux/keeper/messages`**:
+When paired with `pi-provimux` (`provimux:bridge:v5`) and **Provimux `>= 8.1.15-pmx.2`**, Claude Messages refreshes and cached compaction summaries use the guarded endpoint **`POST /v1/provimux/keeper/messages`**:
 
 - **Strict eligibility:** activates only on single-model Provimux Claude Messages routes when the gateway lists `messages` in `keeperPinFormats`, `keeperMessagesUrl` is present, no rebind is pending, and the latest ordinary turn produced a confirmed `provenAnswerOf(model)` (`account` marker + `entry`). Pooled or multi-model aliases are always refused.
 - **Exact pin header:** sends one structured-field header:
@@ -203,7 +203,7 @@ pi-provimux serves Codex accounts through a stream handler of its own, a copy of
 
 - **Conditional pricing & cache regimes:** resolves size-tiered rates (e.g. OpenAI `<= 272K` vs `> 272K`), scheduled price changes, service tiers, billing regimes (e.g. Claude quota `1h` vs usage credits `5m`), and inherited subscription reference prices (`sub, counted at $…/M`).
 - **Conservative multi-entry merge (R8):** when more than one entry can serve a model before an answer resolves it, takes the smallest window, output limit, and lifetime and the dearest whole price.
-- **The Provimux gateway's models read the gateway's readings:** paired over `provimux:bridge:v4`, a model of the gateway's reads them through `pi-provimux`, which loads them from its gateway's copy of the dataset (`/v1/provimux/readings/v3/`, saved in `provimux-readings.json`); both extensions read one generation. providers.dev is never asked for them, whether the gateway serves its readings, is down, holds no shard of an entry, or holds an older copy.
+- **The Provimux gateway's models read the gateway's readings:** paired over `provimux:bridge:v5`, a model of the gateway's reads them through `pi-provimux`, which loads them from its gateway's copy of the dataset (`/v1/provimux/readings/v3/`, saved in `provimux-readings.json`); both extensions read one generation. providers.dev is never asked for them, whether the gateway serves its readings, is down, holds no shard of an entry, holds an older copy, or the bridge is absent or version-mismatched.
 - **Pi's own providers' models read providers.dev's:** every other model (an Anthropic key, Z.ai, Vercel…) reads them from providers.dev through this extension's own client, persisted to `<agentDir>/tmp/cache-keeper-readings.json` (mode `0600`) and written into `models.json`, paired or not, whatever the gateway does. The client starts at the first such model: a session of the gateway's models alone asks providers.dev nothing and writes no `cache-keeper-readings.json`.
 - **Process-fixed snapshot:** a running Pi process keeps its startup catalog snapshot across `/new`, `/resume`, `/fork`, and `/reload`. An empty catalog is filled once on the first successful fetch; later updates stage to disk for the next Pi start. Automatic refreshes require a UI and stop when `PI_OFFLINE` is set.
 
@@ -224,7 +224,7 @@ const extB = createCacheKeeperExtension({
 });
 ```
 
-Each factory resolves a canonical `(agentDir, instanceScope)` profile under a single scoped global registry (`Symbol.for("pi-cache-keeper.runtime.v3")`), keeping settings, readings snapshots, `cacheRetention` stream options, `provimux:bridge:v4` subscriptions, route provenance, warm-miss counters, and summary veto reservations isolated across folders even on a shared `EventBus`. Because this package ships `.ts` source files directly, Node SDK hosts need a TypeScript-capable loader such as `jiti`, `tsx`, or Bun.
+Each factory resolves a canonical `(agentDir, instanceScope)` profile under a single scoped global registry (`Symbol.for("pi-cache-keeper.runtime.v3")`), keeping settings, readings snapshots, `cacheRetention` stream options, `provimux:bridge:v5` subscriptions, route provenance, warm-miss counters, and summary veto reservations isolated across folders even on a shared `EventBus`. Because this package ships `.ts` source files directly, Node SDK hosts need a TypeScript-capable loader such as `jiti`, `tsx`, or Bun.
 
 ## Troubleshooting
 

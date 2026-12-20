@@ -279,7 +279,7 @@ test("route lifetimes: only the period's own answer confirms an unstated 1h rout
 		content: [],
 		timestamp: 500,
 		stopReason: "stop",
-		provider: "provimux",
+		provider: "direct",
 		model: "sub/claude",
 		usage: { input: 2, output: 5, cacheRead: 0, cacheWrite: 600_000, cacheWrite1h: 600_000 },
 	};

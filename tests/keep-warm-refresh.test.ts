@@ -48,7 +48,7 @@ test("R2: a 1-hour cache is refreshed twice inside a 2-hour idle window; the tim
 	assert.equal(records[1].reason, "the cache lasts to the end of the 2 h limit after Pi went idle");
 	assert.equal(records[1].budget.unit, "count", "counted in refreshes, at the period's start quote");
 	for (const record of records) {
-		assert.equal(record.model, "provimux/sub/claude");
+		assert.equal(record.model, "direct/sub/claude");
 		assert.equal(record.lifetimeSeconds, 3600);
 		assert.equal(record.lifetimeSource, "providers.dev");
 	}

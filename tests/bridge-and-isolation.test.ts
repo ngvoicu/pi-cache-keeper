@@ -1,6 +1,6 @@
 // Milestone B coverage (PCKC-02 / PCKC-03 / PCKC-04):
 // - readings/cache.ts activeRound / roundUsers cold-coalescing (1 meta, 1 shard/provider, 1 disk write)
-// - provimux:bridge:v4 order-independent handshake (provimux-first & keeper-first) with real loopback server
+// - provimux:bridge:v5 order-independent handshake (provimux-first & keeper-first) with real loopback server
 // - the gateway's readings through the bridge, coalesced with pi-provimux's own (provimux-readings.json only; zero
 //   cache-keeper-readings.json and no direct client while only the gateway's shards are asked)
 // - the direct client writes cache-keeper-readings.json with mode 0600
@@ -281,7 +281,7 @@ test("ReadingsClient activeRound / roundUsers coalesces staggered callers after 
 });
 
 for (const order of ["provimux-first", "keeper-first"] as const) {
-	test(`paired provimux:bridge:v4 handshake (${order}): the gateway's readings through the bridge share 1 meta, 1 shard, 1 disk write & zero keeper cache`, async (t) => {
+	test(`paired provimux:bridge:v5 handshake (${order}): the gateway's readings through the bridge share 1 meta, 1 shard, 1 disk write & zero keeper cache`, async (t) => {
 		const dir = mkdtempSync(join(tmpdir(), `pck-pair-${order}-`));
 		t.after(() => {
 			resetProfileRuntime(dir);
@@ -358,7 +358,6 @@ for (const order of ["provimux-first", "keeper-first"] as const) {
 		t.after(() => host.dispose());
 
 		assert.equal(client.isConnected(), true);
-		assert.deepEqual(host.keeperActiveHistory, []);
 
 		// Concurrent pi-provimux and keeper ensures of the gateway's subscription shard (and its price reference).
 		const [cProv, cKeep] = await Promise.all([
@@ -1215,5 +1214,215 @@ test("same-process multi-folder isolation (shared EventBus, identical copied ses
 		assert.notEqual(sharedRuntime.streamSimple, origShared);
 		d2();
 		assert.equal(sharedRuntime.streamSimple, origShared);
+	}
+});
+
+for (const order of ["v4-first", "keeper-first"] as const) {
+	test(`retired provimux:bridge:v4 host (${order}) is detected read-only without attaching or throwing TypeError`, async (t) => {
+		const dir = mkdtempSync(join(tmpdir(), `pck-v4-mismatch-${order}-`));
+		t.after(() => {
+			resetProfileRuntime(dir);
+			rmSync(dir, { recursive: true, force: true });
+		});
+
+		const bus = makeBus();
+		const pi = makeFakePi(bus, { agentDir: dir });
+		const profile = getProfileRuntime(dir);
+		const bridge = new ProvimuxBridgeClient({ pi, profile });
+		t.after(() => bridge.dispose());
+
+		let methodCalls = 0;
+		const throwIfCalled = () => {
+			methodCalls++;
+			throw new TypeError("must never invoke methods on retired v4 bridge");
+		};
+		const v4Bridge = {
+			version: 4,
+			providerId: "provimux",
+			agentDir: R.canonicalDir(dir),
+			getReadingsCatalog: throwIfCalled,
+			ensureReadingsProviders: throwIfCalled,
+			getCapabilities: throwIfCalled,
+			getModelRoute: throwIfCalled,
+			getAllModelRoutes: throwIfCalled,
+			registerKeeperFetch: throwIfCalled,
+			onStartupUpdate: throwIfCalled,
+			onConfirmedTurnOutcome: throwIfCalled,
+			warmGuard: {
+				isAccountMarkedAgainst: throwIfCalled,
+				getDeclaredLifetimes: throwIfCalled,
+				setKeeperActive: throwIfCalled,
+			},
+		};
+
+		// Also verify wrong-agentDir v4 announcements are strictly ignored.
+		const unsubForeign = bus.on("provimux:bridge:v4", (raw) => {
+			const msg = raw as { kind?: string; reply?: (b: unknown) => void };
+			if (msg?.kind === "discover") {
+				msg.reply?.({ ...v4Bridge, agentDir: join(dir, "other") });
+			}
+		});
+		const mountV4 = () =>
+			bus.on("provimux:bridge:v4", (raw) => {
+				const msg = raw as { kind?: string; reply?: (b: unknown) => void };
+				if (msg?.kind === "discover") msg.reply?.(v4Bridge);
+			});
+
+		let unsubV4: (() => void) | undefined;
+		if (order === "v4-first") {
+			unsubV4 = mountV4();
+			bridge.register();
+		} else {
+			bridge.register();
+			assert.equal(bridge.isConnected(), false);
+			assert.equal(bridge.mismatch(), undefined);
+			unsubV4 = mountV4();
+			bus.emit("provimux:bridge:v4", {
+				kind: "ready",
+				version: 4,
+				agentDir: R.canonicalDir(dir),
+				bridge: v4Bridge,
+			});
+		}
+		t.after(() => {
+			unsubForeign();
+			unsubV4?.();
+		});
+
+		assert.equal(bridge.isConnected(), false);
+		assert.equal(bridge.providerId(), undefined);
+		assert.deepEqual(bridge.mismatch(), {
+			kind: "version",
+			detectedVersion: 4,
+			expectedVersion: 5,
+			channel: "provimux:bridge:v4",
+			providerId: "provimux",
+		});
+		assert.equal(methodCalls, 0);
+	});
+}
+
+test("malformed v5 bridge payloads and live capability mutations are rejected safely with 0 TypeErrors", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "pck-malformed-v5-"));
+	t.after(() => {
+		resetProfileRuntime(dir);
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	const canonical = R.canonicalDir(dir);
+	const makeCandidate = (caps: unknown, route?: unknown) => ({
+		version: 5,
+		providerId: "provimux",
+		agentDir: canonical,
+		getReadingsCatalog: () => R.createReadingsCatalog(null, [], true),
+		ensureReadingsProviders: async () => R.createReadingsCatalog(null, [], true),
+		getCapabilities: () => caps,
+		getModelRoute: () => route,
+		getAllModelRoutes: () => (route ? new Map([["claude-fable-5-2", route]]) : new Map()),
+		registerKeeperFetch: () => () => {},
+		onStartupUpdate: () => () => {},
+		onConfirmedTurnOutcome: () => () => {},
+		warmGuard: {
+			isAccountMarkedAgainst: () => false,
+			getDeclaredLifetimes: () => undefined,
+		},
+	});
+
+	const badCaps = [
+		{ protocol: { supported: true, version: 3 }, rebindPending: false, getAuthHeaders: () => null },
+		{
+			protocol: { supported: true, version: 3 },
+			rebindPending: false,
+			keeperPinFormats: "messages",
+			keeperOutcomesSupported: true,
+			sessionRouteSupported: true,
+			keeperMessagesUrl: null,
+			keeperResponsesUrl: null,
+			keeperFetchSupportedApis: [],
+			endpoints: null,
+			getAuthHeaders: () => null,
+		},
+		{
+			protocol: { supported: true, version: 3 },
+			rebindPending: false,
+			keeperPinFormats: [],
+			keeperOutcomesSupported: true,
+			sessionRouteSupported: true,
+			keeperMessagesUrl: null,
+			keeperResponsesUrl: null,
+			keeperFetchSupportedApis: "provimux-codex-responses",
+			endpoints: null,
+			getAuthHeaders: () => null,
+		},
+	];
+
+	for (const caps of badCaps) {
+		const bus = makeBus();
+		const pi = makeFakePi(bus, { agentDir: dir });
+		const bridge = new ProvimuxBridgeClient({ pi, profile: getProfileRuntime(dir) });
+		bridge.register();
+		bus.emit("provimux:bridge:v5", {
+			kind: "ready",
+			version: 5,
+			agentDir: canonical,
+			bridge: makeCandidate(caps),
+		});
+		assert.equal(bridge.isConnected(), false);
+		assert.equal(bridge.mismatch()?.kind, "malformed");
+		bridge.dispose();
+	}
+
+	// Throwing getCapabilities at attach is rejected cleanly.
+	{
+		const bus = makeBus();
+		const pi = makeFakePi(bus, { agentDir: dir });
+		const bridge = new ProvimuxBridgeClient({ pi, profile: getProfileRuntime(dir) });
+		const throwing = makeCandidate(null);
+		throwing.getCapabilities = () => {
+			throw new TypeError("boom");
+		};
+		bridge.register();
+		bus.emit("provimux:bridge:v5", { kind: "ready", version: 5, agentDir: canonical, bridge: throwing });
+		assert.equal(bridge.isConnected(), false);
+		assert.equal(bridge.mismatch()?.kind, "malformed");
+		bridge.dispose();
+	}
+
+	// Valid bridge whose route lacks array `keeperPin` is sanitized out, and whose capabilities mutate later detaches cleanly.
+	{
+		const bus = makeBus();
+		const pi = makeFakePi(bus, { agentDir: dir });
+		const bridge = new ProvimuxBridgeClient({ pi, profile: getProfileRuntime(dir) });
+		let mutated = false;
+		const validCaps = {
+			protocol: { supported: true, version: 3 },
+			rebindPending: false,
+			keeperPinFormats: ["messages"],
+			keeperOutcomesSupported: true,
+			sessionRouteSupported: true,
+			keeperMessagesUrl: "http://127.0.0.1:8787/v1/provimux/keeper/messages",
+			keeperResponsesUrl: null,
+			keeperFetchSupportedApis: [],
+			endpoints: null,
+			getAuthHeaders: () => null,
+		};
+		const mutable = makeCandidate(validCaps, {
+			modelId: "claude-fable-5-2",
+			ownedBy: "anthropic",
+			registeredApi: "anthropic-messages",
+			accounts: [{ provider: "claude", kind: "oauth", priority: 10, host: null, forecast: null }],
+		});
+		mutable.getCapabilities = () => (mutated ? { ...validCaps, keeperPinFormats: undefined } : validCaps);
+		bridge.register();
+		bus.emit("provimux:bridge:v5", { kind: "ready", version: 5, agentDir: canonical, bridge: mutable });
+		assert.equal(bridge.isConnected(), true);
+		assert.equal(bridge.getModelRoute("claude-fable-5-2"), undefined, "missing account.keeperPin filtered out");
+		assert.equal(bridge.getAllModelRoutes().size, 0, "missing account.keeperPin filtered out");
+
+		mutated = true;
+		assert.equal(bridge.getCapabilities(), undefined);
+		assert.equal(bridge.isConnected(), false);
+		assert.equal(bridge.mismatch()?.kind, "malformed");
+		bridge.dispose();
 	}
 });

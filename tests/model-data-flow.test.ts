@@ -1,4 +1,4 @@
-// End-to-end model-data flow against ReadingsClient + provimux:bridge:v4:
+// End-to-end model-data flow against ReadingsClient + provimux:bridge:v5:
 // fetches per-provider shards, writes models.json overrides only for direct Pi models (never gateway models),
 // uses shared host ReadingsClient when paired (zero cache-keeper-readings.json written), handles PI_OFFLINE,
 // comments in models.json, /cache-keeper-refresh, modelData:false removal, and /cache-keeper explanations.
@@ -233,19 +233,24 @@ function harness(
 		try {
 			file = JSON.parse(readFileSync(modelsPath, "utf8"));
 		} catch {}
-		return catalog.map((model) => {
-			const override = file.providers?.[model.provider]?.modelOverrides?.[model.id] ?? {};
-			return {
-				...model,
-				...override,
-				promptCache: override.promptCache ? { ...model.promptCache, ...override.promptCache } : model.promptCache,
-				cost: { ...model.cost, ...override.cost },
-			};
-		});
+		return catalog
+			.filter((model) => options.withBridge || model.provider !== "provimux")
+			.map((model) => {
+				const override = file.providers?.[model.provider]?.modelOverrides?.[model.id] ?? {};
+				return {
+					...model,
+					...override,
+					promptCache: override.promptCache
+						? { ...model.promptCache, ...override.promptCache }
+						: model.promptCache,
+					cost: { ...model.cost, ...override.cost },
+				};
+			});
 	};
 	let registered = effective();
 	const branch: unknown[] = [];
-	let current: FakeModel | undefined = registered.find((m) => m.provider === "provimux" && m.id === "gpt-6.1-sol");
+	let current: FakeModel | undefined =
+		registered.find((m) => m.provider === "provimux" && m.id === "gpt-6.1-sol") ?? registered[0];
 
 	const metaBody: R.Meta = {
 		...SNAP,

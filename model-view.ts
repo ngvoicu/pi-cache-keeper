@@ -84,7 +84,7 @@ export function modelViewOf(
 	clock.state.lastCtx = ctx;
 	const entries = ctx.sessionManager.getBranch();
 	const bridge = model.api === BRIDGE_API;
-	const catalog = clock.routes.catalog(model.provider);
+	const catalog = clock.routes.catalog(model.provider, model.api);
 	const fetched = catalog.snapshot !== null;
 	const request = clock.routes.requestOf(model);
 	const lastAnswer = clock.routes.answers.lastServed(ctx, model);
@@ -176,8 +176,14 @@ export function modelViewOf(
 	};
 	const dataView: DataView = {};
 	if (clock.state.config.modelData) {
-		if (!fetched && clock.state.dataError !== undefined) dataView.fetch = "failed";
-		else if (!fetched && process.env.PI_OFFLINE) dataView.fetch = "offline";
+		const mismatch = clock.routes.bridgeMismatch(model.provider, model.api);
+		if (mismatch) {
+			dataView.bridgeMismatch = mismatch.kind === "version" ? mismatch.detectedVersion : "malformed";
+		} else if (!fetched && clock.state.dataError !== undefined) {
+			dataView.fetch = "failed";
+		} else if (!fetched && process.env.PI_OFFLINE) {
+			dataView.fetch = "offline";
+		}
 		const checkedAt =
 			clock.state.profile.start.checkedAt ??
 			(catalog.snapshot ? Date.parse(catalog.snapshot.generated_at) : undefined);

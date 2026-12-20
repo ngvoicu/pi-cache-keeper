@@ -590,10 +590,10 @@ test("all 5 UI surfaces separate saved preference from live route status cleanly
 				"its requests (openai-codex-responses) go over a WebSocket, which the gate can't check at the moment they are sent, and whether a summary sent over HTTP reads the cache a WebSocket turn wrote is unmeasured",
 		},
 		{
-			provider: "provimux",
+			provider: "openai",
 			id: "gpt-6.2-sol",
-			api: "provimux-codex-responses",
-			registered: { api: "provimux-codex-responses", streamSimple: () => undefined },
+			api: "openai-responses",
+			registered: { api: "openai-responses", streamSimple: () => undefined },
 			blocker:
 				"an extension registered this model's provider with a stream handler of its own for its API, so the request may not go through the transport this extension checks at its send",
 		},

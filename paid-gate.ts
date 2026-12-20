@@ -114,10 +114,11 @@ export class PaidGate {
 		forLedger = false,
 		peek = false,
 	): DispatchInput | Extract<Verdict, { ok: false }> => {
-		const held = this.routes.catalog(ask.model.provider);
-		const isGateway = this.routes.isGatewayProvider(ask.model.provider);
-		if (isGateway && !forLedger && this.routes.gatewayUnconfirmed(ask.model.provider))
-			return { ok: false as const, reason: REFUSED.gatewayUnconfirmed, halt: false };
+		const held = this.routes.catalog(ask.model.provider, ask.model.api);
+		const isGateway = this.routes.isGatewayProvider(ask.model.provider, ask.model.api);
+		const unconfirmed =
+			isGateway && !forLedger ? this.routes.gatewayUnconfirmedReason(ask.model.provider, ask.model.api) : undefined;
+		if (unconfirmed) return { ok: false as const, reason: unconfirmed, halt: false };
 		const elig = isGateway && !forLedger ? this.keeperPin?.eligibility(ask.model) : undefined;
 		if (isGuarded(elig) && !elig.ok)
 			return { ok: false as const, reason: elig.reason, halt: !elig.reason.includes("no confirmed ordinary") };
@@ -265,7 +266,10 @@ export class PaidGate {
 		const input = this.dispatchInput(kind, ctx, ask);
 		let verdict = this.billedAsAtIdle(ask, "ok" in input ? input : mayDispatch(input));
 		if (verdict.ok && kind === "refresh" && !("ok" in input)) {
-			const liveRefusal = this.liveRefreshLifetimeRefusal(input, this.routes.liveCatalog(ask.model.provider));
+			const liveRefusal = this.liveRefreshLifetimeRefusal(
+				input,
+				this.routes.liveCatalog(ask.model.provider, ask.model.api),
+			);
 			if (liveRefusal) verdict = liveRefusal;
 		}
 		if (!verdict.ok && verdict.halt) this.state.paidHalted = verdict.reason;

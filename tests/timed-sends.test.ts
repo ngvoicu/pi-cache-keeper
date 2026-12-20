@@ -214,7 +214,7 @@ test("no lifetime, or a lifetime of 0: nothing timed leaves, the period is never
 		assert.deepEqual(posts(run), { refreshes: [], summaries: [] }, String(short));
 		assert.match(
 			await run.h.command("cache-keeper"),
-			/\ncompact before expiry: on, but not on provimux\/sub\/claude: providers\.dev publishes (no cache lifetime|a cache lifetime of 0 seconds) for this request/,
+			/\ncompact before expiry: on, but not on direct\/sub\/claude: providers\.dev publishes (no cache lifetime|a cache lifetime of 0 seconds) for this request/,
 			String(short),
 		);
 		mock.timers.reset();

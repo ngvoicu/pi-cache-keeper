@@ -5,7 +5,9 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { AnswerLedger } from "./answer-ledger.ts";
 import { toGatewayRouteSnapshot, type ProvimuxBridgeClient } from "./bridge-client.ts";
+import { describeBridgeBlock, isProvimuxApi, PROVIMUX_PROVIDER_ID, type BridgeMismatch } from "./bridge-guard.ts";
 import type { Payload, RetentionWire } from "./cached-request.ts";
+import { REFUSED } from "./dispatch.ts";
 import { payloadTier } from "./keep-warm.ts";
 import type { AccountRow, GatewayRouteSnapshot, Upstream } from "./models-overrides.ts";
 import { canonical, subscriptionReader, type Asked, type KeeperState } from "./profile-state.ts";
@@ -76,11 +78,12 @@ export class RouteReader {
 	}
 
 	/**
-	 * Held `ReadingsCatalog` for decisions on `provider`'s models: the gateway's, read through the bridge, for the models
-	 * of the connected gateway; providers.dev's, from this extension's own client, for every other (`EMPTY_CATALOG` when
-	 * `modelData` is off).
+	 * Held `ReadingsCatalog` for decisions on `provider`'s models: the gateway's, read through the bridge, for the
+	 * Provimux gateway's models (connected or not); providers.dev's, from this extension's own client, for every other
+	 * (`EMPTY_CATALOG` when `modelData` is off).
 	 */
-	catalog = (provider: string): R.ReadingsCatalog => this.readings(this.isGatewayProvider(provider));
+	catalog = (provider: string, api?: string): R.ReadingsCatalog =>
+		this.readings(this.isGatewayProvider(provider, api));
 
 	private readings = (gateway: boolean): R.ReadingsCatalog => {
 		if (!this.state.config.modelData) return EMPTY_CATALOG;
@@ -91,9 +94,9 @@ export class RouteReader {
 	 * Live `ReadingsCatalog` for period-validity, expiry, and dispatch lifetime safety: the gateway's as `pi-provimux` holds
 	 * it now, else the direct one (re-reads disk only on stat change).
 	 */
-	liveCatalog = (provider: string): R.ReadingsCatalog => {
+	liveCatalog = (provider: string, api?: string): R.ReadingsCatalog => {
 		if (!this.state.config.modelData) return EMPTY_CATALOG;
-		if (this.isGatewayProvider(provider)) return this.bridge.gatewayReadings();
+		if (this.isGatewayProvider(provider, api)) return this.bridge.gatewayReadings();
 		return readDirectLiveCatalog(
 			this.state.profile,
 			this.directCatalog(),
@@ -127,14 +130,45 @@ export class RouteReader {
 		return { [providerId]: models };
 	};
 
-	/** Whether `provider` is served by the connected `provimux:bridge:v4` host. */
-	isGatewayProvider = (provider: string): boolean => this.bridge.providerId() === provider;
-	/** Whether `provider` is the gateway's while it is not confirmed (rebinding, or without protocol 3). */
-	gatewayUnconfirmed = (provider: string): boolean => this.isGatewayProvider(provider) && this.bridge.isUnconfirmed();
+	/** Whether `provider` (or `model` with `api`) is served by a Provimux gateway, attached or not. */
+	isGatewayProvider = (provider: string, api?: string): boolean => {
+		if (
+			provider === PROVIMUX_PROVIDER_ID ||
+			provider === this.bridge.providerId() ||
+			provider === this.bridge.mismatch()?.providerId ||
+			isProvimuxApi(api)
+		) {
+			return true;
+		}
+		const ctx = this.state.sessionCtx ?? this.state.lastCtx;
+		const reg = (
+			ctx?.modelRegistry as { getRegisteredProviderConfig?: (p: string) => { api?: string } | undefined } | undefined
+		)?.getRegisteredProviderConfig?.(provider);
+		return isProvimuxApi(reg?.api);
+	};
+
+	/** Bridge mismatch affecting `provider` (or `model` with `api`), when unpaired due to version/malformed host. */
+	bridgeMismatch = (provider: string, api?: string): BridgeMismatch | undefined =>
+		this.isGatewayProvider(provider, api) ? this.bridge.mismatch() : undefined;
+
+	/**
+	 * Why nothing paid may use `provider` right now, or `undefined` for a direct Pi route or a confirmed Protocol-3
+	 * `provimux:bridge:v5` gateway.
+	 */
+	gatewayUnconfirmedReason = (provider: string, api?: string): string | undefined => {
+		if (!this.isGatewayProvider(provider, api)) return undefined;
+		if (!this.bridge.isConnected()) return describeBridgeBlock(this.bridge.mismatch()).refusal;
+		if (this.bridge.isUnconfirmed()) return REFUSED.gatewayUnconfirmed;
+		return undefined;
+	};
+
+	/** Whether `provider` is a gateway route that is mismatched, disconnected, rebinding, or without protocol 3. */
+	gatewayUnconfirmed = (provider: string, api?: string): boolean =>
+		this.gatewayUnconfirmedReason(provider, api) !== undefined;
 
 	/** Snapshot for a single gateway model (returns `undefined` while `rebindPending` or not listed). */
-	gatewayModelRoute = (provider: string, modelId: string): GatewayRouteSnapshot | undefined => {
-		if (!this.isGatewayProvider(provider)) return undefined;
+	gatewayModelRoute = (provider: string, modelId: string, api?: string): GatewayRouteSnapshot | undefined => {
+		if (!this.isGatewayProvider(provider, api)) return undefined;
 		const view = this.bridge.getModelRoute(modelId);
 		return view ? toGatewayRouteSnapshot(view) : undefined;
 	};
@@ -153,8 +187,8 @@ export class RouteReader {
 		served?: Upstream[],
 		subscribed: (model: Model<Api>) => boolean = this.subscriptionNow,
 	): Route => {
-		const gateway = this.isGatewayProvider(model.provider);
-		const modelRoute = gateway ? this.gatewayModelRoute(model.provider, model.id) : undefined;
+		const gateway = this.isGatewayProvider(model.provider, model.api);
+		const modelRoute = gateway ? this.gatewayModelRoute(model.provider, model.id, model.api) : undefined;
 		const listed = modelRoute?.accounts;
 		if (served) {
 			const route = gatewayRoute(model, served);
@@ -190,7 +224,7 @@ export class RouteReader {
 		catalog: R.ReadingsCatalog;
 		readonly tiers: TierStates;
 	} => {
-		const heldCatalog = catalogOverride ?? this.catalog(model.provider);
+		const heldCatalog = catalogOverride ?? this.catalog(model.provider, model.api);
 		const route = this.routeOf(model, served, subscribed);
 		const at = this.state.profile.start.at;
 		const request = asked.request;
@@ -233,7 +267,7 @@ export class RouteReader {
 		served?: Upstream[],
 	): "short" | "long" | undefined => {
 		if (!request?.payload) return undefined;
-		const heldCatalog = this.liveCatalog(request.model.provider);
+		const heldCatalog = this.liveCatalog(request.model.provider, request.model.api);
 		const activeServed = served ?? this.servedNow(request.model);
 		const route = this.routeOf(request.model, activeServed);
 		const carried = carriedLifetime(heldCatalog, route, request.payload, request.model.api);
@@ -252,7 +286,7 @@ export class RouteReader {
 
 	longAskedUnread = (request: { model: Model<Api>; payload?: Payload }, served?: Upstream[]): boolean => {
 		if (!request.payload) return false;
-		const heldCatalog = this.liveCatalog(request.model.provider);
+		const heldCatalog = this.liveCatalog(request.model.provider, request.model.api);
 		const route = this.routeOf(request.model, served ?? this.servedNow(request.model));
 		return (
 			carriedLifetime(heldCatalog, route, request.payload, request.model.api) === null &&
@@ -276,7 +310,7 @@ export class RouteReader {
 	};
 
 	defaultMsOf = (model: Model<Api>, served?: Upstream[]) =>
-		defaultLifetimeMs(this.catalog(model.provider), this.routeOf(model, served), { api: model.api });
+		defaultLifetimeMs(this.catalog(model.provider, model.api), this.routeOf(model, served), { api: model.api });
 
 	servedOtherwise = (
 		model: Model<Api> | undefined,
@@ -323,7 +357,7 @@ export class RouteReader {
 		served: Upstream[] | undefined,
 		asked: Asked = { request: this.requestOf(model) },
 	) => {
-		const catalog = this.liveCatalog(model.provider);
+		const catalog = this.liveCatalog(model.provider, model.api);
 		const read = this.readFor(model, served, asked, undefined, catalog);
 		return {
 			route: read.route,
@@ -336,7 +370,7 @@ export class RouteReader {
 	};
 
 	longFor = (model: Model<Api>) =>
-		longOption(this.catalog(model.provider), this.routeOf(model), endpointOf(model) ?? model.api);
+		longOption(this.catalog(model.provider, model.api), this.routeOf(model), endpointOf(model) ?? model.api);
 
 	/**
 	 * The tier a request of `model` is sent in: the effective retention, lowered to `short` where `long` gains nothing;
@@ -346,7 +380,7 @@ export class RouteReader {
 		const retention = this.state.effectiveRetention(this.state.interactive);
 		if (retention !== "long" || !model) return retention;
 		const key = `${model.provider}/${model.id}`;
-		if (this.gatewayUnconfirmed(model.provider)) return this.lastTiers.get(key) ?? retention;
+		if (this.gatewayUnconfirmed(model.provider, model.api)) return this.lastTiers.get(key) ?? retention;
 		const tier = this.allowsLong(model) ? "long" : "short";
 		this.lastTiers.set(key, tier);
 		return tier;
@@ -358,9 +392,9 @@ export class RouteReader {
 	 */
 	wireFor = (model: Model<Api>, tier: RetentionTier): RetentionWire | null => {
 		const key = `${model.provider}/${model.id} ${tier}`;
-		if (this.gatewayUnconfirmed(model.provider)) return this.lastWires.get(key) ?? null;
+		if (this.gatewayUnconfirmed(model.provider, model.api)) return this.lastWires.get(key) ?? null;
 		const wire = retentionWire(
-			this.catalog(model.provider),
+			this.catalog(model.provider, model.api),
 			this.routeOf(model),
 			endpointOf(model) ?? model.api,
 			tier,
@@ -374,13 +408,10 @@ export class RouteReader {
 		return upstreams ? canonical({ provider: model.provider, model: model.id, upstreams }) : "none reported";
 	};
 
-	/** Propagate active idle keep-warm ownership to `provimux:bridge:v4` `warmGuard`. */
-	setKeeperActive = (active: boolean): void => this.bridge.setKeeperActive(active);
-
 	/** Whether `long` retention gains strictly over `short` for `model` when catalog data is active. */
 	allowsLong = (model: Model<Api>): boolean => {
 		if (!this.state.config.modelData) return true;
-		const heldCatalog = this.catalog(model.provider);
+		const heldCatalog = this.catalog(model.provider, model.api);
 		if (heldCatalog.snapshot === null) return true;
 		const route = this.routeOf(model);
 		if (reached(heldCatalog, route).length === 0) return true;

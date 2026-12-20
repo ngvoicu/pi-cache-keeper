@@ -11,6 +11,7 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { ProvimuxBridgeClient } from "./bridge-client.ts";
+import { describeBridgeBlock } from "./bridge-guard.ts";
 import { settingsPath, withSettingsLock } from "./config.ts";
 import {
 	DATA_MAX_AGE_MS,
@@ -44,8 +45,8 @@ type SourceRound = { before: R.ReadingsCatalog; after: R.ReadingsCatalog; provid
 
 /** The gateway's models were refreshed, and `pi-provimux` holds none of its gateway's readings. */
 class GatewayReadingsUnread extends Error {
-	constructor() {
-		super("pi-provimux holds none of its gateway's readings (/v1/provimux/readings/v3/) yet");
+	constructor(reason = "pi-provimux holds none of its gateway's readings (/v1/provimux/readings/v3/) yet") {
+		super(reason);
 	}
 }
 
@@ -86,17 +87,19 @@ export class CatalogSync {
 		return ctx.modelRegistry.getAvailable().map((model) => ({ model, subscribed: subscribed(model) }));
 	};
 
-	/** The models Pi lists, by where their readings come from: the connected gateway's, else providers.dev's. */
+	/** The models Pi lists, by where their readings come from: the Provimux gateway's, else providers.dev's. */
 	private bySource = (models: readonly CatalogModel[]): { gateway: CatalogModel[]; direct: CatalogModel[] } => {
-		const gateway = models.filter(({ model }) => this.routes.isGatewayProvider(model.provider));
+		const gateway = models.filter(({ model }) => this.routes.isGatewayProvider(model.provider, model.api));
 		return { gateway, direct: models.filter((one) => !gateway.includes(one)) };
 	};
 
 	/**
-	 * Whether this extension's own client is asked: for a direct model, and always unpaired, where every model is direct
-	 * and a refresh runs as without pi-provimux, none listed included.
+	 * Ask providers.dev directly whenever at least one direct Pi model is listed, OR when no models at all are listed
+	 * in an unpaired standalone session (`models = []`, preserving directory prefetch). Never ask providers.dev when
+	 * only gateway models are listed, even if the bridge is absent or version-mismatched.
 	 */
-	private readsDirect = (direct: readonly CatalogModel[]): boolean => direct.length > 0 || !this.bridge.isConnected();
+	private readsDirect = (gateway: readonly CatalogModel[], direct: readonly CatalogModel[]): boolean =>
+		direct.length > 0 || (gateway.length === 0 && !this.bridge.isConnected());
 
 	/** Shards the gateway's models need: the entries their routes list, and those the gateway's answers named. */
 	private gatewayProviders = (models: readonly CatalogModel[]): string[] => {
@@ -150,7 +153,7 @@ export class CatalogSync {
 			models.map((one) => one.model),
 			(provider, id) => {
 				const one = byKey.get(`${provider}\n${id}`);
-				return one && !this.routes.isGatewayProvider(provider)
+				return one && !this.routes.isGatewayProvider(provider, one.model.api)
 					? publishedOverride(catalog, piRoute(one.model, one.subscribed), at, one.model.api)
 					: {};
 			},
@@ -197,7 +200,7 @@ export class CatalogSync {
 			const catalog = this.bridge.gatewayReadings();
 			held.push({ catalog, missing: unheld(catalog, this.gatewayProviders(gateway)) });
 		}
-		if (this.readsDirect(direct)) {
+		if (this.readsDirect(gateway, direct)) {
 			const catalog = getDirectClient(this.state.profile).getCatalog();
 			held.push({ catalog, missing: unheld(catalog, this.directProviders(direct, catalog)) });
 		}
@@ -263,7 +266,9 @@ export class CatalogSync {
 
 			const gatewayRound = gateway.length > 0 ? await this.refreshGateway(gateway, options) : undefined;
 			checkOn();
-			const directRound = this.readsDirect(direct) ? await this.refreshDirect(direct, options, checkOn) : undefined;
+			const directRound = this.readsDirect(gateway, direct)
+				? await this.refreshDirect(direct, options, checkOn)
+				: undefined;
 
 			const at = new Date().toISOString();
 			const start = this.state.profile.start;
@@ -282,7 +287,11 @@ export class CatalogSync {
 					throw new DataNotApplied("models.json unchanged", error);
 				}
 			});
-			if (gatewayRound && gatewayRound.after.snapshot === null && !isOfflineEnv()) throw new GatewayReadingsUnread();
+			if (gatewayRound && gatewayRound.after.snapshot === null && !isOfflineEnv()) {
+				throw new GatewayReadingsUnread(
+					this.bridge.isConnected() ? undefined : describeBridgeBlock(this.bridge.mismatch()).refreshError,
+				);
+			}
 
 			const rounds = [gatewayRound, directRound].filter((round): round is SourceRound => round !== undefined);
 			const providers = rounds.flatMap((round) =>
@@ -294,8 +303,10 @@ export class CatalogSync {
 			const datasets = rounds.flatMap((round) => round.after.snapshot?.dataset_version ?? []);
 			let current: string | undefined;
 			if (currentModel) {
-				const round = this.routes.isGatewayProvider(currentModel.provider) ? gatewayRound : directRound;
-				const beforeCatalog = round?.before ?? this.routes.catalog(currentModel.provider);
+				const round = this.routes.isGatewayProvider(currentModel.provider, currentModel.api)
+					? gatewayRound
+					: directRound;
+				const beforeCatalog = round?.before ?? this.routes.catalog(currentModel.provider, currentModel.api);
 				const before = this.describeModelInCatalog(currentModel, currentSubscription, beforeCatalog, at);
 				const after = this.describeModelInCatalog(
 					currentModel,
@@ -384,9 +395,10 @@ export class CatalogSync {
 		}
 		if (!this.canRefreshData(ctx)) return;
 		const models = this.catalogModels(ctx);
+		const { gateway, direct } = this.bySource(models);
 		const start = this.state.profile.start;
 		// Before this process refreshed: when the direct cache was last checked, where a direct model reads it.
-		if (start.checkedAt === undefined && this.readsDirect(this.bySource(models).direct)) {
+		if (start.checkedAt === undefined && this.readsDirect(gateway, direct)) {
 			start.checkedAt = getDirectClient(this.state.profile).getCheckedAtMs();
 		}
 		const stale = start.checkedAt !== undefined && Date.now() - start.checkedAt > DATA_MAX_AGE_MS;

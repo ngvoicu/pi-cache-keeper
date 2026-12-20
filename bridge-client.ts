@@ -1,10 +1,10 @@
 /**
- * Consumer side of `provimux:bridge:v4` over `pi.events` (matching `pi-provimux` `extensions/bridge.ts`).
+ * Consumer side of `provimux:bridge:v5` over `pi.events` (matching `pi-provimux` `extensions/bridge.ts`).
  *
  * Strictly filters by `(canonicalAgentDir, instanceScope)`, supports order-independent handshake
- * (`provimux-first` via `discover` and `keeper-first` via `ready`), reads the gateway's readings
- * through `pi-provimux` (its gateway's `/v1/provimux/readings/v3/`, for the gateway's own models only),
- * gates routes / capabilities / auth headers / outcomes while `rebindPending` is true, and exposes
+ * (`provimux-first` via `discover` and `keeper-first` via `ready`), validates bridge & capability shapes
+ * via `bridge-guard.ts`, detects retired `v4`/`v3` or malformed `v5` bridges read-only without attaching,
+ * reads the gateway's readings through `pi-provimux`, gates while `rebindPending`, and exposes
  * `registerKeeperFetch` passthrough for guarded keeper sends (`keeper-pin.ts`).
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -12,21 +12,25 @@ import {
 	PROVIMUX_BRIDGE_CHANNEL,
 	PROVIMUX_BRIDGE_VERSION,
 	type ConfirmedTurnOutcomeEvent,
-	type GatewayAccountView,
 	type GatewayCapabilities,
 	type KeeperFetchMode,
 	type KeeperTurnOutcome,
 	type ModelRouteView,
 	type ProvimuxBridgeMessage,
-	type ProvimuxBridgeV4,
+	type ProvimuxBridgeV5,
 } from "./bridge-contract.ts";
 import {
-	cleanEntryId,
-	cleanReportedId,
-	type AccountRow,
-	type GatewayRouteSnapshot,
-	type Upstream,
-} from "./models-overrides.ts";
+	classifyMismatch,
+	isBridgeLike,
+	isCapabilitiesLike,
+	PROVIMUX_PROVIDER_ID,
+	RETIRED_BRIDGE_CHANNELS,
+	safeNumberProp,
+	safeProp,
+	safeStringProp,
+	sanitizeModelRouteView,
+	type BridgeMismatch,
+} from "./bridge-guard.ts";
 import * as R from "./readings/index.ts";
 import type { ProfileRuntime } from "./runtime.ts";
 import { EMPTY_CATALOG } from "./shown-routes.ts";
@@ -46,11 +50,12 @@ export type {
 	KeeperTurnOutcome,
 	ModelRouteView,
 	ProvimuxBridgeMessage,
-	ProvimuxBridgeV4,
+	ProvimuxBridgeV5,
 	TurnOperationKind,
 	UnattributedReason,
 	WarmGuardView,
 } from "./bridge-contract.ts";
+export { toGatewayRouteSnapshot, upstreamFromReceipt, type BridgeMismatch } from "./bridge-guard.ts";
 
 const EMPTY_ROUTES: ReadonlyMap<string, ModelRouteView> = new Map();
 const safeCall = (callback: () => void): void => {
@@ -59,125 +64,29 @@ const safeCall = (callback: () => void): void => {
 	} catch {}
 };
 
-function isBridgeLike(value: unknown): value is ProvimuxBridgeV4 {
-	return (
-		R.isObj(value) &&
-		value.version === PROVIMUX_BRIDGE_VERSION &&
-		typeof value.providerId === "string" &&
-		value.providerId.length > 0 &&
-		typeof value.agentDir === "string" &&
-		typeof value.getReadingsCatalog === "function" &&
-		typeof value.ensureReadingsProviders === "function" &&
-		typeof value.getCapabilities === "function" &&
-		typeof value.getModelRoute === "function" &&
-		typeof value.getAllModelRoutes === "function" &&
-		typeof value.registerKeeperFetch === "function" &&
-		typeof value.onStartupUpdate === "function" &&
-		typeof value.onConfirmedTurnOutcome === "function" &&
-		R.isObj(value.warmGuard)
-	);
-}
-
 /** True while the host is still settling the start-up `--api-key` (by its flag or by its protocol status). */
 const rebindPendingIn = (capabilities: GatewayCapabilities): boolean =>
 	capabilities.rebindPending ||
 	(!capabilities.protocol.supported && capabilities.protocol.reason === "rebind_pending");
-
-/** A subscription login (`true`), an API key (`false`), or `undefined` when the gateway does not say. */
-function subscriptionOf(kind: GatewayAccountView["kind"] | undefined): boolean | undefined {
-	if (kind === "oauth") return true;
-	if (kind === "apikey") return false;
-	return undefined;
-}
-
-/** Convert a protocol-3 `ModelRouteView` into Keeper's sanitized `GatewayRouteSnapshot`. */
-export function toGatewayRouteSnapshot(view: ModelRouteView): GatewayRouteSnapshot {
-	const accounts: AccountRow[] = [];
-	const prioritized: Array<{ priority: number; upstream: Upstream }> = [];
-	for (const listed of view.accounts) {
-		const forecast = listed.forecast;
-		const subscription = subscriptionOf(listed.kind);
-		const provider = cleanReportedId(listed.provider) ?? "provimux";
-		const account = forecast ? cleanReportedId(forecast.account) : undefined;
-		const priority =
-			typeof listed.priority === "number" && Number.isFinite(listed.priority) ? listed.priority : undefined;
-		const answered = forecast
-			? forecast.answered.map(cleanEntryId).filter((entry): entry is string => entry !== undefined)
-			: [];
-		const expected = forecast?.expected ? (cleanEntryId(forecast.expected) ?? null) : null;
-		const adds: Record<string, string> | null = !forecast || forecast.adds === null ? null : { ...forecast.adds };
-		const billingMode = forecast?.billing_mode ?? null;
-		accounts.push({
-			...(account ? { account } : {}),
-			...(priority !== undefined ? { priority } : {}),
-			...(subscription !== undefined ? { subscription } : {}),
-			answered,
-			expected,
-			adds,
-			billingMode,
-		});
-		prioritized.push({
-			priority: priority ?? Number.NEGATIVE_INFINITY,
-			upstream: {
-				provider,
-				...(subscription !== undefined ? { subscription } : {}),
-				entry: answered[0] ?? expected ?? null,
-				...(account ? { account } : {}),
-				billingMode,
-			},
-		});
-	}
-	const topPriority = prioritized.reduce(
-		(highest, item) => Math.max(highest, item.priority),
-		Number.NEGATIVE_INFINITY,
-	);
-	const upstreams = prioritized.filter((item) => item.priority === topPriority).map((item) => item.upstream);
-	const fallbacks = prioritized.filter((item) => item.priority < topPriority).map((item) => item.upstream);
-	return {
-		upstreams,
-		...(fallbacks.length > 0 ? { fallbacks } : {}),
-		...(accounts.length > 0 ? { accounts } : {}),
-		registeredApi: view.registeredApi,
-	};
-}
-
-/** Build the sanitized `Upstream` tuple representing an attributed protocol-3 receipt. */
-export function upstreamFromReceipt(receipt: R.AnsweredAttempt, route: ModelRouteView | undefined): Upstream[] {
-	const account = cleanReportedId(receipt.account);
-	const entry = receipt.entry === null ? null : (cleanEntryId(receipt.entry) ?? null);
-	const matched = route?.accounts.find((listed) => listed.forecast?.account === receipt.account);
-	const entryProvider = entry ? R.splitRef(entry)?.provider : undefined;
-	const provider = cleanReportedId(matched?.provider) ?? entryProvider ?? "provimux";
-	const subscription = subscriptionOf(matched?.kind);
-	return [
-		{
-			provider,
-			...(subscription !== undefined ? { subscription } : {}),
-			entry,
-			...(account ? { account } : {}),
-			billingMode: receipt.billing_mode,
-		},
-	];
-}
 
 export interface BridgeClientOptions {
 	readonly pi: ExtensionAPI;
 	readonly profile: ProfileRuntime;
 }
 
-/** Instance-scoped `provimux:bridge:v4` consumer. */
+/** Instance-scoped `provimux:bridge:v5` consumer. */
 export class ProvimuxBridgeClient {
 	private readonly agentDir: string;
 	private readonly instanceScope?: string;
-	private bridge?: ProvimuxBridgeV4;
+	private bridge?: ProvimuxBridgeV5;
+	private detectedMismatch?: BridgeMismatch;
 	private unsubscribeEvents?: () => void;
+	private unsubscribeRetired: Array<() => void> = [];
 	private unsubscribeStartup?: () => void;
 	private unsubscribeOutcome?: () => void;
 	private readonly updateListeners = new Set<() => void>();
 	private readonly outcomeListeners = new Set<(event: ConfirmedTurnOutcomeEvent) => void>();
-	private readonly connectListeners = new Set<(bridge: ProvimuxBridgeV4) => void>();
 	private disposed = false;
-	private keeperActiveSent = false;
 
 	private readonly clientOptions: BridgeClientOptions;
 	constructor(options: BridgeClientOptions) {
@@ -186,64 +95,152 @@ export class ProvimuxBridgeClient {
 		this.instanceScope = options.profile.instanceScope;
 	}
 
+	private notifyUpdates(): void {
+		for (const listener of [...this.updateListeners]) safeCall(listener);
+	}
+
+	private recordMismatch(next: BridgeMismatch): void {
+		if (this.disposed || this.bridge) return;
+		const prev = this.detectedMismatch;
+		if (
+			prev &&
+			prev.kind === next.kind &&
+			prev.detectedVersion === next.detectedVersion &&
+			prev.channel === next.channel &&
+			prev.providerId === next.providerId
+		) {
+			return;
+		}
+		this.detectedMismatch = next;
+		this.notifyUpdates();
+	}
+
+	private unsubscribeRetiredListeners(): void {
+		for (const unsub of this.unsubscribeRetired) safeCall(unsub);
+		this.unsubscribeRetired = [];
+	}
+
+	private inspectIncompatible(incoming: unknown, channel: string, fallbackVersion?: number): void {
+		if (this.disposed || this.bridge || !R.isObj(incoming)) return;
+		if (!this.matchesScope(safeProp(incoming, "agentDir"), safeProp(incoming, "instanceScope"))) return;
+		const version = safeNumberProp(incoming, "version") ?? fallbackVersion;
+		this.recordMismatch(classifyMismatch(incoming, channel, version));
+	}
+
 	private emitDiscover(): void {
 		const discover: ProvimuxBridgeMessage = {
 			kind: "discover",
 			version: PROVIMUX_BRIDGE_VERSION,
 			agentDir: this.agentDir,
 			...(this.instanceScope !== undefined ? { instanceScope: this.instanceScope } : {}),
-			reply: (bridge: ProvimuxBridgeV4) => {
-				if (!this.disposed && isBridgeLike(bridge)) this.attach(bridge);
+			reply: (bridge: ProvimuxBridgeV5) => {
+				if (this.disposed) return;
+				if (isBridgeLike(bridge)) this.attach(bridge);
+				else this.inspectIncompatible(bridge, PROVIMUX_BRIDGE_CHANNEL);
 			},
 		};
 		safeCall(() => this.clientOptions.pi.events?.emit(PROVIMUX_BRIDGE_CHANNEL, discover));
 	}
 
-	/** Subscribe for late `ready` announcements and immediately emit `discover`. */
+	private probeRetired(): void {
+		if (this.disposed || this.bridge) return;
+		if (this.unsubscribeRetired.length === 0) {
+			for (const retired of RETIRED_BRIDGE_CHANNELS) {
+				const unsub = this.clientOptions.pi.events?.on(retired.channel, (raw: unknown) => {
+					if (this.disposed || this.bridge || !R.isObj(raw) || safeProp(raw, "kind") !== "ready") return;
+					if (!this.matchesScope(safeProp(raw, "agentDir"), safeProp(raw, "instanceScope"))) return;
+					const bridge = safeProp(raw, "bridge");
+					const version = safeNumberProp(raw, "version") ?? safeNumberProp(bridge, "version") ?? retired.version;
+					this.recordMismatch(classifyMismatch(bridge, retired.channel, version));
+				});
+				if (unsub) this.unsubscribeRetired.push(unsub);
+			}
+		}
+		for (const retired of RETIRED_BRIDGE_CHANNELS) {
+			const probe = {
+				kind: "discover" as const,
+				version: retired.version,
+				agentDir: this.agentDir,
+				...(this.instanceScope !== undefined ? { instanceScope: this.instanceScope } : {}),
+				reply: (incoming: unknown) => this.inspectIncompatible(incoming, retired.channel, retired.version),
+			};
+			safeCall(() => this.clientOptions.pi.events?.emit(retired.channel, probe));
+		}
+	}
+
+	/** Subscribe for late `ready` announcements, emit `discover`, and probe retired channels read-only if unpaired. */
 	register(): void {
 		if (this.disposed) return;
 		this.unsubscribeEvents = this.clientOptions.pi.events?.on(PROVIMUX_BRIDGE_CHANNEL, (raw: unknown) => {
-			if (this.disposed || !R.isObj(raw) || raw.kind !== "ready" || raw.version !== PROVIMUX_BRIDGE_VERSION) return;
-			if (!this.matchesScope(raw.agentDir, raw.instanceScope) || !isBridgeLike(raw.bridge)) return;
-			this.attach(raw.bridge);
+			if (this.disposed || !R.isObj(raw) || safeProp(raw, "kind") !== "ready") return;
+			if (!this.matchesScope(safeProp(raw, "agentDir"), safeProp(raw, "instanceScope"))) return;
+			const incoming = safeProp(raw, "bridge");
+			const version = safeNumberProp(raw, "version");
+			if (version === PROVIMUX_BRIDGE_VERSION && isBridgeLike(incoming)) {
+				this.attach(incoming);
+				return;
+			}
+			if (!this.bridge) this.recordMismatch(classifyMismatch(incoming, PROVIMUX_BRIDGE_CHANNEL, version));
 		});
 		this.emitDiscover();
+		if (!this.bridge) this.probeRetired();
 	}
 
-	/** Re-emit `discover` if not yet attached (safe no-op once connected or disposed). */
+	/** Re-emit `discover` (and read-only retired probes) if not yet attached. */
 	rediscover(): void {
-		if (!this.disposed && !this.bridge) this.emitDiscover();
+		if (this.disposed || this.bridge) return;
+		this.emitDiscover();
+		if (!this.bridge) this.probeRetired();
 	}
 
 	isConnected(): boolean {
 		return !this.disposed && this.bridge !== undefined;
 	}
 
+	mismatch(): BridgeMismatch | undefined {
+		return this.disposed || this.bridge ? undefined : this.detectedMismatch;
+	}
+
 	providerId(): string | undefined {
 		return this.disposed ? undefined : this.bridge?.providerId;
 	}
 
-	getBridge(): ProvimuxBridgeV4 | undefined {
+	getBridge(): ProvimuxBridgeV5 | undefined {
 		return this.disposed ? undefined : this.bridge;
+	}
+
+	private readRawCapabilities(): GatewayCapabilities | undefined {
+		if (this.disposed || !this.bridge) return undefined;
+		let capabilities: unknown;
+		try {
+			capabilities = this.bridge.getCapabilities();
+		} catch {
+			this.failMalformedBridge();
+			return undefined;
+		}
+		if (!isCapabilitiesLike(capabilities)) {
+			this.failMalformedBridge();
+			return undefined;
+		}
+		return capabilities;
 	}
 
 	/** True when paired and the bridge is awaiting initial `session_start` `--api-key` settlement. */
 	isRebindPending(): boolean {
-		if (this.disposed || !this.bridge) return false;
-		return rebindPendingIn(this.bridge.getCapabilities());
+		const capabilities = this.readRawCapabilities();
+		return capabilities !== undefined && rebindPendingIn(capabilities);
 	}
 
 	/** True when paired and the gateway is not confirmed: rebinding, or without protocol 3. */
 	isUnconfirmed(): boolean {
-		if (this.disposed || !this.bridge) return false;
-		const capabilities = this.bridge.getCapabilities();
-		return rebindPendingIn(capabilities) || !capabilities.protocol.supported;
+		const capabilities = this.readRawCapabilities();
+		return capabilities !== undefined && (rebindPendingIn(capabilities) || !capabilities.protocol.supported);
 	}
 
 	/** Current gateway capabilities (fail-closed with `getAuthHeaders: () => null` while `rebindPending`). */
 	getCapabilities(): GatewayCapabilities | undefined {
-		if (this.disposed || !this.bridge) return undefined;
-		const capabilities = this.bridge.getCapabilities();
+		const capabilities = this.readRawCapabilities();
+		if (!capabilities) return undefined;
 		if (rebindPendingIn(capabilities)) {
 			return Object.freeze({
 				...capabilities,
@@ -264,11 +261,27 @@ export class ProvimuxBridgeClient {
 	}
 
 	getModelRoute(modelId: string): ModelRouteView | undefined {
-		return this.disposed || !this.bridge || this.isRebindPending() ? undefined : this.bridge.getModelRoute(modelId);
+		if (this.disposed || !this.bridge || this.isRebindPending()) return undefined;
+		try {
+			return sanitizeModelRouteView(this.bridge.getModelRoute(modelId));
+		} catch {
+			return undefined;
+		}
 	}
 
 	getAllModelRoutes(): ReadonlyMap<string, ModelRouteView> {
-		return this.disposed || !this.bridge || this.isRebindPending() ? EMPTY_ROUTES : this.bridge.getAllModelRoutes();
+		if (this.disposed || !this.bridge || this.isRebindPending()) return EMPTY_ROUTES;
+		try {
+			const raw = this.bridge.getAllModelRoutes();
+			const out = new Map<string, ModelRouteView>();
+			for (const [id, view] of raw) {
+				const clean = sanitizeModelRouteView(view);
+				if (clean) out.set(id, clean);
+			}
+			return out;
+		} catch {
+			return EMPTY_ROUTES;
+		}
 	}
 
 	/** The gateway's v3 readings as `pi-provimux` holds them; none while unpaired. */
@@ -316,18 +329,6 @@ export class ProvimuxBridgeClient {
 		});
 	}
 
-	setKeeperActive(active: boolean): void {
-		const next = Boolean(active);
-		if (this.disposed || !this.bridge || this.keeperActiveSent === next) return;
-		this.keeperActiveSent = next;
-		safeCall(() => this.bridge?.warmGuard.setKeeperActive(next));
-	}
-
-	onConnect(listener: (bridge: ProvimuxBridgeV4) => void): () => void {
-		this.connectListeners.add(listener);
-		return () => this.connectListeners.delete(listener);
-	}
-
 	onStartupUpdate(listener: () => void): () => void {
 		this.updateListeners.add(listener);
 		return () => this.updateListeners.delete(listener);
@@ -343,10 +344,21 @@ export class ProvimuxBridgeClient {
 		this.disposed = true;
 		this.unsubscribeEvents?.();
 		this.unsubscribeEvents = undefined;
+		this.unsubscribeRetiredListeners();
 		this.detachBridge();
 		this.updateListeners.clear();
 		this.outcomeListeners.clear();
-		this.connectListeners.clear();
+	}
+
+	private failMalformedBridge(): void {
+		const providerId = safeStringProp(this.bridge, "providerId") ?? PROVIMUX_PROVIDER_ID;
+		this.detachBridge();
+		this.recordMismatch({
+			kind: "malformed",
+			expectedVersion: PROVIMUX_BRIDGE_VERSION,
+			channel: PROVIMUX_BRIDGE_CHANNEL,
+			providerId,
+		});
 	}
 
 	private detachBridge(): void {
@@ -354,24 +366,18 @@ export class ProvimuxBridgeClient {
 		this.unsubscribeOutcome?.();
 		this.unsubscribeStartup = undefined;
 		this.unsubscribeOutcome = undefined;
-		if (this.bridge) {
-			const previous = this.bridge;
-			const wasActive = this.keeperActiveSent;
-			this.bridge = undefined;
-			this.keeperActiveSent = false;
-			if (wasActive) safeCall(() => previous.warmGuard.setKeeperActive(false));
-		}
+		this.bridge = undefined;
 	}
 
-	private attach(incoming: ProvimuxBridgeV4): void {
+	private attach(incoming: ProvimuxBridgeV5): void {
 		if (this.disposed || this.bridge === incoming || !this.matchesScope(incoming.agentDir, incoming.instanceScope))
 			return;
 		this.detachBridge();
+		this.detectedMismatch = undefined;
+		this.unsubscribeRetiredListeners();
 		this.bridge = incoming;
 		this.unsubscribeStartup = incoming.onStartupUpdate(() => {
-			if (!this.disposed && this.bridge === incoming) {
-				for (const listener of [...this.updateListeners]) safeCall(listener);
-			}
+			if (!this.disposed && this.bridge === incoming) this.notifyUpdates();
 		});
 		this.unsubscribeOutcome = incoming.onConfirmedTurnOutcome((event) => {
 			if (
@@ -383,8 +389,7 @@ export class ProvimuxBridgeClient {
 				return;
 			for (const listener of [...this.outcomeListeners]) safeCall(() => listener(event));
 		});
-		for (const listener of [...this.connectListeners]) safeCall(() => listener(incoming));
-		for (const listener of [...this.updateListeners]) safeCall(listener);
+		this.notifyUpdates();
 	}
 
 	private matchesScope(agentDir: unknown, instanceScope: unknown): boolean {

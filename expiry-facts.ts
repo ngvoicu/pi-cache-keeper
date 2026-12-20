@@ -59,7 +59,8 @@ function requestProblem(captured: boolean, view: CacheView | undefined): string 
  * (30 min to 12 h, say) cannot time a cache written under the old one.
  */
 export const publishedLifetime = (routes: RouteReader, model: Model<Api>, request: CapturedRequest): number | null =>
-	routes.readFor(model, undefined, { request }, undefined, routes.liveCatalog(model.provider)).values.lifetime_s;
+	routes.readFor(model, undefined, { request }, undefined, routes.liveCatalog(model.provider, model.api)).values
+		.lifetime_s;
 
 /**
  * The lifetimes, in ms, a request's own cache markers state (OpenAI's and Kimi's `ttl`), each as it is timed: a published
@@ -147,7 +148,7 @@ export function expiryFacts(
 	if (!facts.on || facts.settingBlock || !model) return facts;
 	const key = `${model.provider}/${model.id}`;
 	const adapter = adapterOf(model.api);
-	const viaGateway = routes.isGatewayProvider(model.provider);
+	const viaGateway = routes.isGatewayProvider(model.provider, model.api);
 	if (!adapter) return { ...facts, model: { key, api: model.api }, viaGateway };
 	// Claude Messages is relied on as pinned, as always; Responses only while the gateway lists its keeper-pin (read live,
 	// as pi-provimux read the gateway's model list).
@@ -159,7 +160,7 @@ export function expiryFacts(
 		routes.servedNow(model),
 		{ request, ...(tokens !== undefined ? { tokens } : {}) },
 		undefined,
-		routes.liveCatalog(model.provider),
+		routes.liveCatalog(model.provider, model.api),
 	);
 	const answered = state.answerRequest;
 	const written = answered?.model.provider === model.provider && answered.model.id === model.id ? answered : undefined;
@@ -170,14 +171,13 @@ export function expiryFacts(
 		: undefined;
 	const refusal = preview && !preview.ok ? preview.reason : undefined;
 	const period = state.period;
+	const gatewayUnconfirmed = viaGateway ? routes.gatewayUnconfirmedReason(model.provider, model.api) : undefined;
 	return {
 		...facts,
 		model: { key, api: model.api },
 		viaGateway,
 		gatewayPin,
-		...(viaGateway && routes.gatewayUnconfirmed(model.provider)
-			? { gatewayUnconfirmed: REFUSED.gatewayUnconfirmed }
-			: {}),
+		...(gatewayUnconfirmed ? { gatewayUnconfirmed } : {}),
 		routeBlock: refusal !== undefined && forGood(refusal) ? refusal : undefined,
 		lifetime: {
 			seconds: read.values.lifetime_s,

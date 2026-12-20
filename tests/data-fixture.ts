@@ -16,7 +16,7 @@ import {
 	type KeeperTurnOutcome,
 	type ModelRouteView,
 	type ProvimuxBridgeMessage,
-	type ProvimuxBridgeV4,
+	type ProvimuxBridgeV5,
 	type TurnOperationKind,
 	type UnattributedReason,
 } from "../bridge-client.ts";
@@ -553,7 +553,7 @@ export type FixtureRoute = Omit<ModelRouteView, "accounts"> & {
 		Partial<Pick<GatewayAccountView, "keeperPin">>)[];
 };
 
-/** Helper to mount a fake `provimux:bridge:v4` host over a Pi `EventBus`. */
+/** Helper to mount a fake `provimux:bridge:v5` host over a Pi `EventBus`. */
 export interface FakeBridgeOptions {
 	agentDir: string;
 	instanceScope?: string;
@@ -576,7 +576,7 @@ export interface FakeBridgeOptions {
 }
 
 export interface FakeBridgeController {
-	readonly bridge: ProvimuxBridgeV4;
+	readonly bridge: ProvimuxBridgeV5;
 	readonly registeredFetches: Array<{
 		fetchFn: typeof fetch;
 		mode: KeeperFetchMode;
@@ -584,7 +584,6 @@ export interface FakeBridgeController {
 		onOutcome?: (outcome: KeeperTurnOutcome) => void;
 	}>;
 	readonly ensureCalls: string[][];
-	readonly keeperActiveHistory: boolean[];
 	setCatalog(catalog: R.ReadingsCatalog): void;
 	setRoutes(routes: Record<string, FixtureRoute>): void;
 	setRebindPending(pending: boolean): void;
@@ -669,14 +668,13 @@ export function createFakeProvimuxBridge(
 	const outcomeListeners = new Set<(e: ConfirmedTurnOutcomeEvent) => void>();
 	const registeredFetches: FakeBridgeController["registeredFetches"] = [];
 	const ensureCalls: string[][] = [];
-	const keeperActiveHistory: boolean[] = [];
 	let seq = 0;
 
 	const sameTarget = (msg: { agentDir: string; instanceScope?: string }) =>
 		R.canonicalDir(msg.agentDir) === canonical &&
 		(msg.instanceScope ?? undefined) === (opts.instanceScope ?? undefined);
 
-	const bridge: ProvimuxBridgeV4 = {
+	const bridge: ProvimuxBridgeV5 = {
 		version: PROVIMUX_BRIDGE_VERSION,
 		providerId,
 		agentDir: canonical,
@@ -736,9 +734,6 @@ export function createFakeProvimuxBridge(
 		warmGuard: {
 			isAccountMarkedAgainst: () => false,
 			getDeclaredLifetimes: () => undefined,
-			setKeeperActive: (active) => {
-				keeperActiveHistory.push(active);
-			},
 		},
 	};
 
@@ -762,7 +757,6 @@ export function createFakeProvimuxBridge(
 		bridge,
 		registeredFetches,
 		ensureCalls,
-		keeperActiveHistory,
 		setCatalog: (c) => {
 			currentCatalog = c;
 		},

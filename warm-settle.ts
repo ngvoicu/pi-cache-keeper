@@ -386,7 +386,6 @@ export function settleRefresh(
 			});
 			sayLeftToPi();
 		}
-		runner.clock.syncKeeperActive();
 		if (sameSession && ctx.isIdle()) runner.state.restartTimer(ctx);
 	});
 }

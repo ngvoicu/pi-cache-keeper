@@ -271,31 +271,35 @@ export function latestAnswerIsOthers(entries: SessionEntry[], key: string): bool
 export const refusalLabel = (reason: string): string =>
 	reason === REFUSED.modelDataOff
 		? "model data off"
-		: reason === REFUSED.gatewayUnconfirmed
-			? "gateway unconfirmed"
-			: reason.startsWith(REFUSED.accountUnpinned) || reason === REFUSED.streamUnpinned
-				? "not pinned"
-				: reason === REFUSED.severalAccounts ||
-						reason === REFUSED.severalEntries ||
-						reason === REFUSED.pool ||
-						reason.includes("multi-model alias")
-					? "several accounts"
-					: reason.startsWith(REFUSED.routeChanged)
-						? "route changed"
-						: reason === REFUSED.budget
-							? "budget"
-							: reason.endsWith(REFUSED.fallback)
-								? "fallback account"
-								: reason === REFUSED.noMarker ||
-										reason === REFUSED.unlisted ||
-										reason === REFUSED.noRows ||
-										reason === REFUSED.priority ||
-										reason.includes("keeper pin") ||
-										reason.includes("keeper-pin")
-									? "account unknown"
-									: reason === REFUSED.noEntry
-										? "no entry"
-										: "price unknown";
+		: reason.includes("requires provimux:bridge:")
+			? "bridge mismatch"
+			: reason.includes("not connected on provimux:bridge:")
+				? "bridge not connected"
+				: reason === REFUSED.gatewayUnconfirmed
+					? "gateway unconfirmed"
+					: reason.startsWith(REFUSED.accountUnpinned) || reason === REFUSED.streamUnpinned
+						? "not pinned"
+						: reason === REFUSED.severalAccounts ||
+								reason === REFUSED.severalEntries ||
+								reason === REFUSED.pool ||
+								reason.includes("multi-model alias")
+							? "several accounts"
+							: reason.startsWith(REFUSED.routeChanged)
+								? "route changed"
+								: reason === REFUSED.budget
+									? "budget"
+									: reason.endsWith(REFUSED.fallback)
+										? "fallback account"
+										: reason === REFUSED.noMarker ||
+												reason === REFUSED.unlisted ||
+												reason === REFUSED.noRows ||
+												reason === REFUSED.priority ||
+												reason.includes("keeper pin") ||
+												reason.includes("keeper-pin")
+											? "account unknown"
+											: reason === REFUSED.noEntry
+												? "no entry"
+												: "price unknown";
 
 export function subscriptionReader(ctx: ExtensionContext): (model: Model<Api>) => boolean {
 	const registry = ctx.modelRegistry;

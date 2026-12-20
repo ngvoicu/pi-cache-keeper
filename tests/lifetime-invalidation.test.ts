@@ -89,7 +89,7 @@ const plainSent = (model = "claude-sonnet-4-6") => ({
 
 const earlierMsg = (
 	usage: Record<string, number>,
-	provider = "provimux",
+	provider = "direct",
 	model = "sub/claude",
 ): Record<string, unknown>[] => [
 	{
@@ -1273,7 +1273,7 @@ for (const event of ["session_tree", "model_select"] as const) {
 test("after a switch away from a safety-declined model, /cache-keeper on the other model leaves it to Pi; its confirmed answer warms", async (t) => {
 	t.after(() => mock.timers.reset());
 	const pricedB = {
-		provider: "provimux",
+		provider: "direct",
 		id: "sub/other",
 		api: "anthropic-messages",
 		contextWindow: 1_000_000,

@@ -73,10 +73,10 @@ export function evaluatePeriodOwnership(
 		...(label ? { label } : {}),
 		...(safetyDeclined ? { safetyDeclined: true } : {}),
 	});
-	// Nothing paid goes through a gateway that is not confirmed, Pi's own refreshes included, whatever else holds.
-	if (model && state.modelDataOn() && routes.gatewayUnconfirmed(model.provider)) {
-		return no(refusalLabel(REFUSED.gatewayUnconfirmed), REFUSED.gatewayUnconfirmed, true);
-	}
+	// Nothing paid goes through a gateway that is missing, mismatched, or not confirmed, Pi's own refreshes included.
+	const unconfirmed =
+		model && state.modelDataOn() ? routes.gatewayUnconfirmedReason(model.provider, model.api) : undefined;
+	if (unconfirmed) return no(refusalLabel(unconfirmed), unconfirmed, true);
 	const fellBack = state.fallbackFor(model);
 	if (fellBack) return no("until your next message", state.fallbackLine(fellBack.key, fellBack.at));
 	if (facts?.answeredAt === undefined) return no(undefined, "no answer has read or written the prompt cache yet");
@@ -95,7 +95,7 @@ export function evaluatePeriodOwnership(
 	const request = answerRequest && answerRequest.answeredAt === facts.answeredAt ? answerRequest : undefined;
 	const activeApi = request?.model.api ?? model?.api;
 	const supportedApi = activeApi !== undefined && FETCH_APIS.has(activeApi);
-	const liveCatalog = model ? routes.liveCatalog(model.provider) : undefined;
+	const liveCatalog = model ? routes.liveCatalog(model.provider, model.api) : undefined;
 	const knownEntry =
 		liveCatalog !== undefined &&
 		liveCatalog.snapshot !== null &&

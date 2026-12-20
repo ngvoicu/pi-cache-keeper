@@ -49,7 +49,7 @@ test("stop: from another window, in a period the extension warms: nothing more l
 	const stops = stopRecords();
 	assert.deepEqual(
 		stops.map((r) => [r.action, r.reason, r.model]),
-		[["skip", `given at ${hhmm(given.at)}`, "provimux/sub/claude"]],
+		[["skip", `given at ${hhmm(given.at)}`, "direct/sub/claude"]],
 		"one record, at the next tick",
 	);
 	assert.equal(stops[0].at, new Date(given.at + 1000).toISOString());

@@ -174,7 +174,7 @@ test("a timed summary that read nothing from the cache: none is timed on that ro
 	const first = allTraces().find((r) => r.event === "compact");
 	assert.equal(first.outcome, "uncached");
 	assert.ok(describeTrace(first).includes("but it read nothing from the cache"));
-	assert.ok((await expiryLine(run)).includes(`not on provimux/sub/claude: ${EXPIRY_MISSED}`), await expiryLine(run));
+	assert.ok((await expiryLine(run)).includes(`not on direct/sub/claude: ${EXPIRY_MISSED}`), await expiryLine(run));
 	// Cached compaction does not depend on it: /compact while the cache is warm.
 	await pass(290_000);
 	run.h.ctx.compact();

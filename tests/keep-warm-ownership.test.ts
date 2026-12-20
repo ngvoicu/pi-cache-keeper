@@ -89,7 +89,7 @@ test("R1: in a period the extension owns, Pi's idle decisions are answered stop 
 	);
 	assert.equal(h.warms.length, 11, "until the budget ends it");
 	const stopped = traces().find((r) => r.action === "pi-stopped");
-	assert.equal(stopped.model, "provimux/sub/claude");
+	assert.equal(stopped.model, "direct/sub/claude");
 	assert.match(stopped.reason, /^this extension keeps this idle period's cache warm/);
 
 	// Every decision that arrives while idle is answered stop, also once warming ended: it is the period's, not Pi's.

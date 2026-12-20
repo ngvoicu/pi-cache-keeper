@@ -1,5 +1,5 @@
 // Startup catalog staging, session replacement stability, multi-folder isolation with real Pi runtimes,
-// and in-flight startup fetch surviving /reload to save only in its originating agentDir (readings + provimux:bridge:v4).
+// and in-flight startup fetch surviving /reload to save only in its originating agentDir (readings + provimux:bridge:v5).
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";

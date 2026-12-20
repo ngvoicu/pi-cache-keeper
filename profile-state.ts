@@ -5,6 +5,8 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { BridgeMismatch } from "./bridge-guard.ts";
+import { describeMismatchNotice } from "./bridge-guard.ts";
 import type { CacheView } from "./cache-clock.ts";
 import {
 	hasExplicitCacheRetention,
@@ -186,6 +188,7 @@ export class KeeperState {
 	ignoredSettings = (): string | undefined => ignoredSettingsText(this.agentDir, this.unknownKeys, this.ownIgnored);
 
 	private readonly ignoredSaid = new Set<string>();
+	private readonly mismatchSaid = new Set<string>();
 
 	private warnIgnoredSettings = (ctx: ExtensionContext): void => {
 		const text = this.ignoredSettings();
@@ -193,6 +196,15 @@ export class KeeperState {
 		if (!text || !ctx.hasUI || this.ignoredSaid.has(key)) return;
 		this.ignoredSaid.add(key);
 		ifSessionAlive(() => ctx.ui.notify(`pi-cache-keeper · settings: ${text}`, "warning"));
+	};
+
+	/** Notify once per session when `pi-provimux` is on an incompatible bridge version or malformed payload. */
+	warnBridgeMismatch = (ctx: ExtensionContext, mismatch: BridgeMismatch | undefined): void => {
+		if (!mismatch || !ctx.hasUI) return;
+		const key = `${this.sessionId} ${mismatch.channel} ${mismatch.kind} ${mismatch.detectedVersion ?? ""}`;
+		if (this.mismatchSaid.has(key)) return;
+		this.mismatchSaid.add(key);
+		ifSessionAlive(() => ctx.ui.notify(describeMismatchNotice(mismatch), "warning"));
 	};
 
 	stopRecord = (fresh = false): StopRead => {

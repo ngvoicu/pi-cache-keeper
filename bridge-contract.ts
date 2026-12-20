@@ -1,12 +1,12 @@
 /**
- * The `provimux:bridge:v4` contract as `pi-cache-keeper` sees it (matching `pi-provimux`
+ * The `provimux:bridge:v5` contract as `pi-cache-keeper` sees it (matching `pi-provimux`
  * `extensions/bridge-contract.ts`): the channel, its version, and the types of the bridge a Provimux host
  * announces over `pi.events`.
  */
 import type * as R from "./readings/index.ts";
 
-export const PROVIMUX_BRIDGE_CHANNEL = "provimux:bridge:v4" as const;
-export const PROVIMUX_BRIDGE_VERSION = 4 as const;
+export const PROVIMUX_BRIDGE_CHANNEL = "provimux:bridge:v5" as const;
+export const PROVIMUX_BRIDGE_VERSION = 5 as const;
 
 export type GatewayProtocolStatus =
 	| { readonly supported: true; readonly version: 3 }
@@ -140,10 +140,9 @@ export interface DeclaredLifetimes {
 export interface WarmGuardView {
 	isAccountMarkedAgainst(account: string): boolean;
 	getDeclaredLifetimes(modelId: string): DeclaredLifetimes | undefined;
-	setKeeperActive(active: boolean): void;
 }
 
-export interface ProvimuxBridgeV4 {
+export interface ProvimuxBridgeV5 {
 	readonly version: typeof PROVIMUX_BRIDGE_VERSION;
 	readonly providerId: string;
 	readonly agentDir: string;
@@ -172,12 +171,12 @@ export type ProvimuxBridgeMessage =
 			readonly version: typeof PROVIMUX_BRIDGE_VERSION;
 			readonly agentDir: string;
 			readonly instanceScope?: string;
-			readonly reply: (bridge: ProvimuxBridgeV4) => void;
+			readonly reply: (bridge: ProvimuxBridgeV5) => void;
 	  }
 	| {
 			readonly kind: "ready";
 			readonly version: typeof PROVIMUX_BRIDGE_VERSION;
 			readonly agentDir: string;
 			readonly instanceScope?: string;
-			readonly bridge: ProvimuxBridgeV4;
+			readonly bridge: ProvimuxBridgeV5;
 	  };

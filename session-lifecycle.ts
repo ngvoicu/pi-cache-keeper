@@ -1,5 +1,5 @@
 /**
- * Pi session event handlers and `provimux:bridge:v4` event subscriptions.
+ * Pi session event handlers and `provimux:bridge:v5` event subscriptions.
  */
 import { randomUUID } from "node:crypto";
 import { calculateCost } from "@earendil-works/pi-ai";
@@ -65,11 +65,14 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 		}
 	};
 
-	const unsubConnect = bridge.onConnect(() => clock.syncKeeperActive());
-
 	const unsubStartup = bridge.onStartupUpdate(() => {
 		const ctx = state.sessionCtx;
-		if (!ctx || bridge.isRebindPending()) return;
+		if (!ctx) return;
+		state.warnBridgeMismatch(ctx, bridge.mismatch());
+		if (bridge.isRebindPending()) {
+			ifSessionAlive(() => clock.showData(ctx));
+			return;
+		}
 		ifSessionAlive(() => {
 			reconcileTimer(ctx);
 			clock.showData(ctx);
@@ -219,6 +222,7 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 		clock.noteLeft(ctx);
 		startTimer(ctx);
 		if (state.config.modelData) bridge.rediscover();
+		state.warnBridgeMismatch(ctx, bridge.mismatch());
 		clock.showData(ctx);
 		catalogSync.refreshDataIfDue(ctx);
 		if (ctx.hasUI && !state.onResize) {
@@ -244,7 +248,6 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 			(rawWho === "nobody" && p?.safetyDeclined === true && otherModel)
 				? "Pi"
 				: rawWho;
-		clock.syncKeeperActive();
 		const action = answerToPi({ warmer: who, idle, goneBy: view?.goneBy, now: Date.now() });
 		if (action && p) {
 			const given = p.stopped && `/cache-keeper-stop (given at ${hhmm(p.stopped.at)}) holds until your next message`;
@@ -418,7 +421,6 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 		}
 		unbindRetention?.();
 		unbindRetention = undefined;
-		unsubConnect();
 		unsubStartup();
 		unsubOutcome();
 		keeperPin?.disposeAll();

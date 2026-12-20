@@ -25,7 +25,7 @@ export type PaidKind = "refresh" | "summary";
 /** What an answer's write showed of the lifetime its request reached the provider with. */
 export type WriteEvidence = "five" | "hour" | "both" | "no breakdown" | "nothing" | undefined;
 
-/** One account a gateway lists for the model (from `provimux:bridge:v4`). */
+/** One account a gateway lists for the model (from `provimux:bridge:v5`). */
 export interface ListedAccount {
 	account?: string;
 	/** The gateway's priority of the account: the highest free one is tried first; ties share a pool. */

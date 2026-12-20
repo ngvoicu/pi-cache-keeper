@@ -21,13 +21,14 @@ import { createTimerStarter } from "./timer.ts";
 import { WarmRunner } from "./warm-runner.ts";
 
 export type {
+	BridgeMismatch,
 	ConfirmedTurnOutcomeEvent,
 	GatewayAccountView,
 	GatewayCapabilities,
 	KeeperFetchMode,
 	ModelRouteView,
 	ProvimuxBridgeMessage,
-	ProvimuxBridgeV4,
+	ProvimuxBridgeV5,
 } from "./bridge-client.ts";
 export { PROVIMUX_BRIDGE_CHANNEL, PROVIMUX_BRIDGE_VERSION, ProvimuxBridgeClient } from "./bridge-client.ts";
 export {

@@ -140,6 +140,7 @@ export interface PriceView {
  * are for.
  */
 export interface DataView {
+	bridgeMismatch?: number | "malformed";
 	fetch?: "failed" | "offline";
 	staleMs?: number;
 	noEntry?: boolean;

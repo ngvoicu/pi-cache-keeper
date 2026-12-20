@@ -1,5 +1,5 @@
 // Model-data ownership record merged under settings lock across multiple windows, toggling modelData off/on
-// in the settings menu (with provimux:bridge:v4 discovery), and aborting in-flight fetches cleanly.
+// in the settings menu (with provimux:bridge:v5 discovery), and aborting in-flight fetches cleanly.
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -177,15 +177,19 @@ function harness(options: { instanceScope?: string; withBridge?: boolean } = {})
 		try {
 			file = JSON.parse(readFileSync(modelsPath, "utf8"));
 		} catch {}
-		return catalog.map((model) => {
-			const override = file.providers?.[model.provider]?.modelOverrides?.[model.id] ?? {};
-			return {
-				...model,
-				...override,
-				promptCache: override.promptCache ? { ...model.promptCache, ...override.promptCache } : model.promptCache,
-				cost: { ...model.cost, ...override.cost },
-			};
-		});
+		return catalog
+			.filter((model) => options.withBridge || model.provider !== "provimux")
+			.map((model) => {
+				const override = file.providers?.[model.provider]?.modelOverrides?.[model.id] ?? {};
+				return {
+					...model,
+					...override,
+					promptCache: override.promptCache
+						? { ...model.promptCache, ...override.promptCache }
+						: model.promptCache,
+					cost: { ...model.cost, ...override.cost },
+				};
+			});
 	};
 	let registered = effective();
 	const branch: unknown[] = [];
@@ -370,7 +374,7 @@ test("the ownership record is merged under the settings lock across windows, and
 	rmSync(modelsPath, { force: true });
 });
 
-test("turning model data on in the menu fetches the gateway's readings via provimux:bridge:v4, Pi's own from providers.dev, and updates gateway footer in the same session", async () => {
+test("turning model data on in the menu fetches the gateway's readings via provimux:bridge:v5, Pi's own from providers.dev, and updates gateway footer in the same session", async () => {
 	rmSync(cachePath, { force: true });
 	rmSync(R.readingsCachePath(dir, "providers-dev-readings.json"), { force: true });
 	rmSync(modelsPath, { force: true });

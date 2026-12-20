@@ -51,7 +51,7 @@ export interface Written {
 
 export type WrittenMap = Record<string, Record<string, Written>>;
 
-/** One upstream view for a gateway model (from `provimux:bridge:v4` route or confirmed answer). */
+/** One upstream view for a gateway model (from `provimux:bridge:v5` route or confirmed answer). */
 export interface Upstream {
 	/** The providers.dev provider of the entry, or the gateway upstream provider label. */
 	provider: string;
@@ -67,7 +67,7 @@ export interface Upstream {
 	billingMode?: string | null;
 }
 
-/** One account listed by Provimux for a model (adapted from `provimux:bridge:v4` `GatewayAccountView`). */
+/** One account listed by Provimux for a model (adapted from `provimux:bridge:v5` `GatewayAccountView`). */
 export interface AccountRow {
 	/** Provimux's marker of the account, where the forecast has one. */
 	account?: string;
@@ -85,7 +85,7 @@ export interface AccountRow {
 	billingMode?: string | null;
 }
 
-/** What may serve a gateway model from `provimux:bridge:v4`. */
+/** What may serve a gateway model from `provimux:bridge:v5`. */
 export interface GatewayRouteSnapshot {
 	upstreams: Upstream[];
 	fallbacks?: Upstream[];

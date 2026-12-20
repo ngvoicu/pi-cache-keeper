@@ -59,13 +59,6 @@ export class ClockView {
 					warm: period.warm,
 				});
 
-	syncKeeperActive = (): void => {
-		const who = this.warmerOf(this.state.period);
-		this.routes.setKeeperActive(
-			!this.state.running && (who === "the extension" || who === "nobody" || who === "nobody, stopped"),
-		);
-	};
-
 	owns = (period: WarmPeriod | undefined): period is modelView.OwnedPeriod => {
 		const who = this.warmerOf(period);
 		return period?.taken === true && (who === "the extension" || who === "nobody" || who === "nobody, stopped");
@@ -361,7 +354,6 @@ export class ClockView {
 		modelView.modelViewOf(this.reads, ctx, model);
 
 	renderFooter = (ctx: ExtensionContext): void => {
-		this.syncKeeperActive();
 		if (!ctx.hasUI) return;
 		const model = ctx.model;
 		const text = model
@@ -382,7 +374,6 @@ export class ClockView {
 	};
 
 	showData = (ctx: ExtensionContext): void => {
-		this.syncKeeperActive();
 		if (!ctx.hasUI) return;
 		this.state.modelView = ctx.model ? this.modelViewOf(ctx, ctx.model) : undefined;
 		this.renderFooter(ctx);

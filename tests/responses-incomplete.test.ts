@@ -204,7 +204,6 @@ async function runPairedIncompleteScenario(
 		lifetimes: {
 			isAgainst: () => false,
 			declared: () => ({ short: 300 }),
-			setKeeperActive: () => {},
 		},
 		hasStartRecord: () => true,
 		isSessionStartSettled: () => true,

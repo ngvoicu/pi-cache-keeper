@@ -799,8 +799,7 @@ test("foreign payload.model is untouched, keepWarmMinutes 0 stays inactive, and 
 	handlers.get("session_start")!({ reason: "startup" }, ctx);
 	t.after(() => handlers.get("session_shutdown")!({}, ctx));
 
-	// With keepWarmMinutes: 0, keeperActive must remain false (never set to true).
-	assert.deepEqual(bridge.keeperActiveHistory, []);
+	// With keepWarmMinutes: 0, Pi's warming decision is untouched.
 	assert.equal(handlers.get("cache_warming_decision")!({ action: "warm" }, ctx), undefined);
 
 	// Foreign payload.model must NOT be mutated and must NOT steal pendingTranscript.
@@ -1045,16 +1044,16 @@ test("headless session updates syncKeeperActive while idle period is owned and r
 		message: replyMsg,
 	} as SessionEntry);
 	emit("agent_settled", { aborted: false });
+	const decision = emit("cache_warming_decision", { action: "warm" });
+	assert.deepEqual(
+		decision,
+		{ action: "stop" },
+		"headless idle period ownership stops Pi's built-in warmer without dead setKeeperActive",
+	);
 	while ((Date.now() - start) / 1000 < 30) {
 		mock.timers.tick(5_000);
 		await settleTick();
 		await settleTick();
 	}
 	emit("session_shutdown");
-
-	assert.ok(
-		bridge.keeperActiveHistory.includes(true),
-		"headless showData sets keeperActive=true while idle period is owned",
-	);
-	assert.equal(bridge.keeperActiveHistory.at(-1), false, "shutdown releases keeperActive");
 });

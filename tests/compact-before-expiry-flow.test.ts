@@ -34,7 +34,7 @@ function harness(promptCache = { short: 3600, long: 3600 }) {
 	};
 	// A summary is paid: providers.dev publishes the model's whole price, as it does for Claude.
 	const model = {
-		provider: "provimux",
+		provider: "direct",
 		id: "sub/claude",
 		api: "anthropic-messages",
 		promptCache,

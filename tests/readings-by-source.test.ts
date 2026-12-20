@@ -191,10 +191,14 @@ async function piProvimux(dir: string, bus: Bus): Promise<{ dispose(): void }> {
 
 interface Setup {
 	models: Model<Api>[];
-	/** pi-provimux paired and what its gateway's readings route does; absent: no pi-provimux. */
-	gateway?: GatewayState;
+	/** pi-provimux paired and what its gateway's readings route does; absent: no pi-provimux; "v4": retired v4 host. */
+	gateway?: GatewayState | "v4";
+	/** When gateway is "v4", which extension loads first. */
+	v4Order?: "v4-first" | "keeper-first";
 	/** pi-provimux's own host beside this checkout; else a fake host on a ReadingsClient of the gateway's route. */
 	real?: boolean;
+	/** Optional custom registeredProviderConfig api lookup (for custom providerId gateway test). */
+	registeredProviderApis?: Record<string, string>;
 }
 
 async function session(t: { after: (fn: () => void) => void }, s: Setup) {
@@ -219,7 +223,7 @@ async function session(t: { after: (fn: () => void) => void }, s: Setup) {
 		if (url.href.startsWith(`${GATEWAY_READINGS}/`)) {
 			const path = url.pathname.slice(new URL(GATEWAY_READINGS).pathname.length);
 			asked.gateway.push(path);
-			return gatewayAnswer(s.gateway ?? "unreachable", held, path);
+			return gatewayAnswer(s.gateway && s.gateway !== "v4" ? s.gateway : "unreachable", held, path);
 		}
 		if (url.origin === "https://providers.dev") {
 			const path = url.pathname.replace(/^\/api\/v3/, "");
@@ -241,6 +245,26 @@ async function session(t: { after: (fn: () => void) => void }, s: Setup) {
 			for (const fn of [...(listeners.get(channel) ?? [])]) fn(data);
 		},
 	};
+	const mountV4Host = () => {
+		const canonical = R.canonicalDir(dir);
+		const v4Bridge = {
+			version: 4,
+			providerId: "provimux",
+			agentDir: canonical,
+			getCapabilities: () => {
+				throw new TypeError("v4 bridge getCapabilities must not be called");
+			},
+		};
+		const unsub = events.on("provimux:bridge:v4", (raw) => {
+			const msg = raw as { kind?: string; reply?: (b: unknown) => void };
+			if (msg?.kind === "discover") msg.reply?.(v4Bridge);
+		});
+		return {
+			emitReady: () =>
+				events.emit("provimux:bridge:v4", { kind: "ready", version: 4, agentDir: canonical, bridge: v4Bridge }),
+			dispose: () => unsub(),
+		};
+	};
 	// pi-provimux's own client: its gateway's readings, saved in its own file.
 	const fakeHost = () =>
 		createFakeProvimuxBridge(events, {
@@ -253,8 +277,9 @@ async function session(t: { after: (fn: () => void) => void }, s: Setup) {
 				offline: () => false,
 			}),
 		});
-	const fake = s.gateway && !s.real ? fakeHost() : undefined;
-	const host = fake ?? (s.gateway ? await piProvimux(dir, events) : undefined);
+	const v4First = s.gateway === "v4" && s.v4Order !== "keeper-first" ? mountV4Host() : undefined;
+	const fake = s.gateway && s.gateway !== "v4" && !s.real ? fakeHost() : undefined;
+	const host = v4First ?? fake ?? (s.gateway && s.gateway !== "v4" ? await piProvimux(dir, events) : undefined);
 
 	const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
 	const commands = new Map<string, (args: string, ctx: unknown) => Promise<unknown>>();
@@ -267,7 +292,10 @@ async function session(t: { after: (fn: () => void) => void }, s: Setup) {
 		appendEntry: () => {},
 		getThinkingLevel: () => "off",
 	} as never);
+	const v4Late = s.gateway === "v4" && s.v4Order === "keeper-first" ? mountV4Host() : undefined;
+	const activeHost = host ?? v4Late;
 	const notices: string[] = [];
+	const statuses: Array<string | undefined> = [];
 	let current = s.models[0];
 	const ctx = {
 		hasUI: true,
@@ -288,13 +316,19 @@ async function session(t: { after: (fn: () => void) => void }, s: Setup) {
 		},
 		ui: {
 			theme: { fg: (_color: string, text: string) => text, bold: (text: string) => text },
-			setStatus: () => {},
+			setStatus: (_key: string, text: string | undefined) => statuses.push(text),
 			notify: (message: string) => notices.push(message),
 		},
 		modelRegistry: {
 			getAvailable: () => s.models,
 			isUsingOAuth: () => false,
 			getProvider: () => undefined,
+			...(s.registeredProviderApis
+				? {
+						getRegisteredProviderConfig: (p: string) =>
+							s.registeredProviderApis?.[p] ? { api: s.registeredProviderApis[p] } : undefined,
+					}
+				: {}),
 		},
 	};
 	let closed = false;
@@ -302,7 +336,7 @@ async function session(t: { after: (fn: () => void) => void }, s: Setup) {
 		if (closed) return;
 		closed = true;
 		handlers.get("session_shutdown")?.({}, ctx);
-		host?.dispose();
+		activeHost?.dispose();
 		globalThis.fetch = realFetch;
 		resetProfileRuntime(dir);
 		rmSync(dir, { recursive: true, force: true });
@@ -315,12 +349,19 @@ async function session(t: { after: (fn: () => void) => void }, s: Setup) {
 		dir,
 		asked,
 		notices,
+		statuses,
 		fake,
+		v4Late,
 		close,
 		/** Pi starts the session; a refresh that falls due runs in the background. */
 		start: async () => {
 			handlers.get("session_start")?.({}, ctx);
 			await settle();
+		},
+		/** Fire `agent_settled` and check `cache_warming_decision` (Pi's idle warmer). */
+		warmDecision: () => {
+			handlers.get("agent_settled")?.({}, ctx);
+			return handlers.get("cache_warming_decision")?.({ action: "warm" }, ctx);
 		},
 		/** `/cache-keeper-refresh`: a forced refresh, said on the screen. */
 		refresh: async () => {
@@ -468,4 +509,98 @@ test("unpaired, as without pi-provimux: a Pi provider's model reads providers.de
 	assert.match(said, /This model:\nzai-coding-plan\/glm-5: [^\n]*window 200,000/);
 	assert.equal(existsSync(s.keeperFile), true);
 	assert.deepEqual(overridesOf(s.modelsFile, "zai", "glm-5")?.contextWindow, 200_000);
+});
+
+test("unpaired gateway-only session: 0 providers.dev calls, 0 cache writes, stops Pi's warmer, and never mislabels provimux as a direct Pi provider", async (t) => {
+	const s = await session(t, { models: [GATEWAY_MODEL] });
+	writeFileSync(join(s.dir, "settings.json"), JSON.stringify({ cacheKeeper: { keepWarmMinutes: 60 } }));
+	await s.start();
+	assert.deepEqual(s.asked.providersDev, [], "0 /api/v3/meta or shard calls for gateway-only session without host");
+	assert.deepEqual(s.asked.gateway, []);
+	assert.equal(existsSync(s.keeperFile), false, "no cache-keeper-readings.json");
+	assert.equal(overridesOf(s.modelsFile, "provimux", "claude-fable-5-2"), undefined);
+
+	const said = await s.refresh();
+	assert.match(said, /could not fetch the model data from the Provimux gateway: .*provimux:bridge:v5/);
+	assert.deepEqual(s.asked.providersDev, [], "forced refresh still makes 0 providers.dev calls");
+	assert.equal(existsSync(s.keeperFile), false);
+
+	const line = await s.dataLine(GATEWAY_MODEL);
+	assert.match(line, /read through the Provimux gateway/);
+	assert.doesNotMatch(line, /Pi's provimux with an API key/);
+	assert.deepEqual(
+		s.warmDecision(),
+		{ action: "stop" },
+		"safetyDeclined stops Pi's idle warmer on unconfirmed gateway",
+	);
+});
+
+for (const v4Order of ["v4-first", "keeper-first"] as const) {
+	test(`v4-mismatched gateway-only session (${v4Order}): 0 TypeErrors, 0 providers.dev calls, 1x warning notice, footer alert, and Pi warmer stopped`, async (t) => {
+		const s = await session(t, { models: [GATEWAY_MODEL], gateway: "v4", v4Order });
+		writeFileSync(join(s.dir, "settings.json"), JSON.stringify({ cacheKeeper: { keepWarmMinutes: 60 } }));
+		await s.start();
+		if (s.v4Late) {
+			s.v4Late.emitReady();
+			await s.settle();
+		}
+		assert.deepEqual(s.asked.providersDev, []);
+		assert.equal(existsSync(s.keeperFile), false);
+		assert.equal(overridesOf(s.modelsFile, "provimux", "claude-fable-5-2"), undefined);
+
+		const mismatchNotices = s.notices.filter((n) => n.includes("Provimux bridge mismatch"));
+		assert.equal(mismatchNotices.length, 1, "exactly one mismatch notice per session");
+		assert.match(mismatchNotices[0]!, /provimux:bridge:v4.*provimux:bridge:v5/);
+		assert.match(mismatchNotices[0]!, /pi update --extension npm:pi-provimux --extension npm:pi-cache-keeper/);
+		assert.ok(
+			s.statuses.some((st) => st?.includes("⚠ pi-provimux bridge v4")),
+			`expected footer alert, saw ${JSON.stringify(s.statuses)}`,
+		);
+
+		const said = await s.refresh();
+		assert.match(said, /could not fetch the model data from the Provimux gateway: .*provimux:bridge:v4.*v5/);
+		assert.deepEqual(s.asked.providersDev, []);
+		const line = await s.dataLine(GATEWAY_MODEL);
+		assert.match(line, /read through the Provimux gateway/);
+		assert.doesNotMatch(line, /Pi's provimux with an API key/);
+		assert.deepEqual(s.warmDecision(), { action: "stop" });
+	});
+}
+
+for (const state of ["absent", "v4"] as const) {
+	test(`mixed session [GATEWAY_MODEL, DIRECT_MODEL] with bridge ${state}: direct model refreshes normally while gateway makes 0 providers.dev calls`, async (t) => {
+		const s = await session(t, {
+			models: [GATEWAY_MODEL, DIRECT_MODEL],
+			...(state === "v4" ? { gateway: "v4", v4Order: "v4-first" } : {}),
+		});
+		await s.start();
+		const said = await s.refresh();
+		assert.ok(
+			s.asked.providersDev.length > 0 &&
+				s.asked.providersDev.every((p) => p === "/meta" || p === "/readings/zai-coding-plan"),
+			JSON.stringify(s.asked.providersDev),
+		);
+		assert.equal(existsSync(s.keeperFile), true);
+		const saved = JSON.parse(readFileSync(s.keeperFile, "utf8")) as R.ReadingsDiskCache;
+		assert.deepEqual(Object.keys(saved.providers), ["zai-coding-plan"]);
+		assert.equal(overridesOf(s.modelsFile, "zai", "glm-5")?.contextWindow, 200_000);
+		assert.equal(overridesOf(s.modelsFile, "provimux", "claude-fable-5-2"), undefined);
+		assert.match(said, /could not fetch the model data from the Provimux gateway/);
+		assert.match(await s.dataLine(DIRECT_MODEL), /zai-coding-plan\/glm-5: [^\n]*window 200,000/);
+	});
+}
+
+test("custom gateway provider using provimux-* API stays isolated from providers.dev without bridge", async (t) => {
+	const customGateway: Model<Api> = {
+		...GATEWAY_MODEL,
+		provider: "custom-gw",
+		api: "provimux-codex-responses" as Api,
+	};
+	const s = await session(t, {
+		models: [customGateway],
+		registeredProviderApis: { "custom-gw": "provimux-codex-responses" },
+	});
+	await s.start();
+	assert.deepEqual(s.asked.providersDev, []);
+	assert.equal(existsSync(s.keeperFile), false);
 });

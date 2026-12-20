@@ -208,7 +208,7 @@ async function run(t: { after: (fn: () => void) => void }, s: Scenario) {
 			}),
 			accountsFor: (id: string) => (id === "gpt-6.1-sol" ? accounts : []),
 		},
-		lifetimes: { isAgainst: () => false, declared: () => lifetime, setKeeperActive: () => {} },
+		lifetimes: { isAgainst: () => false, declared: () => lifetime },
 		hasStartRecord: () => true,
 		isSessionStartSettled: () => true,
 		getConnection: () => ({ baseUrlInput: `${ORIGIN}/v1`, apiKey: "sk-test-local" }),

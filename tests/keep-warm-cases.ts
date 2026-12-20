@@ -175,7 +175,7 @@ export async function ownedRefresh(h: ReturnType<typeof harness>, within = 2 * H
 
 export const claude = () => MODELS.anthropic["claude-sonnet-4-6"];
 
-export const MODEL_KEY = "provimux/sub/claude";
+export const MODEL_KEY = "direct/sub/claude";
 
 // Half the prompt read from the cache: a miss that stays within the budget, so it ends the period as "missed".
 export const HALF_MISS = { usage: { input: 0, cacheRead: 300_000, cacheWrite: 300_000 } };
@@ -394,7 +394,7 @@ export function withCompaction(
  */
 export function saveStamped(change: Record<string, unknown>, source: string | null = "measured") {
 	const model = {
-		provider: "provimux",
+		provider: "direct",
 		id: "sub/claude",
 		api: "anthropic-messages",
 		contextWindow: 1_000_000,

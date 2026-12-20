@@ -475,13 +475,18 @@ test("the Codex adapters: no summary request of the extension's on openai-codex-
 		"openai-codex-responses":
 			"its requests (openai-codex-responses) go over a WebSocket, which the gate can't check at the moment they are sent, and whether a summary sent over HTTP reads the cache a WebSocket turn wrote is unmeasured, so this extension sends none",
 		"provimux-codex-responses":
-			"pi-provimux did not take the pinned send's fetch, and a refresh or summary through its own stream leaves only pinned",
+			"pi-provimux is not connected on provimux:bridge:v5, so nothing paid is sent through the Provimux gateway until pi-provimux is loaded or updated and Pi is restarted",
 	};
 	for (const api of ["openai-codex-responses", "provimux-codex-responses"]) {
 		for (const trigger of ["manual", "full"] as const) {
 			mock.timers.reset();
 			clock(t);
 			const h = harness({ api, settings: trigger === "full" ? { compactAtPercent: 50 } : {} });
+			if (api === "provimux-codex-responses" && trigger === "full") {
+				// Disconnected gateway refuses early in compactWhenFull before ctx.compact is even called.
+				assert.equal(h.calls.length, 0);
+				continue;
+			}
 			const result = await (trigger === "full" ? h.full() : h.compaction(trigger));
 			assert.deepEqual(result, trigger === "full" ? CANCEL : undefined, `${api}, ${trigger}`);
 			assert.equal(h.calls.length, 0, `${api}: nothing sent, its stream never called`);

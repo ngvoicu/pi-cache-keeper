@@ -154,7 +154,7 @@ export function harness(options: Options = {}) {
 	// What the transcript shows, in order: notices and saved entries.
 	const transcript: { via: "notice" | "entry"; level: string; text: string }[] = [];
 	const commands = new Map<string, (args: string, ctx: unknown) => unknown>();
-	// Events between extensions (provimux:bridge:v4 for gateway routes).
+	// Events between extensions (provimux:bridge:v5 for gateway routes).
 	const listeners = new Map<string, Array<(payload: unknown) => void>>();
 	const events = {
 		on: (name: string, handler: (payload: unknown) => void) => {
@@ -199,7 +199,7 @@ export function harness(options: Options = {}) {
 	const lifetime = options.lifetime ?? 3600;
 	const cached = options.cached ?? 600_000;
 	const model = {
-		provider: "provimux",
+		provider: gatewayBridgeSetup ? "provimux" : "direct",
 		id: "sub/claude",
 		api: options.bridge ? "claude-bridge" : "anthropic-messages",
 		promptCache: { short: lifetime, long: lifetime },

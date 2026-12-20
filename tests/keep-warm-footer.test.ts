@@ -66,8 +66,8 @@ test("footer: a GPT request counts the conversation's lifetime it asked for, Ope
 	// the longer cache, and pi-provimux's adapter (Pi's ChatGPT one on Provimux's API) sending no lifetime at all.
 	const cases: [string, Record<string, unknown>, Record<string, unknown>, string][] = [
 		[
-			"through Provimux",
-			{ provider: "provimux", id: "gpt-6.2-astra", api: "provimux-codex-responses" },
+			"through direct Responses adapter (no output limit)",
+			{ provider: "openai", id: "gpt-6.2-astra", api: "openai-responses" },
 			{
 				model: "gpt-6.2-astra",
 				input: [
@@ -78,8 +78,7 @@ test("footer: a GPT request counts the conversation's lifetime it asked for, Ope
 				store: false,
 				stream: true,
 			},
-			// pi-provimux's stream is re-sent where pinned; this request carries no output limit a refresh could cap.
-			"cache warm · 30m left · keep-warm: Pi's (no output limit) · short 30m (in use) · long 12h · api $3/$15 per M",
+			"cache warm · 30m left · keep-warm: Pi's (no output limit) · short 30m (in use) · long 12h · sent default cache (retention long) · api $3/$15 per M",
 		],
 		[
 			"through Pi's ChatGPT sign-in",

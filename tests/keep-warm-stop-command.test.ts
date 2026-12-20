@@ -140,7 +140,7 @@ test("stop, /cache-keeper-warm in a stopped window: the counts are cleared, its 
 		/^Warming is stopped in this window until your next message/,
 		"the window learns of the stop here, and says it first",
 	);
-	assert.match(text, /^pi-cache-keeper no longer leaves provimux\/sub\/claude to Pi's own warming/);
+	assert.match(text, /^pi-cache-keeper no longer leaves direct\/sub\/claude to Pi's own warming/);
 	assert.ok(
 		text.endsWith(
 			" A /cache-keeper-stop holds in this window until your next message; this command does not lift it.",

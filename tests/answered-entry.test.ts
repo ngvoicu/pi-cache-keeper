@@ -1,4 +1,4 @@
-// Gateway answer attribution over provimux:bridge:v4 (`onConfirmedTurnOutcome`):
+// Gateway answer attribution over provimux:bridge:v5 (`onConfirmedTurnOutcome`):
 // - Full entry ref is the lookup key (even when four Fireworks refs share their first 64 chars)
 // - Before any answer, route values combine listed accounts; after a fallback, footer shows answering entry
 // - models.json is never written for gateway models

@@ -232,10 +232,15 @@ export class StatusNotes {
 	};
 
 	/** Why `model`'s requests ask no option of their own, where none is read: the gateway unconfirmed, or none published. */
-	private noOption = (model: Model<Api>, tier: string): string =>
-		this.routes.gatewayUnconfirmed(model.provider)
-			? `the Provimux gateway is rebinding or has not confirmed protocol 3, so the entry that serves ${model.provider}/${model.id} is not known: until it is, its requests go as Pi's adapter builds them`
-			: `on ${model.provider}/${model.id} providers.dev publishes no ${tier} option for this request's endpoint, so none is asked beyond what Pi's adapter sends`;
+	private noOption = (model: Model<Api>, tier: string): string => {
+		const why = this.routes.gatewayUnconfirmedReason(model.provider, model.api);
+		if (why) {
+			return why === REFUSED.gatewayUnconfirmed
+				? `the Provimux gateway is rebinding or has not confirmed protocol 3, so the entry that serves ${model.provider}/${model.id} is not known: until it is, its requests go as Pi's adapter builds them`
+				: `${why.replace(/, so nothing paid.*$/, "")}, so the entry that serves ${model.provider}/${model.id} is not known: until it is, its requests go as Pi's adapter builds them`;
+		}
+		return `on ${model.provider}/${model.id} providers.dev publishes no ${tier} option for this request's endpoint, so none is asked beyond what Pi's adapter sends`;
+	};
 
 	/**
 	 * The retention setting, what it asks of the model in use (providers.dev's option for the tier, where its lifetime is
@@ -296,12 +301,9 @@ export class StatusNotes {
 			: undefined;
 		const price = configured?.values.price;
 		// Through a gateway that is not confirmed, or whose account may rewrite the cache settings, nothing is warmed.
+		const unconfirmed = model ? this.routes.gatewayUnconfirmedReason(model.provider, model.api) : undefined;
 		const gatewayStop =
-			model && this.routes.gatewayUnconfirmed(model.provider)
-				? REFUSED.gatewayUnconfirmed
-				: configured !== undefined && addsUnknown(configured.route)
-					? GATEWAY_RULE_WARM
-					: undefined;
+			unconfirmed ?? (configured !== undefined && addsUnknown(configured.route) ? GATEWAY_RULE_WARM : undefined);
 		const rule = keepWarmRule(
 			minutes,
 			p?.budget ? p.budget.priced : !price || fullyPriced(price),
@@ -359,10 +361,10 @@ export class StatusNotes {
 		const model = ctx.model;
 		if (!model) return "no model";
 		const failed = this.state.dataError ? `; the last refresh failed: ${this.state.dataError}` : "";
-		const catalog = this.routes.catalog(model.provider);
+		const catalog = this.routes.catalog(model.provider, model.api);
 		const snap = catalog.snapshot;
 		const checkedAt = this.state.profile.start.checkedAt ?? (snap ? Date.parse(snap.generated_at) : undefined);
-		const via = this.routes.isGatewayProvider(model.provider) ? ", read through the Provimux gateway" : "";
+		const via = this.routes.isGatewayProvider(model.provider, model.api) ? ", read through the Provimux gateway" : "";
 		const checked = !snap
 			? `not fetched yet${via}${failed}; /cache-keeper-refresh fetches it`
 			: `dataset ${snap.dataset_version.slice(0, 8) || "unknown"}${via}, checked ${formatDuration(Math.max(0, Date.now() - (checkedAt ?? Date.now())))} ago${failed}; /cache-keeper-refresh fetches it again`;

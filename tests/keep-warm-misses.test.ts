@@ -107,7 +107,7 @@ test("R9: two misses in a row: left to Pi from the next period's start, warned o
 		respond: () => HALF_MISS,
 		moreModels: [
 			{
-				provider: "provimux",
+				provider: "direct",
 				id: "sub/other",
 				contextWindow: 1_000_000,
 				maxTokens: 64_000,
@@ -167,7 +167,7 @@ test("R9: two misses in a row: left to Pi from the next period's start, warned o
 	const attempts = h.state.attempts;
 	assert.equal(
 		await h.command("cache-keeper-warm"),
-		`pi-cache-keeper no longer leaves ${MODEL_KEY} to Pi's own warming: it can keep it warm again after your next answer, or in this break if its warming had not ended, where the usual conditions allow. The count of refreshes in a row without a hit is set back to zero for provimux/sub/other too.`,
+		`pi-cache-keeper no longer leaves ${MODEL_KEY} to Pi's own warming: it can keep it warm again after your next answer, or in this break if its warming had not ended, where the usual conditions allow. The count of refreshes in a row without a hit is set back to zero for direct/sub/other too.`,
 	);
 	assert.equal(h.state.attempts, attempts, "the command sends nothing");
 	assert.deepEqual([misses()?.fallback.size, misses()?.counts.size], [0, 0]);
@@ -249,7 +249,7 @@ test("R9: the count is of refreshes in a row without a hit: unreported ones coun
 	assert.equal(r.said.filter((n) => n === warningFor("neither reported what it cost")).length, 1, "warned once");
 	assert.match(
 		r.line ?? "",
-		/two refreshes in a row without a hit for provimux\/sub\/claude \(the last at \d\d:\d\d\): neither reported what it cost, so it is left to Pi's own warming; \/cache-keeper-warm starts keeping it warm again$/,
+		/two refreshes in a row without a hit for direct\/sub\/claude \(the last at \d\d:\d\d\): neither reported what it cost, so it is left to Pi's own warming; \/cache-keeper-warm starts keeping it warm again$/,
 	);
 	assert.deepEqual(
 		traces()

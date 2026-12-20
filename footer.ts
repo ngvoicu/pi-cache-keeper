@@ -358,6 +358,13 @@ export function footerParts(view: FooterView): Part[] {
 	const warm = view.keepWarm ? keepWarmPart(view.keepWarm) : undefined;
 	if (warm && warm.priority === PRIORITY.warmAlert) parts.push(warm);
 	if (data?.served) parts.push(servedPart(data.served));
+	if (data?.bridgeMismatch !== undefined) {
+		const wide =
+			typeof data.bridgeMismatch === "number"
+				? `⚠ pi-provimux bridge v${data.bridgeMismatch} (update pi-provimux & restart Pi)`
+				: "⚠ pi-provimux bridge mismatch (update & restart Pi)";
+		parts.push(plainPart(PRIORITY.dataAlert, [wide, "⚠ update pi-provimux", ALERT], "warning"));
+	}
 	if (data?.fetch === "failed")
 		parts.push(
 			plainPart(
