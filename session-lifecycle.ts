@@ -9,6 +9,7 @@ import { isPlainObject } from "./cached-request.ts";
 import type { CatalogSync } from "./catalog-sync.ts";
 import type { ClockView } from "./clock-view.ts";
 import type { Compactor } from "./compact.ts";
+import { directWriteTracker } from "./direct-write-tracker.ts";
 import { publishedLifetime } from "./expiry-facts.ts";
 import type { KeeperPinController } from "./keeper-pin.ts";
 import { piWarmMisfit } from "./pi-warm-fit.ts";
@@ -47,6 +48,8 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 	const { pi, state, bridge, routes, catalogSync, clock, warmRunner, compactor, keeperPin, startTimer } = deps;
 	const instanceId = `keeper-${randomUUID()}`;
 	let unbindRetention: (() => void) | undefined;
+
+	const writes = directWriteTracker(state, routes);
 
 	const reconcileTimer = (ctx: ExtensionContext): void => {
 		if (state.running || state.warming) return;
@@ -107,6 +110,7 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 	});
 
 	pi.on("context_with_system", (event) => {
+		writes.clear();
 		state.pendingTranscript = [...event.messages];
 	});
 
@@ -133,9 +137,12 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 				cache: routedRequestCache(routes, ctx.model, payload),
 				sentSeq: reqSeq,
 			};
+			writes.capture(ctx, state.captured);
 		}
 		return undefined;
 	});
+
+	pi.on("provider_stream_event", writes.observe);
 
 	pi.on("message_start", (event, ctx) => {
 		const transcript = state.pendingTranscript;
@@ -162,9 +169,11 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 		}
 	});
 
-	pi.on("message_end", (event) => {
+	pi.on("message_end", (event, ctx) => {
 		const message = event.message;
-		if (message.role === "assistant" && message.stopReason !== "error" && message.stopReason !== "aborted") {
+		if (message.role !== "assistant") return;
+		const corrected = writes.take(ctx, message);
+		if (message.stopReason !== "error" && message.stopReason !== "aborted") {
 			const key = `${message.provider}/${message.model}`;
 			const since = routes.answers.answerEnds.get(key) ?? -1;
 			routes.answers.answerEnds.set(key, routes.answers.order);
@@ -174,16 +183,18 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 				unattributedEnds.add(`${key} ${message.timestamp}`);
 			}
 		}
-		if (message.role !== "assistant" || !state.captured || state.captured.answeredAt !== undefined) return;
+		if (!state.captured || state.captured.answeredAt !== undefined) return;
 		if (message.usage.cacheRead + message.usage.cacheWrite <= 0) return;
 		state.captured.answeredAt = message.timestamp;
 		state.captured.answeredSeq = ++routes.answers.order;
 		state.captured.settledLifetime = publishedLifetime(routes, state.captured.model, state.captured);
 		if (message.diagnostics?.some((d) => RESENT_DIAGNOSTICS.has(d.type))) state.captured.resent = true;
 		state.answerRequest = state.captured;
+		if (corrected) return { message: corrected };
 	});
 
 	pi.on("session_start", (_event, ctx) => {
+		writes.clear();
 		state.sessionCtx = ctx;
 		state.interactive = ctx.hasUI;
 		state.modelDataSeenOff = false;
@@ -299,6 +310,7 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 	});
 
 	pi.on("agent_settled", (_event, ctx) => {
+		writes.clear();
 		warmRunner.goIdle(ctx);
 		routes.answers.keepNamed(ctx);
 		clock.obeyStop(ctx, true);
@@ -374,6 +386,7 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 	});
 
 	pi.on("model_select", (_event, ctx) => {
+		writes.clear();
 		routes.answers.answeredBy.clear();
 		routes.answers.paidOutcomes.clear();
 		routes.answers.unattributedKeys.clear();
@@ -383,6 +396,7 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 	});
 
 	pi.on("session_tree", (_event, ctx) => {
+		writes.clear();
 		routes.answers.answeredBy.clear();
 		routes.answers.paidOutcomes.clear();
 		routes.answers.liveNamed = undefined;
@@ -397,6 +411,7 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 	});
 
 	pi.on("session_shutdown", (_event, ctx) => {
+		writes.clear();
 		state.sessionCtx = undefined;
 		if (state.sessionId !== undefined && state.lineWriters.get(state.sessionId) === state.ownWriter) {
 			state.lineWriters.delete(state.sessionId);

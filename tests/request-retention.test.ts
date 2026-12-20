@@ -126,7 +126,7 @@ test("the option a tier states, as providers.dev publishes it: GPT-6, Meta, Qwen
 	assert.equal(wire(piRoute({ provider: "openai", id: "gpt-6.3-astra" }, true), "openai-responses", "long"), null);
 });
 
-test("what Pi's models.json gets as the write price is the short profile's: Pi prices a 12h write at the 30m rate; this extension's own quotes use the lifetime the request carries", () => {
+test("models.json keeps the static short write price even when a request can ask for 12h", () => {
 	const { catalog } = examples();
 	const route = piRoute({ provider: "openai", id: "gpt-6.3-astra" }, false);
 	const at = new Date().toISOString();
