@@ -154,7 +154,6 @@ export const PREFIX_MISMATCH = "pi-cache-keeper: request prefix differs from the
 export const COMPACTION_ABORTED = "the compaction was aborted";
 export const BYPASSED_SEND =
 	"a paid request (a refresh or a summary) left without the gate's check at its send (its adapter did not use the transport this extension passed), so paid actions stop until your next message";
-export const WINDOW_UNKNOWN = "the model's context window is unknown (providers.dev publishes none for it)";
 export const MODEL_DATA_OFF_WARM =
 	"model data from providers.dev is off, so this extension sends no refresh; keeping the cache warm is left to Pi";
 export const CUSTOM_INSTRUCTIONS =

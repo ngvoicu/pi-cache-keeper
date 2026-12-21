@@ -345,13 +345,6 @@ export function missCostOf(quote: Pick<Quote, "price" | "size">): number {
 	return Math.max(0, (quote.size * quote.price.cache_write - quote.size * quote.price.cache_read) / PER_MILLION);
 }
 
-export function quoteText(quote: Quote): string {
-	const dollars = (amount: number) => `$${Number(amount.toPrecision(4))}`;
-	const account = quote.marker ? ` via account ${quote.marker}` : "";
-	const tier = quote.serviceTier ? `, ${quote.serviceTier} service tier` : "";
-	return `${quote.entry}${account}: ${dollars(quote.price.input)}/${dollars(quote.price.output)} per M in/out at ${quote.size.toLocaleString("en-US")} tokens${tier}, cache read ${dollars(quote.price.cache_read)}, cache write ${dollars(quote.price.cache_write)} (${quote.lifetime.value ?? "default"} cache)`;
-}
-
 export const situationOf = (quote: Quote, at: string): Situation => ({
 	input_tokens: quote.size,
 	lifetime: quote.lifetime.value,

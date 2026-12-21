@@ -267,9 +267,6 @@ export function cachedShare(usage: { input: number; cacheRead: number; cacheWrit
 	return prompt > 0 ? usage.cacheRead / prompt : 0;
 }
 
-/** Without prices the budget cannot be counted in money: at most this many refreshes per idle period. */
-export const MAX_UNPRICED_REFRESHES = 10;
-
 /**
  * An idle period's limit, fixed at its start from the gate's quote for the period's request (dispatch.ts): as many
  * refreshes as one cache miss pays for (`refreshLimit`: the miss's cost ÷ a refresh's expected cost), and a tenth of the

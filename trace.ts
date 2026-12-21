@@ -138,10 +138,11 @@ export interface FullTrace {
 }
 
 /**
- * Why keeping warm ended for the rest of an idle period: the budget (refreshing has cost as much as one cache miss, or
- * 10 refreshes without prices), the time limit (the cache lasts to the end of the window), a refresh that missed the
- * cache, a refresh that failed, a request that can no longer be re-sent, a /cache-keeper-stop, or a change of the
- * billing since the answer (billing-watch.ts).
+ * Why keeping warm ended for the rest of an idle period: the budget (as many refreshes as one cache miss pays for at
+ * the period's quote, or a tenth of the context in cache writes; unpriced refreshes are refused before dispatch), the
+ * time limit (the cache lasts to the end of the window), a refresh that missed the cache, a refresh that failed, a
+ * request that can no longer be re-sent, a /cache-keeper-stop, or a change of the billing since the answer
+ * (billing-watch.ts).
  */
 export type WarmStop = "budget" | "limit" | "missed" | "failed" | "unable" | "unknown" | "stopped" | "billing";
 
