@@ -181,7 +181,16 @@ export function settleRefresh(
 	if (attempt.out) {
 		booked =
 			billed && !unattributed
-				? runner.gate.ledger("refresh", ctx, request.model, reportedUsage, request, paid?.upstreams, paid?.receipt)
+				? runner.gate.ledger(
+						"refresh",
+						ctx,
+						request.model,
+						reportedUsage,
+						request,
+						paid?.upstreams,
+						paid?.receipt,
+						attempt.sentQuote,
+					)
 				: null;
 	}
 	if (booked === null) spending.unknown = true;

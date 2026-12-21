@@ -388,6 +388,9 @@ test("a summary where answers show only the cache's use pays an unpublished writ
 		mayDispatch({
 			kind,
 			api,
+			...(api === "azure-openai-responses"
+				? { region: "global", azureBindingKey: "https://fixture.invalid/deployment" }
+				: {}),
 			modelDataOn: true,
 			data: catalogOf([reading]),
 			route: piRoute({ provider: reading.provider, id: ref.slice(ref.indexOf("/") + 1) }, false),
@@ -588,15 +591,22 @@ const responses = (id: string) => ({
 });
 const payloadOf = (api: string, id: string) => (PAYLOADS[api] ?? responses)(id);
 
+// These synthetic Azure models use the fixture base URL and deployment equal to their model id.
+delete process.env.AZURE_OPENAI_BASE_URL;
+delete process.env.AZURE_OPENAI_RESOURCE_NAME;
+delete process.env.AZURE_OPENAI_DEPLOYMENT_NAME_MAP;
+
 function connection(setup: Setup) {
 	const dir = mkdtempSync(join(tmpdir(), "pck-policy-"));
 	const provider =
 		setup.provider ?? (setup.gateway ? "provimux" : setup.api === "anthropic-messages" ? "anthropic" : "openai");
 	const id = setup.id ?? (setup.api === "anthropic-messages" ? "claude-opus-5-5" : "gpt-6.2-sol");
+	const azure = setup.api === "azure-openai-responses";
 	const model = {
 		provider,
 		id,
 		api: setup.api,
+		...(azure ? { baseUrl: "https://fixture.invalid/openai/v1" } : {}),
 		contextWindow: 1_000_000,
 		maxTokens: 64_000,
 		cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 6 },
@@ -609,6 +619,7 @@ function connection(setup: Setup) {
 				compactBeforeExpiry: true,
 				minContextTokens: 140_000,
 				keepWarmMinutes: setup.keepWarmMinutes ?? 0,
+				...(azure ? { azureRegions: { [`https://fixture.invalid/${id}`]: "global" } } : {}),
 				modelData: true,
 				...setup.saved,
 			},

@@ -105,7 +105,7 @@ cache warm · 59m left · long 1h (in use) · short 5m · sent 1h · api $3/$15 
 
 ## Settings
 
-Edit with `/cache-keeper-settings` or under `cacheKeeper` in `<agentDir>/settings.json` (by default `~/.pi/agent/settings.json`). A key this version does not know (an earlier or a later version's) is ignored: named once per session in a warning and on `/cache-keeper`'s `settings ignored:` line, and kept in the file, a save in `/cache-keeper-settings` included. A known key with a bad value stops the extension from loading, and Pi says why.
+Edit with `/cache-keeper-settings` or under `cacheKeeper` in `<agentDir>/settings.json` (by default `~/.pi/agent/settings.json`). A key this version does not know (an earlier or a later version's) is ignored: named once per session in a warning and on `/cache-keeper`'s `settings ignored:` line, and kept in the file, a save in `/cache-keeper-settings` included. Keeper ignores invalid Azure bindings with a warning. A bad value for another known key stops the extension from loading, and Pi says why.
 
 | Setting | Default | Per session | Purpose |
 |---|---|---|---|
@@ -116,6 +116,19 @@ Edit with `/cache-keeper-settings` or under `cacheKeeper` in `<agentDir>/setting
 | `keepWarmMinutes` | `0` | yes | Max idle minutes to keep the cache warm (`0` = off, up to `1440`). |
 | `cacheRetention` | `"short"` | no (per folder) | `"long"` asks the long lifetime providers.dev publishes for the model in use, in interactive/RPC sessions; `"short"` the short one. Each request states that option, in place of the lifetime fields Pi's adapter set. |
 | `modelData` | `true` | no (per folder) | Fetch `providers.dev` readings and sync `modelOverrides` into `models.json`. |
+| `azureRegions` | `{}` | no (per folder) | Set each direct Azure OpenAI Responses deployment’s billing region in `settings.json`. |
+
+**Azure OpenAI Responses.** Check the billing region of each deployment in Azure. A single resource can host deployments with different rates. For example, if Pi maps `gpt-6-astra` to `prod-eu` on `my-resource.openai.azure.com` and that deployment bills at EU rates, add this under `cacheKeeper` in `settings.json`.
+
+```json
+{
+  "azureRegions": {
+    "https://my-resource.openai.azure.com/prod-eu": "eu"
+  }
+}
+```
+
+Use `global`, `us`, `eu` or `apac` only where the model has a published rate. Without a matching binding and price, Keeper skips its refreshes and cached summaries. It checks the destination, deployment and billing region again immediately before sending. See [Azure deployment settings](docs/reference.md#azure-deployments).
 
 **`cacheRetention` is `short` unless you choose `long`.** Where `settings.json` saves no `cacheRetention`, an external `PI_CACHE_RETENTION` decides, else `short`; a saved value is used as it is. Upgrading from 0.14:
 

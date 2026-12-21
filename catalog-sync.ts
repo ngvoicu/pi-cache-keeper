@@ -11,6 +11,7 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { ProvimuxBridgeClient } from "./bridge-client.ts";
+import { azureBilling } from "./azure-billing.ts";
 import { describeBridgeBlock } from "./bridge-guard.ts";
 import { failureNotice, GatewayReadingsUnread, successNotice } from "./catalog-report.ts";
 import { settingsPath, withSettingsLock } from "./config.ts";
@@ -146,9 +147,10 @@ export class CatalogSync {
 			models.map((one) => one.model),
 			(provider, id) => {
 				const one = byKey.get(`${provider}\n${id}`);
-				return one && !this.routes.isGatewayProvider(provider, one.model.api)
-					? publishedOverride(catalog, piRoute(one.model, one.subscribed), at, one.model.api)
-					: {};
+				if (!one || this.routes.isGatewayProvider(provider, one.model.api)) return {};
+				const route = piRoute(one.model, one.subscribed);
+				const azure = azureBilling(this.state.agentDir, one.model, route);
+				return publishedOverride(catalog, route, at, one.model.api, azure?.region);
 			},
 		);
 		if (plan.changed.length > 0) writeModelsFile(this.state.agentDir, plan.file);
@@ -173,7 +175,9 @@ export class CatalogSync {
 		at: string,
 	): string => {
 		const route = this.routes.routeOf(model, undefined, () => subscribed);
+		const azure = azureBilling(this.state.agentDir, model, route);
 		const values = shownValues(catalog, route, {
+			...(azure ? { region: azure.region } : {}),
 			input_tokens: 0,
 			lifetime: null,
 			service_tier: null,

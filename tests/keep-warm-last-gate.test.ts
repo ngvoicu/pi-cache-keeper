@@ -555,3 +555,57 @@ test("R7b/3: the last gate is the only path: with each single condition broken, 
 		}
 	}
 });
+
+test("Azure refresh checks the current binding, URL and serialized deployment immediately before fetch", async (t) => {
+	const { viaCaller } = await import("./data-fixture.ts");
+	const origin = "https://my-us-east.openai.azure.com";
+	const model = { api: "azure-openai-responses", provider: "azure", id: "gpt-6-astra" };
+	const key = `${origin}/${model.id}`;
+	const sent = { model: model.id, max_output_tokens: 64_000, input: [{ role: "user", content: "hi" }] };
+	const old = process.env;
+	t.after(() => {
+		mock.timers.reset();
+		process.env = old;
+	});
+	for (const scenario of ["ok", "unbound", "remove", "region", "base", "map", "body", "missing model", "url"]) {
+		process.env = { ...old, AZURE_OPENAI_BASE_URL: origin, AZURE_OPENAI_DEPLOYMENT_NAME_MAP: "" };
+		clock();
+		const config = {
+			keepWarmMinutes: 120,
+			compactBeforeExpiry: false,
+			azureRegions: scenario === "unbound" ? {} : { [key]: "global" },
+		};
+		fresh(config);
+		let calls = 0;
+		let redirect: RequestRedirect | undefined;
+		const run = harness({
+			model,
+			cost: WITH_WRITE,
+			lifetime: 300,
+			sent,
+			stream: (options) => ({
+				result: async () => {
+					const body = (await options.onPayload({ ...sent, max_output_tokens: 16 })) as Record<string, unknown>;
+					if (scenario === "remove") settings({ ...config, azureRegions: {} });
+					if (scenario === "region") settings({ ...config, azureRegions: { [key]: "eu" } });
+					if (scenario === "base") process.env.AZURE_OPENAI_BASE_URL = "https://other.invalid";
+					if (scenario === "map") process.env.AZURE_OPENAI_DEPLOYMENT_NAME_MAP = `${model.id}=other`;
+					const url = scenario === "url" ? "https://other.invalid" : origin;
+					if (scenario === "body") body.model = "other";
+					if (scenario === "missing model") delete body.model;
+					await viaCaller(options.fetch as typeof fetch, async (_url, init) => {
+						calls++;
+						redirect = init?.redirect;
+						return new Response("{}");
+					})(new URL(`${url}/openai/v1/responses?api-version=v1`), { method: "POST", body: JSON.stringify(body) });
+					return { stopReason: "stop", usage: run.usage() };
+				},
+			}),
+		});
+		run.emit("agent_settled");
+		await run.idle(280_000);
+		assert.equal(run.state.attempts, scenario === "unbound" ? 0 : 1, scenario);
+		assert.equal(calls, scenario === "ok" ? 1 : 0, scenario);
+		if (scenario === "ok") assert.equal(redirect, "error");
+	}
+});

@@ -2,8 +2,10 @@ import { existsSync, mkdirSync, readFileSync, rmdirSync, statSync, writeFileSync
 import { dirname, join } from "node:path";
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
 import { isPlainObject } from "./cached-request.ts";
+import { isAzureRegion, parseAzureBindingKey, type AzureRegions, type AzureBillingRegion } from "./route-region.ts";
 
 export interface CacheKeeperConfig {
+	azureRegions: AzureRegions;
 	cacheRetention: "short" | "long";
 	/**
 	 * Compact before the cache expires wherever the request has a published lifetime above zero, whatever its source, and
@@ -22,6 +24,7 @@ export interface CacheKeeperConfig {
 }
 
 export const DEFAULTS: Readonly<CacheKeeperConfig> = {
+	azureRegions: {},
 	cacheRetention: "short",
 	compactBeforeExpiry: true,
 	minContextTokens: 140_000,
@@ -65,12 +68,36 @@ export function hasExplicitCacheRetention(agentDir: string): boolean {
 	}
 }
 
+/** Reject every spelling of a duplicate, even if one has a bad value. Never echo a malformed URL in a warning. */
+function readAzureRegions(value: unknown): { azureRegions: AzureRegions; warning?: string } {
+	if (value === undefined) return { azureRegions: DEFAULTS.azureRegions };
+	const azureRegions: Record<string, AzureBillingRegion> = {};
+	if (!isPlainObject(value)) return { azureRegions, warning: "cacheKeeper.azureRegions must be an object" };
+	const seen = new Set<string>();
+	const problems = new Set<string>();
+	for (const [raw, region] of Object.entries(value)) {
+		const key = parseAzureBindingKey(raw);
+		if (!key) problems.add("expected https://host/deployment");
+		else if (seen.has(key)) {
+			delete azureRegions[key];
+			problems.add("duplicate deployment after lowercasing the host");
+		} else {
+			seen.add(key);
+			if (isAzureRegion(region)) azureRegions[key] = region;
+			else problems.add("expected global, us, eu or apac");
+		}
+	}
+	return problems.size
+		? { azureRegions, warning: `cacheKeeper.azureRegions ignored invalid entries (${[...problems].join(", ")})` }
+		: { azureRegions };
+}
+
 /**
  * The settings saved in `cacheKeeper` of `agentDir/settings.json` over the defaults, and the names of the keys there this
  * version does not know (an earlier or later version's): those are left out, and the file keeps them. A known key with a
- * bad value throws.
+ * bad value throws, except for individual Azure bindings, which are ignored with a warning.
  */
-export function readConfig(agentDir: string): { config: CacheKeeperConfig; unknown: string[] } {
+export function readConfig(agentDir: string): { config: CacheKeeperConfig; unknown: string[]; warning?: string } {
 	const path = settingsPath(agentDir);
 	const settings = readSettings(path);
 	const saved: unknown = settings[SETTINGS_KEY];
@@ -86,7 +113,9 @@ export function readConfig(agentDir: string): { config: CacheKeeperConfig; unkno
 		keepWarmMinutes = DEFAULTS.keepWarmMinutes,
 		modelData = DEFAULTS.modelData,
 	} = saved;
+	const { azureRegions, warning } = readAzureRegions(saved.azureRegions);
 	const values = {
+		azureRegions,
 		cacheRetention,
 		compactBeforeExpiry,
 		minContextTokens,
@@ -99,7 +128,7 @@ export function readConfig(agentDir: string): { config: CacheKeeperConfig; unkno
 		const problem = valueProblem(name, values[name]);
 		if (problem) throw new Error(`${SETTINGS_KEY}.${name} in ${path} ${problem}`);
 	}
-	return { config: values as CacheKeeperConfig, unknown };
+	return { config: values as CacheKeeperConfig, unknown, ...(warning ? { warning } : {}) };
 }
 
 export const loadConfig = (agentDir: string): CacheKeeperConfig => readConfig(agentDir).config;
@@ -112,8 +141,10 @@ export function ignoredSettingsText(
 	agentDir: string,
 	unknown: readonly string[],
 	ownIgnored: readonly string[],
+	warning?: string,
 ): string | undefined {
 	const parts = [
+		...(warning ? [warning] : []),
 		...(unknown.length > 0
 			? [
 					`${SETTINGS_KEY} in ${settingsPath(agentDir)} has keys this version does not know, ignored (the file keeps them): ${unknown.join(", ")}`,
@@ -166,7 +197,7 @@ export const SESSION_KEYS = [
 export type SessionKey = (typeof SESSION_KEYS)[number];
 export type SessionSettings = Partial<Pick<CacheKeeperConfig, SessionKey>>;
 /** The settings that stay the same for every session. */
-export const GLOBAL_ONLY_KEYS = ["cacheRetention", "modelData"] as const;
+export const GLOBAL_ONLY_KEYS = ["cacheRetention", "modelData", "azureRegions"] as const;
 const isSessionKey = (name: string): name is SessionKey => (SESSION_KEYS as readonly string[]).includes(name);
 
 /**

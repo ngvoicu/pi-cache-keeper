@@ -68,6 +68,7 @@ test("settings: compacting when full is on at 90% by default, takes a whole perc
 		);
 		const saved = saveConfig({ compactAtPercent: 80, cacheRetention: "short" });
 		assert.deepEqual(saved, {
+			azureRegions: {},
 			cacheRetention: "short",
 			compactBeforeExpiry: true,
 			minContextTokens: 200_000,
@@ -176,6 +177,7 @@ test("settings: only cacheKeeper is read; pi-cached-compaction's cachedCompactio
 		const old = { cacheRetention: "short", compactAtPercent: 70 };
 		writeFileSync(settings, JSON.stringify({ theme: "dark", cachedCompaction: old }));
 		assert.deepEqual(loadConfig(), {
+			azureRegions: {},
 			cacheRetention: "short",
 			compactBeforeExpiry: true,
 			minContextTokens: 140_000,
@@ -364,4 +366,58 @@ test("settings saves wait for Pi's own settings lock, and take over one left beh
 		delete process.env.PI_CODING_AGENT_DIR;
 		rmSync(dir, { recursive: true });
 	}
+});
+
+test("azureRegions rejects malformed entries and all spellings of a duplicate without losing other settings", (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "pck-azure-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const path = join(dir, "settings.json");
+	const write = (azureRegions: unknown) =>
+		writeFileSync(path, JSON.stringify({ cacheKeeper: { azureRegions, future: true } }));
+	const good = "https://res.openai.azure.com/Prod-01";
+	for (const bad of [null, 5, "us", []]) {
+		write(bad);
+		assert.deepEqual(loadConfig(dir).azureRegions, {});
+		assert.match(readConfig(dir).warning!, /azureRegions must be an object/);
+	}
+	const invalid = [
+		"http://res/dep",
+		"https://res:443/dep",
+		"https://a@res/dep",
+		"https://@res/dep",
+		"https://rés/dep",
+		"https://res/..",
+		"https://res/",
+		"https:///dep",
+		"https://res/d/e",
+		"https://res/dep?",
+		"https://res/dep#",
+		"https://res/a b",
+		"https://res/a\nb",
+		"https://res/a%2Fb",
+		"https://bad..host/dep",
+		"https://res/dep\\x",
+	];
+	const raw = {
+		...Object.fromEntries(invalid.map((key) => [key, "us"])),
+		[good]: "apac",
+		"https://res.openai.azure.com/prod-01": "global",
+		"https://Res/deploy": "eu",
+		"https://res/deploy": "us",
+		"https://RES/deploy": "us",
+		"https://res/other": "EU",
+		"https://res/also": "regional",
+	};
+	write(raw);
+	const { config, warning, unknown } = readConfig(dir);
+	assert.deepEqual(config.azureRegions, { [good]: "apac", "https://res.openai.azure.com/prod-01": "global" });
+	assert.deepEqual(unknown, ["future"]);
+	assert.match(warning!, /duplicate deployment/);
+	assert.match(ignoredSettingsText(dir, unknown, [], warning)!, /azureRegions ignored invalid entries/);
+	saveConfig({ keepWarmMinutes: 30 }, dir);
+	assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).cacheKeeper, {
+		azureRegions: raw,
+		future: true,
+		keepWarmMinutes: 30,
+	});
 });

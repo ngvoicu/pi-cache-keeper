@@ -3,6 +3,7 @@ import { adapterOf, FETCH_APIS } from "./adapters.ts";
 import { ACCOUNT_REFUSED, servingOf, type GatewayServing } from "./dispatch-account.ts";
 import { sameAdds } from "./lifetime-evidence.ts";
 import * as R from "./readings/index.ts";
+import { isAzureRegion, parseAzureBindingKey } from "./route-region.ts";
 import {
 	addsUnknown,
 	askedLifetimeFor,
@@ -35,7 +36,7 @@ export interface DispatchInput {
 	route: Route;
 	marker: string | null;
 	gateway?: GatewayServing;
-	expected?: { entry: string; marker: string | null; adds?: Record<string, string> | null };
+	expected?: Pick<Quote, "entry" | "marker" | "region" | "azureBindingKey"> & { adds?: Record<string, string> | null };
 	size: number;
 	registeredHandler?: boolean;
 	carried: string | null;
@@ -47,6 +48,7 @@ export interface DispatchInput {
 	claudeBlock?: R.ClaudeBlock;
 	requestOption?: R.RequestOption;
 	region?: string | null;
+	azureBindingKey?: string;
 	payloadRegion?: string | null;
 	receipt?: R.AnsweredAttempt;
 	budget?: WarmLimit;
@@ -63,6 +65,8 @@ export const TIER_MARGIN = 0.01;
 export const SUMMARY_SPAN = { below: 0.8, above: 1.25 } as const;
 
 export interface Quote {
+	region?: string | null;
+	azureBindingKey?: string;
 	operation?: "generate-content";
 	kind: PaidKind;
 	entry: string;
@@ -96,6 +100,8 @@ export const REFUSED = {
 	severalAccounts: "more than one account can serve the request, so its price is not known before it leaves",
 	severalEntries:
 		"more than one providers.dev entry may serve the request, so its price is not known before it leaves",
+	regionChanged: "the Azure deployment or its billing region changed since the quote",
+	azureUnbound: "the Azure deployment needs a billing region in cacheKeeper.azureRegions",
 	routeChanged: "the route changed since the answer this rests on",
 	gatewayUnconfirmed:
 		"the Provimux gateway is rebinding or has not confirmed protocol 3, so nothing paid is sent through it until it has",
@@ -199,6 +205,14 @@ export function buildSituation(
 	};
 }
 
+/** Hold both the deployment and region fixed, even where two regions publish identical rates. */
+function regionChanged(input: DispatchInput, want?: Pick<Quote, "region" | "azureBindingKey">): boolean {
+	return (
+		(want?.region !== undefined || want?.azureBindingKey !== undefined) &&
+		(want.region !== input.region || want.azureBindingKey !== input.azureBindingKey)
+	);
+}
+
 /** The single pure gate for all paid actions. */
 export function mayDispatch(input: DispatchInput): Verdict {
 	const refuse = (reason: string, halt = true): Verdict => ({ ok: false, reason, halt });
@@ -221,6 +235,15 @@ export function mayDispatch(input: DispatchInput): Verdict {
 	const entry = values.entries[0] as string;
 	const liveAdds = routeAdds(serving.route);
 	const want = input.expected;
+	if (regionChanged(input, want)) return refuse(REFUSED.regionChanged, false);
+	if (
+		input.api === "azure-openai-responses" &&
+		(route.kind === "provimux" ||
+			!input.azureBindingKey ||
+			parseAzureBindingKey(input.azureBindingKey) !== input.azureBindingKey ||
+			!isAzureRegion(input.region))
+	)
+		return refuse(REFUSED.azureUnbound, false);
 	if (
 		want &&
 		(want.entry !== entry || want.marker !== marker || (want.adds !== undefined && !sameAdds(liveAdds, want.adds)))
@@ -286,6 +309,8 @@ export function mayDispatch(input: DispatchInput): Verdict {
 		: { value: lifetime };
 	const quote: Quote = {
 		kind: input.kind,
+		...(input.region !== undefined ? { region: input.region } : {}),
+		...(input.azureBindingKey ? { azureBindingKey: input.azureBindingKey } : {}),
 		...(operation ? { operation } : {}),
 		entry,
 		marker,
@@ -322,8 +347,12 @@ export const refreshesThatFit = (minutes: number, intervalSeconds: number): numb
 	intervalSeconds > 0 ? Math.ceil((minutes * 60) / intervalSeconds) + 1 : 0;
 
 /** Whether the published price at `size` still matches the approved quote. */
-export function samePriceAt(input: DispatchInput, quote: Pick<Quote, "price" | "entry">, size: number): boolean {
-	if (!input.modelDataOn) return false;
+export function samePriceAt(
+	input: DispatchInput,
+	quote: Pick<Quote, "price" | "entry" | "region" | "azureBindingKey">,
+	size: number,
+): boolean {
+	if (!input.modelDataOn || regionChanged(input, quote)) return false;
 	const serving = servingOf(input, true);
 	if ("reason" in serving) return false;
 	const { route, lifetime, unknown } = requestLifetime(input.data, serving.route, input.evidence, input.carried, {
@@ -350,6 +379,7 @@ export const situationOf = (quote: Quote, at: string): Situation => ({
 	lifetime: quote.lifetime.value,
 	service_tier: quote.serviceTier,
 	at,
+	...(quote.region !== undefined ? { region: quote.region } : {}),
 	...(quote.api ? { api: quote.operation ?? quote.api } : {}),
 	...(quote.billingMode !== undefined ? { billing_mode: quote.billingMode } : {}),
 });

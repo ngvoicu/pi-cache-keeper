@@ -17,7 +17,7 @@ import test, { mock } from "node:test";
 const dir = mkdtempSync(join(tmpdir(), "pck-matrix-"));
 process.env.PI_CODING_AGENT_DIR = dir;
 const SETTINGS = { keepWarmMinutes: 120, compactBeforeExpiry: false, minContextTokens: 100_000 };
-writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheKeeper: SETTINGS }));
+
 const tracePath = join(dir, "cache-keeper.jsonl");
 const { default: cacheKeeper } = await import("../index.ts");
 const { resetProcessModelData, OPENAI_RETENTION, store, storeForModels, writeStore } = await import(
@@ -71,6 +71,8 @@ const credentials = (model: CatalogModel) =>
 		? { headers: { authorization: "Bearer sk-fixture" } }
 		: { apiKey: model.api === "openai-codex-responses" ? FAKE_JWT : "sk-fixture" };
 process.env.AZURE_OPENAI_BASE_URL = "https://fixture.openai.azure.com/openai/v1";
+delete process.env.AZURE_OPENAI_DEPLOYMENT_NAME_MAP;
+writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheKeeper: SETTINGS }));
 const NO_TRANSPORT = "stopped at the transport: nothing is sent in tests";
 
 /**
@@ -329,6 +331,10 @@ async function runCombo(combo: Combo, variant: Variant = {}): Promise<Outcome> {
 	setRetention(combo.retention);
 	// Pi's model as Pi has it; providers.dev's values for it, saved as the extension saves them (none: no data).
 	const model: CatalogModel = combo.model;
+	if (model.api === "azure-openai-responses") {
+		const azureRegions = { [`https://fixture.openai.azure.com/${model.id}`]: "global" };
+		writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheKeeper: { ...SETTINGS, azureRegions } }));
+	}
 	const adapter = adapters.get(model.api) as Adapter;
 	// The write price as providers.dev publishes one where Pi's catalog has none (the input price: Kimi K3's $3, GPT's
 	// rates): a published 0 would be a miss that costs nothing more, and nothing kept warm.

@@ -26,6 +26,7 @@ import {
 	type Verdict,
 } from "./dispatch.ts";
 import { isGuarded, type KeeperPinController, type TrackedKeeperSend } from "./keeper-pin.ts";
+import { azureBilling } from "./azure-billing.ts";
 import { estimate, type Estimate } from "./ledger.ts";
 import { written } from "./lifetime-evidence.ts";
 import type { KeeperState, QuoteAsk } from "./profile-state.ts";
@@ -47,13 +48,15 @@ export const dispatchCompact = (
 	options: Parameters<ExtensionContext["compact"]>[0],
 ) => ctx.compact(options);
 
+type SendCheck = (body: RequestInit["body"], input: Parameters<typeof fetch>[0]) => string | undefined;
+
 /** Checked transport wrapper: re-evaluates `check()` synchronously before calling `fetch`. */
 export const sendChecked =
-	(check: (body: RequestInit["body"]) => string | undefined, sent: () => void, own?: typeof fetch) =>
+	(check: SendCheck, sent: () => void, own?: typeof fetch) =>
 	(input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
 		let why: string | undefined;
 		try {
-			why = check(init?.body);
+			why = check(init?.body, input);
 		} catch (error) {
 			why = error instanceof Error ? error.message : String(error);
 		}
@@ -160,6 +163,11 @@ export class PaidGate {
 				}
 			: undefined;
 		const payload = ask.request?.payload;
+		const azure = azureBilling(this.state.agentDir, ask.model, route, payload, forLedger ? ask.expected : undefined);
+		if (azure?.region === null) {
+			const reason = ask.expected?.azureBindingKey ? REFUSED.regionChanged : azure.reason;
+			return { ok: false, reason, halt: false };
+		}
 		const read = payload ? carriedLifetime(held, route, payload, ask.model.api) : null;
 		// No one lifetime can be read on a route that shows an entry: the request states several, or the route reaches
 		// no reading with cache data (a listing-only entry, or one not held). Refused alike, each for its own reason.
@@ -211,6 +219,7 @@ export class PaidGate {
 			at: this.state.profile.start.at,
 			api: ask.model.api,
 			...(billingMode !== undefined ? { billingMode } : {}),
+			...azure,
 			...(payloadRegion !== undefined ? { payloadRegion } : {}),
 			...(claudeBlock ? { claudeBlock } : {}),
 			...(receipt ? { receipt } : {}),
@@ -391,6 +400,7 @@ export class PaidGate {
 		request?: QuoteAsk["request"],
 		served?: QuoteAsk["served"],
 		receipt?: QuoteAsk["receipt"],
+		sent?: Quote,
 	): Estimate | null => {
 		if (!usage) return null;
 		const answer = served ?? this.routes.answers.answeredFor(model);
@@ -401,10 +411,11 @@ export class PaidGate {
 				ctx,
 				{
 					model,
-					...(request ? { request } : {}),
+					request,
+					expected: sent,
 					size: usage.input + usage.cacheRead + usage.cacheWrite,
-					...(answer ? { served: answer } : {}),
-					...(receipt ? { receipt } : {}),
+					served: answer,
+					receipt,
 					evidence: written(usage, receipt),
 				},
 				true,

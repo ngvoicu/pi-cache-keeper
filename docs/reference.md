@@ -18,15 +18,23 @@ Pi's `/compact` runs through the cached path unless you supply custom instructio
 
 Settings have two layers under `cacheKeeper`:
 
-1. **Folder defaults** in `<agentDir>/settings.json` (project settings do not apply; a key this version does not know is ignored, named once per session in a warning and on `/cache-keeper`'s `settings ignored:` line, and kept in the file, a save in `/cache-keeper-settings` included; a known key with a bad value stops the extension from loading). Re-read dynamically on each decision so edits in another window take effect on the next check.
+1. **Folder defaults** in `<agentDir>/settings.json` (project settings do not apply; a key this version does not know is ignored, named once per session in a warning and on `/cache-keeper`'s `settings ignored:` line, and kept in the file, a save in `/cache-keeper-settings` included; invalid Azure bindings are ignored with a warning, and a bad value for another known key stops the extension from loading). Re-read dynamically on each decision so edits in another window take effect on the next check.
 2. **Session overrides** (`compactAtPercent`, `compactAtTokens`, `compactBeforeExpiry`, `minContextTokens`, `keepWarmMinutes`) stored in the session file as `cache-keeper-settings` entries (`{ settings }`). Branch-scoped: `/tree` and `/fork` follow the latest entry on that branch. A key in a session's entry this version does not know, or does not take per session, is ignored and named the same way, and the entry's other keys still apply.
 
-`cacheRetention` (`"long"` | `"short"`, default `"short"`) and `modelData` (`true` | `false`, default `true`) are folder-level defaults:
+`cacheRetention` (`"long"` | `"short"`, default `"short"`), `modelData` (`true` | `false`, default `true`) and [`azureRegions`](#azure-deployments) are folder-level defaults.
 
 - **`cacheRetention`** is applied per folder/session via Pi's per-folder `ModelRuntime` stream options (`options.cacheRetention`), where each request Pi's runtime sends is also written with the retention option providers.dev publishes for the tier (`retention.ts`, `request-retention.ts`): its settings in place of the lifetime fields Pi's adapter set, Claude's content-block markers left as Pi writes them, Pi's own compaction (`"none"`) untouched. A saved `long` or `short` is used as it is. Through a gateway that is rebinding or has not confirmed protocol 3, each request keeps the option last read for its model and tier. `pi-cache-keeper` **never writes or deletes `process.env.PI_CACHE_RETENTION`**. When `cacheKeeper.cacheRetention` is omitted from `settings.json`, an external `PI_CACHE_RETENTION` env var serves as a read-only fallback. Headless runs (`pi -p`, JSON mode, subagents) default to `"short"`.
 - **`modelData: false`** immediately aborts any in-flight fetch, disables network requests, removes overrides this extension previously wrote to `models.json` (leaving your own values untouched), and leaves compaction/warming to Pi. Turning it back on re-queries the gateway and fetches data for the next start.
 
 Menu presets: `compactAtPercent` (`0, 50, 60, 70, 75, 80, 85, 90, 95`), `compactAtTokens` (`0, 150k, 200k, 300k, 400k, 500k, 600k, 800k`), `minContextTokens` (`50k, 100k, 140k, 200k, 300k, 500k`), `keepWarmMinutes` (`0, 30m, 1h, 2h, 3h, 4h, 6h, 8h, 12h, 24h`).
+
+### Azure deployments
+
+Set `cacheKeeper.azureRegions` in the agent folder’s `settings.json`. It defaults to `{}` and applies only to direct Azure OpenAI Responses. Each key has the form `https://<lowercase-host>/<deployment>`. Omit the port, API path, credentials, query and fragment. The deployment name is case-sensitive. Keeper ignores every spelling of a duplicate host and deployment after lowercasing the host.
+
+Pi selects the host from `AZURE_OPENAI_BASE_URL`, then `AZURE_OPENAI_RESOURCE_NAME`, then the model’s base URL. Use the deployment named by `AZURE_OPENAI_DEPLOYMENT_NAME_MAP` or the model ID when unmapped. For example, with `AZURE_OPENAI_RESOURCE_NAME=my-resource` and `AZURE_OPENAI_DEPLOYMENT_NAME_MAP=gpt-6-astra=prod-eu`, the key is `https://my-resource.openai.azure.com/prod-eu`.
+
+Choose the deployment’s actual billing region (`global`, `us`, `eu` or `apac`). Keeper cannot infer it from the hostname or verify your choice with Azure. It writes a managed cost to `models.json` only when the binding matches a complete published price. A changed binding, mismatched request model or different destination stops a quoted refresh or cached summary before it leaves. Redirects are disabled for these sends.
 
 ## Footer readout
 

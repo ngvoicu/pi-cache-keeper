@@ -62,9 +62,11 @@ const valuesAt = (
 	at: string,
 	inputTokens: number,
 	api?: string,
+	region?: string | null,
 ): ShownValues =>
 	shownValues(catalog, route, {
 		input_tokens: inputTokens,
+		region,
 		lifetime: null,
 		service_tier: null,
 		at: at || BASE_AT,
@@ -124,8 +126,14 @@ export const servedBySeveralEntries = (catalog: R.ReadingsCatalog, route: Route,
 	severalEntries(valuesAt(catalog, route, at, 0, api));
 
 /** Build the `models.json` override object for a direct Pi model from `providers.dev` readings. */
-export function publishedOverride(catalog: R.ReadingsCatalog, route: Route, at: string, api?: string): Written {
-	const baseValues = valuesAt(catalog, route, at, 0, api);
+export function publishedOverride(
+	catalog: R.ReadingsCatalog,
+	route: Route,
+	at: string,
+	api?: string,
+	region?: string | null,
+): Written {
+	const baseValues = valuesAt(catalog, route, at, 0, api, region);
 	if (baseValues.entries.length === 0 && baseValues.window === null && baseValues.max_output === null) return {};
 	const override: Written = {};
 	if (baseValues.window !== null) override.contextWindow = baseValues.window;
@@ -137,10 +145,10 @@ export function publishedOverride(catalog: R.ReadingsCatalog, route: Route, at: 
 		const switches = cacheSwitches(catalog, route, api);
 		if (switches) override.compat = switches;
 	}
-	if (fullyPriced(baseValues.price)) {
+	if ((api !== "azure-openai-responses" || region) && fullyPriced(baseValues.price)) {
 		const cost: Cost = piCostOf(baseValues.price);
 		const tiers: CostTier[] = priceSizes(catalog, route).flatMap((above) => {
-			const tierPrice = valuesAt(catalog, route, at, above + 1, api).price;
+			const tierPrice = valuesAt(catalog, route, at, above + 1, api, region).price;
 			return fullyPriced(tierPrice) ? [{ inputTokensAbove: above, ...piCostOf(tierPrice) }] : [];
 		});
 		if (tiers.length > 0) cost.tiers = tiers;

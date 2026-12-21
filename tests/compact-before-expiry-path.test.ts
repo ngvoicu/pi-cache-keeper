@@ -954,3 +954,35 @@ test("an aborted summary or a redirect releases its one Responses registration e
 		if (mode === "redirect") assert.match(out.record.reason, /redirect/);
 	}
 });
+
+test("Azure cached summaries require a binding and stop at fetch when the region changes or disappears", async (t) => {
+	const old = process.env;
+	process.env = {
+		...old,
+		AZURE_OPENAI_BASE_URL: "https://fixture.invalid/openai/v1",
+		AZURE_OPENAI_DEPLOYMENT_NAME_MAP: "",
+	};
+	t.after(() => {
+		process.env = old;
+		mock.timers.reset();
+	});
+	const model = { ...GPT, provider: "azure", api: "azure-openai-responses" };
+	const key = `https://fixture.invalid/${model.id}`;
+	const setup = {
+		model,
+		reading: h.summary(`azure/${model.id}`, { ...MEASURED, apis: ["responses"] }),
+		sent: responsesSent(),
+		manual: true,
+	};
+	const unbound = await compactPath(setup);
+	assert.equal(unbound.wire, 0);
+	assert.equal(unbound.record.reason, REFUSED.azureUnbound);
+	const config = { azureRegions: { [key]: "global" } };
+	assert.equal((await compactPath({ ...setup, config })).wire, 1);
+	for (const azureRegions of [{ [key]: "eu" }, {}, { [key]: "global", [key.replace("fixture", "Fixture")]: "us" }]) {
+		const changed = await compactPath({ ...setup, config, drift: { at: "fetch", settings: { azureRegions } } });
+		assert.ok(changed.approved);
+		assert.equal(changed.wire, 0);
+		assert.equal(changed.record.reason, REFUSED.regionChanged);
+	}
+});

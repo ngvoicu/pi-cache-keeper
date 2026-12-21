@@ -61,6 +61,7 @@ export class KeeperState {
 	explicitRetention: boolean;
 	/** Keys in settings.json's `cacheKeeper` this version does not know, left out at load (the file keeps them). */
 	readonly unknownKeys: readonly string[];
+	private readonly configWarning?: string;
 	/** Keys of the session's own settings entry left out (unknown, the same for every session, or a bad value). */
 	ownIgnored: readonly string[] = [];
 	interactive = false;
@@ -119,7 +120,8 @@ export class KeeperState {
 		this.profile = profile;
 		this.agentDir = profile.agentDir;
 		this.instanceScope = profile.instanceScope;
-		const { config, unknown } = readConfig(this.agentDir);
+		const { config, unknown, warning } = readConfig(this.agentDir);
+		this.configWarning = warning;
 		this.config = config;
 		this.unknownKeys = unknown;
 		this.latest = this.config;
@@ -190,7 +192,8 @@ export class KeeperState {
 	};
 
 	/** What the settings left out (config.ts's `ignoredSettingsText`), said once per session where there is a UI. */
-	ignoredSettings = (): string | undefined => ignoredSettingsText(this.agentDir, this.unknownKeys, this.ownIgnored);
+	ignoredSettings = (): string | undefined =>
+		ignoredSettingsText(this.agentDir, this.unknownKeys, this.ownIgnored, this.configWarning);
 
 	private readonly ignoredSaid = new Set<string>();
 	private readonly mismatchSaid = new Set<string>();

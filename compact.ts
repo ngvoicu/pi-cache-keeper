@@ -36,6 +36,7 @@ import type { KeeperTurnOutcome } from "./bridge-client.ts";
 import { describeGuardedFailure, KeeperPinError, type KeeperPinController } from "./keeper-pin.ts";
 import { prepareSummaryPermit } from "./summary-permit.ts";
 import { decodeSyncBody } from "./keeper-pin-request.ts";
+import { azureSendRefusal, fetchWithoutRedirect } from "./azure-billing.ts";
 import { dispatchStream, sendChecked, withEstimate, type PaidGate } from "./paid-gate.ts";
 import {
 	BYPASSED_SEND,
@@ -194,8 +195,8 @@ export class Compactor {
 		const ask = (): Verdict => this.gate.quoteFor("summary", ctx, asked);
 		const approved = ask();
 		if (!approved.ok) return refused(approved.reason);
-		// A translated summary must still name the same account and entry at the final quote.
-		if (approved.quote.operation) asked.expected = { entry: approved.quote.entry, marker: approved.quote.marker };
+		// Keep the translated account or direct Azure deployment fixed at the final quote.
+		if (approved.quote.operation || approved.quote.azureBindingKey) asked.expected = approved.quote;
 		const retentionOverride = streamRetentionOverride(retention, this.routes.allowsLong(request.model));
 		const originSessionId = this.state.sessionId;
 		const sessionId = ctx.sessionManager.getSessionId();
@@ -218,11 +219,18 @@ export class Compactor {
 			return differs;
 		};
 		let responsesUpstreams: QuoteAsk["served"];
-		const checkAtSend = (body: RequestInit["body"]) => checkSummary(decodeSyncBody(body)?.parsed);
+		const checkAtSend = (body: RequestInit["body"], input: Parameters<typeof fetch>[0]) => {
+			const payload = decodeSyncBody(body)?.parsed;
+			const reason = checkSummary(payload);
+			if (!reason && approved.quote.azureBindingKey)
+				refusedAtSend = azureSendRefusal(this.state.agentDir, request.model, approved.quote, input, payload);
+			return refusedAtSend;
+		};
 		const markSent = () => {
 			leftThroughSend = true;
 		};
-		const checkedFetch = sendChecked(checkAtSend, markSent);
+		const transport = approved.quote.azureBindingKey ? fetchWithoutRedirect : undefined;
+		const checkedFetch = sendChecked(checkAtSend, markSent, transport);
 		// The `keeper_paid` outcome of a Responses summary, pinned or not: the account and entry that answered it.
 		const onKeeperPaid = (keeperOutcome: KeeperTurnOutcome) => {
 			if (this.state.sessionId !== originSessionId || keeperOutcome.kind === "unattributed") return;
@@ -350,7 +358,16 @@ export class Compactor {
 			this.gate.fellToFallback("summary", sentQuote, request.model, paid?.upstreams, sameSession);
 		const cost =
 			usageReported && !unattributed
-				? this.gate.ledger("summary", ctx, request.model, response.usage, request, paid?.upstreams, paid?.receipt)
+				? this.gate.ledger(
+						"summary",
+						ctx,
+						request.model,
+						response.usage,
+						request,
+						paid?.upstreams,
+						paid?.receipt,
+						sentQuote,
+					)
 				: null;
 		this.state.lastBooked = cost ? cost.total : null;
 		triggers.fillSummaryResponse(this.parts, record, request, response, {

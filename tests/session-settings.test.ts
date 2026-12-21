@@ -42,6 +42,7 @@ const saveConfig = (patch: Parameters<typeof saveConfigAt>[0], target = dir) => 
 // ------------------------------------------------------------------------------------------------- the two layers
 
 const DEFAULTS = {
+	azureRegions: {},
 	cacheRetention: "long",
 	compactBeforeExpiry: true,
 	minContextTokens: 140_000,
@@ -85,7 +86,8 @@ test("the global-only keys are refused per session: cacheRetention and modelData
 		"keepWarmMinutes",
 		"minContextTokens",
 	]);
-	assert.deepEqual([...GLOBAL_ONLY_KEYS], ["cacheRetention", "modelData"]);
+	assert.deepEqual([...GLOBAL_ONLY_KEYS], ["cacheRetention", "modelData", "azureRegions"]);
+	assert.throws(() => withSessionValue({}, "azureRegions", {}), /azureRegions is the same for every session/);
 	assert.throws(() => withSessionValue({}, "cacheRetention", "short"), /cacheRetention is the same for every session/);
 	assert.throws(() => withSessionValue({}, "modelData", false), /modelData is the same for every session/);
 	assert.throws(() => withSessionValue({}, "keepWarm", 60), /not a setting a session can set/);

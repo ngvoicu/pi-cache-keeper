@@ -5,6 +5,11 @@ import { join } from "node:path";
 import { test } from "node:test";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { ProvimuxBridgeClient } from "../bridge-client.ts";
+import { CatalogSync } from "../catalog-sync.ts";
+import { saveConfig } from "../config.ts";
+import { type DispatchInput, mayDispatch, REFUSED, samePriceAt, situationOf } from "../dispatch.ts";
+import { resolveAzureRegion, resolveAzureTarget } from "../route-region.ts";
+import { loadWrittenOverrides } from "../models-overrides.ts";
 import { estimate } from "../ledger.ts";
 import { PaidGate } from "../paid-gate.ts";
 import { KeeperState } from "../profile-state.ts";
@@ -13,7 +18,7 @@ import { RouteReader } from "../route-reader.ts";
 import { getProfileRuntime, resetProfileRuntime } from "../runtime.ts";
 import { accountsRoute, piRoute, reached, regionFromPayload, resolveRegion, shownValues } from "../shown.ts";
 import { piApiToReadingsApi } from "../shown-routes.ts";
-import { catalogOf, type FixtureReading, summary } from "./data-fixture.ts";
+import { catalogOf, type FixtureReading, OPENAI_RETENTION, summary } from "./data-fixture.ts";
 
 const AT = "2026-12-01T12:00:00.000Z";
 
@@ -596,4 +601,140 @@ test("Pi's formats read under the API names providers.dev's readings use", () =>
 		["generate-content", "generate-content"],
 	])
 		assert.equal(piApiToReadingsApi(api), name, api);
+});
+
+const AZURE = {
+	api: "azure-openai-responses",
+	provider: "azure",
+	id: "gpt-6-astra",
+	baseUrl: "https://fallback.openai.azure.com/openai/v1",
+} as Model<Api>;
+const azureKey = "https://res.openai.azure.com/prod-eu";
+const env = {
+	AZURE_OPENAI_RESOURCE_NAME: "Res",
+	AZURE_OPENAI_DEPLOYMENT_NAME_MAP: "gpt-6-astra=old,unused=skip, gpt-6-astra = prod-eu ",
+};
+
+test("Azure uses Pi's mapped deployment and endpoint, never a resource name hint or locale", () => {
+	for (const resource of ["my-global", "my-us-east", "my-eu-west", "my-apac"]) {
+		assert.equal(
+			resolveAzureRegion(
+				AZURE,
+				undefined,
+				{},
+				{ AZURE_OPENAI_RESOURCE_NAME: resource, TZ: "US/Pacific", LC_ALL: "en_US" },
+			).kind,
+			"unspecified",
+		);
+	}
+	assert.equal(resolveAzureRegion(AZURE, undefined, { [azureKey]: "us" }, env).kind, "bound");
+	assert.equal(
+		resolveAzureRegion({ ...AZURE, provider: "provimux" }, undefined, { [azureKey]: "us" }, env).kind,
+		"unspecified",
+	);
+	assert.equal(
+		resolveAzureRegion({ ...AZURE, api: "openai-responses" }, undefined, { [azureKey]: "us" }, env).kind,
+		"unspecified",
+	);
+	assert.equal(resolveAzureRegion(AZURE, { model: "other" }, { [azureKey]: "eu" }, env).kind, "conflict");
+	assert.equal(
+		resolveAzureRegion(AZURE, undefined, { [azureKey]: "eu", [azureKey.replace("res.", "Res.")]: "eu" }, env).kind,
+		"conflict",
+	);
+	const base = "https://override.ai.azure.com";
+	assert.deepEqual(resolveAzureTarget(AZURE, {}, { ...env, AZURE_OPENAI_BASE_URL: ` ${base}/openai/v1 ` }), {
+		kind: "target",
+		target: { origin: base, key: `${base}/prod-eu`, deployment: "prod-eu" },
+	});
+	assert.equal(
+		resolveAzureRegion(AZURE, undefined, { "https://fallback.openai.azure.com/gpt-6-astra": "global" }, {}).kind,
+		"bound",
+	);
+	for (const url of ["https://user@res/", "https://res:81/", "http://res/", "oops"])
+		assert.equal(resolveAzureTarget(AZURE, {}, { AZURE_OPENAI_BASE_URL: url }).kind, "unspecified");
+});
+
+test("Azure quotes, displays, writes and settles each configured region and refuses missing or unsupported prices", (t) => {
+	const dir = withTempDir(t, "pck-azure-");
+	const old = process.env;
+	process.env = { ...old, ...env, AZURE_OPENAI_BASE_URL: "" };
+	t.after(() => {
+		process.env = old;
+		resetProfileRuntime(dir);
+	});
+	const rates = [
+		["global", 10, 50, 1, 12.5],
+		["us", 11, 55, 1.1, 13.75],
+		["eu", 12, 60, 1.2, 15],
+		["apac", 12, 60, 1.2, 15],
+	] as const;
+	const reading = (id: string, apac: boolean) =>
+		summary(`azure/${id}`, {
+			window: 922000,
+			maxOutput: 128000,
+			short: 1800,
+			long: 43200,
+			retention: OPENAI_RETENTION,
+			apis: ["responses"],
+			textRates: rates
+				.filter(([region]) => apac || region !== "apac")
+				.map(([region, input, output, cache_read, write]) => ({
+					when: { region },
+					value: { input, output, cache_read, cache_write: { "30m": write, "12h": write * 2 } },
+				})),
+		});
+	const cat = catalogOf([reading(AZURE.id, true), reading("gpt-6-luna", false)]);
+	const profile = getProfileRuntime(dir);
+	profile.start.at = AT;
+	profile.start.heldCatalog = cat;
+	const pi = { events: makeBus(), appendEntry: () => {} } as never;
+	const bridge = new ProvimuxBridgeClient({ pi, profile });
+	const state = new KeeperState(pi, profile);
+	const routes = new RouteReader(state, bridge);
+	const gate = new PaidGate(state, routes);
+	const sync = new CatalogSync(state, bridge, routes, () => {});
+	const request = { payload: { model: "prod-eu" }, tier: "short" } as const;
+	const ask = { model: AZURE, request, size: 1000 };
+	const usage = { input: 1000, cacheWrite: 1000, output: 1000, cacheRead: 1000 } as never;
+	const overrides = () => {
+		sync.writeOverrides(cat, [{ model: AZURE, subscribed: false }], AT);
+		return loadWrittenOverrides(dir).azure?.[AZURE.id]?.cost;
+	};
+	assert.equal(routes.readFor(AZURE).values.price.input, null);
+	assert.equal(gate.preview("refresh", undefined, ask).ok, false);
+	assert.equal(gate.ledger("refresh", undefined, AZURE, usage, request), null);
+	for (const [region, input, output, cache_read, cache_write] of rates) {
+		saveConfig({ azureRegions: { [azureKey]: region } }, dir);
+		const verdict = gate.preview("refresh", undefined, ask);
+		assert.ok(verdict.ok, JSON.stringify(verdict));
+		const { quote } = verdict;
+		assert.deepEqual([quote.region, quote.azureBindingKey], [region, azureKey]);
+		assert.deepEqual(quote.price, { input, output, cache_read, cache_write });
+		assert.deepEqual(routes.readFor(AZURE, undefined, { request }).values.price, quote.price);
+		assert.deepEqual(shownValues(cat, piRoute(AZURE, false), situationOf(quote, AT)).price, quote.price);
+		assert.equal(gate.ledger("refresh", undefined, AZURE, usage, request)?.cacheWrite, cache_write / 1000);
+		assert.deepEqual(overrides(), { input, output, cacheRead: cache_read, cacheWrite: cache_write });
+		const current = gate.dispatchInput("refresh", undefined, ask);
+		saveConfig({ azureRegions: {} }, dir);
+		assert.equal(
+			gate.ledger("refresh", undefined, AZURE, usage, request, undefined, undefined, quote)?.cacheWrite,
+			cache_write / 1000,
+		);
+		assert.ok(!("ok" in current));
+		for (const changed of [{ region: region === "eu" ? "apac" : "eu" }, { azureBindingKey: azureKey + "2" }]) {
+			const drift: DispatchInput = { ...current, ...changed, expected: quote };
+			assert.deepEqual(mayDispatch(drift), { ok: false, halt: false, reason: REFUSED.regionChanged });
+			assert.equal(samePriceAt(drift, quote, ask.size), false);
+		}
+	}
+	saveConfig({ azureRegions: { [azureKey]: "global" } }, dir);
+	const bad = { payload: { model: "wrong" }, tier: "short" } as const;
+	assert.equal(routes.readFor(AZURE, undefined, { request: bad }).values.price.input, null);
+	assert.equal(gate.preview("summary", undefined, { ...ask, request: bad }).ok, false);
+	assert.equal(gate.ledger("summary", undefined, AZURE, usage, bad), null);
+	const luna = { ...AZURE, id: "gpt-6-luna" };
+	saveConfig({ azureRegions: { "https://res.openai.azure.com/gpt-6-luna": "apac" } }, dir);
+	assert.equal(routes.readFor(luna).values.price.input, null);
+	assert.equal(gate.preview("summary", undefined, { model: luna, size: 1000 }).ok, false);
+	assert.equal(overrides(), undefined);
 });

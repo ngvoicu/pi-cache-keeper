@@ -25,6 +25,8 @@ import {
 	type GuardedDispatchHandle,
 	type KeeperPinController,
 } from "./keeper-pin.ts";
+import { decodeSyncBody } from "./keeper-pin-request.ts";
+import { azureSendRefusal, fetchWithoutRedirect } from "./azure-billing.ts";
 import { dispatchStream, type PaidGate } from "./paid-gate.ts";
 import { EXPIRY_LEAD_MS, ifSessionAlive, SETTLING_REASON, type KeeperState, type QuoteAsk } from "./profile-state.ts";
 import type { RouteReader } from "./route-reader.ts";
@@ -143,7 +145,15 @@ export class WarmRunner {
 			size: period.quote?.size ?? 0,
 			timed: true,
 			...(period.quote
-				? { expected: { entry: period.quote.entry, marker: period.quote.marker, adds: period.fixed.adds } }
+				? {
+						expected: {
+							entry: period.quote.entry,
+							marker: period.quote.marker,
+							region: period.quote.region,
+							azureBindingKey: period.quote.azureBindingKey,
+							adds: period.fixed.adds,
+						},
+					}
 				: {}),
 			budget: {
 				refreshes,
@@ -231,10 +241,19 @@ export class WarmRunner {
 			attempt.refusedStop = refusal.stop;
 			return Promise.reject(new Error(refusal.reason));
 		};
-		const decorated = this.decorateFetch?.(request.model, approved.quote, (input, init) =>
-			globalThis.fetch(input, init),
-		);
-		const leafFetch: typeof fetch = decorated?.fetch ?? ((input, init) => globalThis.fetch(input, init));
+		const baseFetch: typeof fetch = (input, init) => {
+			if (!approved.quote.azureBindingKey) return globalThis.fetch(input, init);
+			const reason = azureSendRefusal(
+				this.state.agentDir,
+				request.model,
+				approved.quote,
+				input,
+				decodeSyncBody(init?.body)?.parsed,
+			);
+			return reason ? rejectSend({ reason, stop: "unable" }) : fetchWithoutRedirect(input, init);
+		};
+		const decorated = this.decorateFetch?.(request.model, approved.quote, baseFetch);
+		const leafFetch = decorated?.fetch ?? baseFetch;
 		const checkedFetch: typeof fetch = (input, init) => {
 			const checked = runAtSendCheck();
 			return checked.ok ? leafFetch(input, init) : rejectSend(checked);

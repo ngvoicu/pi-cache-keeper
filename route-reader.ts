@@ -10,6 +10,7 @@ import { toGatewayRouteSnapshot, type ProvimuxBridgeClient } from "./bridge-clie
 import { describeBridgeBlock, isProvimuxApi, PROVIMUX_PROVIDER_ID, type BridgeMismatch } from "./bridge-guard.ts";
 import type { Payload } from "./cached-request.ts";
 import { checkGuardedEligibility, isGuarded, onlyPinned, type KeeperEligibility } from "./keeper-pin-eligibility.ts";
+import { azureBilling } from "./azure-billing.ts";
 import { REFUSED } from "./dispatch.ts";
 import { payloadTier } from "./keep-warm.ts";
 import type { AccountRow, GatewayRouteSnapshot, Upstream } from "./models-overrides.ts";
@@ -281,7 +282,9 @@ export class RouteReader {
 		const claudeBlock = claudeBlockFromPayload(model.api, request?.payload);
 		const payloadRegion = regionFromPayload(request?.payload);
 		const billingMode = asked.billingMode !== undefined ? asked.billingMode : servedBillingMode(served);
+		const azure = azureBilling(this.state.agentDir, model, route, request?.payload);
 		const routeOptions = {
+			...(azure ? { region: azure.region } : {}),
 			api: model.api,
 			...(billingMode !== undefined ? { billing_mode: billingMode } : {}),
 			...(payloadRegion !== undefined ? { payload_region: payloadRegion } : {}),
