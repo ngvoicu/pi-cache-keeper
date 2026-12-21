@@ -64,6 +64,7 @@ interface PathCase {
 	tokensBefore?: number;
 	/** Override the limit after onPayload. Null simulates serialization without an output field. */
 	serializedLimit?: number | null;
+	abort?: "before" | "after";
 	/** Sets up the Provimux gateway the model is served through (keep-warm-harness.ts's `useGateway`). */
 	gateway?: () => void;
 	/** What happens once the answer settled, before the idle hour. */
@@ -98,6 +99,8 @@ async function compactPath(c: PathCase) {
 				? "max_completion_tokens"
 				: "max_tokens";
 	let compaction: Promise<unknown> | undefined;
+	const controller = new AbortController();
+	if (c.abort === "before") controller.abort();
 	const run = h.harness({
 		model: c.model,
 		sent: c.sent,
@@ -105,6 +108,8 @@ async function compactPath(c: PathCase) {
 		answer: { cacheRead: tokensBefore, cacheWrite: 0 },
 		stream: (o) => ({
 			result: async () => {
+				if (c.abort === "after") controller.abort();
+				o.signal.throwIfAborted();
 				if (c.drift?.at === "payload") h.settings({ ...config, ...c.drift.settings });
 				// As Pi's adapter builds it: the summary instruction after the prefix, an effort item last.
 				const head = trailing?.type === "configuration_update" ? prefix.slice(0, -1) : prefix;
@@ -160,7 +165,7 @@ async function compactPath(c: PathCase) {
 		run.emit("session_before_compact", {
 			reason: "manual",
 			branchEntries: [...run.branch],
-			signal: new AbortController().signal,
+			signal: controller.signal,
 			preparation: {
 				tokensBefore,
 				firstKeptEntryId: "u",
@@ -915,5 +920,37 @@ test("a missing OpenAI login limit or invalid pinned limit leaves both manual an
 					[["guarded_responses", false]],
 				);
 		}
+	}
+});
+
+test("an aborted summary or a redirect releases its one Responses registration exactly once", async (t) => {
+	for (const mode of ["before", "after", "redirect"] as const) {
+		let releases = 0;
+		const out = await compactPath({
+			model: PMX,
+			reading: PMX_READING,
+			sent: responsesSent(),
+			manual: true,
+			gateway: pmxGateway(t, ["responses"]),
+			after: async (run) => {
+				const bridge = run.gateway!.bridge;
+				const register = bridge.registerKeeperFetch;
+				bridge.registerKeeperFetch = (...args) => {
+					const unregister = register(...args);
+					return () => {
+						releases++;
+						unregister();
+					};
+				};
+			},
+			abort: mode === "redirect" ? undefined : mode,
+			wire: () => () => new Response(null, { status: 307 }),
+		});
+		assert.equal(out.wire, mode === "redirect" ? 1 : 0, mode);
+		assert.equal(out.run.gateway!.registeredFetches.length, 1, mode);
+		assert.equal(releases, 1, mode);
+		assert.equal(out.run.gateway!.registeredFetches[0]?.active, false);
+		assert.equal(out.result, undefined);
+		if (mode === "redirect") assert.match(out.record.reason, /redirect/);
 	}
 });

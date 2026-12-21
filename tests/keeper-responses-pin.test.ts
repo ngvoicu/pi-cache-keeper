@@ -329,6 +329,12 @@ test("a pinned Responses send leaves once to the keeper route with the pin, pi-p
 	assert.equal(handle.outcome().mode, "guarded_responses");
 	handle.release();
 	assert.equal(host.registeredFetches[0]!.active, false);
+	assert.equal(handle.register(), false, "a released permit cannot be registered again");
+	await assert.rejects(
+		() => handle.fetch(...piRequest()),
+		(error: unknown) => error instanceof KeeperPinError && error.code === "unregistered",
+	);
+	assert.equal(sent.length, 1);
 });
 
 test("the receipt a pinned Responses send settles on: the pinned account, entry and billing mode, from an answer that ended", () => {

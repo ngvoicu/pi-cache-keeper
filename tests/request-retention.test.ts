@@ -19,7 +19,8 @@ import { clock, dir, fresh, harness, PMX_ACCOUNT, useGateway } from "./keep-warm
 import { catalogOf, store, summary, writeStore, type EntryValues } from "./data-fixture.ts";
 import { publishedOverride } from "../published-override.ts";
 import * as R from "../readings/index.ts";
-import { type RetentionWire, withRetentionSettings } from "../cached-request.ts";
+import { type RetentionWire, summaryLimitFailure, withRetentionSettings } from "../cached-request.ts";
+import { sendChecked } from "../paid-gate.ts";
 import { RouteReader } from "../route-reader.ts";
 import { bindRequestRetention, withOneLifetime } from "../request-retention.ts";
 import { gatewayRoute, piRoute, retentionWire, shownValues } from "../shown.ts";
@@ -601,38 +602,85 @@ test("Pi's canonical OpenAI sign-in omits retention and output limits even with 
 				tier === "plain" ? () => {} : bindRequestRetention(ctx as never, "fixture", state as never, routes);
 			try {
 				for (const model of models) {
-					const label = `${model.id} login=${login} ${tier}`;
-					assert.equal(routes.longFor(model)?.value, login ? undefined : "12h", label);
-					assert.equal(routes.allowsLong(model), !login, label);
-					const bodies: Record<string, unknown>[] = [];
-					await ctx.modelRegistry.runtime
-						.streamSimple(model, piContext() as never, {
-							sessionId: "s1",
-							apiKey: login ? "fixture" : "sk-fixture",
-							maxRetries: 0,
-							maxTokens: 16_000,
-							...(tier === "plain" ? {} : { cacheRetention: tier }),
-							fetch: async (_input, init) => {
-								bodies.push(JSON.parse(String(init?.body)));
+					for (const maxTokens of [15_999, 16_000]) {
+						const label = `${model.id} login=${login} ${tier} cap=${maxTokens}`;
+						assert.equal(routes.longFor(model)?.value, login ? undefined : "12h", label);
+						assert.equal(routes.allowsLong(model), !login, label);
+						const bodies: Record<string, unknown>[] = [];
+						let admitted = 0;
+						let sent = 0;
+						const checked = sendChecked(
+							(raw) => {
+								const body = JSON.parse(String(raw));
+								bodies.push(body);
+								return summaryLimitFailure(model.api, body, 16_000, 16_000);
+							},
+							() => admitted++,
+							async () => {
+								sent++;
 								throw new Error("offline");
 							},
-						})
-						.result();
-					assert.equal(bodies.length, 1, label);
-					const body = bodies[0]!;
-					assert.equal(body.max_output_tokens, login ? undefined : 16_000, label);
-					if (login || tier === "plain")
-						assert.deepEqual(lifetimes(body), { options: undefined, retention: undefined }, label);
-					else
-						assert.deepEqual(
-							lifetimes(body),
-							{ options: { ttl: tier === "long" ? "12h" : "30m" }, retention: undefined },
-							label,
 						);
+						await ctx.modelRegistry.runtime
+							.streamSimple(model, piContext() as never, {
+								sessionId: "s1",
+								apiKey: login ? "fixture" : "sk-fixture",
+								maxRetries: 0,
+								maxTokens,
+								...(tier === "plain" ? {} : { cacheRetention: tier }),
+								fetch: checked,
+							})
+							.result();
+						assert.equal(bodies.length, 1, label);
+						assert.deepEqual([admitted, sent], login || maxTokens < 16_000 ? [0, 0] : [1, 1], label);
+						const body = bodies[0]!;
+						assert.equal(body.max_output_tokens, login ? undefined : maxTokens, label);
+						if (login || tier === "plain")
+							assert.deepEqual(lifetimes(body), { options: undefined, retention: undefined }, label);
+						else
+							assert.deepEqual(
+								lifetimes(body),
+								{ options: { ttl: tier === "long" ? "12h" : "30m" }, retention: undefined },
+								label,
+							);
+					}
 				}
 			} finally {
 				release();
 			}
 		}
 	}
+});
+
+test("two sessions on the same gateway remember only their own tier and wire during a rebind", () => {
+	const model = { ...MODELS.openai["gpt-6.1-sol"], ...gatewayGpt() };
+	const entry = `openai/${model.id}`;
+	const make = (long: number) => {
+		const routes = new RouteReader(
+			{
+				config: { modelData: true },
+				effectiveRetention: () => "long",
+				profile: { start: { at: "2026-12-01T12:00:00Z" } },
+			} as never,
+			{} as never,
+		);
+		routes.catalog = () => catalogOf([summary(entry, { short: 1800, long })]);
+		routes.gatewayUnconfirmed = () => false;
+		routes.routeOf = () =>
+			gatewayRoute(model, [{ entry, provider: "openai", subscription: false, account: PMX_ACCOUNT }]);
+		return routes;
+	};
+	const first = make(43_200);
+	const second = make(1800);
+	assert.equal(first.tierFor(model), "long");
+	assert.equal(first.wireFor(model, "long")?.profile, "12h");
+	assert.equal(second.tierFor(model), "short");
+	assert.equal(second.wireFor(model, "short")?.profile, "30m");
+	first.gatewayUnconfirmed = second.gatewayUnconfirmed = () => true;
+	assert.equal(first.tierFor(model), "long");
+	assert.equal(second.tierFor(model), "short");
+	assert.equal(first.wireFor(model, "short"), null);
+	assert.equal(second.wireFor(model, "long"), null);
+	assert.equal(first.wireFor(model, "long")?.profile, "12h");
+	assert.equal(second.wireFor(model, "short")?.profile, "30m");
 });

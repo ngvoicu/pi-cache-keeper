@@ -1,14 +1,13 @@
 /** Paid-action gate (`mayDispatch`): pure function of `ReadingsCatalog` + protocol-3 route facts. */
 import { adapterOf, FETCH_APIS } from "./adapters.ts";
+import { ACCOUNT_REFUSED, servingOf, type GatewayServing } from "./dispatch-account.ts";
 import { sameAdds } from "./lifetime-evidence.ts";
 import * as R from "./readings/index.ts";
 import {
-	accountsRoute,
 	addsUnknown,
 	askedLifetimeFor,
 	entrySupportsApi,
 	implicitWrite,
-	namesOf,
 	optionValue,
 	piApiToReadingsApi,
 	priceSizes,
@@ -21,33 +20,12 @@ import {
 	type Situation,
 } from "./shown.ts";
 
+export { servingOf, type GatewayServing, type ListedAccount } from "./dispatch-account.ts";
+
 export type PaidKind = "refresh" | "summary";
 
 /** What an answer's write showed of the lifetime its request reached the provider with. */
 export type WriteEvidence = "five" | "hour" | "both" | "no breakdown" | "nothing" | undefined;
-
-/** One account a gateway lists for the model (from `provimux:bridge:v5`). */
-export interface ListedAccount {
-	account?: string;
-	/** The gateway's priority of the account: the highest free one is tried first; ties share a pool. */
-	priority?: number;
-	subscription?: boolean;
-	answered: string[];
-	expected: string | null;
-	/** What the gateway adds there; `null` = unknown rewrite (refused unconditionally). */
-	adds: Record<string, string> | null;
-	/** Forecast billing mode (`"included"`, `"usage_credits"`, or null). */
-	billingMode?: string | null;
-}
-
-/** A model behind a gateway: listed accounts and the latest confirmed ordinary answer's account & entry. */
-export interface GatewayServing {
-	model: string;
-	rows: readonly ListedAccount[] | undefined;
-	answer: { marker: string | null; entry: string | null; billingMode?: string | null } | undefined;
-	/** True when a Provimux guarded send (`keeper-pin`) enforces single-account admission at the gateway. */
-	pinned?: boolean;
-}
 
 export interface DispatchInput {
 	kind: PaidKind;
@@ -106,6 +84,7 @@ export type Approved = Quote & { readonly [APPROVED]: true };
 export type Verdict = { ok: true; quote: Approved } | { ok: false; reason: string; halt: boolean };
 
 export const REFUSED = {
+	...ACCOUNT_REFUSED,
 	modelDataOff:
 		"model data from providers.dev is off (or was turned off in this session), so this extension takes no paid action; it is left to Pi",
 	noEntry: "no providers.dev entry serves the request",
@@ -135,52 +114,13 @@ export const REFUSED = {
 		"the latest answer wrote all of it to the 1-hour cache, and providers.dev publishes no 1-hour option for this entry, so the write price of the lifetime the request reached the provider with is not known",
 	sentLifetime:
 		"the request as built carries another cache lifetime than the one it was quoted at (the retention changed before it left)",
-	noAnswerEntry: "the latest answer named its account but no providers.dev entry, so its price is not known",
 	addsUnknown:
 		"the gateway says a payload rule set up for the account that serves this model can change a request's cache settings, so how long the cache lasts and what writing it costs are not known",
-	noRows: "the gateway lists no accounts for the model, so which account serves a request is not known",
-	priority:
-		"the gateway gives no priority for an account of the model, so which account serves a request is not known",
-	noMarker: "the latest answer named no account (no marker), so which account serves a request is not known",
-	unlisted: "the account that answered is not among those the gateway lists for the model",
-	pool: "more than one account shares the top priority (a pool), so which one serves a request, and its price, is not known before it leaves",
 	accountUnpinned:
 		"the gateway does not pin a request of this format to the account that serves the model at its send, so no refresh or summary is sent there",
 	streamUnpinned:
 		"the gateway does not pin OpenAI Responses at send, and a refresh or summary through pi-provimux's own stream leaves only pinned",
-	fallback:
-		"through a gateway with a fallback account, at most one refresh or summary can be served by the fallback (for example a paid API key while your subscription is exhausted). It costs about one write of the whole context at that key's price, then pi-cache-keeper stops until your next message",
 } as const;
-
-function topAccount(serving: GatewayServing): { reason: string } | { row: ListedAccount } {
-	const rows = serving.rows ?? [];
-	if (rows.length === 0) return { reason: REFUSED.noRows };
-	if (rows.some((row) => typeof row.priority !== "number" || !Number.isFinite(row.priority))) {
-		return { reason: REFUSED.priority };
-	}
-	const marker = serving.answer?.marker;
-	if (!marker) return { reason: REFUSED.noMarker };
-	const own = rows.filter((row) => row.account === marker);
-	if (own.length !== 1) return { reason: REFUSED.unlisted };
-	if (serving.pinned) return { row: own[0] as ListedAccount };
-	const top = Math.max(...rows.map((row) => row.priority as number));
-	const atTop = rows.filter((row) => row.priority === top);
-	if (atTop.length > 1) return { reason: REFUSED.pool };
-	if (atTop[0] !== own[0]) {
-		return {
-			reason: `the latest answer came from a fallback account (${marker}), not the one at the top priority; ${REFUSED.fallback}`,
-		};
-	}
-	return { row: own[0] as ListedAccount };
-}
-
-function accountRoute(serving: GatewayServing, row: ListedAccount): Route {
-	const entry = serving.answer?.entry;
-	const billingMode = serving.answer?.billingMode !== undefined ? serving.answer.billingMode : row.billingMode;
-	return accountsRoute({ id: serving.model }, [
-		{ ...row, answered: entry ? [entry] : namesOf(row), ...(billingMode !== undefined ? { billingMode } : {}) },
-	]);
-}
 
 export const PER_MILLION = 1_000_000;
 
@@ -235,38 +175,6 @@ const samePrice = (one: PriceCard, other: PriceCard): boolean =>
 	one.cache_read === other.cache_read &&
 	one.cache_write === other.cache_write;
 
-/** The single pure gate for all paid actions. */
-export function mayDispatch(input: DispatchInput): Verdict {
-	return gate(input);
-}
-
-/** The row of the account that answered, among all the listed ones, or why it is not listed exactly once. */
-function answeringAccount(
-	rows: readonly ListedAccount[],
-	marker: string | null | undefined,
-): { reason: string } | { row: ListedAccount } {
-	const own = rows.filter((row) => row.account !== undefined && row.account === marker);
-	return own.length === 1 ? { row: own[0] as ListedAccount } : { reason: REFUSED.unlisted };
-}
-
-export function servingOf(
-	input: DispatchInput,
-	anyAccount: boolean,
-): { reason: string } | { route: Route; marker: string | null; billingMode: string | null } {
-	if (input.gateway) {
-		const rows = input.gateway.rows ?? [];
-		const answer = input.gateway.answer;
-		const found = anyAccount ? answeringAccount(rows, answer?.marker) : topAccount(input.gateway);
-		if ("reason" in found) return found;
-		if (!answer?.entry) return { reason: REFUSED.noAnswerEntry };
-		const billingMode =
-			answer.billingMode !== undefined ? answer.billingMode : (found.row.billingMode ?? input.billingMode ?? null);
-		return { route: accountRoute(input.gateway, found.row), marker: found.row.account ?? null, billingMode };
-	}
-	if (input.route.kind === "provimux") return { reason: REFUSED.noRows };
-	return { route: input.route, marker: input.marker, billingMode: input.billingMode ?? null };
-}
-
 export function buildSituation(
 	input: DispatchInput,
 	size: number,
@@ -288,7 +196,8 @@ export function buildSituation(
 	};
 }
 
-function gate(input: DispatchInput): Verdict {
+/** The single pure gate for all paid actions. */
+export function mayDispatch(input: DispatchInput): Verdict {
 	const refuse = (reason: string, halt = true): Verdict => ({ ok: false, reason, halt });
 	if (!input.modelDataOn) return refuse(REFUSED.modelDataOff);
 	if (input.registeredHandler) return refuse(REFUSED.registeredHandler);

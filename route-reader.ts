@@ -8,7 +8,7 @@ import { isDirectCodexSseApi } from "./adapters.ts";
 import { AnswerLedger } from "./answer-ledger.ts";
 import { toGatewayRouteSnapshot, type ProvimuxBridgeClient } from "./bridge-client.ts";
 import { describeBridgeBlock, isProvimuxApi, PROVIMUX_PROVIDER_ID, type BridgeMismatch } from "./bridge-guard.ts";
-import type { Payload, RetentionWire } from "./cached-request.ts";
+import type { Payload } from "./cached-request.ts";
 import { REFUSED } from "./dispatch.ts";
 import { payloadTier } from "./keep-warm.ts";
 import type { AccountRow, GatewayRouteSnapshot, Upstream } from "./models-overrides.ts";
@@ -21,7 +21,7 @@ import {
 	type QuoteAsk,
 } from "./profile-state.ts";
 import * as R from "./readings/index.ts";
-import type { RetentionTier } from "./retention.ts";
+import { SessionRetention } from "./session-retention.ts";
 import { diskStampOf, getDirectClient, readDirectLiveCatalog } from "./runtime.ts";
 import {
 	accountsRoute,
@@ -29,16 +29,11 @@ import {
 	claudeBlockFromPayload,
 	defaultLifetimeMs,
 	EMPTY_CATALOG,
-	endpointOf,
 	gatewayRoute,
-	longGains,
-	longOption,
 	namesOf,
 	piRoute,
 	profileOf,
-	reached,
 	regionFromPayload,
-	retentionWire,
 	routeAdds,
 	shownValues,
 	tierLifetimes,
@@ -77,12 +72,11 @@ export class RouteReader {
 
 	private readonly state: KeeperState;
 	private readonly bridge: ProvimuxBridgeClient;
-	private readonly lastWires = new Map<string, RetentionWire | null>();
-	private readonly lastTiers = new Map<string, RetentionTier>();
-
+	private readonly retention: SessionRetention;
 	constructor(state: KeeperState, bridge: ProvimuxBridgeClient) {
 		this.state = state;
 		this.bridge = bridge;
+		this.retention = new SessionRetention(state, this);
 		this.answers = new AnswerLedger(state, bridge, this.catalog);
 	}
 
@@ -397,53 +391,21 @@ export class RouteReader {
 		};
 	};
 
-	longFor = (model: Model<Api>) =>
-		longOption(this.catalog(model.provider, model.api), this.routeOf(model), endpointOf(model) ?? model.api);
-
-	/**
-	 * The tier a request of `model` is sent in: the effective retention, lowered to `short` where `long` gains nothing;
-	 * while the gateway is not confirmed (it lists no route), the tier last resolved for the model, so it keeps its option.
-	 */
-	tierFor = (model: Model<Api> | undefined): RetentionTier => {
-		const retention = this.state.effectiveRetention(this.state.interactive);
-		if (retention !== "long" || !model) return retention;
-		const key = `${model.provider}/${model.id}`;
-		if (this.gatewayUnconfirmed(model.provider, model.api)) return this.lastTiers.get(key) ?? retention;
-		const tier = this.allowsLong(model) ? "long" : "short";
-		this.lastTiers.set(key, tier);
-		return tier;
-	};
-
-	/**
-	 * The retention option a request of `model` in `tier` states, as providers.dev publishes it for the route; while the
-	 * gateway is not confirmed (it lists no route), the one last read for the model and tier, so its requests keep it.
-	 */
-	wireFor = (model: Model<Api>, tier: RetentionTier): RetentionWire | null => {
-		const key = `${model.provider}/${model.id} ${tier}`;
-		if (this.gatewayUnconfirmed(model.provider, model.api)) return this.lastWires.get(key) ?? null;
-		const wire = retentionWire(
-			this.catalog(model.provider, model.api),
-			this.routeOf(model),
-			endpointOf(model) ?? model.api,
-			tier,
-		);
-		this.lastWires.set(key, wire);
-		return wire;
-	};
+	get tierFor() {
+		return this.retention.tierFor;
+	}
+	get wireFor() {
+		return this.retention.wireFor;
+	}
+	get allowsLong() {
+		return this.retention.allowsLong;
+	}
+	get longFor() {
+		return this.retention.longFor;
+	}
 
 	standIn = (model: { provider: string; id: string }): string => {
 		const upstreams = this.gatewayModelRoute(model.provider, model.id)?.upstreams;
 		return upstreams ? canonical({ provider: model.provider, model: model.id, upstreams }) : "none reported";
-	};
-
-	/** Whether `long` retention gains strictly over `short` for `model` when catalog data is active. */
-	allowsLong = (model: Model<Api>): boolean => {
-		if (!this.state.config.modelData) return true;
-		const heldCatalog = this.catalog(model.provider, model.api);
-		if (heldCatalog.snapshot === null) return true;
-		const route = this.routeOf(model);
-		if (reached(heldCatalog, route).length === 0) return true;
-		const lifetimes = tierLifetimes(heldCatalog, route, this.state.profile.start.at, undefined, { api: model.api });
-		return longGains(lifetimes);
 	};
 }

@@ -1173,3 +1173,19 @@ test("Pi's compaction cost is unknown where a cache meter it used has no price, 
 		rows.map(([name, , cost, costUnknown, line]) => [slug(name), cost, costUnknown, line]),
 	);
 });
+
+test("a delayed answer can identify a pinned row in a pool, but a stale or changed marker cannot authorize a send", () => {
+	const rows = [listed("a.a", 1), listed("a.b", 1)];
+	const quote = (gateway: GatewayServing) =>
+		mayDispatch({ ...BASE, gateway, expected: { entry: REF, marker: "a.a" } });
+	const refused = (gateway: GatewayServing, why: string) => {
+		const verdict = quote(gateway);
+		assert.ok(!verdict.ok && verdict.reason.startsWith(why), JSON.stringify(verdict));
+	};
+	refused(served(rows, null), REFUSED.noMarker);
+	refused(served(rows, "a.a"), REFUSED.pool);
+	const pinned = { ...served(rows, "a.a"), pinned: true };
+	assert.ok(quote(pinned).ok);
+	refused({ ...pinned, rows: rows.slice(1) }, REFUSED.unlisted);
+	refused({ ...served(rows, "a.b"), pinned: true }, REFUSED.routeChanged);
+});

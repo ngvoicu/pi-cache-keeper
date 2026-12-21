@@ -25,7 +25,7 @@ import {
 } from "./cached-request.ts";
 import type { ClockView } from "./clock-view.ts";
 import { adapterOf, isDirectCodexSseApi, unsentApi } from "./adapters.ts";
-import { CODEX_REFUSED, type KeeperCodexHandle } from "./codex-sse.ts";
+import { CODEX_REFUSED } from "./codex-sse.ts";
 import { effortAfterPrefix, summaryEffort } from "./compact-policy.ts";
 import * as triggers from "./compact-triggers.ts";
 import { MIN_SUMMARY_TOKENS, summaryBudget } from "./config.ts";
@@ -33,16 +33,8 @@ import { FETCH_APIS, type Quote, type Verdict } from "./dispatch.ts";
 import { noteExpiryAnswer } from "./expiry-miss.ts";
 import { formatTokens } from "./format.ts";
 import type { KeeperTurnOutcome } from "./bridge-client.ts";
-import {
-	describeGuardedFailure,
-	isGuarded,
-	KeeperPinError,
-	onlyPinned,
-	PERMIT_NOT_TAKEN,
-	summaryAttemptKey,
-	type GuardedDispatchHandle,
-	type KeeperPinController,
-} from "./keeper-pin.ts";
+import { describeGuardedFailure, KeeperPinError, type KeeperPinController } from "./keeper-pin.ts";
+import { prepareSummaryPermit } from "./summary-permit.ts";
 import { decodeSyncBody } from "./keeper-pin-request.ts";
 import { dispatchStream, sendChecked, withEstimate, type PaidGate } from "./paid-gate.ts";
 import {
@@ -223,65 +215,50 @@ export class Compactor {
 			else sentQuote = atSend.quote;
 			return differs;
 		};
-		const eligibility = this.keeperPin?.eligibility(request.model);
-		let guarded: GuardedDispatchHandle | undefined;
-		let responsesGuard: ReturnType<KeeperPinController["prepareResponses"]> | undefined;
-		let codexGuard: KeeperCodexHandle | undefined;
 		let responsesUpstreams: QuoteAsk["served"];
 		const checkAtSend = (body: RequestInit["body"]) => checkSummary(decodeSyncBody(body)?.parsed);
 		const markSent = () => {
 			leftThroughSend = true;
 		};
 		const checkedFetch = sendChecked(checkAtSend, markSent);
-		if (isCodex) {
-			const prepared = this.state.codexSse.prepareKeeperSend(
-				sendChecked(() => undefined, markSent),
-				checkSummary,
-				request.model,
-				sessionId,
-				() => outgoing,
-			);
-			if ("reason" in prepared) return refused(prepared.reason);
-			codexGuard = prepared;
-		}
 		// The `keeper_paid` outcome of a Responses summary, pinned or not: the account and entry that answered it.
 		const onKeeperPaid = (keeperOutcome: KeeperTurnOutcome) => {
 			if (this.state.sessionId !== originSessionId || keeperOutcome.kind === "unattributed") return;
 			responsesUpstreams = this.routes.answers.applyKeeperOutcome(keeperOutcome).upstreams;
 			ifSessionAlive(() => this.clock.showData(ctx));
 		};
-		if (isGuarded(eligibility)) {
-			if (!eligibility.ok) return refused(eligibility.reason);
-			const key = summaryAttemptKey({
+		const permit = prepareSummaryPermit(
+			this.keeperPin,
+			{
 				sessionId,
 				branchEntries: event.branchEntries,
 				preparation,
 				instruction: instructionText,
 				customInstructions: event.customInstructions,
-			});
-			const reserved = this.keeperPin!.acquireSummary(key);
-			if (!reserved.ok) return refused("a guarded summary was already attempted for these messages in this session");
-			guarded = this.keeperPin!.prepareGuarded({
+			},
+			{
 				model: request.model,
-				sessionId,
-				reservation: reserved.reservation,
 				baseFetch: sendChecked(() => refusedAtSend, markSent),
 				beforeSend: (body) => {
 					const why = checkSummary(body);
 					return why ? { ok: false, reason: why } : { ok: true, quote: sentQuote };
 				},
 				onKeeperOutcome: onKeeperPaid,
-			});
-		} else if (eligibility?.mode === "unpinned_responses") {
-			responsesGuard = this.keeperPin!.prepareResponses(checkedFetch, onKeeperPaid);
-		}
-		const sendFetch = codexGuard?.fetch ?? guarded?.fetch ?? responsesGuard?.fetch ?? checkedFetch;
-		// pi-provimux's own stream leaves only through a pinned permit it took (it then sends over HTTP, through that fetch).
-		if (onlyPinned(request.model.api) && !guarded?.outcome().registered) {
-			guarded?.release();
-			responsesGuard?.release();
-			return refused(PERMIT_NOT_TAKEN);
-		}
+			},
+			checkedFetch,
+			isCodex
+				? () =>
+						this.state.codexSse.prepareKeeperSend(
+							sendChecked(() => undefined, markSent),
+							checkSummary,
+							request.model,
+							sessionId,
+							() => outgoing,
+						)
+				: undefined,
+		);
+		if ("reason" in permit) return refused(permit.reason);
+		const { codexGuard, guarded, responsesGuard, fetch: sendFetch } = permit;
 		const exitOnPinFailure = (failure: NonNullable<ReturnType<typeof describeGuardedFailure>>) => {
 			if (failure.kind === "redirect" && this.state.sessionId === originSessionId)
 				this.state.paidHalted = failure.reason;
@@ -339,9 +316,7 @@ export class Compactor {
 			if (failure) return exitOnPinFailure(failure);
 			return fallBack(`the summary request failed: ${error instanceof Error ? error.message : String(error)}`);
 		} finally {
-			codexGuard?.release();
-			guarded?.release();
-			responsesGuard?.release();
+			permit.release();
 		}
 		const pinFailure = describeGuardedFailure(guarded?.outcome(), "summary");
 		if (refusedAtSend) return refused(refusedAtSend);
