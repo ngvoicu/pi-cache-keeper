@@ -13,6 +13,8 @@ import {
 	parseProviderReadings,
 	READINGS_CACHE_FORMAT,
 	ReadingsClient,
+	ReadingsSource,
+	type RoundAsk,
 	readingsCachePath,
 	writeDiskCacheAtomic,
 } from "../readings/index.ts";
@@ -161,6 +163,115 @@ describe("ReadingsClient HTTP/ETag/skew/coalescing/disk-cache lifecycle", () => 
 		assert.deepEqual(calls, [{ url: "https://providers.dev/api/v3/meta", inm: '"meta-1"' }]);
 		assert.equal(cat4.hasProvider("openai"), true);
 		assert.equal(cat4.hasProvider("anthropic"), true);
+	});
+
+	it("revalidates fresh readings only on request, checking the meta ETag without forcing shard GETs", async () => {
+		const meta = makeMeta("current", "2026-12-05T00:00:00Z");
+		const gets: [string, string | null][] = [];
+		const options = {
+			agentDir: makeTempDir(),
+			now: () => Date.parse("2026-12-05T12:00:00Z"),
+			offline: () => false,
+			fetch: (async (input, init) => {
+				const path = new URL(String(input)).pathname;
+				const etag = new Headers(init?.headers).get("if-none-match");
+				gets.push([path, etag]);
+				if (path === "/api/v3/meta")
+					return etag ? jsonResponse(null, 304) : jsonResponse(meta, 200, { etag: '"current"' });
+				return jsonResponse(makeEnvelope(meta, path.endsWith("/openai") ? openaiShard : anthropicShard));
+			}) satisfies typeof fetch,
+		};
+		const asks: RoundAsk[] = [];
+		const client = new ReadingsClient({
+			...options,
+			route: (run, ask) => {
+				asks.push(ask);
+				return run(ask.direct);
+			},
+		});
+		const cold = await client.ensureProviders(["openai"]);
+		assert.equal(cold.snapshot?.dataset_version, "current");
+		assert.equal(asks[0]?.heldSnapshot, null);
+		assert.equal(asks[0]?.metaRound, true);
+
+		gets.length = 0;
+		const direct = await new ReadingsClient(options).ensureProviders(["openai"]);
+		assert.equal(direct.hasProvider("openai"), true);
+		await client.ensureProviders(["openai"], { revalidate: () => false });
+		assert.deepEqual(gets, []);
+		assert.equal(asks.length, 1);
+
+		await client.ensureProviders(["anthropic"]);
+		assert.deepEqual(gets, [["/api/v3/readings/anthropic", null]]);
+		assert.equal(asks[1]?.metaRound, false);
+		assert.deepEqual(asks[1]?.heldSnapshot, cold.snapshot);
+
+		gets.length = 0;
+		const controller = new AbortController();
+		let canWrite = true;
+		const checked = await client.ensureProviders(["openai", "anthropic"], {
+			revalidate: (held) => held.snapshot.dataset_version === "current",
+			signal: controller.signal,
+			shouldCommit: () => canWrite,
+		});
+		assert.deepEqual(gets, [["/api/v3/meta", '"current"']]);
+		assert.ok(checked.hasProvider("openai") && checked.hasProvider("anthropic"));
+		const ask = asks[2]!;
+		assert.equal(ask.metaRound, true);
+		assert.deepEqual(ask.heldSnapshot, cold.snapshot);
+		assert.equal(ask.force, false);
+		assert.equal(ask.signal, controller.signal);
+		assert.equal(ask.allowDisk(), true);
+		canWrite = false;
+		assert.equal(ask.allowDisk(), false);
+		canWrite = true;
+		controller.abort();
+		assert.equal(ask.allowDisk(), false);
+	});
+
+	it("keeps memory and disk coherent until a newer generation supplies every previously held listed shard", async () => {
+		let meta = makeMeta("old", "2026-12-04T00:00:00Z");
+		let missing = false;
+		const gets: string[] = [];
+		const source = new ReadingsSource(async (path) => {
+			gets.push(path);
+			if (path === "/meta") return { status: 200, etag: null, body: meta };
+			if (path === "/readings/openai" && missing) return { status: "absent" };
+			const shard = path === "/readings/openai" ? openaiShard : anthropicShard;
+			return { status: 200, etag: null, body: makeEnvelope(meta, shard) };
+		});
+		const warnings: string[] = [];
+		const client = new ReadingsClient({
+			agentDir: makeTempDir(),
+			now: () => Date.parse("2026-12-05T12:00:00Z"),
+			offline: () => false,
+			route: (run) => run(source),
+			onWarning: (message) => warnings.push(message),
+		});
+		const old = await client.ensureProviders(["openai"]);
+		assert.equal(old.snapshot?.dataset_version, "old");
+		const disk = readFileSync(client.cachePath);
+		meta = makeMeta("new", "2026-12-05T00:00:00Z");
+		missing = true;
+		gets.length = 0;
+		const held = await client.ensureProviders(["anthropic"], { revalidate: () => true });
+		assert.deepEqual(gets, ["/meta", "/readings/anthropic", "/readings/openai"]);
+		assert.deepEqual(held.snapshot, old.snapshot);
+		assert.equal(held.latest, false);
+		assert.ok(held.hasProvider("openai") && !held.hasProvider("anthropic"));
+		assert.equal(client.getCatalog(), held);
+		assert.deepEqual(readFileSync(client.cachePath), disk);
+		assert.equal(warnings.length, 1);
+		assert.match(warnings[0]!, /new generation lacks a previously held provider/);
+
+		missing = false;
+		const recovered = await client.ensureProviders(["anthropic"], { revalidate: () => true });
+		assert.equal(recovered.snapshot?.dataset_version, "new");
+		assert.equal(recovered.latest, true);
+		assert.ok(recovered.hasProvider("openai") && recovered.hasProvider("anthropic"));
+		const offline = new ReadingsClient({ cachePath: client.cachePath }).loadOffline();
+		assert.deepEqual(offline.snapshot, recovered.snapshot);
+		assert.ok(offline.hasProvider("openai") && offline.hasProvider("anthropic"));
 	});
 
 	it("coalesces concurrent cold ensureProviders calls to 1 /meta, 1 /readings/openai, and 1 atomic disk write", async () => {

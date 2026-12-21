@@ -28,7 +28,14 @@ import {
 import type { ReadingsCatalog, ReadingsDiskCache, Snapshot } from "./types.ts";
 
 /** What a router is asked: the client's own direct source, whether the caller forces a round, and its signal. */
-export type RoundAsk = { direct: ReadingsSource; force: boolean; signal?: AbortSignal };
+export type RoundAsk = {
+	direct: ReadingsSource;
+	force: boolean;
+	signal?: AbortSignal;
+	heldSnapshot: Snapshot | null;
+	metaRound: boolean;
+	allowDisk: () => boolean;
+};
 /** A round that did not fail: the catalog held after it, and whether its source supplied or revalidated any of it. */
 export type RoundOutcome = { catalog: ReadingsCatalog; supplied: boolean };
 /**
@@ -54,7 +61,21 @@ export type ReadingsClientOptions = {
 	/** Picks each round's source; without one, every round asks `baseUrl` directly. */
 	route?: RoundRouter;
 };
-export type EnsureProvidersOptions = { force?: boolean; signal?: AbortSignal; shouldCommit?: () => boolean };
+export type EnsureProvidersOptions = {
+	force?: boolean;
+	signal?: AbortSignal;
+	shouldCommit?: () => boolean;
+};
+/** Only the local consumer can request a conditional check of otherwise fresh readings. */
+type LocalEnsureProvidersOptions = EnsureProvidersOptions & {
+	revalidate?: (held: ReadingsDiskCache) => boolean;
+};
+
+export class IncompleteGenerationError extends Error {
+	constructor() {
+		super("new generation lacks a previously held provider");
+	}
+}
 type ClientSettings = Required<Omit<ReadingsClientOptions, "agentDir" | "cachePath" | "onWarning" | "route">> & {
 	onWarning?: (message: string) => void;
 };
@@ -181,6 +202,9 @@ export class ReadingsClient {
 			const sameGeneration = previous !== null && sameSnapshot(previous.snapshot, round.snapshot);
 			const providers: Record<string, ShardFetch> = sameGeneration ? { ...previous.providers } : {};
 			for (const [provider, shard] of fetched) {
+				// Only listed shards requested in this round appear in fetched. A temporary
+				// absence must not replace a coherent offline copy with a thinner generation.
+				if (!sameGeneration && previous?.providers[provider] && !shard) throw new IncompleteGenerationError();
 				if (shard) providers[provider] = shard;
 			}
 			const next: ReadingsDiskCache = {
@@ -220,13 +244,17 @@ export class ReadingsClient {
 	}
 
 	/** The catalog with these providers loaded, where providers.dev lists them. An aborted caller starts no round. */
-	async ensureProviders(providers: readonly string[], options: EnsureProvidersOptions = {}): Promise<ReadingsCatalog> {
+	async ensureProviders(
+		providers: readonly string[],
+		options: LocalEnsureProvidersOptions = {},
+	): Promise<ReadingsCatalog> {
 		this.loadOnce();
 		if (this.settings.offline() || options.signal?.aborted) return this.catalog;
 		const requested = [...new Set(providers)].filter(isProviderId).sort();
 		const allowDisk = () => !options.signal?.aborted && (options.shouldCommit?.() ?? true);
 		const force = options.force === true;
-		const held = this.freshHeld(force);
+		const fresh = this.freshHeld(force);
+		const held = fresh && options.revalidate?.(fresh) ? null : fresh;
 		const isMissing = (provider: string) =>
 			this.catalog.isListedProvider(provider) && !this.catalog.hasProvider(provider);
 		const missing = held ? requested.filter(isMissing) : [];
@@ -236,7 +264,14 @@ export class ReadingsClient {
 		}
 		const run = (source: ReadingsSource) => this.round(source, held, missing, requested, options, allowDisk);
 		try {
-			const routed = await this.route(run, { direct: this.direct, force, signal: options.signal });
+			const routed = await this.route(run, {
+				direct: this.direct,
+				force,
+				signal: options.signal,
+				heldSnapshot: this.cache?.snapshot ?? null,
+				metaRound: held === null,
+				allowDisk,
+			});
 			return routed?.catalog ?? this.catalog;
 		} catch (failure) {
 			return this.keepHeld(failure, options.signal);
