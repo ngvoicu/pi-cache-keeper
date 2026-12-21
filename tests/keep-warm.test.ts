@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { evaluateCacheWarming } from "@earendil-works/pi-ai";
 import { KEEP_WARM_CHOICES } from "../config.ts";
-import { REFUSED } from "../dispatch.ts";
+import { catalogOf, summary } from "./data-fixture.ts";
+import { piRoute } from "../shown.ts";
+import { REFUSED, mayDispatch, missCostOf, refreshLimitOf, writeLimitOf } from "../dispatch.ts";
 import {
 	budgetReached,
 	cachedShare,
@@ -16,14 +17,11 @@ import {
 	payloadThinking,
 	payloadTier,
 	WARM_LIMIT_RULE,
-	hasPrices,
-	refreshCanPay,
 	refreshOutputOverrun,
 	requestCache,
 	whyNotReplayable,
 	ttlMs,
 	wantsWarm,
-	warmBudget,
 	warmLeadMs,
 	warmPayload,
 } from "../keep-warm.ts";
@@ -39,72 +37,58 @@ test("the extension refreshes after Pi's own warming would (10% of the lifetime)
 	);
 });
 
-// Per million tokens: Claude-like with a cache-write price, GPT-like without one, and a subscription login.
-const model = (cost: { input: number; output: number; cacheRead: number; cacheWrite: number }) =>
-	({ provider: "p", id: "m", api: "anthropic-messages", cost }) as never;
-const WITH_WRITE = model({ input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 });
-const WITHOUT_WRITE = model({ input: 2, output: 8, cacheRead: 0.2, cacheWrite: 0 });
-const NO_PRICES = model({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
-
-test("the budget is one cache miss, worked out as Pi's own warming does", () => {
-	const claude = warmBudget(WITH_WRITE, 1_000_000);
-	assert.equal(claude.priced, true);
-	assert.ok(
-		Math.abs(claude.refreshCost - (0.3 + 15 / 1e6)) < 1e-12,
-		"the prompt at the cache-read price plus one output token",
-	);
-	assert.ok(Math.abs(claude.missCost - (3.75 - 0.3)) < 1e-12, "the prompt at the cache-write price, less the read");
-	const gpt = warmBudget(WITHOUT_WRITE, 1_000_000);
-	assert.ok(Math.abs(gpt.missCost - (2 - 0.2)) < 1e-12, "without a cache-write price: the input price, less the read");
-	assert.deepEqual(warmBudget(NO_PRICES, 1_000_000), {
-		priced: false,
-		refreshCost: 0,
-		missCost: 0,
-		refreshLimit: 10,
-		writeLimit: 100_000,
+function refreshQuote(input: number, output: number, cacheRead: number, cacheWrite: number, size = 600_000) {
+	const reading = summary("acme/model", {
+		window: 1_000_000,
+		maxOutput: 128_000,
+		short: 300,
+		textRates: [{ when: {}, value: { input, output, cache_read: cacheRead, cache_write: { "*": cacheWrite } } }],
 	});
-	assert.equal(warmBudget(WITH_WRITE, 0).priced, false, "an unknown prompt size");
-	const cheaperWrite = warmBudget(model({ input: 3, output: 15, cacheRead: 0.3, cacheWrite: 0.1 }), 1_000_000);
-	assert.equal(cheaperWrite.missCost, 0, "never below 0");
-});
+	const verdict = mayDispatch({
+		kind: "refresh",
+		modelDataOn: true,
+		data: catalogOf([reading]),
+		route: piRoute({ provider: "acme", id: "model" }, false),
+		marker: null,
+		size,
+		carried: null,
+		evidence: undefined,
+		serviceTier: null,
+		at: "2026-12-01T12:00:00Z",
+	});
+	assert.ok(verdict.ok, JSON.stringify(verdict));
+	return verdict.quote;
+}
 
-test("the budget matches Pi's own evaluateCacheWarming", () => {
-	const tiered = model({
-		input: 3,
-		output: 15,
-		cacheRead: 0.3,
-		cacheWrite: 3.75,
-		tiers: [{ inputTokensAbove: 200_000, input: 6, output: 22.5, cacheRead: 0.6, cacheWrite: 7.5 }],
-	} as never);
-	const cheaperWrite = model({ input: 3, output: 15, cacheRead: 0.3, cacheWrite: 0.1 });
-	for (const m of [WITH_WRITE, WITHOUT_WRITE, NO_PRICES, tiered, cheaperWrite]) {
-		for (const tokens of [0, 1, 20_000, 600_002, 1_000_000]) {
-			const pi = evaluateCacheWarming(m, tokens, "idle");
-			const own = warmBudget(m, tokens);
-			assert.deepEqual(
-				[own.refreshCost, own.missCost, own.priced],
-				[pi.warmCost, pi.missCost, pi.economicsAvailable],
-				`${tokens} tokens`,
-			);
-		}
+test("a refresh needs savings on the published write price after the read and one output token", () => {
+	for (const quote of [
+		refreshQuote(0, 0, 0, 0),
+		refreshQuote(0, 15, 0, 0),
+		refreshQuote(3, 15, 0.3, 0.1),
+		refreshQuote(1, 15, 1, 1),
+		refreshQuote(2, 0, 2, 4),
+		refreshQuote(3, 15, 0.3, 3.75, 0),
+	]) {
+		assert.equal(refreshLimitOf(quote), 0);
+		assert.ok(missCostOf(quote) >= 0);
 	}
+	const gpt = refreshQuote(2, 8, 0.2, 2);
+	assert.equal(missCostOf(gpt), 1.08);
+	assert.equal(refreshLimitOf(gpt), 8);
 });
 
-test("the gate: as many refreshes as one miss pays for, and a tenth of the context written; nothing the ledger books moves it", () => {
-	// How many refreshes fit, each a hit that wrote nothing: the same for every lifetime.
-	const fit = (budget: ReturnType<typeof warmBudget>) => {
-		const spending = { spent: 0, refreshes: 0, written: 0 };
-		while (gateAllows(budget, spending)) {
-			// What the ledger books does not count: a refresh that cost a fortune is still one refresh.
-			spending.spent += 1_000;
-			spending.refreshes++;
-		}
-		return spending.refreshes;
+test("one miss funds the idle period and a tenth of the context caps writes regardless of ledger spending", () => {
+	const quote = refreshQuote(3, 15, 0.3, 3.75);
+	const budget = {
+		priced: true,
+		refreshCost: quote.expected,
+		missCost: missCostOf(quote),
+		refreshLimit: refreshLimitOf(quote),
+		writeLimit: writeLimitOf(quote.size),
 	};
-	assert.equal(fit(warmBudget(WITH_WRITE, 600_000)), 11, "3.45 / 0.3 = 11.5");
-	assert.equal(fit(warmBudget(WITHOUT_WRITE, 600_000)), 8, "1.62 / 0.180015 = 8.99");
-	assert.equal(fit(warmBudget(NO_PRICES, 600_000)), 10);
-	const budget = warmBudget(WITH_WRITE, 600_000);
+	assert.equal(budget.refreshCost, 0.180015);
+	assert.equal(budget.missCost, 2.07);
+	assert.equal(gateAllows(budget, { spent: 1000, refreshes: 10, written: 0 }), true);
 	assert.deepEqual([budget.refreshLimit, budget.writeLimit], [11, 60_000]);
 	// The token rule: writes that hits add up to end it at a tenth of the context.
 	assert.equal(gateAllows(budget, { spent: 0, refreshes: 2, written: 59_999 }), true);
@@ -430,76 +414,7 @@ test("the cache a request asks for, from every marker wherever it sits (R8)", ()
 	);
 });
 
-test("a refresh that cannot pay for itself; a reason for thinking by what the request carries", () => {
-	const limits = { refreshLimit: 0, writeLimit: 100 };
-	assert.equal(refreshCanPay({ priced: true, refreshCost: 0.18, missCost: 2.07, ...limits, refreshLimit: 11 }), true);
-	assert.equal(
-		refreshCanPay(
-			warmBudget({ cost: { input: 2.07, output: 0, cacheRead: 2.07, cacheWrite: 4.14 } } as never, 1_000_000),
-		),
-		false,
-		"as much as a miss",
-	);
-	assert.equal(
-		refreshCanPay(warmBudget({ cost: { input: 0.6, output: 0, cacheRead: 0.6, cacheWrite: 0 } } as never, 1_000_000)),
-		false,
-		"no discount at all",
-	);
-	assert.equal(
-		refreshCanPay({ priced: false, refreshCost: 0, missCost: 0, ...limits, refreshLimit: 10 }),
-		true,
-		"without prices the budget counts refreshes",
-	);
-	const model = (cost: Record<string, number>) => ({ cost }) as never;
-	assert.equal(
-		warmBudget(model({ input: 0, output: 15, cacheRead: 0, cacheWrite: 0 }), 1000).priced,
-		true,
-		"an output price is a price",
-	);
-	assert.equal(
-		warmBudget(model({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }), 1000).priced,
-		false,
-		"no price at all",
-	);
-	assert.equal(
-		refreshCanPay(warmBudget(model({ input: 0, output: 15, cacheRead: 0, cacheWrite: 0 }), 1000)),
-		false,
-		"a refresh costs output, a miss nothing",
-	);
-	const tiered = (cacheRead: number) =>
-		model({
-			input: 0,
-			output: 0,
-			cacheRead: 0,
-			cacheWrite: 0,
-			tiers: [{ inputTokensAbove: 100_000, input: 1, output: 15, cacheRead, cacheWrite: 1 }],
-		} as never);
-	assert.equal(hasPrices(tiered(1)), true, "a paid tier is a price");
-	assert.equal(
-		hasPrices(
-			model({
-				input: 0,
-				output: 0,
-				cacheRead: 0,
-				cacheWrite: 0,
-				tiers: [{ inputTokensAbove: 100_000, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }],
-			} as never),
-		),
-		false,
-		"every rate in every tier zero",
-	);
-	assert.deepEqual(
-		warmBudget(tiered(1), 120_000),
-		{ priced: true, refreshCost: 0.120015, missCost: 0, refreshLimit: 0, writeLimit: 12_000 },
-		"at the tier's rates: a miss costs nothing more",
-	);
-	assert.equal(refreshCanPay(warmBudget(tiered(1), 120_000)), false);
-	const below = warmBudget(tiered(1), 50_000);
-	assert.deepEqual(
-		[below.priced, below.refreshCost, below.missCost],
-		[true, 0, 0],
-		"below the tier: free, but still priced",
-	);
+test("whether the request carries thinking that prevents a one-token refresh", () => {
 	assert.equal(whyNotReplayable({ thinking: { type: "adaptive" } }), undefined);
 	assert.equal(whyNotReplayable({ messages: [] }), undefined);
 	assert.equal(
@@ -594,26 +509,7 @@ test("cached share and labels", () => {
 	assert.equal(new Set(withOwn).size, withOwn.length, "every label names one value");
 });
 
-test("an unknown cache-read rate gives no dollar budget: the model is unpriced, the extension sends no refresh for it, and the rule says why", () => {
-	const groq = {
-		provider: "groq",
-		id: "qwen/qwen3.8-27b",
-		api: "openai-completions",
-		cost: { input: 0.8, output: 4, cacheRead: 0, cacheWrite: 0 },
-	} as unknown as Parameters<typeof warmBudget>[0];
-	// 0.11.4: priced, a refresh at a free read (one output token), 26 refreshes in two hours.
-	assert.equal(warmBudget(groq, 140_000).priced, true, "a rate Pi has stays Pi's");
-	const budget = warmBudget(groq, 140_000, true);
-	assert.deepEqual(budget, {
-		priced: false,
-		readPriceUnknown: true,
-		refreshCost: 0,
-		missCost: 0,
-		refreshLimit: 10,
-		writeLimit: 14_000,
-	});
-	assert.equal(gateAllows(budget, { spent: 9, refreshes: 9, written: 0 }), true);
-	assert.equal(gateAllows(budget, { spent: 10, refreshes: 10, written: 0 }), false, "the eleventh is refused");
+test("the rule explains why an unknown cache price prevents a refresh", () => {
 	assert.match(
 		keepWarmRule(120, false, true),
 		/sends none for this model and leaves keeping it warm to Pi \(providers.dev publishes no cache-read or cache-write price for this model, so what a refresh or a miss costs is unknown\)$/,

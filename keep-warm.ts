@@ -1,4 +1,3 @@
-import { calculateCost, type Api, type Model, type Usage } from "@earendil-works/pi-ai";
 import { adapterOf, type PayloadPath } from "./adapters.ts";
 import { codexReasoningEffort, hasContinuationId } from "./codex-wire.ts";
 import { isPlainObject, type Payload } from "./cached-request.ts";
@@ -281,9 +280,7 @@ export const MAX_UNPRICED_REFRESHES = 10;
 /**
  * An idle period's limit, fixed at its start from the gate's quote for the period's request (dispatch.ts): as many
  * refreshes as one cache miss pays for (`refreshLimit`: the miss's cost ÷ a refresh's expected cost), and a tenth of the
- * context in cache writes reported by them (`writeLimit`, tokens). Neither depends on what the ledger books. `refreshCost`
- * and `missCost` are the quote's figures, said beside it. `priced` false (no quote: no prices) is a period the extension
- * does not take; `warmBudget` builds one from Pi's prices for the texts that describe a model before any period.
+ * context in cache writes reported by them (`writeLimit`, tokens). Neither depends on what the ledger books.
  */
 export interface WarmBudget {
 	priced: boolean;
@@ -295,89 +292,6 @@ export interface WarmBudget {
 	writeLimit: number;
 	/** How the period's refreshes are billed as of its answer: per use (money), included in a plan (quota), or not known. */
 	billing?: R.Billing;
-}
-
-function price(
-	model: Model<Api>,
-	tokens: Partial<Pick<Usage, "input" | "output" | "cacheRead" | "cacheWrite">>,
-): number {
-	const usage: Usage = {
-		input: 0,
-		output: 0,
-		cacheRead: 0,
-		cacheWrite: 0,
-		totalTokens: 0,
-		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-		...tokens,
-	};
-	return calculateCost(model, usage).total;
-}
-
-export function warmBudget(model: Model<Api>, promptTokens: number, readPriceUnknown = false): WarmBudget {
-	if (!model.cost)
-		return {
-			priced: false,
-			refreshCost: 0,
-			missCost: 0,
-			refreshLimit: MAX_UNPRICED_REFRESHES,
-			writeLimit: promptTokens / 10,
-		};
-	// A cache price nobody publishes is not free: no dollar budget is built on it.
-	if (readPriceUnknown && hasPrices(model))
-		return {
-			priced: false,
-			readPriceUnknown: true,
-			refreshCost: 0,
-			missCost: 0,
-			refreshLimit: MAX_UNPRICED_REFRESHES,
-			writeLimit: promptTokens / 10,
-		};
-	const hit = price(model, { cacheRead: promptTokens });
-	// At the rates for the request's size, as Pi prices it: a price tier above a number of input tokens replaces the base.
-	const rates = ratesFor(model, promptTokens);
-	const miss = price(model, rates.cacheWrite > 0 ? { cacheWrite: promptTokens } : { input: promptTokens });
-	const priced = promptTokens > 0 && hasPrices(model);
-	const refreshCost = price(model, { cacheRead: promptTokens, output: 1 });
-	const missCost = Math.max(0, miss - hit);
-	return {
-		priced,
-		refreshCost,
-		missCost,
-		refreshLimit: priced
-			? refreshCost > 0 && missCost > refreshCost
-				? Math.floor(missCost / refreshCost)
-				: 0
-			: MAX_UNPRICED_REFRESHES,
-		writeLimit: promptTokens / 10,
-	};
-}
-
-type Rates = { input: number; output: number; cacheRead: number; cacheWrite: number };
-type TieredCost = Rates & { tiers?: (Rates & { inputTokensAbove: number })[] };
-
-/** The rates Pi prices a request of this many input tokens at (calculateCost): the highest tier it passes, else the base. */
-function ratesFor(model: Model<Api>, inputTokens: number): Rates {
-	const cost = model.cost as TieredCost;
-	let rates: Rates = cost;
-	let matched = -1;
-	for (const tier of cost.tiers ?? []) {
-		if (inputTokens > tier.inputTokensAbove && tier.inputTokensAbove > matched) {
-			rates = tier;
-			matched = tier.inputTokensAbove;
-		}
-	}
-	return rates;
-}
-
-/**
- * Whether the model has any price, in its base rates or in any price tier; without one, the budget counts refreshes
- * instead of money.
- */
-export function hasPrices(model: Model<Api>): boolean {
-	if (!model.cost) return false;
-	const cost = model.cost as TieredCost;
-	const paid = (r: Rates) => r.input > 0 || r.output > 0 || r.cacheRead > 0 || r.cacheWrite > 0;
-	return paid(cost) || (cost.tiers ?? []).some(paid);
 }
 
 /**
@@ -395,14 +309,6 @@ export interface WarmSpending {
 /** The gate: another refresh may go out while both the refresh count and the reported writes are under their limits. */
 export function gateAllows(budget: WarmBudget, spending: WarmSpending): boolean {
 	return spending.refreshes < budget.refreshLimit && spending.written < budget.writeLimit;
-}
-
-/**
- * Whether a refresh can pay for itself at all: one cache miss must pay for at least one refresh at the quote. Where it
- * does not, the extension does not take the period: Pi's own warming decides it.
- */
-export function refreshCanPay(budget: WarmBudget): boolean {
-	return budget.refreshLimit >= 1;
 }
 
 /** Whether the period's refreshes reached a limit: warming ends ("budget"), whatever the last refresh's outcome. */
