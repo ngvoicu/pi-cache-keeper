@@ -202,7 +202,11 @@ export class KeeperPinController {
 				return failLocal("ineligible", error instanceof Error ? error.message : String(error));
 			}
 			if (!verdict.ok) return failLocal("ineligible", verdict.reason);
-			if (verdict.quote.marker !== eligibility.proven.account || verdict.quote.entry !== eligibility.proven.entry)
+			if (
+				verdict.quote.marker !== eligibility.proven.account ||
+				verdict.quote.entry !== eligibility.proven.entry ||
+				verdict.quote.operation !== eligibility.operation
+			)
 				return failLocal("ineligible", "the approved quote no longer matches the proven ordinary answer");
 			const pinCache =
 				format === "messages"
@@ -223,7 +227,7 @@ export class KeeperPinController {
 			sent = true;
 			pinHeader = formatted;
 			const { account, entry, billingMode } = eligibility.proven;
-			sentPin = { marker: account, entry, billingMode };
+			sentPin = { marker: account, entry, billingMode, operation: eligibility.operation };
 			sentQuote = verdict.quote;
 
 			const nextInit: RequestInit = {

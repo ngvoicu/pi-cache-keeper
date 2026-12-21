@@ -17,6 +17,7 @@ type Ended = Pick<AssistantMessage, "stopReason" | "errorMessage"> | undefined;
 /** The pin a guarded send left with: the account, the entry and the billing mode it was quoted at. */
 export interface SentPin {
 	readonly marker: string;
+	readonly operation?: "generate-content";
 	readonly entry: string;
 	readonly billingMode: string | null;
 }
@@ -113,6 +114,8 @@ export function verifyKeeperOutcome(
 			ok: false,
 			reason: `guarded keeper receipt entry (${entry ?? "none"}) did not match pinned entry (${pin.entry})`,
 		};
+	if (pin.operation && outcome.receipt.api !== pin.operation)
+		return { ok: false, reason: "guarded keeper receipt did not confirm the quoted GenerateContent operation" };
 	if (billingMode !== pin.billingMode) {
 		return {
 			ok: false,

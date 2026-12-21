@@ -86,7 +86,10 @@ export function servingOf(
 		if (!answer?.entry) return { reason: ACCOUNT_REFUSED.noAnswerEntry };
 		const billingMode =
 			answer.billingMode !== undefined ? answer.billingMode : (found.row.billingMode ?? input.billingMode ?? null);
-		return { route: accountRoute(input.gateway, found.row), marker: found.row.account ?? null, billingMode };
+		const route = accountRoute(input.gateway, found.row);
+		if (route.kind === "provimux" && input.route.kind === "provimux" && input.route.operation)
+			route.operation = input.route.operation;
+		return { route, marker: found.row.account ?? null, billingMode };
 	}
 	if (input.route.kind === "provimux") return { reason: ACCOUNT_REFUSED.noRows };
 	return { route: input.route, marker: input.marker, billingMode: input.billingMode ?? null };

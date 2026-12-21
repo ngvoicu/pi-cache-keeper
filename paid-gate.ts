@@ -134,7 +134,7 @@ export class PaidGate {
 				return { ok: false as const, reason: REFUSED.routeChanged, halt: false };
 		}
 		const served = pinnedProven ? pinnedProven.upstreams : (ask.served ?? this.routes.servedNow(ask.model));
-		const route = this.routes.routeOf(ask.model, served);
+		const route = this.routes.routeOf(ask.model, served, undefined, elig);
 		const single = served?.length === 1 ? served[0] : undefined;
 		const marker = pinnedProven ? pinnedProven.account : (single?.account ?? null);
 		const billingMode = pinnedProven ? pinnedProven.billingMode : single ? (single.billingMode ?? null) : undefined;

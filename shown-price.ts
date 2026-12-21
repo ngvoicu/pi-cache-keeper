@@ -5,7 +5,7 @@
  */
 import { calculateCost, type Api, type Model, type Usage } from "@earendil-works/pi-ai";
 import * as R from "./readings/index.ts";
-import { reached, type PriceCard, type Route, type ShownValues } from "./shown-routes.ts";
+import { operationOf, reached, type PriceCard, type Route, type ShownValues } from "./shown-routes.ts";
 
 /** Price card used for compaction/warming savings display (falls back to inherited subscription reference rates). */
 export function savingsPrice(values: Pick<ShownValues, "price" | "reference_price">): PriceCard {
@@ -61,8 +61,13 @@ export const fullyPriced = (price: PriceCard): boolean =>
 export function priceSizes(catalog: R.ReadingsCatalog, route: Route, serviceTier: string | null = null): number[] {
 	const tier = serviceTier ?? "standard";
 	const readings = reached(catalog, route);
+	const operation = operationOf(route);
 	const rowsOfTier = (reading: R.Reading) =>
-		reading.price.text.filter((row) => row.when.service_tier === undefined || row.when.service_tier === tier);
+		reading.price.text.filter(
+			({ when }) =>
+				(when.service_tier === undefined || when.service_tier === tier) &&
+				(!operation || when.api === undefined || when.api === operation),
+		);
 	const sizes = new Set<number>();
 	for (const reading of readings) {
 		for (const row of rowsOfTier(reading)) {

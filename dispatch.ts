@@ -9,6 +9,7 @@ import {
 	entrySupportsApi,
 	implicitWrite,
 	optionValue,
+	operationOf,
 	piApiToReadingsApi,
 	priceSizes,
 	retentionValues,
@@ -62,6 +63,7 @@ export const TIER_MARGIN = 0.01;
 export const SUMMARY_SPAN = { below: 0.8, above: 1.25 } as const;
 
 export interface Quote {
+	operation?: "generate-content";
 	kind: PaidKind;
 	entry: string;
 	marker: string | null;
@@ -88,6 +90,7 @@ export const REFUSED = {
 	modelDataOff:
 		"model data from providers.dev is off (or was turned off in this session), so this extension takes no paid action; it is left to Pi",
 	noEntry: "no providers.dev entry serves the request",
+	operationMismatch: "the providers.dev entry does not list the required API",
 	noCacheData: "providers.dev publishes no cache data for the entry that serves the request",
 	severalLifetimes: "the request carries more than one cache lifetime",
 	severalAccounts: "more than one account can serve the request, so its price is not known before it leaves",
@@ -153,7 +156,7 @@ export function bodyLifetime(input: DispatchInput, entry: string): string | null
 			? (route.accounts[0]!.billing_mode ?? input.billingMode ?? null)
 			: (input.billingMode ?? null);
 	const asked = askedLifetimeFor(reading, input.carried, adds, {
-		api: input.api,
+		api: operationOf(route) ?? input.api,
 		billing_mode: billingMode,
 		claude_block: input.claudeBlock,
 	});
@@ -187,7 +190,7 @@ export function buildSituation(
 		lifetime,
 		service_tier: input.serviceTier,
 		at: input.at,
-		...(input.api ? { api: input.api } : {}),
+		api: operationOf(input.route) ?? input.api,
 		...(billingMode !== null ? { billing_mode: billingMode } : {}),
 		...(input.region !== undefined ? { region: input.region } : {}),
 		...(input.payloadRegion !== undefined ? { payload_region: input.payloadRegion } : {}),
@@ -226,6 +229,11 @@ export function mayDispatch(input: DispatchInput): Verdict {
 		const now = `${entry}${marker ? ` (account ${marker})` : ""}`;
 		return refuse(`${REFUSED.routeChanged}: ${was}, now ${now}`);
 	}
+	const reading = R.isRef(entry) ? input.data.lookup(entry) : undefined;
+	const operation = operationOf(route);
+	const api = operation ?? piApiToReadingsApi(input.api);
+	if (reading && api && !entrySupportsApi(reading, api))
+		return refuse(`${REFUSED.operationMismatch} ${api} for ${entry}`);
 	const seconds = values.lifetime_s;
 	if (input.kind === "refresh" && seconds === null) return refuse(REFUSED.lifetime);
 	if (input.kind === "refresh" && !((seconds as number) > 0)) return refuse(REFUSED.lifetimeZero);
@@ -234,14 +242,12 @@ export function mayDispatch(input: DispatchInput): Verdict {
 	const optionPrices = retentionValues(input.data, route, input.api).map((value) => {
 		const optionSituation: Situation = {
 			...situation(input.size, value),
-			...(piApiToReadingsApi(input.api) === "messages" && R.isClaudeTtl(value)
+			...(api === "messages" && R.isClaudeTtl(value)
 				? { claude_block: { ttl: value, preserved: true, eligible: true, client_default: null } }
 				: {}),
 		};
 		return shownValues(input.data, withoutAdds(route), optionSituation).price;
 	});
-	const reading = R.isRef(entry) ? input.data.lookup(entry) : undefined;
-	if (reading && input.api && !entrySupportsApi(reading, input.api)) return refuse(REFUSED.noEntry);
 	// A summary on an implicit cache (answers show only its use, and the entry publishes no write price anywhere) pays
 	// its write as plain input. A refresh there is refused for that price without halting: the summary stays allowed.
 	const asInput = { ...values.price, cache_write: values.price.input };
@@ -273,13 +279,14 @@ export function mayDispatch(input: DispatchInput): Verdict {
 	const adds = route.kind === "provimux" && route.accounts.length === 1 ? route.accounts[0]!.adds : {};
 	const asked = reading
 		? askedLifetimeFor(reading, lifetime, adds, {
-				api: input.api,
+				api,
 				billing_mode: billingMode,
 				...(blockActive ? { claude_block: input.claudeBlock } : {}),
 			})
 		: { value: lifetime };
 	const quote: Quote = {
 		kind: input.kind,
+		...(operation ? { operation } : {}),
 		entry,
 		marker,
 		serviceTier: input.serviceTier,
@@ -350,7 +357,7 @@ export const situationOf = (quote: Quote, at: string): Situation => ({
 	lifetime: quote.lifetime.value,
 	service_tier: quote.serviceTier,
 	at,
-	...(quote.api ? { api: quote.api } : {}),
+	...(quote.api ? { api: quote.operation ?? quote.api } : {}),
 	...(quote.billingMode !== undefined ? { billing_mode: quote.billingMode } : {}),
 });
 

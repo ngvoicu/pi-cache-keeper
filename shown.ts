@@ -40,6 +40,7 @@ export {
 	entrySupportsApi,
 	gatewayRoute,
 	namesOf,
+	operationOf,
 	piApiToReadingsApi,
 	piRoute,
 	piRouteProviders,
@@ -224,7 +225,7 @@ export function shownValues(catalog: R.ReadingsCatalog, route: Route, situation:
 	if (route.kind === "provimux") {
 		if (route.accounts.length === 0) return emptyValues();
 		readings = reached(catalog, route);
-		resolvedApi = defaultApiFor(readings, situation.api);
+		resolvedApi = defaultApiFor(readings, route.operation ?? situation.api);
 		resolvedRegion = resolveRegion(catalog, route, readings, situation.region, situation.payload_region);
 		const claudeBlock = resolvedApi === "messages" && !addsUnknown(route) ? situation.claude_block : undefined;
 		estimate = R.combineRoute(catalog, toRouteAccounts(route, situation.billing_mode), {

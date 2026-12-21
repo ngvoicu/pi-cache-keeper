@@ -9,6 +9,7 @@ import {
 	CLIENT_PATH,
 	defaultApiFor,
 	members,
+	operationOf,
 	piApiToReadingsApi,
 	profileBucket,
 	reached,
@@ -97,7 +98,7 @@ export function optionValue(
 ): string | null {
 	if (!canSetRetention(route, api)) return null;
 	const readings = reached(catalog, route);
-	const resolvedApi = defaultApiFor(readings, api);
+	const resolvedApi = defaultApiFor(readings, operationOf(route) ?? api);
 	const values = readings.map((reading) => {
 		const target = profile === "long" ? reading.cache.long_profile : reading.cache.short_profile;
 		if (!target) return null;
@@ -111,7 +112,7 @@ export function optionValue(
 export function retentionValues(catalog: R.ReadingsCatalog, route: Route, api?: string): string[] {
 	if (!canSetRetention(route, api)) return [];
 	const readings = reached(catalog, route);
-	const resolvedApi = defaultApiFor(readings, api);
+	const resolvedApi = defaultApiFor(readings, operationOf(route) ?? api);
 	const values = new Set<string>();
 	for (const reading of readings) {
 		for (const option of matchingOptions(reading, resolvedApi)) values.add(option.profile);
@@ -128,8 +129,11 @@ export function profileOf(
 ): "short" | "long" | undefined {
 	const profiles = members(catalog, route).map(
 		({ reading, adds, billing_mode }) =>
-			askedLifetimeFor(reading, value, adds, { ...opts, billing_mode: billing_mode ?? opts.billing_mode ?? null })
-				.profile,
+			askedLifetimeFor(reading, value, adds, {
+				...opts,
+				api: operationOf(route) ?? opts.api,
+				billing_mode: billing_mode ?? opts.billing_mode ?? null,
+			}).profile,
 	);
 	const [first] = profiles;
 	return first !== undefined && first !== null && profiles.every((p) => p === first) ? first : undefined;
@@ -142,7 +146,11 @@ export function defaultLifetimeMs(
 	opts: { api?: string; billing_mode?: string | null; claude_block?: R.ClaudeBlock } = {},
 ): number | undefined {
 	const all = members(catalog, route).map(({ reading, adds, billing_mode }) =>
-		askedLifetimeFor(reading, null, adds, { ...opts, billing_mode: billing_mode ?? opts.billing_mode ?? null }),
+		askedLifetimeFor(reading, null, adds, {
+			...opts,
+			api: operationOf(route) ?? opts.api,
+			billing_mode: billing_mode ?? opts.billing_mode ?? null,
+		}),
 	);
 	if (all.length === 0 || all.some((one) => one.unknown || one.value === null || one.retention_s === null)) {
 		return undefined;
@@ -169,7 +177,7 @@ export function carriedLifetime(
 	if (!payload) return undefined;
 	const readings = reached(catalog, route);
 	if (readings.length === 0) return undefined;
-	const resolvedApi = defaultApiFor(readings, api);
+	const resolvedApi = defaultApiFor(readings, operationOf(route) ?? api);
 	const found = new Set<string>();
 	const add = (value: unknown) => typeof value === "string" && found.add(value);
 	for (const reading of readings) {
@@ -223,7 +231,7 @@ export function retentionWire(
 	if (!canSetRetention(route, apiOrEndpoint)) return null;
 	const readings = reached(catalog, route);
 	if (readings.length === 0) return null;
-	const api = piApiToReadingsApi(apiOrEndpoint);
+	const api = operationOf(route) ?? piApiToReadingsApi(apiOrEndpoint);
 	const norm = R.normalizeFacts(api ? { api } : {});
 	const wires = readings.map((reading) => {
 		const retention = reading.cache.retention;

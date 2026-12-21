@@ -31,9 +31,17 @@ export type KeeperEligibility =
 			readonly mode: GuardedMode;
 			readonly ok: true;
 			readonly keeperUrl: string;
+			/** Upstream readings operation when it differs from the pinned Pi transport. */
+			readonly operation?: "generate-content";
 			readonly proven: ProvenAnswer & { readonly entry: R.Ref };
 	  }
-	| { readonly mode: GuardedMode; readonly ok: false; readonly reason: string };
+	| {
+			readonly mode: GuardedMode;
+			readonly ok: false;
+			readonly reason: string;
+			/** A single listed route can inform controls before a receipt authorizes a send. */
+			readonly preview?: { readonly entry: R.Ref; readonly operation: "generate-content" };
+	  };
 
 /** True when a send of this model goes pinned, eligible now or refused for why it is not. */
 export const isGuarded = (
@@ -44,7 +52,6 @@ export const isGuarded = (
 /** The keeper-pin format of a Pi API, where Provimux has one for it. */
 export const pinFormatOf = (api: string): KeeperPinFormat | undefined => adapterOf(api)?.pinFormat ?? undefined;
 
-/**
 /**
  * The Pi API of pi-provimux's own stream handler (its copy of Pi's Codex adapter). A Keeper request on it leaves pinned
  * or not at all: never unpinned, never through a handler pi-provimux does not vouch for (`keeperFetchSupportedApis`),
@@ -101,7 +108,7 @@ const modelBaseOf = (ref: string): string => ref.slice(ref.lastIndexOf("/") + 1)
 export function isSingleModelRoute(
 	route: ModelRouteView | undefined,
 	proven: Pick<ProvenAnswer, "account" | "entry">,
-): { ok: true } | { ok: false; reason: string } {
+): { ok: true; account: GatewayAccountView; route: ModelRouteView; entry: R.Ref } | { ok: false; reason: string } {
 	if (!isValidKeeperMarker(proven.account)) {
 		return { ok: false, reason: "the latest answer's account marker is not a valid keeper-pin marker" };
 	}
@@ -151,7 +158,29 @@ export function isSingleModelRoute(
 			reason: "this Provimux route spans multiple models (multi-model alias), so keeper-pin refuses it",
 		};
 	}
-	return { ok: true };
+	return { ok: true, account: own[0], route, entry: proven.entry };
+}
+
+/** Provimux pins the default Gemini endpoint (listed as null) or its exact canonical URL. */
+function nativeGemini(
+	model: Pick<Model<Api>, "id" | "api">,
+	capabilities: GatewayCapabilities | undefined,
+	{ route, account, entry }: Extract<ReturnType<typeof isSingleModelRoute>, { ok: true }>,
+): boolean {
+	return (
+		onlyPinned(model.api) &&
+		capabilities?.protocol.supported === true &&
+		capabilities.keeperOutcomesSupported &&
+		route.registeredApi === model.api &&
+		route.modelId === model.id &&
+		route.accounts.length === 1 &&
+		account.forecast?.model === model.id &&
+		account.provider === "gemini" &&
+		account.kind === "apikey" &&
+		(account.host === null || account.host === "generativelanguage.googleapis.com") &&
+		account.keeperPin.includes("responses") &&
+		entry.startsWith("google/")
+	);
 }
 
 /**
@@ -171,7 +200,8 @@ export function checkGuardedEligibility(
 	const refuse = (reason: string): KeeperEligibility => ({ mode, ok: false, reason });
 	const pinnedOnly = onlyPinned(model.api);
 	if (pinnedOnly && !sendsKeeperFetch(model, bridge)) return refuse(REFUSED.registeredHandler);
-	const keeperUrl = keeperPinUrl(bridge.getCapabilities(), format);
+	const capabilities = bridge.getCapabilities();
+	const keeperUrl = keeperPinUrl(capabilities, format);
 	if (!keeperUrl) {
 		if (pinnedOnly) return refuse(REFUSED.streamUnpinned);
 		return format === "responses" ? { mode: "unpinned_responses" } : { mode: "none" };
@@ -182,11 +212,22 @@ export function checkGuardedEligibility(
 		const listed = route?.accounts ?? [];
 		const unpinned = listed.filter((account) => !account.keeperPin.includes(format));
 		if (listed.length > 0 && unpinned.length === listed.length) return refuse(unpinnedAccounts(unpinned));
-		return refuse("no confirmed ordinary Provimux answer establishes a keeper pin for this model");
+		const reason = "no confirmed ordinary Provimux answer establishes a keeper pin for this model";
+		const forecast = pinnedOnly && listed.length === 1 ? listed[0]?.forecast : undefined;
+		if (forecast?.expected?.startsWith("google/")) {
+			const single = isSingleModelRoute(route, { account: forecast.account, entry: forecast.expected });
+			if (single.ok && nativeGemini(model, capabilities, single))
+				return { mode, ok: false, reason, preview: { entry: single.entry, operation: "generate-content" } };
+		}
+		return refuse(reason);
 	}
 	const single = isSingleModelRoute(route, proven);
 	if (!single.ok) return refuse(single.reason);
-	const own = route!.accounts.find((listed) => listed.forecast?.account === proven.account)!;
+	const own = single.account;
 	if (!own.keeperPin.includes(format)) return refuse(unpinnedAccounts([own]));
-	return { mode, ok: true, keeperUrl, proven: proven as ProvenAnswer & { readonly entry: R.Ref } };
+	const eligible = { mode, ok: true, keeperUrl, proven: { ...proven, entry: single.entry } } as const;
+	if (!pinnedOnly || (!single.entry.startsWith("google/") && own.provider !== "gemini")) return eligible;
+	if (!nativeGemini(model, capabilities, single) || proven.receipt.api !== "generate-content")
+		return refuse("the gateway has not confirmed a single native Gemini GenerateContent account for this route");
+	return { ...eligible, operation: "generate-content" };
 }

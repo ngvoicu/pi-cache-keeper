@@ -34,7 +34,7 @@ export interface GatewayRouteAccount {
 
 export type Route =
 	| { kind: "pi_key" | "pi_login"; pi_provider: string; pi_model: string; base_url?: string }
-	| { kind: "provimux"; model: string; accounts: GatewayRouteAccount[] };
+	| { kind: "provimux"; model: string; accounts: GatewayRouteAccount[]; operation?: "generate-content" };
 
 export interface Situation {
 	input_tokens: number;
@@ -110,6 +110,9 @@ export interface RouteMember {
 }
 
 export const EMPTY_CATALOG: R.ReadingsCatalog = R.createReadingsCatalog(null, [], true);
+
+/** Only a confirmed gateway transformation overrides the Pi API for V3 facts. */
+export const operationOf = (route: Route) => (route.kind === "provimux" ? route.operation : undefined);
 
 /** Map a Pi adapter API id or HTTP endpoint suffix to its providers.dev v3 reading API name. */
 export function piApiToReadingsApi(api: string | undefined): string | undefined {
@@ -235,7 +238,10 @@ export function gatewayRoute(model: { id: string }, upstreams: readonly Upstream
 }
 
 /** A gateway model described by its listed protocol-3 accounts. */
-export function accountsRoute(model: { id: string }, rows: readonly AccountRow[]): Route {
+export function accountsRoute(
+	model: { id: string },
+	rows: readonly AccountRow[],
+): Extract<Route, { kind: "provimux" }> {
 	return {
 		kind: "provimux",
 		model: model.id,

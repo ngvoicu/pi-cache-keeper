@@ -9,6 +9,7 @@ import { AnswerLedger } from "./answer-ledger.ts";
 import { toGatewayRouteSnapshot, type ProvimuxBridgeClient } from "./bridge-client.ts";
 import { describeBridgeBlock, isProvimuxApi, PROVIMUX_PROVIDER_ID, type BridgeMismatch } from "./bridge-guard.ts";
 import type { Payload } from "./cached-request.ts";
+import { checkGuardedEligibility, isGuarded, onlyPinned, type KeeperEligibility } from "./keeper-pin-eligibility.ts";
 import { REFUSED } from "./dispatch.ts";
 import { payloadTier } from "./keep-warm.ts";
 import type { AccountRow, GatewayRouteSnapshot, Upstream } from "./models-overrides.ts";
@@ -208,10 +209,24 @@ export class RouteReader {
 		model: Model<Api>,
 		served?: Upstream[],
 		subscribed: (model: Model<Api>) => boolean = this.subscriptionNow,
+		eligibility?: KeeperEligibility,
 	): Route => {
 		const gateway = this.isGatewayProvider(model.provider, model.api);
 		const modelRoute = gateway ? this.gatewayModelRoute(model.provider, model.id, model.api) : undefined;
 		const listed = modelRoute?.accounts;
+		const pin =
+			eligibility ??
+			(gateway && onlyPinned(model.api)
+				? checkGuardedEligibility(model, this.bridge, this.answers.provenAnswerOf(model))
+				: undefined);
+		const operation =
+			isGuarded(pin) &&
+			pin.ok &&
+			pin.operation &&
+			(!served ||
+				(served.length === 1 && served[0]?.account === pin.proven.account && served[0].entry === pin.proven.entry))
+				? { operation: pin.operation }
+				: {};
 		if (served) {
 			const route = gatewayRoute(model, served);
 			if (!listed || route.kind !== "provimux") return route;
@@ -224,10 +239,19 @@ export class RouteReader {
 					billing_mode: account.billing_mode ?? row.billingMode ?? null,
 				}));
 			});
-			return { ...route, accounts };
+			return { ...route, accounts, ...operation };
 		}
 		if (gateway) {
-			if (modelRoute?.accounts) return accountsRoute(model, modelRoute.accounts);
+			if (modelRoute?.accounts) {
+				const route = accountsRoute(model, modelRoute.accounts);
+				const preview = isGuarded(pin) && !pin.ok ? pin.preview : undefined;
+				if (
+					preview &&
+					this.catalog(model.provider, model.api).lookup(preview.entry)?.apis.includes(preview.operation)
+				)
+					return { ...route, operation: preview.operation };
+				return { ...route, ...operation };
+			}
 			return gatewayRoute(model, modelRoute ? [...modelRoute.upstreams, ...(modelRoute.fallbacks ?? [])] : []);
 		}
 		return piRoute(model, subscribed(model));

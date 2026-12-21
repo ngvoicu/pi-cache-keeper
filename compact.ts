@@ -194,6 +194,8 @@ export class Compactor {
 		const ask = (): Verdict => this.gate.quoteFor("summary", ctx, asked);
 		const approved = ask();
 		if (!approved.ok) return refused(approved.reason);
+		// A translated summary must still name the same account and entry at the final quote.
+		if (approved.quote.operation) asked.expected = { entry: approved.quote.entry, marker: approved.quote.marker };
 		const retentionOverride = streamRetentionOverride(retention, this.routes.allowsLong(request.model));
 		const originSessionId = this.state.sessionId;
 		const sessionId = ctx.sessionManager.getSessionId();

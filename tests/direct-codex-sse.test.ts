@@ -161,7 +161,7 @@ test("Bedrock Converse stays disabled and non-converse or empty-apis entries nev
 	);
 	const refusedNonConverse = mayDispatch({ ...common, data: nonConverse });
 	assert.equal(refusedNonConverse.ok, false);
-	assert.equal(refusedNonConverse.reason, REFUSED.noEntry);
+	assert.equal(refusedNonConverse.reason, `${REFUSED.operationMismatch} converse for amazon-bedrock/us.example.model`);
 
 	// Omitted `apis` (decoded to `[]`) must also be refused (never invent coverage for unadvertised APIs).
 	const noApisReading = summary("amazon-bedrock/us.example.model", { ...baseValues });
@@ -173,7 +173,7 @@ test("Bedrock Converse stays disabled and non-converse or empty-apis entries nev
 	);
 	const refusedEmpty = mayDispatch({ ...common, data: emptyApis });
 	assert.equal(refusedEmpty.ok, false);
-	assert.equal(refusedEmpty.reason, REFUSED.noEntry);
+	assert.equal(refusedEmpty.reason, `${REFUSED.operationMismatch} converse for amazon-bedrock/us.example.model`);
 
 	// Matching `apis: ["converse"]` approves at the pure quote layer only (adapter remains blocked).
 	const converseCat = catalogOf([summary("amazon-bedrock/us.example.model", { ...baseValues, apis: ["converse"] })]);

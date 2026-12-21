@@ -191,12 +191,14 @@ Where `pi-provimux` reports that the gateway pins OpenAI Responses (`getCapabili
 
 ## pi-provimux's own Codex stream (`provimux-codex-responses`)
 
-pi-provimux serves Codex accounts through a stream handler of its own, a copy of Pi's `openai-codex-responses` adapter. A refresh, `/compact` or summary before expiry on it leaves **pinned or not at all**:
+pi-provimux serves Codex and Gemini accounts through a stream handler of its own, a copy of Pi's `openai-codex-responses` adapter. A refresh, `/compact` or summary before expiry on it leaves **pinned or not at all**:
 
 - **Only where pi-provimux vouches for its stream:** the bridge serving the model, connected and settled, lists the API in `getCapabilities().keeperFetchSupportedApis`, so its handler sends the request through the `fetch` this extension passes. Without that (a gateway rebinding or without protocol 3, a Codex stream that could not send uncompressed, another extension's handler) it is refused as any custom stream handler (`REFUSED.registeredHandler`).
-- **Only on an account the gateway pins Responses on:** the gateway must pin Responses (`keeperPinFormats`, `keeperResponsesUrl`) and list the answering account's `keeperPin` with `"responses"` (a codex/oauth login on HTTP). An account it lists with `[]` (Devin, Gemini, a Codex login over WebSockets) is refused before any send; it is never sent unpinned.
+- **Only on an account the gateway pins Responses on:** the gateway must pin Responses (`keeperPinFormats`, `keeperResponsesUrl`) and list the answering account's `keeperPin` with `"responses"` (for example, a Codex login over HTTP). An account it lists with `[]` (Devin, a Gemini relay, a Codex login over WebSockets) is refused before any send; it is never sent unpinned.
 - **Over HTTP:** pi-provimux sends a request whose pinned permit it took over HTTP SSE through the `fetch` passed, once, whatever `PROVIMUX_TRANSPORT` says; Codex's own path, `POST /backend-api/codex/responses`, is rewritten to `POST /v1/provimux/keeper/responses` on the same origin with the pin header (no `cache`: Codex's body states no lifetime). The body must leave as plain JSON: a `Content-Encoding` header or a compressed body is refused locally. If pi-provimux does not take the permit, the stream is not called.
 - The refresh cap (16 output tokens, Codex's floor), the reuse checks (a refresh or a summary before expiry that reads nothing from the cache) and the receipt checks are those of OpenAI Responses. On an included plan, refreshes are counted against the plan, not in money.
+
+For a native Gemini API key, Keeper previews GenerateContent prices and controls on a single eligible listed account. A paid send requires an ordinary answer confirming that operation on the same account and entry. Provimux must pin Responses to Google’s Gemini API, either at its default endpoint or at `generativelanguage.googleapis.com`. The summary still uses the original Responses prefix and pin. Keeper checks the account and entry again before sending and verifies the GenerateContent receipt. A missing cache lifetime leaves warming and compaction before expiry off. You can still use `/compact` when the price and output limit are known.
 
 ## Model data (`/api/v3/readings/{provider}`) by where a model is served
 

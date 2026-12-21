@@ -595,6 +595,7 @@ const deliverGatewayReport = (bridge: ReturnType<typeof createFakeProvimuxBridge
 	if (!bridge || !report || typeof report !== "object") return;
 	const r = report as {
 		model: string;
+		api?: string;
 		upstreams?: Array<{ account?: string; entry?: string | null; billingMode?: string }>;
 	};
 	const list = r.upstreams ?? [];
@@ -605,6 +606,7 @@ const deliverGatewayReport = (bridge: ReturnType<typeof createFakeProvimuxBridge
 	const first = list[0]!;
 	bridge.emitAttributed({
 		modelId: r.model,
+		api: r.api,
 		account: first.account ?? "a.unknown",
 		entry: (first.entry ?? null) as `${string}/${string}` | null,
 		...(first.billingMode !== undefined ? { billingMode: first.billingMode } : {}),
@@ -697,6 +699,7 @@ export const useGateway = (
 		rebindPending?: boolean;
 		/** The APIs pi-provimux's own stream sends a Keeper request through the fetch passed; none where not given. */
 		keeperFetchSupportedApis?: readonly string[];
+		keeperOutcomesSupported?: boolean;
 	},
 ) => {
 	const path = readingsCachePath(dir);
@@ -708,6 +711,7 @@ export const useGateway = (
 			keeperPinFormats: setup.keeperPinFormats ?? [],
 			rebindPending: setup.rebindPending,
 			keeperFetchSupportedApis: setup.keeperFetchSupportedApis,
+			keeperOutcomesSupported: setup.keeperOutcomesSupported,
 			catalog: createReadingsCatalog(
 				disk.meta.body,
 				Object.values(disk.providers).map((p) => p.body.data),
