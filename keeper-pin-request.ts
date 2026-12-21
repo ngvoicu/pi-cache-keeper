@@ -174,6 +174,34 @@ export function decodeSyncBody(raw: BodyInit | null | undefined): { rawBody: Bod
 	}
 }
 
+/** Match the gateway's MoonshotPayload check, including cache markers on nested content parts. */
+function hasCacheControl(value: unknown): boolean {
+	if (Array.isArray(value)) return value.some(hasCacheControl);
+	if (!isPlainObject(value)) return false;
+	return (
+		Object.hasOwn(value, "prompt_cache_options") ||
+		Object.hasOwn(value, "prompt_cache_retention") ||
+		Object.hasOwn(value, "cache_control") ||
+		Object.values(value).some(hasCacheControl)
+	);
+}
+
+/** The unmodified, single-choice Responses body that the Moonshot executor can pin. */
+export function implicitMoonshotPayload(body: Payload): boolean {
+	return (
+		body.previous_response_id === undefined &&
+		body.service_tier === undefined &&
+		(body.n === undefined || body.n === 1) &&
+		!(
+			Array.isArray(body.input) &&
+			body.input.some(
+				(item) => isPlainObject(item) && (item.type === "compaction" || item.type === "compaction_trigger"),
+			)
+		) &&
+		!hasCacheControl(body)
+	);
+}
+
 /**
  * The headers a guarded request of `format` leaves with (the caller's, minus any pin, plus the gateway's
  * `Authorization` when the caller sent no key, and exactly one valid session identity), or why they are refused.

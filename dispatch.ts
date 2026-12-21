@@ -1,6 +1,8 @@
 /** Paid-action gate (`mayDispatch`): pure function of `ReadingsCatalog` + protocol-3 route facts. */
 import { adapterOf, FETCH_APIS } from "./adapters.ts";
+import type { Payload } from "./cached-request.ts";
 import { ACCOUNT_REFUSED, servingOf, type GatewayServing } from "./dispatch-account.ts";
+import { implicitMoonshotPayload } from "./keeper-pin-request.ts";
 import { sameAdds } from "./lifetime-evidence.ts";
 import * as R from "./readings/index.ts";
 import { isAzureRegion, parseAzureBindingKey } from "./route-region.ts";
@@ -21,6 +23,8 @@ import {
 	type Route,
 	type Situation,
 } from "./shown.ts";
+import type { RetentionTier } from "./retention.ts";
+import type { TranslatedOperation } from "./shown-routes.ts";
 
 export { servingOf, type GatewayServing, type ListedAccount } from "./dispatch-account.ts";
 
@@ -40,6 +44,8 @@ export interface DispatchInput {
 	size: number;
 	registeredHandler?: boolean;
 	carried: string | null;
+	payload?: Payload;
+	retention?: RetentionTier;
 	evidence: WriteEvidence;
 	serviceTier: string | null;
 	at: string;
@@ -67,7 +73,7 @@ export const SUMMARY_SPAN = { below: 0.8, above: 1.25 } as const;
 export interface Quote {
 	region?: string | null;
 	azureBindingKey?: string;
-	operation?: "generate-content";
+	operation?: TranslatedOperation;
 	kind: PaidKind;
 	entry: string;
 	marker: string | null;
@@ -95,6 +101,7 @@ export const REFUSED = {
 		"model data from providers.dev is off (or was turned off in this session), so this extension takes no paid action; it is left to Pi",
 	noEntry: "no providers.dev entry serves the request",
 	operationMismatch: "the providers.dev entry does not list the required API",
+	moonshot: "Moonshot keeper pins require a per-use refresh with implicit 5m retention and no service tier",
 	noCacheData: "providers.dev publishes no cache data for the entry that serves the request",
 	severalLifetimes: "the request carries more than one cache lifetime",
 	severalAccounts: "more than one account can serve the request, so its price is not known before it leaves",
@@ -218,6 +225,11 @@ export function mayDispatch(input: DispatchInput): Verdict {
 	const refuse = (reason: string, halt = true): Verdict => ({ ok: false, reason, halt });
 	if (!input.modelDataOn) return refuse(REFUSED.modelDataOff);
 	if (input.registeredHandler) return refuse(REFUSED.registeredHandler);
+	if (
+		operationOf(input.route) === "chat-completions" &&
+		(input.retention === "long" || (input.payload && !implicitMoonshotPayload(input.payload)))
+	)
+		return refuse(REFUSED.moonshot, false);
 	const serving = servingOf(input, false);
 	if ("reason" in serving) return refuse(serving.reason);
 	const { marker, billingMode } = serving;
@@ -306,7 +318,19 @@ export function mayDispatch(input: DispatchInput): Verdict {
 				billing_mode: billingMode,
 				...(blockActive ? { claude_block: input.claudeBlock } : {}),
 			})
-		: { value: lifetime };
+		: { value: lifetime, profile: null, retention_s: null };
+	if (
+		operation === "chat-completions" &&
+		(input.kind !== "refresh" ||
+			input.carried !== null ||
+			input.serviceTier !== null ||
+			billingMode !== null ||
+			values.raw_billing !== "per_use" ||
+			asked.value !== "5m" ||
+			asked.profile !== "short" ||
+			asked.retention_s !== 300)
+	)
+		return refuse(REFUSED.moonshot, false);
 	const quote: Quote = {
 		kind: input.kind,
 		...(input.region !== undefined ? { region: input.region } : {}),

@@ -124,9 +124,10 @@ export class PaidGate {
 		const held = this.routes.catalog(ask.model.provider, ask.model.api);
 		const isGateway = this.routes.isGatewayProvider(ask.model.provider, ask.model.api);
 		const elig = isGateway && !forLedger ? this.keeperPin?.eligibility(ask.model) : undefined;
-		if (isGuarded(elig) && !elig.ok)
-			return { ok: false as const, reason: elig.reason, halt: !elig.reason.includes("no confirmed ordinary") };
-		const pinnedProven = isGuarded(elig) && elig.ok ? elig.proven : undefined;
+		const pin = isGuarded(elig) ? elig : undefined;
+		if (pin && !pin.ok)
+			return { ok: false as const, reason: pin.reason, halt: !pin.reason.includes("no confirmed ordinary") };
+		const pinnedProven = pin?.proven;
 		if (pinnedProven && ask.served) {
 			const s = ask.served.length === 1 ? ask.served[0] : undefined;
 			if (
@@ -193,10 +194,7 @@ export class PaidGate {
 		} catch {}
 		const proven = this.routes.answers.provenAnswerOf(ask.model);
 		const receipt =
-			ask.receipt ??
-			(proven && (!served || (served.length === 1 && served[0]?.account === proven.account))
-				? proven.receipt
-				: undefined);
+			ask.receipt ?? (proven && (!served || single?.account === proven.account) ? proven.receipt : undefined);
 		const latestRec = ask.receipt
 			? ask.receipt
 			: receipt
@@ -214,6 +212,8 @@ export class PaidGate {
 			size: ask.size,
 			...(this.registeredHandlerOf(ctx, ask.model) ? { registeredHandler: true } : {}),
 			carried,
+			// Preserve the requested retention before an unsupported long tier is lowered to short.
+			...(pin?.operation ? { payload, retention: this.state.effectiveRetention() } : {}),
 			evidence: ask.evidence !== undefined ? ask.evidence : latestWrite(branch, ask.model, latestRec),
 			serviceTier: typeof payload?.service_tier === "string" ? payload.service_tier : null,
 			at: this.state.profile.start.at,

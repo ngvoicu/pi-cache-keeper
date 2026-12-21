@@ -15,6 +15,7 @@ import { adapterOf } from "./adapters.ts";
 import { REFUSED } from "./dispatch.ts";
 import { isValidKeeperMarker } from "./keeper-pin-request.ts";
 import * as R from "./readings/index.ts";
+import type { TranslatedOperation } from "./shown-routes.ts";
 import type { ProvenAnswer } from "./state-types.ts";
 
 /** The bridge mode a pinned send of each format registers its fetch under. */
@@ -32,7 +33,7 @@ export type KeeperEligibility =
 			readonly ok: true;
 			readonly keeperUrl: string;
 			/** Upstream readings operation when it differs from the pinned Pi transport. */
-			readonly operation?: "generate-content";
+			readonly operation?: TranslatedOperation;
 			readonly proven: ProvenAnswer & { readonly entry: R.Ref };
 	  }
 	| {
@@ -40,7 +41,7 @@ export type KeeperEligibility =
 			readonly ok: false;
 			readonly reason: string;
 			/** A single listed route can inform controls before a receipt authorizes a send. */
-			readonly preview?: { readonly entry: R.Ref; readonly operation: "generate-content" };
+			readonly preview?: { readonly entry: R.Ref; readonly operation: TranslatedOperation };
 	  };
 
 /** True when a send of this model goes pinned, eligible now or refused for why it is not. */
@@ -161,26 +162,42 @@ export function isSingleModelRoute(
 	return { ok: true, account: own[0], route, entry: proven.entry };
 }
 
-/** Provimux pins the default Gemini endpoint (listed as null) or its exact canonical URL. */
-function nativeGemini(
+/** Only a single, vouched Responses route can preview or confirm an upstream translation. */
+function translatedOperation(
 	model: Pick<Model<Api>, "id" | "api">,
 	capabilities: GatewayCapabilities | undefined,
 	{ route, account, entry }: Extract<ReturnType<typeof isSingleModelRoute>, { ok: true }>,
-): boolean {
-	return (
-		onlyPinned(model.api) &&
-		capabilities?.protocol.supported === true &&
-		capabilities.keeperOutcomesSupported &&
-		route.registeredApi === model.api &&
-		route.modelId === model.id &&
-		route.accounts.length === 1 &&
-		account.forecast?.model === model.id &&
+): TranslatedOperation | undefined {
+	const forecast = account.forecast;
+	if (
+		!onlyPinned(model.api) ||
+		!capabilities?.protocol.supported ||
+		!capabilities.keeperOutcomesSupported ||
+		route.registeredApi !== model.api ||
+		route.modelId !== model.id ||
+		route.accounts.length !== 1 ||
+		forecast?.model !== model.id ||
+		account.kind !== "apikey" ||
+		!account.keeperPin.includes("responses")
+	)
+		return undefined;
+
+	// Compatibility provider names are user-chosen. Only the exact Moonshot host and entry identify this route.
+	if (
+		account.host === "api.moonshot.ai" &&
+		entry.startsWith("moonshotai/") &&
+		forecast.billing_mode === null &&
+		forecast.adds &&
+		Object.keys(forecast.adds).length === 0
+	)
+		return "chat-completions";
+	if (
 		account.provider === "gemini" &&
-		account.kind === "apikey" &&
 		(account.host === null || account.host === "generativelanguage.googleapis.com") &&
-		account.keeperPin.includes("responses") &&
 		entry.startsWith("google/")
-	);
+	)
+		return "generate-content";
+	return undefined;
 }
 
 /**
@@ -214,10 +231,11 @@ export function checkGuardedEligibility(
 		if (listed.length > 0 && unpinned.length === listed.length) return refuse(unpinnedAccounts(unpinned));
 		const reason = "no confirmed ordinary Provimux answer establishes a keeper pin for this model";
 		const forecast = pinnedOnly && listed.length === 1 ? listed[0]?.forecast : undefined;
-		if (forecast?.expected?.startsWith("google/")) {
+		if (forecast?.expected) {
 			const single = isSingleModelRoute(route, { account: forecast.account, entry: forecast.expected });
-			if (single.ok && nativeGemini(model, capabilities, single))
-				return { mode, ok: false, reason, preview: { entry: single.entry, operation: "generate-content" } };
+			if (!single.ok) return refuse(reason);
+			const operation = translatedOperation(model, capabilities, single);
+			if (operation) return { mode, ok: false, reason, preview: { entry: single.entry, operation } };
 		}
 		return refuse(reason);
 	}
@@ -226,8 +244,28 @@ export function checkGuardedEligibility(
 	const own = single.account;
 	if (!own.keeperPin.includes(format)) return refuse(unpinnedAccounts([own]));
 	const eligible = { mode, ok: true, keeperUrl, proven: { ...proven, entry: single.entry } } as const;
+	const operation = translatedOperation(model, capabilities, single);
+	// A mismatched Moonshot listing or receipt must never fall through to an ordinary Responses pin.
+	if (
+		own.host === "api.moonshot.ai" ||
+		single.entry.startsWith("moonshotai/") ||
+		(pinnedOnly && proven.receipt.api === "chat-completions")
+	) {
+		if (
+			operation !== "chat-completions" ||
+			proven.receipt.account !== proven.account ||
+			proven.receipt.entry !== single.entry ||
+			proven.receipt.api !== operation ||
+			proven.receipt.billing_mode !== null ||
+			proven.billingMode !== null
+		)
+			return refuse(
+				"the gateway has not confirmed a single native Moonshot Chat Completions API key with unstated billing",
+			);
+		return { ...eligible, operation };
+	}
 	if (!pinnedOnly || (!single.entry.startsWith("google/") && own.provider !== "gemini")) return eligible;
-	if (!nativeGemini(model, capabilities, single) || proven.receipt.api !== "generate-content")
+	if (operation !== "generate-content" || proven.receipt.api !== operation)
 		return refuse("the gateway has not confirmed a single native Gemini GenerateContent account for this route");
-	return { ...eligible, operation: "generate-content" };
+	return { ...eligible, operation };
 }

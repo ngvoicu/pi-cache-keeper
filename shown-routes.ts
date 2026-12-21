@@ -32,9 +32,11 @@ export interface GatewayRouteAccount {
 	billing_mode?: string | null;
 }
 
+export type TranslatedOperation = "generate-content" | "chat-completions";
+
 export type Route =
 	| { kind: "pi_key" | "pi_login"; pi_provider: string; pi_model: string; base_url?: string }
-	| { kind: "provimux"; model: string; accounts: GatewayRouteAccount[]; operation?: "generate-content" };
+	| { kind: "provimux"; model: string; accounts: GatewayRouteAccount[]; operation?: TranslatedOperation };
 
 export interface Situation {
 	input_tokens: number;

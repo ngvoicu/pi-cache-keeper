@@ -61,8 +61,9 @@ export function askedLifetimeFor(
 	return { value, profile: profileBucket(reading, pid), retention_s: prof?.retention_s ?? null };
 }
 
-/** Pi omits cache controls on its native ChatGPT sign-in, even when the matched reading publishes them. */
+/** Neither translated Moonshot turns nor native ChatGPT sign-ins can carry published retention controls. */
 function canSetRetention(route: Route, api: string | undefined): boolean {
+	if (operationOf(route) === "chat-completions") return false;
 	return !(
 		route.kind === "pi_login" &&
 		route.pi_provider === "openai" &&

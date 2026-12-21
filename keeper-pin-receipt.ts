@@ -10,6 +10,7 @@ import type { KeeperTurnOutcome } from "./bridge-client.ts";
 import { isPlainObject } from "./cached-request.ts";
 import { isValidKeeperMarker } from "./keeper-pin-request.ts";
 import { KEEPER_BILLING_FIELD, KEEPER_RECEIPT_FIELD, type KeeperReceiptSnapshot } from "./keeper-pin-wire.ts";
+import type { TranslatedOperation } from "./shown-routes.ts";
 
 export type ReceiptVerdict = { ok: true; marker: string } | { ok: false; reason: string };
 type Ended = Pick<AssistantMessage, "stopReason" | "errorMessage"> | undefined;
@@ -17,7 +18,7 @@ type Ended = Pick<AssistantMessage, "stopReason" | "errorMessage"> | undefined;
 /** The pin a guarded send left with: the account, the entry and the billing mode it was quoted at. */
 export interface SentPin {
 	readonly marker: string;
-	readonly operation?: "generate-content";
+	readonly operation?: TranslatedOperation;
 	readonly entry: string;
 	readonly billingMode: string | null;
 }
@@ -114,8 +115,10 @@ export function verifyKeeperOutcome(
 			ok: false,
 			reason: `guarded keeper receipt entry (${entry ?? "none"}) did not match pinned entry (${pin.entry})`,
 		};
-	if (pin.operation && outcome.receipt.api !== pin.operation)
-		return { ok: false, reason: "guarded keeper receipt did not confirm the quoted GenerateContent operation" };
+	if (pin.operation && outcome.receipt.api !== pin.operation) {
+		const name = pin.operation === "chat-completions" ? "Chat Completions" : "GenerateContent";
+		return { ok: false, reason: `guarded keeper receipt did not confirm the quoted ${name} operation` };
+	}
 	if (billingMode !== pin.billingMode) {
 		return {
 			ok: false,

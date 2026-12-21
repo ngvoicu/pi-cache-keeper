@@ -406,12 +406,17 @@ export function harness(options: Options = {}) {
 	const request = (messages: unknown[], payload: unknown, answer: unknown) => {
 		emit("context_with_system", { messages });
 		if (options.bridge) emit("message_start", { message: answer });
-		else emit("before_provider_request", { payload: asSent(payload) });
+		else {
+			const body = asSent(payload);
+			if (first) firstPayload = body;
+			emit("before_provider_request", { payload: body });
+		}
 		const report = options.report ?? gatewayReport;
 		if (first && report) deliverGatewayReport(bridge, report);
 		first = false;
 		emit("message_end", { message: answer });
 	};
+	let firstPayload: unknown;
 	let first = true;
 	if (options.started) {
 		const turn = branch.splice(-2);
@@ -521,6 +526,7 @@ export function harness(options: Options = {}) {
 		warms,
 		state,
 		sent,
+		firstPayload,
 		model,
 		branch,
 		statuses,
