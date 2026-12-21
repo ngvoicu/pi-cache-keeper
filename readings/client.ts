@@ -13,7 +13,7 @@ import {
 	sameSnapshot,
 	writeDiskCacheAtomic,
 } from "./cache.ts";
-import { isProviderId } from "./guards.ts";
+import { instantKey, isProviderId } from "./guards.ts";
 import {
 	type HeldView,
 	httpTransport,
@@ -33,6 +33,7 @@ export type RoundAsk = {
 	force: boolean;
 	signal?: AbortSignal;
 	heldSnapshot: Snapshot | null;
+	/** Set when the round enters refresh, including after a fill encounters generation skew. */
 	metaRound: boolean;
 	allowDisk: () => boolean;
 };
@@ -105,8 +106,49 @@ const directRoute: RoundRouter = (run, ask) => run(ask.direct);
 const isNewerSnapshot = (candidate: Snapshot, current: Snapshot | null | undefined): boolean =>
 	!current || (!sameSnapshot(candidate, current) && !olderOrConflicting(candidate, current));
 
+function readDiskCache(path: string): ReadingsDiskCache | null {
+	try {
+		return parseDiskCache(JSON.parse(fs.readFileSync(path, "utf8")));
+	} catch {
+		return null;
+	}
+}
+
+/** Another startup scope may have saved a later generation while this one awaited the gateway. */
+export function supersededOnDisk(path: string, snapshot: Snapshot | null): boolean {
+	const disk = readDiskCache(path);
+	return disk !== null && (!snapshot || olderOrConflicting(snapshot, disk.snapshot));
+}
+
 /**
- * The readings this process holds: read once from disk, refreshed from providers.dev once they are a day old (or
+ * A fill may have landed in this scope or another since the round chose its fetch set.
+ * Merge all shards of the target generation before checking whether the result
+ * covers every still-listed provider of the older copies.
+ */
+function reconcile(next: ReadingsDiskCache, ...copies: (ReadingsDiskCache | null)[]): ReadingsDiskCache {
+	let merged = next;
+	const previouslyHeld = new Set<string>();
+	for (const held of copies) {
+		if (!held) continue;
+		if (olderOrConflicting(next.snapshot, held.snapshot)) throw new StaleGenerationError();
+		if (!sameSnapshot(next.snapshot, held.snapshot)) {
+			for (const provider of Object.keys(held.providers)) previouslyHeld.add(provider);
+			continue;
+		}
+		const heldIsLater = instantKey(held.checked_at) > instantKey(merged.checked_at);
+		const [latest, earlier] = heldIsLater ? [held, merged] : [merged, held];
+		merged = { ...latest, providers: { ...earlier.providers, ...latest.providers } };
+	}
+	for (const provider of previouslyHeld) {
+		if (!Object.hasOwn(merged.providers, provider) && merged.meta.body.directory.providers.includes(provider)) {
+			throw new IncompleteGenerationError();
+		}
+	}
+	return merged;
+}
+
+/**
+ * The readings this process holds: initialized from disk, refreshed from providers.dev once they are a day old (or
  * when a listed provider is missing), committed one at a time, and written back to disk when the caller allows.
  */
 export class ReadingsClient {
@@ -158,13 +200,10 @@ export class ReadingsClient {
 	private loadOnce(): void {
 		if (this.loaded) return;
 		this.loaded = true;
-		try {
-			const cache = parseDiskCache(JSON.parse(fs.readFileSync(this.cachePath, "utf8")));
-			if (!cache) return;
-			this.cache = cache;
-			this.persistedSignature = cacheSignature(cache);
-			this.catalog = this.rebuild(cache, true);
-		} catch {}
+		const cache = readDiskCache(this.cachePath);
+		if (!cache) return;
+		this.persistedSignature = cacheSignature(cache);
+		this.hold(cache, true);
 	}
 
 	getCatalog(): ReadingsCatalog {
@@ -180,45 +219,43 @@ export class ReadingsClient {
 		return Number.isFinite(checkedAtMs) ? checkedAtMs : undefined;
 	}
 
-	/** Writes `cache` to disk unless it is what was written last. */
-	private persist(cache: ReadingsDiskCache): void {
+	/** Save the reconciled copy only if it differs from what is currently on disk. */
+	private persist(cache: ReadingsDiskCache, disk: ReadingsDiskCache | null): void {
 		const signature = cacheSignature(cache);
-		if (signature === this.persistedSignature) return;
-		if (writeDiskCacheAtomic(this.cachePath, cache)) this.persistedSignature = signature;
+		if ((disk && cacheSignature(disk) === signature) || writeDiskCacheAtomic(this.cachePath, cache)) {
+			this.persistedSignature = signature;
+		}
 	}
 
-	/**
-	 * Folds a round's shards into the held cache, after any commit before it, leaving out a shard its source holds
-	 * none of. A round of an older generation than the held one, or of another at the same instant, is refused.
-	 */
+	private hold(cache: ReadingsDiskCache, latest: boolean): ReadingsCatalog {
+		if (this.cache && cacheSignature(this.cache) === cacheSignature(cache)) return this.catalog;
+		this.cache = cache;
+		this.catalog = this.rebuild(cache, latest);
+		return this.catalog;
+	}
+
+	/** Reconcile the fetched shards with both held copies inside the serialized commit. */
 	private commit(
 		round: MetaRound,
 		fetched: ReadonlyMap<string, ShardFetch | null>,
 		allowDisk: boolean,
 	): Promise<ReadingsCatalog> {
 		const task = this.writeChain.then(() => {
-			const previous = this.cache;
-			if (previous && olderOrConflicting(round.snapshot, previous.snapshot)) throw new StaleGenerationError();
-			const sameGeneration = previous !== null && sameSnapshot(previous.snapshot, round.snapshot);
-			const providers: Record<string, ShardFetch> = sameGeneration ? { ...previous.providers } : {};
+			const providers: Record<string, ShardFetch> = {};
 			for (const [provider, shard] of fetched) {
-				// Only listed shards requested in this round appear in fetched. A temporary
-				// absence must not replace a coherent offline copy with a thinner generation.
-				if (!sameGeneration && previous?.providers[provider] && !shard) throw new IncompleteGenerationError();
 				if (shard) providers[provider] = shard;
 			}
-			const next: ReadingsDiskCache = {
+			const staged: ReadingsDiskCache = {
 				format: READINGS_CACHE_FORMAT,
 				checked_at: round.checkedAt,
 				snapshot: round.snapshot,
 				meta: { etag: round.etag, body: round.meta },
 				providers,
 			};
-			if (allowDisk) this.persist(next);
-			if (previous && cacheSignature(previous) === cacheSignature(next)) return this.catalog;
-			this.cache = next;
-			this.catalog = this.rebuild(next, true);
-			return this.catalog;
+			const disk = readDiskCache(this.cachePath);
+			const next = reconcile(staged, disk, this.cache);
+			if (allowDisk) this.persist(next, disk);
+			return this.hold(next, true);
 		});
 		this.writeChain = task.then(ignore, ignore);
 		return task;
@@ -229,7 +266,15 @@ export class ReadingsClient {
 		const flush = this.writeChain.then(() => {
 			const current = this.cache;
 			if (!current || !allowDisk()) return;
-			this.persist(current);
+			const disk = readDiskCache(this.cachePath);
+			try {
+				const next = reconcile(current, disk);
+				this.persist(next, disk);
+				this.hold(next, this.catalog.latest);
+			} catch (error) {
+				// A deferred write can become stale or incomplete while waiting for permission.
+				if (!(error instanceof StaleGenerationError || error instanceof IncompleteGenerationError)) throw error;
+			}
 		});
 		this.writeChain = flush.then(ignore, ignore);
 		return flush;
@@ -262,16 +307,24 @@ export class ReadingsClient {
 			if (allowDisk() && cacheSignature(held) !== this.persistedSignature) await this.flushHeld(allowDisk);
 			return this.catalog;
 		}
-		const run = (source: ReadingsSource) => this.round(source, held, missing, requested, options, allowDisk);
+		const ask: RoundAsk = {
+			direct: this.direct,
+			force,
+			signal: options.signal,
+			heldSnapshot: this.cache?.snapshot ?? null,
+			metaRound: false,
+			allowDisk,
+		};
+		const run = async (source: ReadingsSource) => {
+			if (held) {
+				const filled = await this.fill(source, held, missing, options, allowDisk);
+				if (filled) return filled;
+			}
+			ask.metaRound = true;
+			return this.refresh(source, requested, held !== null, options, allowDisk);
+		};
 		try {
-			const routed = await this.route(run, {
-				direct: this.direct,
-				force,
-				signal: options.signal,
-				heldSnapshot: this.cache?.snapshot ?? null,
-				metaRound: held === null,
-				allowDisk,
-			});
+			const routed = await this.route(run, ask);
 			return routed?.catalog ?? this.catalog;
 		} catch (failure) {
 			return this.keepHeld(failure, options.signal);
@@ -291,23 +344,6 @@ export class ReadingsClient {
 			this.catalog = this.rebuild(this.cache, false);
 		}
 		return this.catalog;
-	}
-
-	/**
-	 * One whole round against `source`. With a fresh held cache it loads the listed providers that cache lacks; without
-	 * one, or once a shard has moved on to another generation, it asks `/meta` and the shards the round needs.
-	 */
-	private async round(
-		source: ReadingsSource,
-		freshHeld: ReadingsDiskCache | null,
-		missing: readonly string[],
-		requested: readonly string[],
-		options: EnsureProvidersOptions,
-		allowDisk: () => boolean,
-	): Promise<RoundOutcome> {
-		if (!freshHeld) return this.refresh(source, requested, false, options, allowDisk);
-		const filled = await this.fill(source, freshHeld, missing, options, allowDisk);
-		return filled ?? this.refresh(source, requested, true, options, allowDisk);
 	}
 
 	/**
