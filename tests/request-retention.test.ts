@@ -15,7 +15,7 @@ import {
 	viaRealAdapter,
 	withRetention,
 } from "./keep-warm-cases.ts";
-import { clock, dir, fresh, harness, PMX_ACCOUNT, useGateway } from "./keep-warm-harness.ts";
+import { clock, clockText, dir, fresh, harness, HOUR, PMX_ACCOUNT, useGateway } from "./keep-warm-harness.ts";
 import { catalogOf, store, summary, writeStore, type EntryValues } from "./data-fixture.ts";
 import { publishedOverride } from "../published-override.ts";
 import * as R from "../readings/index.ts";
@@ -419,7 +419,7 @@ test("a published option measured under its value is timed on what is published:
 	// The countdown and the tier at the published 25 min; the request as it states its option, no warning.
 	assert.equal(
 		footer,
-		"cache warm · 25m left · keep-warm 2h until 04:00, 0 of 8 refreshes · short 25m (in use) · long 12h · sent 30m · api $2/$8 per M",
+		`cache warm · 25m left · keep-warm 2h until ${clockText(Date.now() + 2 * HOUR)}, 0 of 8 refreshes · short 25m (in use) · long 12h · sent 30m · api $2/$8 per M`,
 	);
 	assert.doesNotMatch(footer, /⚠/, "no warning: the request states the option the countdown is published for");
 	await h.idle(1_600_000);
