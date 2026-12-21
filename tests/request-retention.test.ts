@@ -20,7 +20,8 @@ import { catalogOf, store, summary, writeStore, type EntryValues } from "./data-
 import { publishedOverride } from "../published-override.ts";
 import * as R from "../readings/index.ts";
 import { type RetentionWire, withRetentionSettings } from "../cached-request.ts";
-import { withOneLifetime } from "../request-retention.ts";
+import { RouteReader } from "../route-reader.ts";
+import { bindRequestRetention, withOneLifetime } from "../request-retention.ts";
 import { gatewayRoute, piRoute, retentionWire, shownValues } from "../shown.ts";
 
 /** The pinned v3 examples (tests/fixtures/examples.json) as a catalog. */
@@ -561,5 +562,77 @@ test("a retention note only attributes checked sources to providers.dev", () => 
 		});
 		assert.equal(values.lifetime_s, 300);
 		assert.equal(sourceWords(values.rely_on_source), words);
+	}
+});
+
+test("Pi's canonical OpenAI sign-in omits retention and output limits even with a single matching reading", async (t) => {
+	noNetwork(t);
+	withRetention(t, undefined);
+	const { streamSimple } = await import("@earendil-works/pi-ai/api/openai-responses");
+	const models = [
+		"gpt-6-astra-healthcare",
+		"gpt-6.1-sol-healthcare",
+		"gpt-6.2-astra-healthcare",
+		"gpt-6.2-sol-healthcare",
+	].map((id) => MODELS.openai[id]);
+	const catalog = catalogOf(models.map((model) => summary(`openai/${model.id}`, GPT_DATA)));
+	for (const login of [true, false]) {
+		const ctx = {
+			modelRegistry: {
+				runtime: { streamSimple },
+				isUsingOAuth: () => login,
+				getProvider: () => ({ auth: { oauth: { isSubscription: true } } }),
+			},
+		};
+		const state = {
+			lastCtx: ctx,
+			sessionId: "s1",
+			interactive: true,
+			config: { modelData: true, keepWarmMinutes: 0 },
+			effectiveRetention: () => "long",
+			profile: { start: { at: "2026-12-01T12:00:00Z" } },
+			codexSse: { observeOrdinaryCall: () => undefined },
+		};
+		const routes = new RouteReader(state as never, {} as never);
+		routes.catalog = () => catalog;
+		routes.isGatewayProvider = () => false;
+		for (const tier of ["plain", "short", "long"] as const) {
+			const release =
+				tier === "plain" ? () => {} : bindRequestRetention(ctx as never, "fixture", state as never, routes);
+			try {
+				for (const model of models) {
+					const label = `${model.id} login=${login} ${tier}`;
+					assert.equal(routes.longFor(model)?.value, login ? undefined : "12h", label);
+					assert.equal(routes.allowsLong(model), !login, label);
+					const bodies: Record<string, unknown>[] = [];
+					await ctx.modelRegistry.runtime
+						.streamSimple(model, piContext() as never, {
+							sessionId: "s1",
+							apiKey: login ? "fixture" : "sk-fixture",
+							maxRetries: 0,
+							maxTokens: 16_000,
+							...(tier === "plain" ? {} : { cacheRetention: tier }),
+							fetch: async (_input, init) => {
+								bodies.push(JSON.parse(String(init?.body)));
+								throw new Error("offline");
+							},
+						})
+						.result();
+					assert.equal(bodies.length, 1, label);
+					const body = bodies[0]!;
+					assert.equal(body.max_output_tokens, login ? undefined : 16_000, label);
+					if (login || tier === "plain")
+						assert.deepEqual(lifetimes(body), { options: undefined, retention: undefined }, label);
+					else
+						assert.deepEqual(
+							lifetimes(body),
+							{ options: { ttl: tier === "long" ? "12h" : "30m" }, retention: undefined },
+							label,
+						);
+				}
+			} finally {
+				release();
+			}
+		}
 	}
 });

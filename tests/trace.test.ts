@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { formatCacheStatus, formatRemaining } from "../format.ts";
-import type { CompactTrace, TraceRecord, TraceUsage, WarmTrace } from "../trace.ts";
+import type { DataTrace, CompactTrace, TraceRecord, TraceUsage, WarmTrace } from "../trace.ts";
 import { comparison, describeTrace, traceDetails } from "../trace-log.ts";
 import { noticeOf, stopLabel, SWITCHED_OFF } from "../warm-notice.ts";
 
@@ -732,5 +732,24 @@ test("round 2, the card details: a cost recorded on a subscription route reads A
 			cold: { model: "proxy/gpt-4o-mini", via: "sub", skipped: "it returned no summary text" },
 		}),
 		"subscription",
+	);
+});
+
+test("data traces name the refreshed sources and report file updates only for changed model overrides", () => {
+	const describe = (event: DataTrace) => describeTrace({ ...event, session: "s", at: "2026-12-01T12:00:00Z" });
+	assert.match(
+		describe({ event: "data", source: "gateway", action: "failed", reason: "offline" }),
+		/model data from the Provimux gateway: failed, offline$/,
+	);
+	for (const source of ["direct", "gateway", "both"] as const) {
+		const text = describe({ event: "data", source, action: "updated", models: 0 });
+		assert.match(text, /updated$/);
+		assert.doesNotMatch(text, /models.json|0 models/);
+		assert.equal(text.includes("providers.dev"), source !== "gateway");
+		assert.equal(text.includes("the Provimux gateway"), source !== "direct");
+	}
+	assert.match(
+		describe({ event: "data", source: "direct", action: "updated", models: 1 }),
+		/model data from providers.dev: 1 model updated in models.json$/,
 	);
 });

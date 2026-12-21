@@ -276,7 +276,7 @@ export class CodexSseTracker {
 	/** Wrap a single Keeper Codex SSE send with exact account, header, URL, body, single-POST, and no-redirect checks. */
 	prepareKeeperSend(
 		baseFetch: typeof fetch,
-		beforeSend: () => string | undefined,
+		beforeSend: (body: Payload) => string | undefined,
 		model: Model<Api>,
 		sessionId: string | undefined,
 		getBuiltPayload: () => Payload | undefined,
@@ -313,7 +313,7 @@ export class CodexSseTracker {
 				) {
 					throw new Error(CODEX_REFUSED.changedOrInvalid);
 				}
-				const why = beforeSend();
+				const why = beforeSend(decoded);
 				if (why) throw new Error(why);
 				const res = await baseFetch(input, { ...init, redirect: "error" });
 				if (res.redirected || (res.url !== "" && res.url !== CODEX_SSE_URL)) {

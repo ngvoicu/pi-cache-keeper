@@ -18,6 +18,7 @@ import {
 	checkpointSummary,
 	keptStart,
 	summaryInstruction,
+	summaryLimitFailure,
 	summaryPayload,
 	type Payload,
 	type PrefixMismatch,
@@ -42,6 +43,7 @@ import {
 	type GuardedDispatchHandle,
 	type KeeperPinController,
 } from "./keeper-pin.ts";
+import { decodeSyncBody } from "./keeper-pin-request.ts";
 import { dispatchStream, sendChecked, withEstimate, type PaidGate } from "./paid-gate.ts";
 import {
 	BYPASSED_SEND,
@@ -207,21 +209,16 @@ export class Compactor {
 		let refusedAtSend: string | undefined;
 		let leftThroughSend = false;
 		let sentQuote: Quote = approved.quote;
-		const checkAtSend = () => {
+		const checkSummary = (body: Payload | undefined) => {
 			throwIfExpired();
 			const atSend = ask();
 			if (!atSend.ok) {
 				refusedAtSend = atSend.reason;
 				return atSend.reason;
 			}
-			const differs = this.gate.sentLifetimeDiffers(
-				"summary",
-				ctx,
-				asked,
-				request.payload,
-				outgoing,
-				atSend.quote.entry,
-			);
+			const differs =
+				summaryLimitFailure(request.model.api, body, MIN_SUMMARY_TOKENS, maxTokens) ??
+				this.gate.sentLifetimeDiffers("summary", ctx, asked, request.payload, outgoing, atSend.quote.entry);
 			if (differs) refusedAtSend = differs;
 			else sentQuote = atSend.quote;
 			return differs;
@@ -231,18 +228,15 @@ export class Compactor {
 		let responsesGuard: ReturnType<KeeperPinController["prepareResponses"]> | undefined;
 		let codexGuard: KeeperCodexHandle | undefined;
 		let responsesUpstreams: QuoteAsk["served"];
-		const checkedFetch = sendChecked(checkAtSend, () => {
+		const checkAtSend = (body: RequestInit["body"]) => checkSummary(decodeSyncBody(body)?.parsed);
+		const markSent = () => {
 			leftThroughSend = true;
-		});
+		};
+		const checkedFetch = sendChecked(checkAtSend, markSent);
 		if (isCodex) {
 			const prepared = this.state.codexSse.prepareKeeperSend(
-				sendChecked(
-					() => undefined,
-					() => {
-						leftThroughSend = true;
-					},
-				),
-				checkAtSend,
+				sendChecked(() => undefined, markSent),
+				checkSummary,
 				request.model,
 				sessionId,
 				() => outgoing,
@@ -271,14 +265,9 @@ export class Compactor {
 				model: request.model,
 				sessionId,
 				reservation: reserved.reservation,
-				baseFetch: sendChecked(
-					() => refusedAtSend,
-					() => {
-						leftThroughSend = true;
-					},
-				),
-				beforeSend: () => {
-					const why = checkAtSend();
+				baseFetch: sendChecked(() => refusedAtSend, markSent),
+				beforeSend: (body) => {
+					const why = checkSummary(body);
 					return why ? { ok: false, reason: why } : { ok: true, quote: sentQuote };
 				},
 				onKeeperOutcome: onKeeperPaid,

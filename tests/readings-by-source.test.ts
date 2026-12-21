@@ -14,6 +14,7 @@ import test from "node:test";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { createCacheKeeperExtension, resetProfileRuntime } from "../index.ts";
 import * as R from "../readings/index.ts";
+import { readTraces } from "../trace.ts";
 import { getProfileRuntime } from "../runtime.ts";
 import { createFakeProvimuxBridge, type FixtureRoute, store, summary } from "./data-fixture.ts";
 
@@ -462,6 +463,8 @@ for (const real of [false, true]) {
 				);
 			}
 			if (UNREAD.includes(gateway)) {
+				const failure = readTraces(s.dir, "s1", 20).findLast((record) => record.event === "data");
+				assert.ok(failure?.event === "data" && failure.action === "failed" && failure.source === "gateway");
 				assert.match(
 					said,
 					/could not fetch the model data from the Provimux gateway: pi-provimux holds none/,

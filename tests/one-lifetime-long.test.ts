@@ -219,7 +219,7 @@ test("a 12-hour system-first turn on Provimux GPT-6.3 Astra under long: the turn
 		stream: (o) => ({
 			result: async () => {
 				const summary = o.maxTokens !== 1;
-				const payload = await o.onPayload(rebuilt(ASTRA.api, sent, summary));
+				const payload = await o.onPayload(rebuilt(ASTRA.api, sent, Number(o.maxTokens)));
 				const answer = pinnedAnswer(() => h.gateway, wire, { model: ASTRA_ID, entry: `openai/${ASTRA_ID}` });
 				const response = await sendResponses(o.fetch as typeof fetch, payload, String(o.sessionId), answer);
 				if (!response.ok)
@@ -329,7 +329,7 @@ test("a gateway confirmed only after a first turn sent at Pi's 30 minutes under 
 			stream: (o) => ({
 				result: async () => {
 					const summary = o.maxTokens !== 1;
-					const payload = await o.onPayload(rebuilt(ASTRA.api, latest(), summary));
+					const payload = await o.onPayload(rebuilt(ASTRA.api, latest(), Number(o.maxTokens)));
 					const answer = pinnedAnswer(() => h.gateway, wire, { model: ASTRA_ID, entry: `openai/${ASTRA_ID}` });
 					const response = await sendResponses(o.fetch as typeof fetch, payload, String(o.sessionId), answer);
 					if (!response.ok)

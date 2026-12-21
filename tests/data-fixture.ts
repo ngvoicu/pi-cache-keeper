@@ -917,12 +917,12 @@ export function createFakeProvimuxBridge(
 }
 
 /** Adapter send simulation through `options.fetch` without hitting the network. */
-export async function sendThrough(options: { fetch?: typeof fetch } | undefined): Promise<void> {
+export async function sendThrough(options: { fetch?: typeof fetch } | undefined, payload?: unknown): Promise<void> {
 	if (!options?.fetch) return;
 	const real = globalThis.fetch;
 	globalThis.fetch = (async () => new Response("{}")) as typeof fetch;
 	try {
-		await options.fetch("https://fixture.invalid/v1/messages", { method: "POST" });
+		await options.fetch("https://fixture.invalid/v1/messages", { method: "POST", body: JSON.stringify(payload) });
 	} finally {
 		globalThis.fetch = real;
 	}

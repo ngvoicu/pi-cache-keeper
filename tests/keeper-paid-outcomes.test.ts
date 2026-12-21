@@ -427,7 +427,7 @@ async function runResponsesKeeperScenario(
 								]
 							: [{ role: "user", content: "Explain module layout." }],
 					};
-					options.onPayload?.(payload);
+					const body = JSON.stringify((await options.onPayload?.(payload)) ?? payload);
 					const prevFetch = globalThis.fetch;
 					globalThis.fetch = (async () => {
 						if (isSummary) {
@@ -440,7 +440,7 @@ async function runResponsesKeeperScenario(
 						return new Response("{}");
 					}) as typeof fetch;
 					try {
-						await options.fetch?.("http://127.0.0.1:19111/v1/responses", { method: "POST" });
+						await options.fetch?.("http://127.0.0.1:19111/v1/responses", { method: "POST", body });
 					} finally {
 						globalThis.fetch = prevFetch;
 					}

@@ -161,11 +161,20 @@ export function describeTrace(record: TraceRecord): string {
 				return `${time} cache expires in ${record.secondsLeft}s: left to Pi's own warming from now, ${record.reason}`;
 			return `${time} cache expires in ${record.secondsLeft}s: not keeping it warm, ${record.reason}`;
 		}
-		case "data":
-			if (record.action === "failed") return `${time} model data from providers.dev: failed, ${record.reason}`;
-			return record.action === "updated"
-				? `${time} model data from providers.dev: ${record.models} model${record.models === 1 ? "" : "s"} updated in models.json`
-				: `${time} model data from providers.dev: nothing to change`;
+		case "data": {
+			const source =
+				record.source &&
+				{
+					direct: "providers.dev",
+					gateway: "the Provimux gateway",
+					both: "providers.dev and the Provimux gateway",
+				}[record.source];
+			const label = source ? `${time} model data from ${source}` : `${time} model data`;
+			if (record.action === "failed") return `${label}: failed, ${record.reason}`;
+			if (record.models > 0)
+				return `${label}: ${record.models} model${record.models === 1 ? "" : "s"} updated in models.json`;
+			return `${label}: ${record.action === "updated" ? "updated" : "nothing to change"}`;
+		}
 		case "full": {
 			const mark =
 				record.tokens === undefined

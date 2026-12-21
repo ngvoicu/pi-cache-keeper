@@ -274,17 +274,19 @@ export function reloadStopped(h: ReturnType<typeof harness>, t: { after: (fn: ()
 	t.after(() => h.emit("session_shutdown"));
 }
 
-/** What the format's adapter builds from the captured request: a summary after its own message array, or a refresh. */
 /** The request Pi's adapter builds again from `sent`: a refresh, or a summary with its instruction after the messages. */
-export function rebuilt(api: string, sent: Record<string, unknown>, summary: boolean): Record<string, unknown> {
+export function rebuilt(api: string, sent: Record<string, unknown>, maxTokens: number): Record<string, unknown> {
 	const row = adapterOf(api)!;
 	const key = row.prefixKey;
-	if (summary) {
+	if (maxTokens !== 1) {
 		const instruction =
 			key === "contents"
 				? { role: "user", parts: [{ text: "Summarize." }] }
 				: { role: "user", content: "Summarize." };
-		return { ...sent, [key]: [...(sent[key] as unknown[]), instruction] };
+		const limit = row.limitPaths.find(([field]) => field in sent) ?? row.limitPaths[0]!;
+		const [field, nested] = limit;
+		const value = nested ? { ...(sent[field] as object), [nested]: maxTokens } : maxTokens;
+		return { ...sent, [field]: value, [key]: [...(sent[key] as unknown[]), instruction] };
 	}
 	// The one-token limit where the request carries one, and its own per-request values (a new abort signal).
 	const fresh = (path: readonly string[], value: unknown, into: Record<string, unknown>): Record<string, unknown> => {
@@ -324,8 +326,13 @@ export function withCompaction(
 				if (summary && standIn.lookupMs) mock.timers.tick(standIn.lookupMs);
 				let payload: unknown;
 				try {
-					payload = await o.onPayload(rebuilt(h.model.api, h.sent, summary));
-					await sendThrough(o as never);
+					payload = await o.onPayload(rebuilt(h.model.api, h.sent, Number(o.maxTokens)));
+					// Gemini's SDK moves the generation settings out of Pi's config before fetch.
+					const body =
+						h.model.api === "google-generative-ai" || h.model.api === "google-vertex"
+							? { generationConfig: (payload as { config: unknown }).config }
+							: payload;
+					await sendThrough(o as never, body);
 				} catch (error) {
 					return {
 						stopReason: "error",

@@ -203,16 +203,18 @@ export interface WarmTrace extends TimerContext {
 	running?: true;
 }
 
-export interface DataTrace {
-	event: "data";
-	/** "updated": models.json changed; "unchanged": it already held the data; "failed": providers.dev or models.json could not be read. */
-	action: "updated" | "unchanged" | "failed";
-	reason?: string;
-	/** How many models' entries in models.json changed. */
-	models?: number;
-	dataset?: string;
-	downloaded?: boolean;
-}
+export type DataSource = "direct" | "gateway" | "both" | null;
+
+export type DataTrace = { event: "data"; source: DataSource } & (
+	| { action: "failed"; reason: string }
+	| {
+			action: "updated" | "unchanged";
+			/** Only direct overrides change models.json. Provider or match changes can update data alone. */
+			models: number;
+			dataset?: string;
+			downloaded?: boolean;
+	  }
+);
 
 export type TraceEvent = CompactTrace | ResultTrace | FailedTrace | ExpiryTrace | FullTrace | WarmTrace | DataTrace;
 export type TraceRecord = TraceEvent & { at: string; session: string };

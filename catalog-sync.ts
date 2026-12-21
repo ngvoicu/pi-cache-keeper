@@ -358,6 +358,7 @@ export class CatalogSync {
 				current = before === after ? after : `Before: ${before}\nNext start: ${after}`;
 			}
 			return {
+				source: gatewayRound ? (directRound ? "both" : "gateway") : directRound ? "direct" : null,
 				models,
 				dataset: datasets.length > 0 ? [...new Set(datasets)].join(", ") : undefined,
 				downloaded: rounds.some(snapshotMoved) || providers.length > 0,
@@ -385,6 +386,7 @@ export class CatalogSync {
 				const changed = summary.models > 0 || summary.providers.length > 0 || summary.matchChanged;
 				this.state.trace(ctx, {
 					event: "data",
+					source: summary.source,
 					action: changed ? "updated" : "unchanged",
 					models: summary.models,
 					dataset: summary.dataset,
@@ -397,7 +399,9 @@ export class CatalogSync {
 			if (error instanceof RefreshAborted || !this.state.config.modelData) return;
 			const reason = error instanceof Error ? error.message : String(error);
 			ifSessionAlive(() => {
-				this.state.trace(ctx, { event: "data", action: "failed", reason });
+				const source =
+					error instanceof AggregateError ? "both" : error instanceof GatewayReadingsUnread ? "gateway" : "direct";
+				this.state.trace(ctx, { event: "data", source, action: "failed", reason });
 				if (ctx.hasUI && announce) ctx.ui.notify(failureNotice(error, this.state.agentDir), "warning");
 			});
 		}

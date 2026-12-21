@@ -1,15 +1,8 @@
 import { adapterOf, type PayloadPath } from "./adapters.ts";
 import { codexReasoningEffort, hasContinuationId } from "./codex-wire.ts";
-import { isPlainObject, type Payload } from "./cached-request.ts";
+import { isPlainObject, type Payload, valueAt } from "./cached-request.ts";
 import { cacheInstructions } from "./cache-sites.ts";
 import type * as R from "./readings/index.ts";
-
-/** The value at `path` in a payload, or undefined. */
-function valueAt(payload: Payload, path: PayloadPath): unknown {
-	let node: unknown = payload;
-	for (const key of path) node = isPlainObject(node) ? node[key] : undefined;
-	return node;
-}
 
 /** A copy of `payload` with `value` at `path` (removed where undefined); the objects along the path are copied. */
 function withValueAt(payload: Payload, path: PayloadPath, value: unknown): Payload {

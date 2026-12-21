@@ -60,6 +60,16 @@ export function askedLifetimeFor(
 	return { value, profile: profileBucket(reading, pid), retention_s: prof?.retention_s ?? null };
 }
 
+/** Pi omits cache controls on its native ChatGPT sign-in, even when the matched reading publishes them. */
+function canSetRetention(route: Route, api: string | undefined): boolean {
+	return !(
+		route.kind === "pi_login" &&
+		route.pi_provider === "openai" &&
+		route.base_url === "https://api.openai.com/v1" &&
+		piApiToReadingsApi(api) === "responses"
+	);
+}
+
 function matchingOptions(reading: R.Reading, api: string | undefined): R.RetentionOption[] {
 	const opts = reading.cache.retention.options;
 	if (!api) return [...opts];
@@ -85,6 +95,7 @@ export function optionValue(
 	profile: "short" | "long",
 	api?: string,
 ): string | null {
+	if (!canSetRetention(route, api)) return null;
 	const readings = reached(catalog, route);
 	const resolvedApi = defaultApiFor(readings, api);
 	const values = readings.map((reading) => {
@@ -98,6 +109,7 @@ export function optionValue(
 
 /** Every distinct option value of `cache.retention` on the readings the route reaches. */
 export function retentionValues(catalog: R.ReadingsCatalog, route: Route, api?: string): string[] {
+	if (!canSetRetention(route, api)) return [];
 	const readings = reached(catalog, route);
 	const resolvedApi = defaultApiFor(readings, api);
 	const values = new Set<string>();
@@ -208,6 +220,7 @@ export function retentionWire(
 	apiOrEndpoint: string | undefined,
 	tier: "short" | "long",
 ): RetentionWire | null {
+	if (!canSetRetention(route, apiOrEndpoint)) return null;
 	const readings = reached(catalog, route);
 	if (readings.length === 0) return null;
 	const api = piApiToReadingsApi(apiOrEndpoint);

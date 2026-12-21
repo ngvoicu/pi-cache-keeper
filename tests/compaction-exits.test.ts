@@ -224,11 +224,11 @@ function harness(o: Options = {}) {
 			const result = (async () => {
 				const how = o.sessionAnswer ?? "summary";
 				if (how instanceof Error) throw how;
-				await options.onPayload?.({
+				const payload = await options.onPayload?.({
 					...sent,
 					messages: [...sent.messages, { role: "user", content: "Summarize." }],
 				});
-				await sendThrough(options);
+				await sendThrough(options, payload);
 				if (how === "summary")
 					return {
 						...answer("The cached summary."),

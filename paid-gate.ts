@@ -49,11 +49,11 @@ export const dispatchCompact = (
 
 /** Checked transport wrapper: re-evaluates `check()` synchronously before calling `fetch`. */
 export const sendChecked =
-	(check: () => string | undefined, sent: () => void, own?: typeof fetch) =>
+	(check: (body: RequestInit["body"]) => string | undefined, sent: () => void, own?: typeof fetch) =>
 	(input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
 		let why: string | undefined;
 		try {
-			why = check();
+			why = check(init?.body);
 		} catch (error) {
 			why = error instanceof Error ? error.message : String(error);
 		}

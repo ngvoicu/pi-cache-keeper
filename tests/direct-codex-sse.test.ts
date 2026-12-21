@@ -614,7 +614,7 @@ test("Direct Codex explicit SSE enables keep-warm, /compact, and compact-before-
 						: isKeeper
 							? {
 									...basePayload,
-									max_output_tokens: 8192,
+									max_output_tokens: opts.maxTokens,
 									input: [...(basePayload.input as unknown[]), { role: "user", content: "Summarize" }],
 								}
 							: basePayload;

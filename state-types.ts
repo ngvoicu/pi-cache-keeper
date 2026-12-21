@@ -12,7 +12,7 @@ import { warmLeadMs, type requestCache, type WarmBudget, type WarmSpending } fro
 import type { Upstream } from "./models-overrides.ts";
 import type * as R from "./readings/index.ts";
 import type { WithoutHit } from "./runtime.ts";
-import type { TimerContext, TraceUsage, WarmStop } from "./trace.ts";
+import type { DataSource, TimerContext, TraceUsage, WarmStop } from "./trace.ts";
 import type { WarmPhase } from "./warm-period.ts";
 
 export interface CapturedRequest {
@@ -102,6 +102,7 @@ export interface Asked {
 }
 
 export interface DataSummary {
+	source: DataSource;
 	models: number;
 	dataset: string | undefined;
 	downloaded: boolean;

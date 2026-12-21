@@ -6,7 +6,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { ADAPTERS } from "../adapters.ts";
-import { messageArrayKey, summaryPayload, type Payload } from "../cached-request.ts";
+import { messageArrayKey, summaryLimitFailure, summaryPayload, type Payload } from "../cached-request.ts";
+import { decodeSyncBody } from "../keeper-pin-request.ts";
 import { limitWithinCap, outputLimitPath, warmPayload } from "../keep-warm.ts";
 
 const STOPPED = "stopped at the transport: nothing is sent in tests";
@@ -63,6 +64,7 @@ for (const api of [
 		const system = (text: string) => ({ role: "system", content: text, timestamp: 0 });
 		const turn = { messages: [system("You help."), user("Hi.", 1), answer, user("Go on.", 3)] };
 		const sent: string[] = [];
+		let body: Payload | undefined;
 		const send = async (
 			context: { messages: unknown[] },
 			maxTokens: number,
@@ -79,7 +81,8 @@ for (const api of [
 					sessionId: "s1",
 					signal: new AbortController().signal,
 					onPayload: (params: Payload) => (payload = rebuild(params)),
-					fetch: async (url: unknown) => {
+					fetch: async (url: unknown, init?: RequestInit) => {
+						body = decodeSyncBody(init?.body)?.parsed;
 						sent.push(String(url));
 						throw new Error(STOPPED);
 					},
@@ -120,6 +123,7 @@ for (const api of [
 			built = summaryFields(params);
 			return "payload" in built ? built.payload : params;
 		});
+		assert.equal(summaryLimitFailure(api, body, 16_000, 16_000), undefined);
 		assert.ok(built && "payload" in built, built && "reason" in built ? built.reason : "built");
 		assert.equal((built.payload[key!] as unknown[]).length, (captured[key!] as unknown[]).length + 1);
 

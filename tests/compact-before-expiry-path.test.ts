@@ -7,6 +7,7 @@ import { REFUSED } from "../dispatch.ts";
 import { comparison, describeTrace } from "../trace-log.ts";
 import type { EntryValues, FixtureReading } from "./data-fixture.ts";
 import * as h from "./keep-warm-harness.ts";
+import { adapterPayload, MODELS } from "./keep-warm-cases.ts";
 
 const MEASURED: EntryValues = {
 	window: 1_000_000,
@@ -47,7 +48,7 @@ const responsesSent = (trailingEffort = false) => ({
 const STARTED = 1_000 + 1_780_000;
 
 interface PathCase {
-	model: { provider: string; id: string; api: string };
+	model: { provider: string; id: string; api: string; baseUrl?: string };
 	reading: FixtureReading;
 	/** Other models' readings on disk beside the model's own. */
 	others?: FixtureReading[];
@@ -60,6 +61,9 @@ interface PathCase {
 	drift?: { at: "payload" | "fetch"; settings: Record<string, unknown> };
 	/** `/compact` once the answer settled, rather than the timer's trigger. */
 	manual?: boolean;
+	tokensBefore?: number;
+	/** Override the limit after onPayload. Null simulates serialization without an output field. */
+	serializedLimit?: number | null;
 	/** Sets up the Provimux gateway the model is served through (keep-warm-harness.ts's `useGateway`). */
 	gateway?: () => void;
 	/** What happens once the answer settled, before the idle hour. */
@@ -85,11 +89,20 @@ async function compactPath(c: PathCase) {
 	const trailing = prefix.at(-1) as { type?: string } | undefined;
 	const summaries: { at: number; options: Record<string, unknown> }[] = [];
 	let wire = 0;
+	let approved: unknown;
+	const tokensBefore = c.tokensBefore ?? 600_000;
+	const limitKey =
+		key === "input"
+			? "max_output_tokens"
+			: "max_completion_tokens" in c.sent
+				? "max_completion_tokens"
+				: "max_tokens";
 	let compaction: Promise<unknown> | undefined;
 	const run = h.harness({
 		model: c.model,
 		sent: c.sent,
-		answer: { cacheRead: 600_000, cacheWrite: 0 },
+		cached: tokensBefore,
+		answer: { cacheRead: tokensBefore, cacheWrite: 0 },
 		stream: (o) => ({
 			result: async () => {
 				if (c.drift?.at === "payload") h.settings({ ...config, ...c.drift.settings });
@@ -97,12 +110,18 @@ async function compactPath(c: PathCase) {
 				const head = trailing?.type === "configuration_update" ? prefix.slice(0, -1) : prefix;
 				const messages = [...head, { role: "user", content: "Summarize." }];
 				try {
-					const payload = await o.onPayload({
+					approved = o.maxTokens;
+					const built = await o.onPayload({
 						...c.sent,
+						[limitKey]: o.maxTokens,
 						// The model in use, which may have changed since the first answer.
 						model: (run.ctx.model as { id: string }).id,
 						[key]: trailing?.type === "configuration_update" ? [...messages, effort(o.reasoning)] : messages,
 					});
+					const payload =
+						c.serializedLimit === undefined
+							? built
+							: { ...(built as object), [limitKey]: c.serializedLimit ?? undefined };
 					if (c.drift?.at === "fetch") h.settings({ ...config, ...c.drift.settings });
 					assert.equal(typeof o.fetch, "function", "the summary leaves through the checked fetch");
 					const caller = o.fetch as typeof fetch;
@@ -115,7 +134,7 @@ async function compactPath(c: PathCase) {
 						: await h.viaCaller(caller, async () => {
 								wire++;
 								return new Response("{}");
-							})("https://fixture.invalid/v1", { method: "POST", body: "{}" });
+							})("https://fixture.invalid/v1", { method: "POST", body: JSON.stringify(payload) });
 					// As Pi's adapter ends a request the gateway refused: an error, nothing used.
 					if (!response.ok) throw new Error(`${response.status} ${await response.text()}`);
 				} catch (error) {
@@ -143,7 +162,7 @@ async function compactPath(c: PathCase) {
 			branchEntries: [...run.branch],
 			signal: new AbortController().signal,
 			preparation: {
-				tokensBefore: 600_000,
+				tokensBefore,
 				firstKeptEntryId: "u",
 				messagesToSummarize: [],
 				turnPrefixMessages: [],
@@ -165,7 +184,17 @@ async function compactPath(c: PathCase) {
 	const started = traces.find((r) => r.event === "expiry" && r.action === "compact");
 	const record = traces.find((r) => r.event === "compact");
 	mock.timers.reset();
-	return { run, result, started: started && Date.parse(started.at), record, summaries, wire, traces, status };
+	return {
+		run,
+		result,
+		approved,
+		started: started && Date.parse(started.at),
+		record,
+		summaries,
+		wire,
+		traces,
+		status,
+	};
 }
 
 test("on OpenAI Responses: the summary leaves 20 s before the measured 30 min, its effort capped only after the prefix and only before expiry", async () => {
@@ -805,5 +834,86 @@ test("an explicit cache priced by lifetime on a format with no lifetime control,
 		});
 		assert.match(before, /\nnext compaction: from the cache, as far as can be told now;/, billing);
 		assert.equal(out.record.outcome, "cached", billing);
+	}
+});
+
+test("manual and expiry summaries enforce Pi's final limit after context clamping", async () => {
+	for (const [id, size, window, budget, expected] of [
+		["minimax/minimax-m2.5", 45_490, 65_536, 16_046, 15_943],
+		["google/gemini-3-pro-image", 50_000, 131_072, 32_768, 11_433],
+		["google/gemini-3-pro-image", 65_536, 131_072, 32_768, 1],
+		["minimax/minimax-m2.5", 45_433, 65_536, 16_103, 16_000],
+		["minimax/minimax-m2.5", 45_387, 65_536, 16_149, 16_046],
+	] as const) {
+		const model = MODELS.openrouter[id];
+		const clamped = await adapterPayload(model, { maxTokens: budget }, [
+			{ role: "user", content: "Explain the data", timestamp: 1 },
+			{
+				role: "assistant",
+				content: [{ type: "text", text: "Overview." }],
+				stopReason: "stop",
+				timestamp: 2,
+				api: model.api,
+				provider: model.provider,
+				model: id,
+				usage: { cacheRead: size - 5, input: 5, cacheWrite: 0, output: 4, totalTokens: size + 4, cost: {} },
+			},
+			{ role: "user", content: [{ type: "text", text: "Summarize." }], timestamp: 3 },
+		]);
+		const limit = clamped.max_tokens ?? clamped.max_completion_tokens;
+		assert.equal(limit, expected, id);
+		for (const manual of [true, false]) {
+			const out = await compactPath({
+				model,
+				manual,
+				tokensBefore: size,
+				config: { minContextTokens: 40_000 },
+				reading: h.summary(`openrouter/${id}`, {
+					...MEASURED,
+					window,
+					maxOutput: 32_768,
+					apis: ["chat-completions"],
+				}),
+				sent: { model: id, messages: SYSTEM_AND_USER, max_tokens: 8192 },
+				serializedLimit: limit,
+			});
+			assert.equal(out.approved, budget, JSON.stringify(out.record));
+			assert.equal(out.record.trigger, manual ? "manual" : "expiry");
+			assert.equal(out.wire, expected >= 16_000 ? 1 : 0);
+			if (expected >= 16_000) assert.equal(out.record.outcome, "cached");
+			else {
+				assert.match(out.record.reason, /output limit/);
+				assert.equal(out.record.response, undefined);
+				assert.deepEqual(out.result, manual ? undefined : { cancel: true });
+			}
+		}
+	}
+});
+
+test("a missing OpenAI login limit or invalid pinned limit leaves both manual and expiry summaries unsent", async (t) => {
+	for (const manual of [true, false]) {
+		for (const limit of [null, 15_999, 128_001, 16_000.5]) {
+			const pinned = limit !== null;
+			const out = await compactPath({
+				manual,
+				serializedLimit: limit,
+				model: pinned ? PMX : { ...GPT, baseUrl: "https://api.openai.com/v1" },
+				reading: pinned ? PMX_READING : h.summary(`openai/${GPT.id}`, MEASURED),
+				login: !pinned,
+				sent: responsesSent(),
+				...(pinned ? { gateway: pmxGateway(t, ["responses"]), wire: answered([]) } : {}),
+			});
+			assert.equal(out.approved, 128_000, JSON.stringify(out.record));
+			assert.equal(out.wire, 0);
+			assert.deepEqual(out.summaries, []);
+			assert.match(out.record.reason, /output limit/);
+			assert.equal(out.record.response, undefined);
+			assert.deepEqual(out.result, manual ? undefined : { cancel: true });
+			if (pinned)
+				assert.deepEqual(
+					out.run.gateway!.registeredFetches.map((r) => [r.mode, r.active]),
+					[["guarded_responses", false]],
+				);
+		}
 	}
 });

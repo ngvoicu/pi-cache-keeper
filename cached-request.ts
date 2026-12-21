@@ -1,6 +1,6 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { contentText, type Message } from "@earendil-works/pi-ai";
-import { ADAPTERS, type PayloadPath } from "./adapters.ts";
+import { adapterOf, ADAPTERS, type PayloadPath } from "./adapters.ts";
 import {
 	buildSessionProjection,
 	convertToLlm,
@@ -215,9 +215,9 @@ const keysOf = (path: string): string[] =>
 		.map((key) => key.replaceAll("~1", "/").replaceAll("~0", "~"));
 
 /** The value at JSON pointer `path` in `node` (`"/prompt_cache_options/ttl"`), or undefined where there is none. */
-export function valueAt(node: unknown, path: string): unknown {
+export function valueAt(node: unknown, path: string | PayloadPath): unknown {
 	let at = node;
-	for (const key of keysOf(path)) {
+	for (const key of typeof path === "string" ? keysOf(path) : path) {
 		if (!isPlainObject(at) || !Object.hasOwn(at, key)) return undefined;
 		at = at[key];
 	}
@@ -282,9 +282,26 @@ export function summaryPayload(
 		}
 		return prefixMismatch(prefix.payload, params, prefix.key, new Set(), true) ?? { payload: params };
 	}
-	const missing = Object.keys(prefix.payload).filter((field) => !(field in params));
+	// An ordinary turn's limit or abort signal must never fill a missing summary field.
+	const missing = Object.keys(prefix.payload).filter(
+		(field) => !(field in params) && !UNCACHED_PATHS.some(([key]) => key === field),
+	);
 	const payload = { ...params, ...Object.fromEntries(missing.map((field) => [field, prefix.payload[field]])) };
 	return prefixMismatch(prefix.payload, payload, prefix.key, cacheNeutral, false) ?? { payload };
+}
+
+/** Check the serialized body, including SDK field renames after Pi's payload hook. */
+export function summaryLimitFailure(api: string, body: Payload | undefined, min: number, max: number) {
+	let found = false;
+	for (const [field, ...rest] of adapterOf(api)?.limitPaths ?? []) {
+		const key = field === "config" ? "generationConfig" : field === "maxTokens" ? "max_tokens" : field;
+		const limit = valueAt(body, [key, ...rest]);
+		if (limit === undefined) continue;
+		if (typeof limit !== "number" || !Number.isInteger(limit) || limit < min || limit > max)
+			return `the summary request needs an integer output limit between ${min} and ${max} tokens`;
+		found = true;
+	}
+	return found ? undefined : "the summary request carries no verifiable output limit";
 }
 
 function messagePreview(message: Message): string | undefined {

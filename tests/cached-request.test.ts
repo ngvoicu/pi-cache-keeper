@@ -5,6 +5,7 @@ import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import {
 	checkpointSummary,
 	keptStart,
+	summaryLimitFailure,
 	summaryPayload,
 	trailingMessages,
 	type RetentionWire,
@@ -344,4 +345,18 @@ test("the summary ends with one set of file lists, merged with the previous comp
 	);
 	assert.deepEqual(checkpoint.readFiles, ["a.ts", "b.ts"]);
 	assert.deepEqual(checkpoint.modifiedFiles, ["notes.txt", "old.txt"]);
+});
+
+test("a missing summary limit cannot be borrowed from an ordinary request, and every serialized cap must fit", () => {
+	const input = [{ role: "user", content: "Hi" }];
+	const prefix = { key: "input", payload: { input, max_output_tokens: 20_000 } };
+	const params = { input: [...input, { role: "user", content: "Summarize." }] };
+	assert.deepEqual(summaryPayload(params, prefix, none), { payload: params });
+	const check = (body: Record<string, unknown>) => summaryLimitFailure("openai-completions", body, 16_000, 16_046);
+	for (const invalid of [undefined, null, "16000", Number.NaN, Number.POSITIVE_INFINITY, 15_999, 16_001.5, 16_047]) {
+		assert.ok(check({ max_completion_tokens: invalid }));
+	}
+	assert.ok(check({ max_tokens: 16_000, max_completion_tokens: 15_999 }));
+	assert.ok(check({ max_tokens: 16_047, max_completion_tokens: 16_000 }));
+	assert.equal(check({ max_completion_tokens: 16_046 }), undefined);
 });
