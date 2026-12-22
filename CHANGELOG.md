@@ -1,9 +1,12 @@
 # Changelog
 
-## [Unreleased]
+## [0.16.0] - 2026-12-22
 
-- **Keep-warm.** Refreshes now use the same pricing as cached summaries on implicit caches. When the format reports only cache use and the entry lists no write rate, Keeper uses the input rate for writes when calculating the refresh budget. The warming status now recognizes these rates before idle.
+- **Azure OpenAI Responses.** Set each direct deployment’s billing region (`global`, `us`, `eu` or `apac`) in `cacheKeeper.azureRegions`. Keeper checks the destination, deployment and region before each refresh or cached summary. It skips the request if the binding or price is missing.
+- **Moonshot through Provimux.** Keeper can refresh an implicit five-minute cache through Responses with a single pinned API key on `api.moonshot.ai`. It requires a matching Chat Completions receipt. Long retention and explicit cache controls disable these refreshes.
+- **Keep-warm pricing.** When a format reports only cache use and the model lists no write rate, Keeper now uses the input rate for writes in the warming preview, refresh budget and settlement. A newly published write rate invalidates the estimate even if it matches the input rate.
 - **Full-context compaction.** Pi now waits for Keeper to finish compacting before reporting `agent_settled`. RPC clients can close the session or send the next prompt as soon as that event arrives.
+- **Pi 1.11.0.** The updated [keep-warm coverage matrix](https://github.com/ngvoicu/pi-cache-keeper/blob/v0.16.0/docs/keep-warm-coverage.md) covers 1,752 models across 43 providers.
 
 ## [0.15.0] - 2026-12-21
 
