@@ -986,7 +986,7 @@ test("a breakpoint on a tool result's output block (Responses function_call_outp
  * Combinations that break a rule today, kept here (with why) so the sweep stays green while the fix is decided
  * separately. Each entry names the combination as comboKey writes it, the rule, and what broke. Each is also a todo test
  * named "KNOWN FAILURE …", and an entry that no longer fails fails "known failures still fail", so the list stays honest.
- * Empty: with pi 1.9.0's catalog no combination breaks a rule.
+ * Empty: with pi 1.11.0's catalog no combination breaks a rule.
  */
 const KNOWN_FAILURES: { key: string; rule: Rule; what: RegExp; note: string }[] = [];
 
@@ -1130,7 +1130,7 @@ function coverageDocument(): string {
 		"",
 		"## Transport & conditional coverage notes (V3 vs Pi)",
 		"",
-		"- **Bedrock Converse (`bedrock-converse-stream`):** disabled across Keep-warm, Cached compaction, and Compact before expiry — Pi 1.10.0 rejects custom `options.fetch` before `onPayload` on all 211/211 models, and the SDK exposes no per-attempt veto before signed dispatch. `piApiToReadingsApi` maps it to V3 `converse` and `mayDispatch` enforces explicit `reading.apis` membership so non-Converse or omitted-`apis` entries never falsely approve.",
+		"- **Bedrock Converse (`bedrock-converse-stream`):** disabled across Keep-warm, Cached compaction, and Compact before expiry — Pi 1.11.0 rejects custom `options.fetch` before `onPayload` on all 215/215 models, and the SDK exposes no per-attempt veto before signed dispatch. `piApiToReadingsApi` maps it to V3 `converse` and `mayDispatch` enforces explicit `reading.apis` membership so non-Converse or omitted-`apis` entries never falsely approve.",
 		'- **Direct Codex (`openai-codex-responses`):** conditional across Keep-warm, Cached compaction, and Compact before expiry **strictly** for an ordinary turn proven to have used explicit `transport: "sse"` against canonical `https://chatgpt.com/backend-api/codex/responses` with single POST, no redirect, matching terminal SSE receipt, and unchanged ephemeral account tag (`codex-sse.ts`). WebSocket, `websocket-cached`, `auto`, and omitted transport (defaults to WebSocket) are strictly refused at the send gate with zero Keeper sends. The synthetic sweep below omits explicit SSE proof so all direct Codex rows stay left to Pi; explicit SSE positive and negative witnesses run in `tests/direct-codex-sse.test.ts`.',
 		"- **Radius (`pi-messages`):** disabled — Pi posts a relay envelope with no mapped V3 provider.",
 		"- **Provimux Codex (`provimux-codex-responses`):** gateway-only pinned path (`keeper-pin` over `provimux:bridge:v5`) when the gateway vouches for it and pins Responses on the answering account.",

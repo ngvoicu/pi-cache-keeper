@@ -181,7 +181,7 @@ test("models.json gets the two cache switches and no other compat key; the user'
 
 // ------------------------------------------------------------------------------- through Pi's own runtime
 
-/** Pi 1.9.0's model `provider/id` as its runtime resolves it with `models.json` at `path`; nothing fetched. */
+/** Pi 1.11.0's model `provider/id` as its runtime resolves it with `models.json` at `path`; nothing fetched. */
 async function piModel(
 	path: string,
 	provider: string,
@@ -193,7 +193,7 @@ async function piModel(
 		refreshOnCreate: false,
 	});
 	const model = runtime.getModel(provider, id);
-	assert.ok(model, `Pi 1.9.0 lists ${provider}/${id}`);
+	assert.ok(model, `Pi 1.11.0 lists ${provider}/${id}`);
 	return model;
 }
 

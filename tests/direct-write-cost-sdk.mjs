@@ -1,4 +1,4 @@
-// Run in a disposable copy with Pi 1.10.0, isolated HOME, TMPDIR and PI_CODING_AGENT_DIR,
+// Run in a disposable copy with Pi 1.11.0, isolated HOME, TMPDIR and PI_CODING_AGENT_DIR,
 // PI_OFFLINE=1, PI_CACHE_RETENTION=long and Node's network permission disabled.
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, existsSync } from "node:fs";
@@ -17,7 +17,7 @@ for (const path of [cwd, agentDir, process.env.HOME, process.env.TMPDIR]) mkdirS
 const packages = new URL("../node_modules/@earendil-works/", import.meta.url);
 for (const name of ["pi-ai", "pi-agent-core", "pi-coding-agent", "pi-tui"]) {
 	const { version } = JSON.parse(readFileSync(new URL(name + "/package.json", packages), "utf8"));
-	assert.equal(version, "1.10.0", name);
+	assert.equal(version, "1.11.0", name);
 }
 const api = (path) => import(new URL("pi-coding-agent/dist/" + path + ".js", packages));
 const { InMemoryCredentialStore } = await import(new URL("pi-ai/dist/auth/credential-store.js", packages));
