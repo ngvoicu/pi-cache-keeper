@@ -73,6 +73,7 @@ export class KeeperState {
 	answerRequest?: CapturedRequest;
 	ticker?: ReturnType<typeof setInterval>;
 	ownTrigger?: "expiry" | "full";
+	cancelFull?: () => void;
 	lastFullSkip?: string;
 	fullStuck?: string;
 	compactionTrigger?: Trigger;

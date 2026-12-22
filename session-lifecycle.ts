@@ -314,14 +314,15 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 		clock.renderFooter(ctx);
 	});
 
-	pi.on("agent_settled", (_event, ctx) => {
+	pi.on("agent_settled", async (_event, ctx) => {
 		writes.clear();
 		warmRunner.goIdle(ctx);
 		routes.answers.keepNamed(ctx);
 		clock.obeyStop(ctx, true);
 		clock.noteLeft(ctx);
 		clock.showData(ctx);
-		if (!compactor.compactWhenFull(ctx)) startTimer(ctx);
+		// Pi publishes agent_settled to RPC clients as soon as this handler returns.
+		await compactor.compactWhenFull(ctx);
 	});
 
 	pi.on("session_before_compact", (event, ctx) => compactor.handleBeforeCompact(event, ctx));
@@ -419,6 +420,7 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 	});
 
 	pi.on("session_shutdown", (_event, ctx) => {
+		state.cancelFull?.();
 		state.codexSse.clear();
 		writes.clear();
 		state.sessionCtx = undefined;

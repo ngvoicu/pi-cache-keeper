@@ -131,9 +131,15 @@ export function compactBeforeExpiry(
 	return "compacting";
 }
 
-export function compactWhenFull(compactor: CompactorParts, ctx: ExtensionContext): boolean {
-	if (!ctx.hasUI) return false;
-	const { compactAtPercent, compactAtTokens } = compactor.state.inEffect();
+export async function compactWhenFull(compactor: CompactorParts, ctx: ExtensionContext): Promise<boolean> {
+	const { state } = compactor;
+	if (state.cancelFull) return false;
+	const resumeCountdown = () => {
+		state.restartTimer(ctx);
+		return false;
+	};
+	if (!ctx.hasUI) return resumeCountdown();
+	const { compactAtPercent, compactAtTokens } = state.inEffect();
 	const mark = `${compactAtPercent}:${compactAtTokens}`;
 	const servedModel = ctx.model ? compactor.routes.servedModel(ctx.model) : undefined;
 	const threshold =
@@ -142,9 +148,9 @@ export function compactWhenFull(compactor: CompactorParts, ctx: ExtensionContext
 			: undefined;
 	const contextTokens = ctx.getContextUsage()?.tokens ?? undefined;
 	if (threshold === undefined || contextTokens === undefined || contextTokens < threshold) {
-		compactor.state.lastFullSkip = undefined;
-		compactor.state.fullStuck = undefined;
-		return false;
+		state.lastFullSkip = undefined;
+		state.fullStuck = undefined;
+		return resumeCountdown();
 	}
 	const tokenCap = compactAtTokens > 0 && threshold === compactAtTokens ? compactAtTokens : undefined;
 	const fullTrace = {
@@ -154,17 +160,16 @@ export function compactWhenFull(compactor: CompactorParts, ctx: ExtensionContext
 		...(tokenCap === undefined ? {} : { tokens: tokenCap }),
 	};
 	const skip = (reason: string) => {
-		if (reason !== compactor.state.lastFullSkip)
-			compactor.state.trace(ctx, { event: "full", action: "skip", reason, ...fullTrace });
-		compactor.state.lastFullSkip = reason;
-		return false;
+		if (reason !== state.lastFullSkip) state.trace(ctx, { event: "full", action: "skip", reason, ...fullTrace });
+		state.lastFullSkip = reason;
+		return resumeCountdown();
 	};
-	if (compactor.state.fullStuck === mark) {
+	if (state.fullStuck === mark) {
 		return skip(
 			"the last compaction left the context past the mark (raise compactAtPercent or compactAtTokens, or keep fewer recent tokens)",
 		);
 	}
-	const compactionOff = autoCompactionOff(compactor.state, ctx);
+	const compactionOff = autoCompactionOff(state, ctx);
 	if (compactionOff) return skip(compactionOff);
 	if (!ctx.isIdle() || ctx.hasPendingMessages()) return skip("Pi is busy or has queued messages");
 	const verdict = ctx.model
@@ -175,9 +180,9 @@ export function compactWhenFull(compactor: CompactorParts, ctx: ExtensionContext
 			})
 		: undefined;
 	if (!verdict?.ok) return skip(verdict?.reason ?? "no model");
-	compactor.state.lastFullSkip = undefined;
-	compactor.state.trace(ctx, { event: "full", action: "compact", ...fullTrace });
-	compactor.state.ownTrigger = "full";
+	state.lastFullSkip = undefined;
+	state.trace(ctx, { event: "full", action: "compact", ...fullTrace });
+	state.ownTrigger = "full";
 	compactor.clock.stopTimer(ctx);
 	if (ctx.hasUI) {
 		const past =
@@ -189,22 +194,32 @@ export function compactWhenFull(compactor: CompactorParts, ctx: ExtensionContext
 			"info",
 		);
 	}
-	dispatchCompact(verdict.quote, ctx, {
-		onComplete: () => {
-			compactor.state.ownTrigger = undefined;
-			ifSessionAlive(() => {
-				const tokensAfter = ctx.getContextUsage()?.tokens;
-				compactor.state.fullStuck =
-					tokensAfter !== undefined && tokensAfter !== null && tokensAfter >= threshold ? mark : undefined;
+	// Pi reports completion after saving the summary. Shutdown can end the wait without a callback.
+	const outcome = await new Promise<"complete" | "error" | "shutdown">((resolve) => {
+		state.cancelFull = () => resolve("shutdown");
+		try {
+			dispatchCompact(verdict.quote, ctx, {
+				onComplete: () => resolve("complete"),
+				onError: () => resolve("error"),
 			});
-		},
-		onError: () => {
-			compactor.state.ownTrigger = undefined;
-			compactor.state.fullStuck = mark;
-			ifSessionAlive(() => {
-				if (ctx.isIdle()) compactor.state.restartTimer(ctx);
-			});
-		},
+		} catch {
+			resolve("error");
+		}
+	});
+	state.cancelFull = undefined;
+	state.ownTrigger = undefined;
+	if (outcome === "shutdown") return false;
+	if (outcome === "error") {
+		state.fullStuck = mark;
+		ifSessionAlive(() => {
+			if (ctx.isIdle()) state.restartTimer(ctx);
+		});
+		return false;
+	}
+	ifSessionAlive(() => {
+		const tokensAfter = ctx.getContextUsage()?.tokens;
+		state.fullStuck =
+			tokensAfter !== undefined && tokensAfter !== null && tokensAfter >= threshold ? mark : undefined;
 	});
 	return true;
 }

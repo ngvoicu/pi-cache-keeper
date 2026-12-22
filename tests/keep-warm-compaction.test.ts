@@ -11,6 +11,7 @@ import {
 	allTraces,
 	clock,
 	dir,
+	flush,
 	fresh,
 	gateway,
 	harness,
@@ -358,3 +359,33 @@ test("with Pi's automatic compaction off, /cache-keeper says this extension's co
 	assert.equal(h.state.compacts, 0);
 	assert.equal(traces().find((r) => r.event === "expiry")?.reason, "automatic compaction is off in Pi's settings");
 });
+
+for (const outcome of ["complete", "error", "shutdown", "throw", "skip"]) {
+	test(`agent_settled waits for full compaction and returns on ${outcome}`, async (t) => {
+		clock();
+		t.after(() => mock.timers.reset());
+		fresh({ compactAtTokens: 2_000, compactBeforeExpiry: false, keepWarmMinutes: 0 });
+		const h = harness({ ui: true, cost: WITH_WRITE, answer: FIVE_MINUTE_SLICE });
+		h.state.pending = outcome === "skip";
+		let held: { onComplete: () => void; onError: (error: Error) => void } | undefined;
+		h.ctx.compact = (options?: typeof held) => {
+			held = options;
+			if (outcome === "throw") throw new Error("cannot start");
+		};
+		let settled = false;
+		const turn = Promise.resolve(h.emit("agent_settled")).then(() => {
+			settled = true;
+		});
+		await flush();
+		assert.equal(settled, outcome === "skip" || outcome === "throw");
+		if (outcome === "skip") assert.equal(held, undefined);
+		else {
+			assert.ok(held);
+			if (outcome === "complete") held.onComplete();
+			if (outcome === "error") held.onError(new Error("compaction cancelled"));
+			if (outcome === "shutdown") h.emit("session_shutdown");
+		}
+		await turn;
+		assert.ok(settled);
+	});
+}

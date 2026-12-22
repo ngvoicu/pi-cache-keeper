@@ -85,7 +85,7 @@ export class Compactor {
 	): "compacting" | "postponed" | "skipped" =>
 		triggers.compactBeforeExpiry(this.parts, ctx, remainingMs, expiresAt, view, traced, timer);
 
-	compactWhenFull = (ctx: ExtensionContext): boolean => triggers.compactWhenFull(this.parts, ctx);
+	compactWhenFull = (ctx: ExtensionContext): Promise<boolean> => triggers.compactWhenFull(this.parts, ctx);
 
 	handleBeforeCompact = async (
 		event: SessionBeforeCompactEvent,

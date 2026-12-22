@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - **Keep-warm.** Refreshes now use the same pricing as cached summaries on implicit caches. When the format reports only cache use and the entry lists no write rate, Keeper uses the input rate for writes when calculating the refresh budget. The warming status now recognizes these rates before idle.
+- **Full-context compaction.** Pi now waits for Keeper to finish compacting before reporting `agent_settled`. RPC clients can close the session or send the next prompt as soon as that event arrives.
 
 ## [0.15.0] - 2026-12-21
 
