@@ -22,9 +22,69 @@ import {
 	store,
 	summary,
 	traces,
+	writeStore,
 } from "./keep-warm-harness.ts";
 import type { Options } from "./keep-warm-harness.ts";
 import { lastFooter } from "./keep-warm-cases.ts";
+
+function implicitSession(read: number, write?: number) {
+	clock();
+	fresh({ keepWarmMinutes: 60, compactBeforeExpiry: false });
+	const model = { provider: "openai", id: "chat-latest", ...NO_BREAKDOWN };
+	const reading = summary("openai/chat-latest", {
+		window: 1_000_000,
+		maxOutput: 64_000,
+		short: 1800,
+		retention: null,
+		textRates: [
+			{
+				when: {},
+				value: {
+					input: 2,
+					output: 8,
+					cache_read: read,
+					...(write === undefined ? {} : { cache_write: { "*": write } }),
+				},
+			},
+		],
+	});
+	writeStore(dir, store([reading]));
+	return harness({ model, ui: true, lifetime: 1800 });
+}
+
+test("an implicit write is priced before idle and two refreshes settle without halting paid actions", async (t) => {
+	t.after(() => mock.timers.reset());
+	const h = implicitSession(0.2);
+	for (const command of ["cache-keeper", "cache-keeper-settings"]) {
+		const note = await h.command(command);
+		assert.match(note, /it counts how many refreshes one cache miss pays for/);
+		assert.doesNotMatch(note, /sends none for this model/);
+	}
+	h.emit("agent_settled");
+	assert.deepEqual(h.decide(), { action: "stop" });
+	await h.idle(HOUR);
+	assert.equal(h.warms.length, 2);
+	const status = await h.command("cache-keeper");
+	assert.match(status, /2 of 8 refreshes/);
+	assert.match(status, /next compaction: from the cache, as far as can be told now/);
+});
+
+test("an implicit write still needs a miss worth more than a refresh and a published zero wins", async (t) => {
+	t.after(() => mock.timers.reset());
+	for (const [read, write, reason] of [
+		[2, undefined, "a miss costs nothing"],
+		[1, undefined, "a refresh costs a miss"],
+		[1.2, undefined, "a refresh costs a miss"],
+		[0.2, 0, "a miss costs nothing"],
+	] as const) {
+		const h = implicitSession(read, write);
+		h.emit("agent_settled");
+		assert.equal(h.decide(), undefined);
+		assert.ok(lastFooter(h)?.includes(`keep-warm: Pi's (${reason})`), lastFooter(h));
+		await h.idle(HOUR);
+		assert.equal(h.state.attempts, 0);
+	}
+});
 
 // ---------------------------------------------------------------------------------------------------------------- R3
 

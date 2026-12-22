@@ -131,7 +131,7 @@ async function idlePeriod(h: ReturnType<typeof harness>) {
 
 const NOT_MIXED = /more than one cache lifetime|several cache lifetimes|sent 30m \+ 12h/;
 
-test("a 30-minute system-first turn on a healthcare id whose published switches models.json gets keeps one lifetime: cached compaction and compacting before expiry stay with this extension, and keep-warm is Pi's only for want of a write price", async (t) => {
+test("a healthcare turn with an implicit write keeps one 30-minute lifetime for warming and compaction", async (t) => {
 	t.after(() => mock.timers.reset());
 	noNetwork(t);
 	withRetention(t, undefined);
@@ -160,15 +160,12 @@ test("a 30-minute system-first turn on a healthcare id whose published switches 
 		const { decided, shown, refreshes, compacts } = await idlePeriod(h);
 		assert.doesNotMatch(shown, NOT_MIXED, id);
 		assert.match(shown, /\nnext compaction: from the cache, as far as can be told now;/, id);
-		assert.match(
-			shown,
-			new RegExp(`\\ncompact before expiry: on, from 100k tokens of context \\(armed on openai/${id};`),
-			id,
-		);
-		// providers.dev publishes no write price for these two: what a refresh or a miss costs is unknown.
-		assert.equal(decided, undefined, id);
-		assert.match(shown, /this session is left to Pi's own warming: providers\.dev publishes no complete price/, id);
-		assert.equal(refreshes.length, 0, id);
+		assert.deepEqual(decided, { action: "stop" }, id);
+		assert.ok(shown.includes(`waiting on openai/${id}: keep-warm is still keeping this cache warm`), shown);
+		assert.equal(refreshes.length, 1, id);
+		assert.equal(refreshes[0]?.at, 1_711_000, id);
+		assert.deepEqual((refreshes[0]?.payload as Record<string, unknown>).prompt_cache_options, { ttl: "30m" });
+		// The real adapter stops at payload capture, so the original expiry still applies.
 		assert.equal(compacts, 1, `${id}: compacted 20 s before the 30 minutes ran out`);
 	}
 });

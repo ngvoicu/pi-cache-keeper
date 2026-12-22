@@ -10,6 +10,7 @@ import {
 	addsUnknown,
 	askedLifetimeFor,
 	entrySupportsApi,
+	fullyPriced,
 	implicitWrite,
 	optionValue,
 	operationOf,
@@ -21,6 +22,7 @@ import {
 	withoutAdds,
 	type PriceCard,
 	type Route,
+	type ShownValues,
 	type Situation,
 } from "./shown.ts";
 import type { RetentionTier } from "./retention.ts";
@@ -83,6 +85,7 @@ export interface Quote {
 	/** How the request is billed as of the answer it rests on: per use, included in a plan, or not known. */
 	billing?: R.Billing;
 	lifetime: { value: string | null; seconds: number | null };
+	writeAsInput?: true;
 	price: { input: number; output: number; cache_read: number; cache_write: number };
 	size: number;
 	window: number;
@@ -183,13 +186,37 @@ export const registeredHandlerServes = (
 	sendsKeeperFetch = false,
 ): boolean => !sendsKeeperFetch && typeof config?.streamSimple === "function" && config.api === api;
 
-const completePrice = (price: PriceCard): price is Quote["price"] =>
-	price.input !== null && price.output !== null && price.cache_read !== null && price.cache_write !== null;
+const completePrice = (price: PriceCard): price is Quote["price"] => fullyPriced(price);
 const samePrice = (one: PriceCard, other: PriceCard): boolean =>
 	one.input === other.input &&
 	one.output === other.output &&
 	one.cache_read === other.cache_read &&
 	one.cache_write === other.cache_write;
+
+/** On formats that report only cache use, a write costs plain input if the entry lists no write rate. */
+function effectivePrice(
+	reading: R.Reading | undefined,
+	api: string | undefined,
+	price: PriceCard,
+	optionPrices: PriceCard[] = [],
+) {
+	const asInput = { ...price, cache_write: price.input };
+	return adapterOf(api ?? "")?.wire === "use" &&
+		completePrice(asInput) &&
+		implicitWrite(reading, [price, ...optionPrices])
+		? { price: asInput, implicit: true }
+		: { price, implicit: false };
+}
+
+export function pricedForWarm(
+	data: R.ReadingsCatalog,
+	api: string | undefined,
+	{ entries, price }: ShownValues,
+): boolean {
+	if (completePrice(price)) return true;
+	const entry = entries.length === 1 ? entries[0] : undefined;
+	return R.isRef(entry) && effectivePrice(data.lookup(entry), api, price).implicit;
+}
 
 export function buildSituation(
 	input: DispatchInput,
@@ -283,18 +310,9 @@ export function mayDispatch(input: DispatchInput): Verdict {
 		};
 		return shownValues(input.data, withoutAdds(route), optionSituation).price;
 	});
-	// A summary on an implicit cache (answers show only its use, and the entry publishes no write price anywhere) pays
-	// its write as plain input. A refresh there is refused for that price without halting: the summary stays allowed.
-	const asInput = { ...values.price, cache_write: values.price.input };
-	const writeAsInput =
-		adapterOf(input.api ?? "")?.wire === "use" &&
-		completePrice(asInput) &&
-		implicitWrite(reading, [values.price, ...optionPrices]);
-	const summaryAsInput = writeAsInput && input.kind === "summary";
-	const price = summaryAsInput ? asInput : values.price;
-	if (!completePrice(price)) return refuse(REFUSED.price, !writeAsInput);
-	if (!summaryAsInput && optionPrices.some((card) => card.cache_write === null))
-		return refuse(REFUSED.retentionPrices);
+	const { price, implicit: writeAsInput } = effectivePrice(reading, input.api, values.price, optionPrices);
+	if (!completePrice(price)) return refuse(REFUSED.price);
+	if (!writeAsInput && optionPrices.some((card) => card.cache_write === null)) return refuse(REFUSED.retentionPrices);
 	const boundaries = priceSizes(input.data, route, input.serviceTier);
 	if (
 		input.kind === "refresh" &&
@@ -343,6 +361,7 @@ export function mayDispatch(input: DispatchInput): Verdict {
 		...(billingMode !== null ? { billingMode } : {}),
 		billing: values.raw_billing,
 		lifetime: { value: asked.value, seconds },
+		...(writeAsInput ? { writeAsInput: true } : {}),
 		price: { ...price },
 		size: input.size,
 		window: values.window,
@@ -373,7 +392,7 @@ export const refreshesThatFit = (minutes: number, intervalSeconds: number): numb
 /** Whether the published price at `size` still matches the approved quote. */
 export function samePriceAt(
 	input: DispatchInput,
-	quote: Pick<Quote, "price" | "entry" | "region" | "azureBindingKey">,
+	quote: Pick<Quote, "writeAsInput" | "price" | "entry" | "region" | "azureBindingKey">,
 	size: number,
 ): boolean {
 	if (!input.modelDataOn || regionChanged(input, quote)) return false;
@@ -389,7 +408,10 @@ export function samePriceAt(
 		route,
 		buildSituation(input, size, lifetime, serving.billingMode, blockActive),
 	);
-	return there.entries.length === 1 && there.entries[0] === quote.entry && samePrice(there.price, quote.price);
+	if (there.entries.length !== 1 || there.entries[0] !== quote.entry || !R.isRef(quote.entry)) return false;
+	const { price, implicit } = effectivePrice(input.data.lookup(quote.entry), input.api, there.price);
+	// A newly published write rate supersedes the assumption, even when it equals the input rate.
+	return implicit === !!quote.writeAsInput && samePrice(price, quote.price);
 }
 
 export const writeLimitOf = (size: number): number => size / 10;

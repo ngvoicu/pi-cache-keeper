@@ -17,7 +17,7 @@ import {
 	type SessionKey,
 	type SessionSettings,
 } from "./config.ts";
-import { REFUSED } from "./dispatch.ts";
+import { pricedForWarm, REFUSED } from "./dispatch.ts";
 import { expiryVerdict } from "./expiry-facts.ts";
 import { keepWarmLabel, keepWarmRule } from "./keep-warm.ts";
 import { NOTE_ID_COLUMNS, servedText, servedView } from "./footer-view.ts";
@@ -35,15 +35,7 @@ import { piWarmMisfit } from "./pi-warm-fit.ts";
 import type * as R from "./readings/index.ts";
 import { profileFacts, writePrices } from "./request-retention.ts";
 import type { RouteReader } from "./route-reader.ts";
-import {
-	addsUnknown,
-	describeValues,
-	fullyPriced,
-	lowerBounds,
-	piRouteProviders,
-	type Route,
-	type ShownValues,
-} from "./shown.ts";
+import { addsUnknown, describeValues, lowerBounds, piRouteProviders, type Route, type ShownValues } from "./shown.ts";
 import { stopPathLabel } from "./stop-record.ts";
 import { spendingText } from "./warm-notice.ts";
 
@@ -299,17 +291,16 @@ export class StatusNotes {
 		const configured = model
 			? this.routes.readFor(model, undefined, { request: this.routes.requestOf(model) })
 			: undefined;
-		const price = configured?.values.price;
+		const priced =
+			p?.budget?.priced ?? (!configured || pricedForWarm(configured.catalog, model?.api, configured.values));
 		// Through a gateway that is not confirmed, or whose account may rewrite the cache settings, nothing is warmed.
 		const unconfirmed = model ? this.routes.gatewayUnconfirmedReason(model.provider, model.api) : undefined;
 		const gatewayStop =
 			unconfirmed ?? (configured !== undefined && addsUnknown(configured.route) ? GATEWAY_RULE_WARM : undefined);
 		const rule = keepWarmRule(
 			minutes,
-			p?.budget ? p.budget.priced : !price || fullyPriced(price),
-			p?.budget
-				? p.budget.readPriceUnknown === true
-				: price !== undefined && price.input !== null && !fullyPriced(price),
+			priced,
+			p?.budget ? p.budget.readPriceUnknown === true : !priced && configured?.values.price.input !== null,
 			gatewayStop,
 			!this.state.running && declined,
 		);

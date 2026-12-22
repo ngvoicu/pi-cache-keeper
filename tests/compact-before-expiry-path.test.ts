@@ -88,6 +88,7 @@ async function compactPath(c: PathCase) {
 	const key = Array.isArray(c.sent.input) ? "input" : "messages";
 	const prefix = c.sent[key] as unknown[];
 	const trailing = prefix.at(-1) as { type?: string } | undefined;
+	const refreshes: number[] = [];
 	const summaries: { at: number; options: Record<string, unknown> }[] = [];
 	let wire = 0;
 	let approved: unknown;
@@ -108,6 +109,12 @@ async function compactPath(c: PathCase) {
 		answer: { cacheRead: tokensBefore, cacheWrite: 0 },
 		stream: (o) => ({
 			result: async () => {
+				if (o.maxTokens === 1) {
+					const payload = await o.onPayload({ ...c.sent, [limitKey]: 1 });
+					await h.sendThrough({ fetch: o.fetch as typeof fetch }, payload);
+					refreshes.push(Date.now());
+					return { stopReason: "stop", content: [], usage: run.usage() };
+				}
 				if (c.abort === "after") controller.abort();
 				o.signal.throwIfAborted();
 				if (c.drift?.at === "payload") h.settings({ ...config, ...c.drift.settings });
@@ -195,6 +202,7 @@ async function compactPath(c: PathCase) {
 		approved,
 		started: started && Date.parse(started.at),
 		record,
+		refreshes,
 		summaries,
 		wire,
 		traces,
@@ -261,7 +269,7 @@ test("the rule is read again up to the moment the summary leaves: compactBeforeE
 	}
 });
 
-test("an implicit cache with no published write price, per use and on a plan, keep-warm off or on: the refresh it refuses latches nothing, and the summary leaves at the measured edge", async () => {
+test("implicit writes per use and on a plan: a successful refresh moves the summary to the new expiry", async () => {
 	const perUse = {
 		model: { provider: "openai", id: "chat-latest", api: "openai-completions" },
 		reading: noWritePrice(h.summary("openai/chat-latest", MEASURED)),
@@ -282,7 +290,7 @@ test("an implicit cache with no published write price, per use and on a plan, ke
 		login: true,
 	};
 	for (const route of [perUse, plan]) {
-		for (const keepWarmMinutes of [0, 60]) {
+		for (const keepWarmMinutes of [0, 35]) {
 			const label = `${route.billing}, keep-warm ${keepWarmMinutes}`;
 			const out = await compactPath({
 				...route,
@@ -290,15 +298,12 @@ test("an implicit cache with no published write price, per use and on a plan, ke
 				sent: { model: route.model.id, messages: SYSTEM_AND_USER, max_completion_tokens: 64_000, stream: true },
 				config: { keepWarmMinutes },
 			});
-			if (keepWarmMinutes > 0)
-				assert.ok(
-					out.traces.some((r) => String(r.reason).includes("providers.dev publishes no complete price")),
-					`${label}: the refresh was refused for its price`,
-				);
-			assert.equal(out.started, STARTED, `${label}: started 20 s before the measured 30 min`);
+			const expectedStart = keepWarmMinutes ? STARTED + 1_710_000 : STARTED;
+			assert.deepEqual(out.refreshes, keepWarmMinutes ? [1_711_000] : [], label);
+			assert.equal(out.started, expectedStart, label);
 			assert.deepEqual(
 				out.summaries.map((s) => s.at),
-				[STARTED],
+				[expectedStart],
 				label,
 			);
 			assert.equal(out.wire, 1, label);

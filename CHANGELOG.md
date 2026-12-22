@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- **Keep-warm.** Refreshes now use the same pricing as cached summaries on implicit caches. When the format reports only cache use and the entry lists no write rate, Keeper uses the input rate for writes when calculating the refresh budget. The warming status now recognizes these rates before idle.
+
 ## [0.15.0] - 2026-12-21
 
 - **OpenAI sign-in.** On Pi’s direct OpenAI sign-in at `https://api.openai.com/v1`, Keeper preserves Pi’s omission of the cache TTL and output cap.

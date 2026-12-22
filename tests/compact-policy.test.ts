@@ -382,7 +382,7 @@ const noWritePrice = (reading: FixtureReading): FixtureReading => {
 	return one;
 };
 
-test("a summary where answers show only the cache's use pays an unpublished write as input; Claude's unpublished write stays unknown", () => {
+test("summaries and refreshes price an implicit write as input and refuse missing explicit rates", () => {
 	const at = "2026-12-01T12:00:00.000Z";
 	const ask = (api: string, kind: "summary" | "refresh", ref: string, reading: FixtureReading) =>
 		mayDispatch({
@@ -403,31 +403,41 @@ test("a summary where answers show only the cache's use pays an unpublished writ
 		} as DispatchInput);
 	const openai = noWritePrice(summary(OPENAI_REF, MEASURED));
 	for (const api of ["openai-responses", "azure-openai-responses", "openai-completions"]) {
-		const verdict = ask(api, "summary", OPENAI_REF, openai);
-		assert.ok(verdict.ok, `${api}: ${verdict.ok ? "" : verdict.reason}`);
-		if (verdict.ok) assert.equal(verdict.quote.price.cache_write, verdict.quote.price.input, api);
-		const refresh = ask(api, "refresh", OPENAI_REF, openai);
-		assert.ok(!refresh.ok, `${api}: a refresh is quoted as before`);
+		for (const kind of ["summary", "refresh"] as const) {
+			const verdict = ask(api, kind, OPENAI_REF, openai);
+			assert.ok(verdict.ok, `${api} ${kind}: ${verdict.ok ? "" : verdict.reason}`);
+			assert.equal(verdict.quote.price.cache_write, verdict.quote.price.input, api);
+		}
 	}
 	const CLAUDE_REF = "anthropic/claude-opus-5-5";
 	const claude = noWritePrice(summary(CLAUDE_REF, { ...MEASURED, short: 300, long: 3600 }));
-	const verdict = ask("anthropic-messages", "summary", CLAUDE_REF, claude);
-	assert.deepEqual(verdict.ok ? undefined : verdict.reason, REFUSED.price);
+	for (const kind of ["summary", "refresh"] as const) {
+		assert.deepEqual(ask("anthropic-messages", kind, CLAUDE_REF, claude), {
+			ok: false,
+			reason: REFUSED.price,
+			halt: true,
+		});
+	}
 	// A write price published for one lifetime and not another (Kimi's 5m and 1h): the other stays unknown.
 	const KIMI_REF = "moonshotai/kimi-k3";
 	const kimi = (change: (write: Record<string, number | null>) => void) => {
 		const one = structuredClone(summary(KIMI_REF, { ...MEASURED, short: 300, long: 3600, longWrite: 4 })) as any;
 		for (const row of one.price.text) if (row.value) change(row.value.cache_write);
-		return ask("openai-completions", "summary", KIMI_REF, one);
+		return one as FixtureReading;
 	};
 	const partial = kimi((write) => {
 		write[Object.keys(write)[1]!] = null;
 	});
-	assert.deepEqual(partial.ok ? undefined : partial.reason, REFUSED.retentionPrices);
+
 	const none = kimi((write) => {
 		for (const key of Object.keys(write)) write[key] = null;
 	});
-	assert.ok(none.ok && none.quote.price.cache_write === none.quote.price.input, "none published: an implicit cache");
+	for (const kind of ["summary", "refresh"] as const) {
+		const verdict = ask("openai-completions", kind, KIMI_REF, partial);
+		assert.deepEqual(verdict.ok ? undefined : verdict.reason, REFUSED.retentionPrices);
+		const implicit = ask("openai-completions", kind, KIMI_REF, none);
+		assert.ok(implicit.ok && implicit.quote.price.cache_write === implicit.quote.price.input);
+	}
 	// A table that prices the write by lifetime (5m and 1h) on a format with no lifetime control: the card the request
 	// reaches shows no write, but the entry publishes one, so it is not quoted at the input price.
 	const BY_LIFETIME_REF = "digitalocean/anthropic-claude-fable-5.2";
@@ -442,7 +452,7 @@ test("a summary where answers show only the cache's use pays an unpublished writ
 	}
 });
 
-test("a refresh refused only for the write price of an implicit cache latches nothing: the summary after it stays allowed", () => {
+test("a future write price rules out the implicit rate today, and missing prices still halt both actions", () => {
 	const ask = (kind: "summary" | "refresh", reading: FixtureReading) =>
 		mayDispatch({
 			kind,
@@ -457,12 +467,19 @@ test("a refresh refused only for the write price of an implicit cache latches no
 			serviceTier: null,
 			at: "2026-12-01T12:00:00.000Z",
 		} as DispatchInput);
-	const implicit = ask("refresh", noWritePrice(summary(OPENAI_REF, MEASURED)));
-	assert.deepEqual(implicit, { ok: false, reason: REFUSED.price, halt: false });
-	// Where the entry has no price at all, the refusal still halts.
+	const rates = { input: 2, output: 8, cache_read: 0.2 };
+	const future = summary(OPENAI_REF, {
+		...MEASURED,
+		textRates: [
+			{ when: { date_range: { from: "2027-01-01", until: null } }, value: { ...rates, cache_write: { "*": 3 } } },
+			{ when: {}, value: rates },
+		],
+	});
 	const unpriced = summary(OPENAI_REF, { ...MEASURED, cost: null });
-	for (const kind of ["refresh", "summary"] as const)
-		assert.deepEqual(ask(kind, unpriced), { ok: false, reason: REFUSED.price, halt: true }, kind);
+	for (const kind of ["refresh", "summary"] as const) {
+		for (const reading of [future, unpriced])
+			assert.deepEqual(ask(kind, reading), { ok: false, reason: REFUSED.price, halt: true }, kind);
+	}
 });
 
 test("through a gateway: one account at the top is quoted for a summary on OpenAI Responses; a pool of them is refused", () => {

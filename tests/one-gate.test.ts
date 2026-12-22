@@ -503,6 +503,39 @@ test("the limit at the period's start: as many refreshes as one miss pays for (2
 	assert.equal(TIER_MARGIN, 0.01);
 });
 
+test("implicit refresh quotes hold within a tier until a write rate is published or the gateway settings become unknown", () => {
+	const rates = (publish = false) =>
+		dataOf([
+			entry((one) => {
+				withPriority(one);
+				for (const { value } of one.price.text) {
+					if (value) value.cache_write = publish ? { "*": value.input } : {};
+				}
+			}),
+		]);
+	const data = rates();
+	const published = rates(true);
+	for (const [serviceTier, boundary] of [
+		[null, 272_000],
+		["priority", 200_000],
+	] as const) {
+		const input = { ...BASE, api: "openai-completions", size: 150_000, data, serviceTier };
+		const verdict = mayDispatch(input);
+		assert.ok(verdict.ok, verdict.ok ? "" : verdict.reason);
+		const { quote } = verdict;
+		assert.equal(quote.price.cache_write, quote.price.input);
+		assert.equal(samePriceAt(input, quote, boundary), true);
+		assert.equal(samePriceAt(input, quote, boundary + 1), false);
+		const updated = { ...input, data: published };
+		const now = mayDispatch(updated);
+		assert.ok(now.ok);
+		assert.deepEqual(now.quote.price, quote.price, "the new rate even matches the old estimate");
+		assert.equal(samePriceAt(updated, quote, input.size), false);
+		const gateway = served([{ ...listed("a", 1), adds: null }], "a");
+		assert.equal(samePriceAt({ ...input, gateway }, quote, input.size), false);
+	}
+});
+
 test("the ledger: its own tier, its writes by bucket, the answering entry's prices, unknown where a part is not published", () => {
 	const near = (a: number | undefined, b: number) =>
 		assert.ok(a !== undefined && Math.abs(a - b) < 1e-9, `${a} ≈ ${b}`);
