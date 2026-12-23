@@ -531,6 +531,8 @@ test("a forgotten request claims no tier: GPT's 30-minute conversation with long
 });
 
 const OVERRIDES = join(dir, "cache-keeper-overrides.json");
+const LEGACY = join(dir, "cache-keeper-models.json");
+const MODELS_FILE = join(dir, "models.json");
 const WRITTEN = { promptCache: { short: 300, long: 3600 } };
 
 /**
@@ -542,8 +544,9 @@ function idleAfterWrite(o: {
 	owned: Record<string, unknown> | undefined;
 	piShort?: number;
 	providers?: string[];
+	legacy?: boolean;
 }) {
-	const { source = "measured", piShort = 300, providers = ["anthropic"] } = o;
+	const { source = "measured", piShort = 300, providers = ["anthropic"], legacy = false } = o;
 	clock();
 	fresh({ keepWarmMinutes: 0, compactBeforeExpiry: false });
 	writeStore(
@@ -562,9 +565,24 @@ function idleAfterWrite(o: {
 			{ piProviders: { anthropic: { apiKey: providers, login: null } } },
 		),
 	);
-	if (o.owned)
+	rmSync(LEGACY, { force: true });
+	rmSync(MODELS_FILE, { force: true });
+	if (legacy && o.owned) {
+		rmSync(OVERRIDES, { force: true });
+		writeFileSync(LEGACY, JSON.stringify({ version: 1, written: { anthropic: { [CLAUDE.id]: o.owned } } }));
+		writeFileSync(
+			MODELS_FILE,
+			JSON.stringify({
+				providers: {
+					anthropic: { modelOverrides: { [CLAUDE.id]: { promptCache: { short: piShort, long: 3600 } } } },
+				},
+			}),
+		);
+	} else if (o.owned) {
 		writeFileSync(OVERRIDES, JSON.stringify({ version: 1, written: { anthropic: { [CLAUDE.id]: o.owned } } }));
-	else rmSync(OVERRIDES, { force: true });
+	} else {
+		rmSync(OVERRIDES, { force: true });
+	}
 	const h = harness({
 		ui: true,
 		cost: WITH_WRITE,
@@ -690,5 +708,35 @@ test("standalone, signed in since the data on disk was fetched: the entry fetche
 	assert.match(
 		await h.command("cache-keeper"),
 		/Pi's own warming is told to stop when it asks: Pi times its refreshes by the short tier, 30 min \(PI_CACHE_RETENTION is not "long"\), a lifetime this extension wrote into models\.json; more than one providers\.dev entry may serve this model now, /,
+	);
+});
+
+test("legacy cache-keeper-models.json record adopted at load immediately stops Pi's warmer on stale lifetimes", async (t) => {
+	t.after(() => mock.timers.reset());
+	t.after(() => {
+		for (const file of [OVERRIDES, LEGACY, MODELS_FILE]) rmSync(file, { force: true });
+	});
+	noNetwork(t);
+	withRetention(t, undefined);
+	const both = ["anthropic", "anthropic-mirror"];
+	assert.deepEqual(
+		idleAfterWrite({ owned: WRITTEN, providers: both, legacy: true }).decide(),
+		{ action: "stop" },
+		"adopted legacy record, two entries may serve",
+	);
+	assert.deepEqual(
+		idleAfterWrite({ owned: WRITTEN, source: "models.dev", legacy: true }).decide(),
+		{ action: "stop" },
+		"adopted legacy record, lifetime only imported now",
+	);
+	assert.equal(
+		idleAfterWrite({ owned: WRITTEN, legacy: true }).decide(),
+		undefined,
+		"adopted legacy record, still a checked lifetime of one entry",
+	);
+	assert.equal(
+		idleAfterWrite({ owned: WRITTEN, piShort: 240, providers: both, legacy: true }).decide(),
+		undefined,
+		"user changed value since legacy version: not adopted, Pi warms",
 	);
 });

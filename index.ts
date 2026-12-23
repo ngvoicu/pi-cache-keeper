@@ -10,6 +10,7 @@ import { ClockView } from "./clock-view.ts";
 import { registerCommands } from "./commands.ts";
 import { Compactor } from "./compact.ts";
 import { KeeperPinController } from "./keeper-pin.ts";
+import { adoptLegacyRecord } from "./legacy-record.ts";
 import { loadWrittenOverrides } from "./models-overrides.ts";
 import { PaidGate } from "./paid-gate.ts";
 import { KeeperState } from "./profile-state.ts";
@@ -55,6 +56,7 @@ export function createCacheKeeperExtension(options?: CacheKeeperExtensionOptions
 		const agentDir = resolveCanonicalAgentDir(options?.agentDir, (pi as { agentDir?: string }).agentDir, getAgentDir);
 		const instanceScope = options?.instanceScope;
 		const profile = getProfileRuntime(agentDir, instanceScope);
+		adoptLegacyRecord(agentDir);
 		profile.start.writtenAtLoad ??= loadWrittenOverrides(agentDir);
 		rememberLoad(agentDir, instanceScope);
 

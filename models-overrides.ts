@@ -110,7 +110,7 @@ export const viaOf = (access: "subscription" | "api" | null): Via =>
 
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 
-type Json = Record<string, unknown>;
+export type Json = Record<string, unknown>;
 
 const positiveNumber = (value: unknown): boolean => typeof value === "number" && Number.isFinite(value) && value > 0;
 const finite = (value: unknown): boolean => typeof value === "number" && Number.isFinite(value);
@@ -155,7 +155,7 @@ function nestedSlot<Parent extends "promptCache" | "compat">(
 	};
 }
 
-const SLOTS: Slot[] = [
+export const SLOTS: Slot[] = [
 	...(["contextWindow", "maxTokens", "cost"] as const).map((key) => ({
 		valid: key === "cost" ? validCost : positiveNumber,
 		get: (o: Written) => o[key],

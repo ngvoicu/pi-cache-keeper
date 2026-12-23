@@ -17,7 +17,8 @@ const modelsPath = join(dir, "models.json");
 const overridesPath = join(dir, "cache-keeper-overrides.json");
 writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
 
-import type { ModelRouteView } from "../index.ts";
+import { resetProfileRuntime, type ModelRouteView } from "../index.ts";
+import { legacyRecordPath } from "../legacy-record.ts";
 import * as R from "../readings/index.ts";
 const { createCacheKeeperExtension } = await import("../index.ts");
 const { createFakeProvimuxBridge, OPENAI_RETENTION, resetProcessModelData, summary } = await import(
@@ -218,6 +219,7 @@ function harness(
 		routes?: Record<string, ModelRouteView>;
 		withBridge?: boolean;
 		piRoutes?: R.PiWay[];
+		models?: FakeModel[];
 	} = {},
 ) {
 	const state = { online: options.online ?? true, idle: true };
@@ -234,7 +236,7 @@ function harness(
 		try {
 			file = JSON.parse(readFileSync(modelsPath, "utf8"));
 		} catch {}
-		return catalog
+		return (options.models ?? catalog)
 			.filter((model) => options.withBridge || model.provider !== "provimux")
 			.map((model) => {
 				const override = file.providers?.[model.provider]?.modelOverrides?.[model.id] ?? {};
@@ -706,4 +708,165 @@ test("refresh and modelData:false leave both models.json and cache-keeper-overri
 	assert.doesNotMatch(h.notices.at(-1)!, /could not/);
 	assert.equal(readFileSync(overridesPath, "utf8"), seededOverrides);
 	h.handlers.get("session_shutdown")!({}, h.ctx);
+});
+
+test("0.12.4 upgrade adopts legacy record at startup, updates/removes adopted values on refresh, preserves hand edits and unrecorded values, and supports hand-back", async (t) => {
+	const legacyPath = legacyRecordPath(dir);
+	t.after(() => {
+		rmSync(legacyPath, { force: true });
+		writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
+	});
+	rmSync(cachePath, { force: true });
+	rmSync(overridesPath, { force: true });
+	writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
+
+	// Models include direct openai-codex, direct openai (ChatGPT sign-in -> 2 entries), and anthropic.
+	const upgradeModels: FakeModel[] = [
+		...catalog,
+		{
+			provider: "openai",
+			id: "gpt-6.1-sol",
+			api: "openai-responses",
+			baseUrl: "https://api.openai.com/v1",
+			contextWindow: 500_000,
+			maxTokens: 128_000,
+			cost: priced,
+		},
+	];
+
+	// State left by 0.12.4 plus one hand edit and one unrecorded (Cause 2) value.
+	const initialModels = {
+		providers: {
+			"openai-codex": {
+				modelOverrides: {
+					"gpt-6.1-sol": { contextWindow: 400_000, promptCache: { short: 150 } },
+				},
+			},
+			openai: {
+				modelOverrides: {
+					"gpt-6.1-sol": { promptCache: { short: 150 } },
+				},
+			},
+			anthropic: {
+				modelOverrides: {
+					// Unrecorded value (absent from legacy written): stays untouched until deleted.
+					"claude-opus-5-5": { contextWindow: 922_000 },
+				},
+			},
+		},
+	};
+	const modelsBefore = `${JSON.stringify(initialModels, null, 2)}\n`;
+	writeFileSync(modelsPath, modelsBefore);
+	writeFileSync(
+		legacyPath,
+		JSON.stringify({
+			version: 1,
+			reading: 7,
+			written: {
+				"openai-codex": {
+					"gpt-6.1-sol": { contextWindow: 922_000, promptCache: { short: 150 } },
+				},
+				openai: {
+					"gpt-6.1-sol": { promptCache: { short: 150 } },
+				},
+			},
+		}),
+	);
+
+	// Startup adopts matching legacy values without modifying models.json, then removes cache-keeper-models.json.
+	resetProfileRuntime(dir);
+	const h = harness({ withBridge: false, models: upgradeModels });
+	assert.equal(existsSync(legacyPath), false, "legacy file removed at startup");
+	assert.equal(readFileSync(modelsPath, "utf8"), modelsBefore, "models.json untouched at startup");
+	assert.deepEqual(JSON.parse(readFileSync(overridesPath, "utf8")), {
+		version: 1,
+		written: {
+			"openai-codex": { "gpt-6.1-sol": { promptCache: { short: 150 } } },
+			openai: { "gpt-6.1-sol": { promptCache: { short: 150 } } },
+		},
+	});
+
+	// On ChatGPT sign-in, openai reaches both openai-codex and openai entries -> no lifetime written, old 150s removed.
+	h.ctx.modelRegistry.getProvider = (provider: string) => ({
+		auth: {
+			oauth: { isSubscription: provider === "anthropic" || provider === "openai-codex" || provider === "openai" },
+		},
+	});
+	await h.commands.get("cache-keeper-refresh")!("", h.ctx);
+
+	const afterRefresh = h.overrides();
+	assert.equal(
+		afterRefresh["openai-codex"].modelOverrides["gpt-6.1-sol"].contextWindow,
+		400_000,
+		"hand edit preserved",
+	);
+	assert.deepEqual(
+		afterRefresh["openai-codex"].modelOverrides["gpt-6.1-sol"].promptCache,
+		{ short: 300 },
+		"adopted stale lifetime updated to published 300s",
+	);
+	assert.equal(
+		afterRefresh.openai.modelOverrides["gpt-6.1-sol"].promptCache,
+		undefined,
+		"adopted lifetime removed when two entries may serve the route",
+	);
+	assert.equal(
+		afterRefresh.anthropic.modelOverrides["claude-opus-5-5"].contextWindow,
+		922_000,
+		"unrecorded Cause-2 value stays untouched",
+	);
+
+	// A second refresh moves nothing.
+	const stableModels = readFileSync(modelsPath, "utf8");
+	h.notices.length = 0;
+	await h.commands.get("cache-keeper-refresh")!("", h.ctx);
+	assert.equal(readFileSync(modelsPath, "utf8"), stableModels);
+	assert.match(h.notices.at(-1)!, /no model's values changed/);
+
+	// Handing an unrecorded value back: delete the field from models.json and run /cache-keeper-refresh.
+	const edited = JSON.parse(readFileSync(modelsPath, "utf8"));
+	delete edited.providers.anthropic.modelOverrides["claude-opus-5-5"].contextWindow;
+	writeFileSync(modelsPath, JSON.stringify(edited, null, 2));
+	await h.commands.get("cache-keeper-refresh")!("", h.ctx);
+	assert.equal(h.overrides().anthropic.modelOverrides["claude-opus-5-5"].contextWindow, 1_000_000);
+	assert.equal(
+		JSON.parse(readFileSync(overridesPath, "utf8")).written.anthropic["claude-opus-5-5"].contextWindow,
+		1_000_000,
+	);
+	h.handlers.get("session_shutdown")!({}, h.ctx);
+
+	// With modelData:false after a 0.12.4 upgrade, adopted values are removed while hand edits stay.
+	rmSync(overridesPath, { force: true });
+	writeFileSync(
+		modelsPath,
+		JSON.stringify({
+			providers: {
+				"openai-codex": {
+					modelOverrides: {
+						"gpt-6.1-sol": { contextWindow: 400_000, promptCache: { short: 150 } },
+					},
+				},
+			},
+		}),
+	);
+	writeFileSync(
+		legacyPath,
+		JSON.stringify({
+			version: 1,
+			written: {
+				"openai-codex": {
+					"gpt-6.1-sol": { contextWindow: 922_000, promptCache: { short: 150 } },
+				},
+			},
+		}),
+	);
+	writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { modelData: false } }));
+	resetProfileRuntime(dir);
+	const off = harness({ withBridge: false, models: upgradeModels });
+	off.handlers.get("session_start")!({ reason: "startup" }, off.ctx);
+	await off.settle();
+	assert.equal(existsSync(legacyPath), false);
+	assert.deepEqual(off.overrides()["openai-codex"].modelOverrides["gpt-6.1-sol"], { contextWindow: 400_000 });
+	assert.deepEqual(JSON.parse(readFileSync(overridesPath, "utf8")).written, {});
+	off.handlers.get("session_shutdown")!({}, off.ctx);
 });
