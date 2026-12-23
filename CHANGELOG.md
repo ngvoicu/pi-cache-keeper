@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+- **Legacy override record migration (`legacy-record.ts`, `index.ts`).** Upgrading from `<= 0.12.4` now safely adopts matching `models.json` overrides once at startup from `<agentDir>/cache-keeper-models.json` into `<agentDir>/cache-keeper-overrides.json` (`0600`, keeping `version: 1`) under Pi's settings lock, then removes the legacy file. Only values still present verbatim in `models.json` are adopted, `models.json` is never modified during migration, the current record wins on any field it already names, and Pi's warmer immediately sees adopted stale lifetimes on the first start. Any non-`ENOENT` read, parse, shape, or version error aborts cleanly and leaves both files untouched.
+- **Fail-closed override record reads and forward-compatible slot preservation (`models-overrides.ts`, `catalog-sync.ts`).** Refreshes, override removals, and legacy migration treat `<agentDir>/cache-keeper-overrides.json` as empty only when the file does not exist (`ENOENT`); I/O errors, corrupt JSON, invalid shapes, or unknown schema versions abort cleanly and leave both `models.json` and `cache-keeper-overrides.json` untouched. `planOverrides` also preserves unknown override-record fields written by newer versions.
+- **Handing unrecorded values in `models.json` back to `pi-cache-keeper`.** Overrides without an ownership record (such as manual edits, or values whose record was lost when an older `<= 0.11.5` Pi window ran concurrently with `0.12.x`) stay untouched by design so user edits are never overwritten. To hand a frozen field back to `pi-cache-keeper`, delete that field from `<agentDir>/models.json`, run `/cache-keeper-refresh`, and restart Pi.
+
 ## [0.16.0] - 2026-12-22
 
 - **Azure OpenAI Responses.** Set each direct deployment’s billing region (`global`, `us`, `eu` or `apac`) in `cacheKeeper.azureRegions`. Keeper checks the destination, deployment and region before each refresh or cached summary. It skips the request if the binding or price is missing.
