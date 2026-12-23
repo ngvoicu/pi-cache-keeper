@@ -1,15 +1,19 @@
 // Unit tests for models.json override ownership (models-overrides.ts), ReadingsClient fetch & disk cache
 // (readings/cache.ts), protocol-3 bridge snapshot translation, and shown.ts route/control helpers.
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import test from "node:test";
+import test, { mock } from "node:test";
 import { toGatewayRouteSnapshot, type ModelRouteView } from "../bridge-client.ts";
 import {
 	loadWrittenOverrides,
+	overridesStatePath,
 	planOverrides,
 	readModelsFile,
+	readRecord,
+	readWrittenOverrides,
 	saveWrittenOverrides,
 	writeModelsFile,
 	type Written,
@@ -109,6 +113,155 @@ test("models.json: the user's values are never touched, this extension's own are
 	assert.deepEqual(planOverrides({}, {}, [{ provider: "p", id: "m" }], () => ({ maxTokens: 1 })).file, {
 		providers: { p: { modelOverrides: { m: { maxTokens: 1 } } } },
 	});
+});
+
+test("planOverrides preserves unknown recorded fields from newer versions across updates, withdrawals, and removed models", () => {
+	const file = {
+		providers: {
+			p: {
+				modelOverrides: {
+					m: {
+						contextWindow: 200_000,
+						compat: { supportsLongCacheRetention: true, futureFlag: true },
+						promptCache: { short: 300, futureTier: 7200 },
+						futureField: { mode: "v2" },
+					},
+					gone: {
+						maxTokens: 16_000,
+						futureOnly: "keep-me",
+					},
+				},
+			},
+		},
+	};
+	const written = {
+		p: {
+			m: {
+				contextWindow: 200_000,
+				compat: { supportsLongCacheRetention: true, futureFlag: true },
+				promptCache: { short: 300, futureTier: 7200 },
+				futureField: { mode: "v2" },
+			},
+			gone: {
+				maxTokens: 16_000,
+				futureOnly: "keep-me",
+			},
+		},
+	} as unknown as Record<string, Record<string, Written>>;
+
+	// Known value moves, known compat withdrawn, model `gone` omitted from current model list.
+	const moved = planOverrides(file, written, [{ provider: "p", id: "m" }], () => ({
+		contextWindow: 300_000,
+		promptCache: { short: 600 },
+	}));
+	assert.deepEqual(moved.written, {
+		p: {
+			m: {
+				contextWindow: 300_000,
+				compat: { futureFlag: true },
+				promptCache: { short: 600, futureTier: 7200 },
+				futureField: { mode: "v2" },
+			},
+			gone: {
+				futureOnly: "keep-me",
+			},
+		},
+	});
+	// Known values in models.json updated/removed while unknown values in models.json stay untouched.
+	assert.deepEqual((moved.file.providers as Record<string, unknown>).p, {
+		modelOverrides: {
+			m: {
+				contextWindow: 300_000,
+				compat: { futureFlag: true },
+				promptCache: { short: 600, futureTier: 7200 },
+				futureField: { mode: "v2" },
+			},
+			gone: {
+				futureOnly: "keep-me",
+			},
+		},
+	});
+
+	// All known values withdrawn for `m`: unknown fields still remain recorded.
+	const withdrawn = planOverrides(moved.file, moved.written, [{ provider: "p", id: "m" }], () => ({}));
+	assert.deepEqual(withdrawn.written, {
+		p: {
+			m: {
+				compat: { futureFlag: true },
+				promptCache: { futureTier: 7200 },
+				futureField: { mode: "v2" },
+			},
+			gone: {
+				futureOnly: "keep-me",
+			},
+		},
+	});
+});
+
+test("readRecord and readWrittenOverrides treat missing as empty ONLY on ENOENT, failing closed on I/O, corrupt JSON, bad shape, or unknown version", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pck-record-"));
+	const path = overridesStatePath(dir);
+	try {
+		assert.deepEqual(readRecord(path), { status: "missing" });
+		assert.deepEqual(readWrittenOverrides(dir), {});
+
+		const valid: Record<string, Record<string, Written>> = {
+			p: { m: { contextWindow: 128_000, maxTokens: 16_000 } },
+		};
+		saveWrittenOverrides(dir, valid);
+		assert.deepEqual(readRecord(path), { status: "ok", written: valid });
+		assert.deepEqual(readWrittenOverrides(dir), valid);
+
+		for (const [label, raw] of [
+			["truncated JSON", '{"version":1,"written":{"p":{"m":{"contextW'],
+			["empty file", ""],
+			["null JSON", "null"],
+			["array JSON", "[]"],
+			["primitive JSON", "42"],
+			["unknown version 2", JSON.stringify({ version: 2, written: valid })],
+			["missing version", JSON.stringify({ written: valid })],
+			["non-object written", JSON.stringify({ version: 1, written: [] })],
+			["missing written", JSON.stringify({ version: 1 })],
+		] as const) {
+			writeFileSync(path, raw);
+			assert.equal(readRecord(path).status, "error", label);
+			assert.throws(() => readWrittenOverrides(dir), /could not be read/, label);
+			assert.deepEqual(loadWrittenOverrides(dir), {}, `${label}: read-only loader stays non-throwing`);
+		}
+
+		// Simulated EIO on an otherwise valid file must fail closed.
+		saveWrittenOverrides(dir, valid);
+		const realRead = fs.readFileSync;
+		const stub = mock.method(fs, "readFileSync", function (this: unknown, target: unknown, ...args: unknown[]) {
+			if (target === path) throw Object.assign(new Error("simulated EIO"), { code: "EIO" });
+			return (realRead as (...a: unknown[]) => unknown).call(fs, target, ...args);
+		});
+		syncBuiltinESMExports();
+		try {
+			const res = readRecord(path);
+			assert.equal(res.status, "error");
+			assert.throws(() => readWrittenOverrides(dir), /simulated EIO/);
+		} finally {
+			stub.mock.restore();
+			syncBuiltinESMExports();
+		}
+
+		// Permission denied (EACCES) must fail closed on non-root POSIX.
+		if (process.getuid?.() !== 0) {
+			chmodSync(path, 0o000);
+			try {
+				assert.equal(readRecord(path).status, "error");
+				assert.throws(() => readWrittenOverrides(dir), /could not be read/);
+			} finally {
+				chmodSync(path, 0o600);
+			}
+		}
+
+		// Recovery after error restores normal reads.
+		assert.deepEqual(readWrittenOverrides(dir), valid);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
 
 test("written overrides and models.json keep permissions; corrupted cache files are rejected safely", () => {

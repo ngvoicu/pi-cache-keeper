@@ -13,10 +13,11 @@ export const DATA_SOURCE = "https://providers.dev";
 /** providers.dev is asked again once saved data is this old. */
 export const DATA_MAX_AGE_MS = 24 * 60 * 60_000;
 
-const overridesStatePath = (agentDir: string) => join(agentDir, "cache-keeper-overrides.json");
+export const overridesStatePath = (agentDir: string) => join(agentDir, "cache-keeper-overrides.json");
 const modelsPath = (agentDir: string) => join(agentDir, "models.json");
 const label = (path: string) => (path.startsWith(homedir()) ? `~${path.slice(homedir().length)}` : path);
 export const modelsPathLabel = (agentDir: string) => label(modelsPath(agentDir));
+export const overridesPathLabel = (agentDir: string) => label(overridesStatePath(agentDir));
 
 /** Prices in USD per million tokens, in the shape of Pi's `cost`. */
 export interface CostTier {
@@ -171,7 +172,7 @@ const SLOTS: Slot[] = [
 /** The values of `written` still present verbatim in `models.json`. Anything changed belongs to the user. */
 export function ownedIn(override: unknown, written: Written | undefined): Written {
 	const owned: Json = {};
-	if (!written || !isPlainObject(override)) return owned;
+	if (!isPlainObject(written) || !isPlainObject(override)) return owned;
 	for (const slot of SLOTS) {
 		const mine = slot.get(written);
 		if (mine !== undefined && same(slot.read(override), mine)) slot.set(owned, mine);
@@ -207,10 +208,13 @@ export function planOverrides(
 		const overrides =
 			providerNode && isPlainObject(providerNode.modelOverrides) ? providerNode.modelOverrides : undefined;
 		const existing = overrides && isPlainObject(overrides[id]) ? overrides[id] : undefined;
-		const owned = ownedIn(existing, written[provider]?.[id]);
+		const prior = isPlainObject(written[provider]) ? written[provider][id] : undefined;
+		const owned = ownedIn(existing, prior);
 		const desired = wanted ? wanted(owned) : {};
 		const target: Json = existing ?? {};
-		const kept: Json = {};
+		// A newer version's window may have recorded kinds of value this one does not know: they stay recorded.
+		const kept: Json = isPlainObject(prior) ? structuredClone(prior) : {};
+		for (const slot of SLOTS) slot.remove(kept);
 		const definitions = providerNode && Array.isArray(providerNode.models) ? providerNode.models : [];
 		const defined = definitions.find((one): one is Json => isPlainObject(one) && one.id === id);
 		let touched = false;
@@ -255,33 +259,77 @@ export function planOverrides(
 		visit(provider, id, (owned) => want(provider, id, owned));
 	}
 	for (const [provider, ids] of Object.entries(written)) {
+		if (!isPlainObject(ids)) continue;
 		for (const id of Object.keys(ids)) if (!seen.has(`${provider}\n${id}`)) visit(provider, id, undefined);
 	}
 	if (Object.keys(providers).length === 0 && !isPlainObject(file.providers)) delete next.providers;
 	return { file: next, written: nextWritten, changed };
 }
 
-/** Load ownership records of fields this extension wrote into `models.json`. */
-export function loadWrittenOverrides(agentDir: string): WrittenMap {
+/** One reading of an ownership record file (`cache-keeper-overrides.json` or legacy `cache-keeper-models.json`). */
+export type RecordRead =
+	| { readonly status: "ok"; readonly written: WrittenMap }
+	| { readonly status: "missing" }
+	| { readonly status: "error"; readonly reason: string };
+
+/**
+ * Read the `written` map of a version-1 record file.
+ * Returns `missing` ONLY when the file does not exist (`ENOENT`); every other I/O, JSON, shape, or version error
+ * returns `error` so write paths never mistake an unreadable file for an empty record.
+ */
+export function readRecord(path: string): RecordRead {
+	let text: string;
 	try {
-		const parsed: unknown = JSON.parse(readFileSync(overridesStatePath(agentDir), "utf8"));
-		if (isPlainObject(parsed) && parsed.version === 1 && isPlainObject(parsed.written)) {
-			return parsed.written as WrittenMap;
-		}
-	} catch {}
-	return {};
+		text = readFileSync(path, "utf8");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return { status: "missing" };
+		return { status: "error", reason: error instanceof Error ? error.message : String(error) };
+	}
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
+	} catch {
+		return { status: "error", reason: "it is not JSON" };
+	}
+	if (!isPlainObject(parsed)) return { status: "error", reason: "it does not hold a JSON object" };
+	if (parsed.version !== 1) {
+		return { status: "error", reason: `its version is not 1 (${JSON.stringify(parsed.version) ?? "none"})` };
+	}
+	if (!isPlainObject(parsed.written)) return { status: "error", reason: "it has no written object" };
+	return { status: "ok", written: parsed.written as WrittenMap };
 }
 
-/** Save ownership records of fields this extension wrote into `models.json` (mode 0600). */
+/**
+ * Read ownership records for a write path: returns `{}` ONLY when `cache-keeper-overrides.json` does not exist
+ * (`ENOENT`), and throws on any I/O, parse, shape, or version error so callers never overwrite valid tracking.
+ */
+export function readWrittenOverrides(agentDir: string): WrittenMap {
+	const result = readRecord(overridesStatePath(agentDir));
+	if (result.status === "ok") return result.written;
+	if (result.status === "missing") return {};
+	throw new Error(`${overridesPathLabel(agentDir)} could not be read (${result.reason}), so it is left as it is`);
+}
+
+/** Load ownership records of fields this extension wrote into `models.json` (read-only; `{}` when absent or unreadable). */
+export function loadWrittenOverrides(agentDir: string): WrittenMap {
+	const result = readRecord(overridesStatePath(agentDir));
+	return result.status === "ok" ? result.written : {};
+}
+
+/** Save ownership records of fields this extension wrote into `models.json` (mode 0600, keeping `version: 1`). */
 export function saveWrittenOverrides(agentDir: string, written: WrittenMap): void {
 	writeAtomic(overridesStatePath(agentDir), `${JSON.stringify({ version: 1, written })}\n`, 0o600);
 }
 
-/** `models.json` as an object; `{}` when absent. Throws when not plain JSON. */
+/** `models.json` as an object; `{}` ONLY when absent (`ENOENT`). Throws on I/O errors or non-plain JSON. */
 export function readModelsFile(agentDir: string): Json {
-	const path = modelsPath(agentDir);
-	if (!existsSync(path)) return {};
-	const text = readFileSync(path, "utf8");
+	let text: string;
+	try {
+		text = readFileSync(modelsPath(agentDir), "utf8");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+		throw error;
+	}
 	const parsed: unknown = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
 	if (!isPlainObject(parsed)) throw new Error("it does not hold an object");
 	return parsed;

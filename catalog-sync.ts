@@ -21,6 +21,7 @@ import {
 	modelsPathLabel,
 	planOverrides,
 	readModelsFile,
+	readWrittenOverrides,
 	saveWrittenOverrides,
 	writeModelsFile,
 } from "./models-overrides.ts";
@@ -139,7 +140,7 @@ export class CatalogSync {
 				`${modelsPathLabel(this.state.agentDir)} is not plain JSON (${error instanceof Error ? error.message : String(error)}), so it is left as it is`,
 			);
 		}
-		const prevWritten = loadWrittenOverrides(this.state.agentDir);
+		const prevWritten = readWrittenOverrides(this.state.agentDir);
 		const byKey = new Map(models.map((one) => [`${one.model.provider}\n${one.model.id}`, one]));
 		const plan = planOverrides(
 			file,

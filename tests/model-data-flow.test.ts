@@ -3,10 +3,11 @@
 // uses shared host ReadingsClient when paired (zero cache-keeper-readings.json written), handles PI_OFFLINE,
 // comments in models.json, /cache-keeper-refresh, modelData:false removal, and /cache-keeper explanations.
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { mock } from "node:test";
 
 const dir = mkdtempSync(join(tmpdir(), "pck-flow-"));
 process.env.PI_CODING_AGENT_DIR = dir;
@@ -614,5 +615,95 @@ test("/cache-keeper explains Pi provider mappings from meta.directory.pi_routes"
 		await line(h),
 		/^no providers\.dev entry for this model: [^;]*; providers\.dev's match of Pi's providers has no provider for Pi's my-gateway with an API key \(/,
 	);
+	h.handlers.get("session_shutdown")!({}, h.ctx);
+});
+
+test("refresh and modelData:false leave both models.json and cache-keeper-overrides.json untouched when the record cannot be read", async () => {
+	rmSync(cachePath, { force: true });
+	rmSync(overridesPath, { force: true });
+	writeFileSync(modelsPath, "{}");
+	writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
+
+	// Seed a valid overrides file via a normal refresh.
+	const h = harness({ withBridge: false });
+	await h.commands.get("cache-keeper-refresh")!("", h.ctx);
+	const seededModels = readFileSync(modelsPath, "utf8");
+	const seededOverrides = readFileSync(overridesPath, "utf8");
+	assert.ok(Object.keys(JSON.parse(seededOverrides).written).length > 0);
+
+	const canonicalOverridesPath = realpathSync(overridesPath);
+
+	// 1. Simulated EIO on cache-keeper-overrides.json during refresh preserves both files byte-for-byte.
+	const realRead = fs.readFileSync;
+	const stub = mock.method(fs, "readFileSync", function (this: unknown, target: unknown, ...args: unknown[]) {
+		if (target === canonicalOverridesPath) throw Object.assign(new Error("simulated EIO"), { code: "EIO" });
+		return (realRead as (...a: unknown[]) => unknown).call(fs, target, ...args);
+	});
+	syncBuiltinESMExports();
+	try {
+		h.notices.length = 0;
+		await h.commands.get("cache-keeper-refresh")!("", h.ctx);
+		assert.match(h.notices.at(-1)!, /cache-keeper-overrides\.json could not be read \(simulated EIO\)/);
+		assert.equal(readFileSync(modelsPath, "utf8"), seededModels);
+		assert.equal((realRead as typeof fs.readFileSync)(overridesPath, "utf8"), seededOverrides);
+	} finally {
+		stub.mock.restore();
+		syncBuiltinESMExports();
+	}
+
+	// 2. Corrupt JSON and unknown schema version on cache-keeper-overrides.json preserve both files during refresh.
+	for (const bad of ['{"version":1,"written":{', JSON.stringify({ version: 2, written: {} }), "[]"]) {
+		writeFileSync(overridesPath, bad);
+		h.notices.length = 0;
+		await h.commands.get("cache-keeper-refresh")!("", h.ctx);
+		assert.match(h.notices.at(-1)!, /cache-keeper-overrides\.json could not be read/);
+		assert.equal(readFileSync(modelsPath, "utf8"), seededModels);
+		assert.equal(readFileSync(overridesPath, "utf8"), bad);
+	}
+
+	// 3. modelData:false startup check does not touch either file when cache-keeper-overrides.json has an unknown version,
+	// or when an EIO hits inside removeOverrides after the initial check passed.
+	const futureRecord = JSON.stringify({
+		version: 2,
+		written: { anthropic: { "claude-opus-5-5": { maxTokens: 128_000 } } },
+	});
+	writeFileSync(overridesPath, futureRecord);
+	writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { modelData: false } }));
+	const off = harness({ withBridge: false });
+	off.handlers.get("session_start")!({ reason: "reload" }, off.ctx);
+	await off.settle();
+	assert.equal(readFileSync(modelsPath, "utf8"), seededModels);
+	assert.equal(readFileSync(overridesPath, "utf8"), futureRecord);
+	off.handlers.get("session_shutdown")!({}, off.ctx);
+
+	writeFileSync(overridesPath, seededOverrides);
+	const offEio = harness({ withBridge: false });
+	let reads = 0;
+	const removeStub = mock.method(fs, "readFileSync", function (this: unknown, target: unknown, ...args: unknown[]) {
+		if (target === canonicalOverridesPath && ++reads >= 2) {
+			throw Object.assign(new Error("simulated EIO on remove"), { code: "EIO" });
+		}
+		return (realRead as (...a: unknown[]) => unknown).call(fs, target, ...args);
+	});
+	syncBuiltinESMExports();
+	try {
+		offEio.handlers.get("session_start")!({ reason: "reload" }, offEio.ctx);
+		await offEio.settle();
+		assert.equal(reads, 2, "removeOverrides actually read overridesPath and hit EIO");
+		assert.equal(readFileSync(modelsPath, "utf8"), seededModels);
+		assert.equal((realRead as typeof fs.readFileSync)(overridesPath, "utf8"), seededOverrides);
+		offEio.handlers.get("session_shutdown")!({}, offEio.ctx);
+	} finally {
+		removeStub.mock.restore();
+		syncBuiltinESMExports();
+	}
+
+	// 4. Restore valid overrides and verify recovery succeeds cleanly.
+	writeFileSync(overridesPath, seededOverrides);
+	writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
+	h.notices.length = 0;
+	await h.commands.get("cache-keeper-refresh")!("", h.ctx);
+	assert.doesNotMatch(h.notices.at(-1)!, /could not/);
+	assert.equal(readFileSync(overridesPath, "utf8"), seededOverrides);
 	h.handlers.get("session_shutdown")!({}, h.ctx);
 });
