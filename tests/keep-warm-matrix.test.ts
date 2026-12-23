@@ -337,8 +337,12 @@ async function runCombo(combo: Combo, variant: Variant = {}): Promise<Outcome> {
 	}
 	const adapter = adapters.get(model.api) as Adapter;
 	// The write price as providers.dev publishes one where Pi's catalog has none (the input price: Kimi K3's $3, GPT's
-	// rates): a published 0 would be a miss that costs nothing more, and nothing kept warm.
-	const withWrite = (rates: Record<string, any>) => ({ ...rates, cacheWrite: rates.cacheWrite || rates.input });
+	// rates): a published 0 would be a miss that costs nothing more, and nothing kept warm. On OpenRouter it stays
+	// unpublished: whether an entry publishes one decides there whether its cache is kept warm at all (mayTime).
+	const withWrite = (rates: Record<string, any>) => ({
+		...rates,
+		cacheWrite: rates.cacheWrite || (model.provider === "openrouter" ? null : rates.input),
+	});
 	const cost = (model as { cost?: Record<string, any> }).cost;
 	const published = cost
 		? { ...withWrite(cost), ...(Array.isArray(cost.tiers) ? { tiers: cost.tiers.map(withWrite) } : {}) }
@@ -1126,6 +1130,8 @@ function coverageDocument(): string {
 		"- cache retention `short` and `long` (`PI_CACHE_RETENTION`, as the extension sets it): each request asks the tier's published option;",
 		`- model data: none from providers.dev (every lifetime unknown, whatever Pi's catalog says), or providers.dev's entry for the model with a cache lifetime for both tiers (the extension counts with providers.dev's values only; the sweep uses ${DATA.short} s and ${n(DATA.long)} s, so this shows the extension's behaviour with data, not the data);`,
 		"- thinking off, and `high` where the model has it.",
+		"",
+		"Prices come from Pi's catalog; where it has no cache-write price the sweep uses the input price, except on OpenRouter. The OpenRouter rows are not the list of models Keeper times there: that follows the cache-write prices providers.dev publishes.",
 		"",
 		"Each request is built by pi's own adapter for the model's API, with a system prompt, one tool and one user message, and passes through the extension as Pi sends it. Its answer reads the cached prompt and writes a little, reporting the 1-hour share of the write where pi's adapter reports one (Anthropic Messages, Bedrock). Keep-warm is on for 2 hours. \"Kept warm\" means the extension owns the idle period (Pi's own idle warming is told to stop) and builds one capped refresh checked at the `onPayload`/transport boundary (this synthetic sweep throws at the transport without issuing HTTP; real mock-fetch send checks including zstd decode, `redirect: \"error\"`, and account-tag verification live in `tests/direct-codex-sse.test.ts` and `tests/adapter-replay.test.ts`); \"Stopped\" means the extension declined the period for lifetime safety and told Pi's own idle warmer to stop too (neither warms, and no unproven countdown is shown); \"Pi\" means it is left to Pi's own warming and the extension sends nothing; where Pi would time its refreshes by another tier's lifetime than the cache in use (`PI_CACHE_RETENTION` names the tier Pi times by, the extension may ask for the other), the reason ends in what `/cache-keeper` says of it, and Pi's own warming is told to stop too.",
 		"",

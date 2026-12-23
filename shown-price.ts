@@ -58,7 +58,8 @@ export function implicitWrite(
  * Pi's own refreshes, through `models.json` (published-override.ts). Every entry's may, except on OpenRouter, where any
  * of several companies may serve a session: there the entry must publish a cache-write price and not be one of Google's
  * (`~google/`: its aliases). Measured there with 100,000-token prompts, three of six models without that price missed
- * their cache before its published lifetime ended, and a Gemini one billed each prompt twice.
+ * their cache before its published lifetime ended. A Gemini model billed each prompt twice when the request carried
+ * cache markers, and without them one of two sessions never read its cache.
  */
 export const mayTime = (reading: Pick<R.Reading, "provider" | "model" | "price">): boolean =>
 	reading.provider !== "openrouter" || (!/^~?google\//.test(reading.model) && !implicitWrite(reading, []));
