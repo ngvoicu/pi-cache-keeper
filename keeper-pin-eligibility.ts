@@ -12,6 +12,7 @@ import type {
 	ProvimuxBridgeClient,
 } from "./bridge-client.ts";
 import { adapterOf } from "./adapters.ts";
+import { chatPinOf, OPENROUTER_PIN } from "./chat-pin.ts";
 import { REFUSED } from "./dispatch.ts";
 import { isValidKeeperMarker } from "./keeper-pin-request.ts";
 import * as R from "./readings/index.ts";
@@ -182,10 +183,11 @@ function translatedOperation(
 	)
 		return undefined;
 
-	// Compatibility provider names are user-chosen. Only the exact Moonshot host and entry identify this route.
+	// Compatibility provider names are user-chosen. Only an upstream's exact host and its own entry identify this route.
+	const chatPin = chatPinOf(entry);
 	if (
-		account.host === "api.moonshot.ai" &&
-		entry.startsWith("moonshotai/") &&
+		account.host === chatPin.host &&
+		entry.startsWith(chatPin.entries) &&
 		forecast.billing_mode === null &&
 		forecast.adds &&
 		Object.keys(forecast.adds).length === 0
@@ -245,10 +247,11 @@ export function checkGuardedEligibility(
 	if (!own.keeperPin.includes(format)) return refuse(unpinnedAccounts([own]));
 	const eligible = { mode, ok: true, keeperUrl, proven: { ...proven, entry: single.entry } } as const;
 	const operation = translatedOperation(model, capabilities, single);
-	// A mismatched Moonshot listing or receipt must never fall through to an ordinary Responses pin.
+	// A mismatched Moonshot or OpenRouter listing or receipt must never fall through to an ordinary Responses pin.
+	const chatPin = own.host === OPENROUTER_PIN.host ? OPENROUTER_PIN : chatPinOf(single.entry);
 	if (
-		own.host === "api.moonshot.ai" ||
-		single.entry.startsWith("moonshotai/") ||
+		own.host === chatPin.host ||
+		single.entry.startsWith(chatPin.entries) ||
 		(pinnedOnly && proven.receipt.api === "chat-completions")
 	) {
 		if (
@@ -260,7 +263,7 @@ export function checkGuardedEligibility(
 			proven.billingMode !== null
 		)
 			return refuse(
-				"the gateway has not confirmed a single native Moonshot Chat Completions API key with unstated billing",
+				`the gateway has not confirmed a single native ${chatPin.name} Chat Completions API key with unstated billing`,
 			);
 		return { ...eligible, operation };
 	}

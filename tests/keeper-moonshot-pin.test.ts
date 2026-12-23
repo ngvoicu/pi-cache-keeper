@@ -245,7 +245,6 @@ test("Moonshot requires a single native API key, advertised pin, Chat Completion
 		{ noPin: true },
 		{ noOutcomes: true },
 		{ entry: "openrouter/kimi-k3.1-pro" },
-		{ account: { host: "openrouter.ai" }, entry: "openrouter/kimi-k3.1-pro" },
 		{ forecast: { expected: null } },
 		{ forecast: { adds: null } },
 		{ forecast: { adds: { "cache.retention": "5m" } } },

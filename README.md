@@ -213,6 +213,8 @@ pi-provimux serves Codex and Gemini accounts through a stream handler of its own
 
 For a native Gemini API key, Keeper previews GenerateContent prices and controls on a single eligible listed account. A paid send requires an ordinary answer confirming that operation on the same account and entry. Provimux must pin Responses to Google’s Gemini API, either at its default endpoint or at `generativelanguage.googleapis.com`. The summary still uses the original Responses prefix and pin. Keeper checks the account and entry again before sending and verifies the GenerateContent receipt. A missing cache lifetime leaves warming and compaction before expiry off. You can still use `/compact` when the price and output limit are known.
 
+For an OpenRouter API key, Provimux translates the pinned Responses request to Chat Completions. Keeper refreshes and summarizes on a single listed account at `openrouter.ai`, after an ordinary answer confirms Chat Completions on the same account and entry. Requests use the model's default cache lifetime, so `long` is sent as `short`. Keeper refuses a request with cache, service tier or routing fields of its own (`prompt_cache_options`, `service_tier`, `provider`, `models` and similar). Summaries keep the session's tool choice and effort, because changing either can miss the cached prefix.
+
 ## Model data (`/api/v3/readings/{provider}`) by where a model is served
 
 `pi-cache-keeper` reads **providers.dev API v3** (`/api/v3/meta` directory + per-provider `/api/v3/readings/{provider}` shards with ETag revalidation). Only provider names are sent — no keys, prompts, model IDs, or session text.

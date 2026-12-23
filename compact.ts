@@ -23,6 +23,7 @@ import {
 	type Payload,
 	type PrefixMismatch,
 } from "./cached-request.ts";
+import { pinsOpenRouter } from "./chat-pin.ts";
 import type { ClockView } from "./clock-view.ts";
 import { adapterOf, isDirectCodexSseApi, unsentApi } from "./adapters.ts";
 import { CODEX_REFUSED } from "./codex-sse.ts";
@@ -177,11 +178,17 @@ export class Compactor {
 			expiredAtGate = triggers.expiredAtSend(this.parts, ctx, request.model, event.branchEntries);
 			if (expiredAtGate) throw new Error(expiredAtGate);
 		};
+		const summarySize = sizeOf(estimateTokens(instruction));
+		const asked: QuoteAsk = { model: request.model, request, ...summarySize, ...(fromExpiry ? { timed: true } : {}) };
+		const ask = (): Verdict => this.gate.quoteFor("summary", ctx, asked);
+		const approved = ask();
 		const adapter = adapterOf(request.model.api);
-		const cap = fromExpiry ? adapter?.effortCap : undefined;
+		// Provimux sends OpenRouter the tool choice and the effort as request fields: changing one can miss the cached prefix.
+		const keepsRequestFields = approved.ok && pinsOpenRouter(approved.quote);
+		const cap = fromExpiry && !keepsRequestFields ? adapter?.effortCap : undefined;
 		const level = summaryEffort(this.state.pi.getThinkingLevel(), cap, effortAfterPrefix(prefix.payload[prefix.key]));
 		const controller = new AbortController();
-		const disableTools = adapter?.toolChoiceNone === true;
+		const disableTools = adapter?.toolChoiceNone === true && !keepsRequestFields;
 		const cacheNeutral = new Set(disableTools ? ["tool_choice"] : []);
 		const retention = this.state.effectiveRetention();
 		const requestInfo = {
@@ -190,10 +197,6 @@ export class Compactor {
 			toolChoiceNone: disableTools,
 		};
 		record.request = requestInfo;
-		const summarySize = sizeOf(estimateTokens(instruction));
-		const asked: QuoteAsk = { model: request.model, request, ...summarySize, ...(fromExpiry ? { timed: true } : {}) };
-		const ask = (): Verdict => this.gate.quoteFor("summary", ctx, asked);
-		const approved = ask();
 		if (!approved.ok) return refused(approved.reason);
 		// Keep the translated account or direct Azure deployment fixed at the final quote.
 		if (approved.quote.operation || approved.quote.azureBindingKey) asked.expected = approved.quote;

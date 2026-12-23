@@ -10,9 +10,10 @@ import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { KeeperTurnOutcome } from "./bridge-client.ts";
 import { cacheSites } from "./cache-sites.ts";
 import { isPlainObject, type Payload } from "./cached-request.ts";
-import { REFUSED, type Quote } from "./dispatch.ts";
+import { chatPinOf, MOONSHOT_PIN } from "./chat-pin.ts";
+import type { Quote } from "./dispatch.ts";
 import type { GuardedMode } from "./keeper-pin-eligibility.ts";
-import { implicitMoonshotPayload, isPinToken, isValidKeeperMarker, KEEPER_PIN_HEADER } from "./keeper-pin-request.ts";
+import { isPinToken, isValidKeeperMarker, KEEPER_PIN_HEADER } from "./keeper-pin-request.ts";
 import * as R from "./readings/index.ts";
 import { canonical, type ProvenAnswer } from "./state-types.ts";
 
@@ -254,13 +255,14 @@ export function deriveKeeperPinCache(
  */
 export function deriveResponsesPinCache(
 	body: Payload,
-	quote: Pick<Quote, "lifetime" | "operation">,
+	quote: Pick<Quote, "lifetime" | "operation"> & Partial<Pick<Quote, "entry">>,
 	codexLogin = false,
 ): { ok: true; cache: string | null } | { ok: false; reason: string } {
-	if (quote.operation === "chat-completions")
-		return quote.lifetime.value === "5m" && implicitMoonshotPayload(body)
-			? { ok: true, cache: null }
-			: { ok: false, reason: REFUSED.moonshot };
+	if (quote.operation === "chat-completions") {
+		const pin = chatPinOf(quote.entry);
+		const pinnable = pin.pinnable(body) && (pin !== MOONSHOT_PIN || quote.lifetime.value === "5m");
+		return pinnable ? { ok: true, cache: null } : { ok: false, reason: pin.refused };
+	}
 	if (body.previous_response_id !== undefined)
 		return { ok: false, reason: "a guarded keeper Responses request cannot continue a previous response" };
 	if (body.prompt_cache_retention !== undefined)

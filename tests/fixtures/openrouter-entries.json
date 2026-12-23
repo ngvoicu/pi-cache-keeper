@@ -1,0 +1,589 @@
+{
+ "note": "Three entries of providers.dev's published OpenRouter readings (dataset 76f4592d661f1245, 2026-12-22), unedited: explicit writes at 5m and 1h, explicit writes at 30m and 12h, and an implicit cache with no write rate.",
+ "readings": [
+  {
+   "provider": "openrouter",
+   "model": "anthropic/claude-haiku-5.5",
+   "name": "Claude Haiku 5.5",
+   "access": "api",
+   "release_date": "2026-10-07",
+   "limits": {
+    "input_window": {
+     "value": 1000000,
+     "source": "models.dev",
+     "date": "2026-12-11"
+    },
+    "max_output": {
+     "value": 128000,
+     "source": "models.dev",
+     "date": "2026-12-11"
+    }
+   },
+   "modalities": {
+    "input": [
+     "text",
+     "image",
+     "pdf"
+    ],
+    "output": [
+     "text"
+    ]
+   },
+   "effort_levels": [
+    "none",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max"
+   ],
+   "apis": [
+    "chat-completions",
+    "responses",
+    "messages"
+   ],
+   "effort_updates": {
+    "chat-completions": true,
+    "responses": true,
+    "messages": true
+   },
+   "price": {
+    "text": [
+     {
+      "when": {
+       "batch": true,
+       "context_tokens_gt": 100000
+      },
+      "value": {
+       "input": 0.25,
+       "output": 1.25,
+       "cache_read": 0.025,
+       "cache_write": {
+        "5m": 0.3125,
+        "1h": 0.5
+       }
+      }
+     },
+     {
+      "when": {
+       "context_tokens_gt": 100000
+      },
+      "value": {
+       "input": 0.5,
+       "output": 2.5,
+       "cache_read": 0.05,
+       "cache_write": {
+        "5m": 0.625,
+        "1h": 1
+       }
+      }
+     },
+     {
+      "when": {
+       "batch": true
+      },
+      "value": {
+       "input": 0.05,
+       "output": 0.25,
+       "cache_read": 0.005,
+       "cache_write": {
+        "5m": 0.0625,
+        "1h": 0.1
+       }
+      }
+     },
+     {
+      "when": {},
+      "value": {
+       "input": 0.1,
+       "output": 0.5,
+       "cache_read": 0.01,
+       "cache_write": {
+        "5m": 0.125,
+        "1h": 0.2
+       }
+      }
+     }
+    ],
+    "other": [
+     {
+      "meter": "web_search",
+      "currency": "USD",
+      "unit": "search",
+      "per": 1000,
+      "rates": [
+       {
+        "when": {},
+        "value": 10
+       }
+      ]
+     }
+    ],
+    "source": "models.dev",
+    "date": "2026-12-11",
+    "billing": [
+     {
+      "when": {},
+      "value": "per_use"
+     }
+    ]
+   },
+   "cache": {
+    "support": "yes",
+    "short_profile": "5m",
+    "long_profile": "1h",
+    "profiles": {
+     "5m": {
+      "rely_on_s": 300,
+      "retention_s": 300,
+      "source": "measured",
+      "date": "2026-11-06",
+      "hit_rate_inside": 1,
+      "hits_inside": 7,
+      "checks_inside": 7,
+      "hits": 7,
+      "checks": 13
+     },
+     "1h": {
+      "rely_on_s": 3600,
+      "retention_s": 3600,
+      "source": "models.dev",
+      "date": "2026-12-11"
+     }
+    },
+    "regimes": [
+     {
+      "when": {
+       "api": "chat-completions",
+       "cache_hint": "5m"
+      },
+      "value": "5m"
+     },
+     {
+      "when": {
+       "api": "messages",
+       "cache_hint": "5m"
+      },
+      "value": "5m"
+     },
+     {
+      "when": {
+       "api": "chat-completions",
+       "cache_hint": "1h"
+      },
+      "value": "1h"
+     },
+     {
+      "when": {
+       "api": "messages",
+       "cache_hint": "1h"
+      },
+      "value": "1h"
+     },
+     {
+      "when": {
+       "cache_hint": "none"
+      },
+      "value": "5m"
+     }
+    ],
+    "retention": {
+     "options": [
+      {
+       "profile": "5m",
+       "when": {
+        "api": "chat-completions"
+       },
+       "settings": [
+        {
+         "location": "body",
+         "path": "/cache_control/type",
+         "scope": "content_block",
+         "value": "ephemeral"
+        }
+       ]
+      },
+      {
+       "profile": "5m",
+       "when": {
+        "api": "messages"
+       },
+       "settings": [
+        {
+         "location": "body",
+         "path": "/cache_control/type",
+         "scope": "content_block",
+         "value": "ephemeral"
+        }
+       ]
+      },
+      {
+       "profile": "1h",
+       "when": {
+        "api": "chat-completions"
+       },
+       "settings": [
+        {
+         "location": "body",
+         "path": "/cache_control/type",
+         "scope": "content_block",
+         "value": "ephemeral"
+        },
+        {
+         "location": "body",
+         "path": "/cache_control/ttl",
+         "scope": "content_block",
+         "value": "1h"
+        }
+       ]
+      },
+      {
+       "profile": "1h",
+       "when": {
+        "api": "messages"
+       },
+       "settings": [
+        {
+         "location": "body",
+         "path": "/cache_control/type",
+         "scope": "content_block",
+         "value": "ephemeral"
+        },
+        {
+         "location": "body",
+         "path": "/cache_control/ttl",
+         "scope": "content_block",
+         "value": "1h"
+        }
+       ]
+      }
+     ]
+    }
+   }
+  },
+  {
+   "provider": "openrouter",
+   "model": "openai/gpt-6.2-sol",
+   "name": "GPT-6.2 Sol",
+   "access": "api",
+   "release_date": "2026-11-17",
+   "limits": {
+    "input_window": {
+     "value": 922000,
+     "source": "models.dev",
+     "date": "2026-12-11"
+    },
+    "max_output": {
+     "value": 128000,
+     "source": "models.dev",
+     "date": "2026-12-11"
+    }
+   },
+   "modalities": {
+    "input": [
+     "text",
+     "image",
+     "pdf"
+    ],
+    "output": [
+     "text"
+    ]
+   },
+   "effort_levels": [
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max"
+   ],
+   "apis": [
+    "chat-completions",
+    "responses",
+    "messages"
+   ],
+   "effort_updates": {
+    "chat-completions": true,
+    "responses": true,
+    "messages": true
+   },
+   "price": {
+    "text": [
+     {
+      "when": {
+       "batch": true,
+       "context_tokens_gt": 272000
+      },
+      "value": {
+       "input": 2,
+       "output": 7.5,
+       "cache_read": 0.1,
+       "cache_write": {
+        "30m": 2.5,
+        "12h": 5
+       }
+      }
+     },
+     {
+      "when": {
+       "context_tokens_gt": 272000
+      },
+      "value": {
+       "input": 4,
+       "output": 15,
+       "cache_read": 0.2,
+       "cache_write": {
+        "30m": 5,
+        "12h": 10
+       }
+      }
+     },
+     {
+      "when": {
+       "batch": true
+      },
+      "value": {
+       "input": 1,
+       "output": 5,
+       "cache_read": 0.05,
+       "cache_write": {
+        "30m": 1.25,
+        "12h": 2.5
+       }
+      }
+     },
+     {
+      "when": {},
+      "value": {
+       "input": 2,
+       "output": 10,
+       "cache_read": 0.1,
+       "cache_write": {
+        "30m": 2.5,
+        "12h": 5
+       }
+      }
+     }
+    ],
+    "other": [
+     {
+      "meter": "web_search",
+      "currency": "USD",
+      "unit": "search",
+      "per": 1000,
+      "rates": [
+       {
+        "when": {},
+        "value": 10
+       }
+      ]
+     }
+    ],
+    "source": "providers.dev",
+    "date": "2026-11-29",
+    "billing": [
+     {
+      "when": {},
+      "value": "per_use"
+     }
+    ]
+   },
+   "cache": {
+    "support": "yes",
+    "short_profile": "30m",
+    "long_profile": "12h",
+    "profiles": {
+     "30m": {
+      "rely_on_s": 600,
+      "retention_s": 1800,
+      "source": "measured",
+      "date": "2026-11-18",
+      "hit_rate_inside": 1,
+      "hits_inside": 13,
+      "checks_inside": 13,
+      "hits": 18,
+      "checks": 28
+     },
+     "12h": {
+      "rely_on_s": 43200,
+      "retention_s": 43200,
+      "source": "providers.dev",
+      "date": "2026-11-29"
+     }
+    },
+    "regimes": [
+     {
+      "when": {
+       "api": "chat-completions",
+       "cache_hint": "30m"
+      },
+      "value": "30m"
+     },
+     {
+      "when": {
+       "api": "responses",
+       "cache_hint": "30m"
+      },
+      "value": "30m"
+     },
+     {
+      "when": {
+       "api": "chat-completions",
+       "cache_hint": "12h"
+      },
+      "value": "12h"
+     },
+     {
+      "when": {
+       "api": "responses",
+       "cache_hint": "12h"
+      },
+      "value": "12h"
+     },
+     {
+      "when": {
+       "cache_hint": "none"
+      },
+      "value": "30m"
+     }
+    ],
+    "retention": {
+     "options": [
+      {
+       "profile": "30m",
+       "when": {
+        "api": "chat-completions"
+       },
+       "settings": [
+        {
+         "location": "body",
+         "path": "/prompt_cache_options/ttl",
+         "scope": "request",
+         "value": "30m"
+        }
+       ]
+      },
+      {
+       "profile": "30m",
+       "when": {
+        "api": "responses"
+       },
+       "settings": [
+        {
+         "location": "body",
+         "path": "/prompt_cache_options/ttl",
+         "scope": "request",
+         "value": "30m"
+        }
+       ]
+      },
+      {
+       "profile": "12h",
+       "when": {
+        "api": "chat-completions"
+       },
+       "settings": [
+        {
+         "location": "body",
+         "path": "/prompt_cache_options/ttl",
+         "scope": "request",
+         "value": "12h"
+        }
+       ]
+      },
+      {
+       "profile": "12h",
+       "when": {
+        "api": "responses"
+       },
+       "settings": [
+        {
+         "location": "body",
+         "path": "/prompt_cache_options/ttl",
+         "scope": "request",
+         "value": "12h"
+        }
+       ]
+      }
+     ]
+    }
+   }
+  },
+  {
+   "provider": "openrouter",
+   "model": "upstage/solar-mini-4-5",
+   "name": "Solar Mini 4.5",
+   "access": "api",
+   "release_date": "2026-12-03",
+   "limits": {
+    "input_window": {
+     "value": 524288,
+     "source": "models.dev",
+     "date": "2026-12-16"
+    },
+    "max_output": {
+     "value": 131072,
+     "source": "models.dev",
+     "date": "2026-12-16"
+    }
+   },
+   "modalities": {
+    "input": [
+     "text"
+    ],
+    "output": [
+     "text"
+    ]
+   },
+   "effort_levels": [
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max"
+   ],
+   "apis": [
+    "chat-completions",
+    "responses",
+    "messages"
+   ],
+   "price": {
+    "text": [
+     {
+      "when": {},
+      "value": {
+       "input": 0.03,
+       "output": 0.12,
+       "cache_read": 0.003
+      }
+     }
+    ],
+    "source": "models.dev",
+    "date": "2026-12-16",
+    "billing": [
+     {
+      "when": {},
+      "value": "per_use"
+     }
+    ]
+   },
+   "cache": {
+    "support": "unknown",
+    "short_profile": "implicit",
+    "profiles": {
+     "implicit": {
+      "rely_on_s": 150,
+      "source": "measured",
+      "date": "2026-12-21",
+      "hit_rate_inside": 1,
+      "hits_inside": 4,
+      "checks_inside": 4,
+      "hits": 4,
+      "checks": 10
+     }
+    }
+   }
+  }
+ ]
+}

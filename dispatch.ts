@@ -1,8 +1,8 @@
 /** Paid-action gate (`mayDispatch`): pure function of `ReadingsCatalog` + protocol-3 route facts. */
 import { adapterOf, FETCH_APIS } from "./adapters.ts";
 import type { Payload } from "./cached-request.ts";
+import { CHAT_PIN_REFUSED, chatPinOf, MOONSHOT_PIN } from "./chat-pin.ts";
 import { ACCOUNT_REFUSED, servingOf, type GatewayServing } from "./dispatch-account.ts";
-import { implicitMoonshotPayload } from "./keeper-pin-request.ts";
 import { sameAdds } from "./lifetime-evidence.ts";
 import * as R from "./readings/index.ts";
 import { isAzureRegion, parseAzureBindingKey } from "./route-region.ts";
@@ -100,11 +100,11 @@ export type Verdict = { ok: true; quote: Approved } | { ok: false; reason: strin
 
 export const REFUSED = {
 	...ACCOUNT_REFUSED,
+	...CHAT_PIN_REFUSED,
 	modelDataOff:
 		"model data from providers.dev is off (or was turned off in this session), so this extension takes no paid action; it is left to Pi",
 	noEntry: "no providers.dev entry serves the request",
 	operationMismatch: "the providers.dev entry does not list the required API",
-	moonshot: "Moonshot keeper pins require a per-use refresh with implicit 5m retention and no service tier",
 	noCacheData: "providers.dev publishes no cache data for the entry that serves the request",
 	severalLifetimes: "the request carries more than one cache lifetime",
 	severalAccounts: "more than one account can serve the request, so its price is not known before it leaves",
@@ -252,11 +252,13 @@ export function mayDispatch(input: DispatchInput): Verdict {
 	const refuse = (reason: string, halt = true): Verdict => ({ ok: false, reason, halt });
 	if (!input.modelDataOn) return refuse(REFUSED.modelDataOff);
 	if (input.registeredHandler) return refuse(REFUSED.registeredHandler);
+	const chatPin =
+		operationOf(input.route) === "chat-completions" ? chatPinOf(input.gateway?.answer?.entry) : undefined;
 	if (
-		operationOf(input.route) === "chat-completions" &&
-		(input.retention === "long" || (input.payload && !implicitMoonshotPayload(input.payload)))
+		chatPin &&
+		((chatPin === MOONSHOT_PIN && input.retention === "long") || (input.payload && !chatPin.pinnable(input.payload)))
 	)
-		return refuse(REFUSED.moonshot, false);
+		return refuse(chatPin.refused, false);
 	const serving = servingOf(input, false);
 	if ("reason" in serving) return refuse(serving.reason);
 	const { marker, billingMode } = serving;
@@ -338,17 +340,18 @@ export function mayDispatch(input: DispatchInput): Verdict {
 			})
 		: { value: lifetime, profile: null, retention_s: null };
 	if (
-		operation === "chat-completions" &&
-		(input.kind !== "refresh" ||
-			input.carried !== null ||
+		chatPin &&
+		(input.carried !== null ||
 			input.serviceTier !== null ||
 			billingMode !== null ||
 			values.raw_billing !== "per_use" ||
-			asked.value !== "5m" ||
-			asked.profile !== "short" ||
-			asked.retention_s !== 300)
+			(chatPin === MOONSHOT_PIN &&
+				(input.kind !== "refresh" ||
+					asked.value !== "5m" ||
+					asked.profile !== "short" ||
+					asked.retention_s !== 300)))
 	)
-		return refuse(REFUSED.moonshot, false);
+		return refuse(chatPin.refused, false);
 	const quote: Quote = {
 		kind: input.kind,
 		...(input.region !== undefined ? { region: input.region } : {}),
