@@ -6,6 +6,7 @@ import fs, {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	rmSync,
 	statSync,
@@ -17,7 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { mock } from "node:test";
 import { settingsPath } from "../config.ts";
-import { adoptLegacyRecord, legacyRecordPath } from "../legacy-record.ts";
+import { adoptLegacyRecord, adoptLegacyRecordLocked, legacyRecordPath } from "../legacy-record.ts";
 import { loadWrittenOverrides, overridesStatePath, planOverrides, type Written } from "../models-overrides.ts";
 
 const COST = { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 };
@@ -324,7 +325,7 @@ test("adoptLegacyRecord: EIO on current record leaves both files intact, and rec
 		});
 		syncBuiltinESMExports();
 		try {
-			adoptLegacyRecord(dir);
+			assert.equal(adoptLegacyRecord(dir), "failed");
 			assert.equal(existsSync(legacyPath), true, "legacy file must remain untouched on EIO");
 			assert.equal(existsSync(recordPath), true, "current record must remain untouched on EIO");
 			assert.equal((realRead as typeof fs.readFileSync)(legacyPath, "utf8"), legacyBefore);
@@ -336,7 +337,8 @@ test("adoptLegacyRecord: EIO on current record leaves both files intact, and rec
 		}
 
 		// Step 2: retry after EIO clears — current record wins (128000 stays, maxTokens 16000 stays), legacy removed.
-		adoptLegacyRecord(dir);
+		assert.equal(adoptLegacyRecord(dir), "adopted");
+		assert.equal(adoptLegacyRecord(dir), "absent");
 		assert.equal(existsSync(legacyPath), false, "legacy file removed once adoption succeeds");
 		assert.equal(readFileSync(modelsPath, "utf8"), modelsBefore);
 		assert.deepEqual(loadWrittenOverrides(dir), writtenMap({ contextWindow: 128_000, maxTokens: 16_000 }));
@@ -448,7 +450,7 @@ test("adoptLegacyRecord: respects Pi's settings lock while held, then adopts cle
 		// Hold a fresh lock: adoptLegacyRecord waits, aborts cleanly, and leaves all files untouched.
 		mkdirSync(lockPath);
 		const started = Date.now();
-		adoptLegacyRecord(dir);
+		assert.equal(adoptLegacyRecord(dir), "failed");
 		assert.ok(Date.now() - started >= 2_900, "waited for Pi's settings lock");
 		assert.equal(existsSync(lockPath), true, "active lock is not removed");
 		assert.equal(existsSync(legacyPath), true, "legacy file kept while lock is held");
@@ -459,7 +461,8 @@ test("adoptLegacyRecord: respects Pi's settings lock while held, then adopts cle
 		// Age the lock past the 10s stale threshold: adoptLegacyRecord takes it over, merges, and releases it.
 		const stale = new Date(Date.now() - 11_000);
 		utimesSync(lockPath, stale, stale);
-		adoptLegacyRecord(dir);
+		assert.equal(adoptLegacyRecord(dir), "adopted");
+		assert.equal(adoptLegacyRecordLocked(dir), "absent");
 		assert.equal(existsSync(lockPath), false, "lock released after adoption");
 		assert.equal(existsSync(legacyPath), false, "legacy file removed after adoption");
 		assert.equal(readFileSync(modelsPath, "utf8"), modelsBefore);
@@ -467,6 +470,113 @@ test("adoptLegacyRecord: respects Pi's settings lock while held, then adopts cle
 			loadWrittenOverrides(dir),
 			writtenMap({ contextWindow: 922_000, maxTokens: 16_000, promptCache: { short: 150 } }),
 		);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("adoptLegacyRecordLocked: failing renameSync preserves cache-keeper-models.json intact and recovers on next start", () => {
+	for (const withExistingRecord of [false, true]) {
+		const dir = mkdtempSync(join(tmpdir(), "pck-legacy-rename-"));
+		try {
+			const modelsPath = join(dir, "models.json");
+			const legacyPath = legacyRecordPath(dir);
+			const recordPath = overridesStatePath(dir);
+
+			const modelsBefore = `${JSON.stringify(modelsDoc({ contextWindow: 9, maxTokens: 8, promptCache: { short: 150 } }), null, 2)}\n`;
+			const legacyBefore = JSON.stringify({
+				version: 1,
+				written: writtenMap({ contextWindow: 9, promptCache: { short: 150 } }),
+			});
+			const recordBefore = `${JSON.stringify({ version: 1, written: writtenMap({ maxTokens: 8 }) })}\n`;
+
+			writeFileSync(modelsPath, modelsBefore);
+			writeFileSync(legacyPath, legacyBefore);
+			if (withExistingRecord) writeFileSync(recordPath, recordBefore);
+
+			const realRename = fs.renameSync;
+			let renameCalls = 0;
+			const stub = mock.method(fs, "renameSync", function (this: unknown, src: unknown, dest: unknown) {
+				if (dest === recordPath) {
+					renameCalls++;
+					throw Object.assign(new Error("simulated rename EIO"), { code: "EIO" });
+				}
+				return (realRename as (...a: unknown[]) => unknown).call(fs, src, dest);
+			});
+			syncBuiltinESMExports();
+			try {
+				assert.equal(adoptLegacyRecord(dir), "failed");
+				assert.equal(renameCalls, 1, "saveWrittenOverrides attempted renameSync before unlink");
+				assert.equal(existsSync(legacyPath), true, "legacy file stayed intact when renameSync failed");
+				assert.equal(readFileSync(legacyPath, "utf8"), legacyBefore);
+				assert.equal(readFileSync(modelsPath, "utf8"), modelsBefore);
+				if (withExistingRecord) {
+					assert.equal(readFileSync(recordPath, "utf8"), recordBefore, "existing record stayed intact");
+				} else {
+					assert.equal(existsSync(recordPath), false, "no partial overrides record created");
+				}
+				assert.deepEqual(
+					readdirSync(dir).filter((name) => name.endsWith(".tmp")),
+					[],
+					"temporary file cleaned up on rename failure",
+				);
+			} finally {
+				stub.mock.restore();
+				syncBuiltinESMExports();
+			}
+
+			// Subsequent start completes cleanly once renameSync succeeds.
+			assert.equal(adoptLegacyRecord(dir), "adopted");
+			assert.equal(existsSync(legacyPath), false);
+			assert.equal(readFileSync(modelsPath, "utf8"), modelsBefore);
+			assert.equal(statSync(recordPath).mode & 0o777, 0o600);
+			assert.deepEqual(
+				loadWrittenOverrides(dir),
+				writtenMap(
+					withExistingRecord
+						? { maxTokens: 8, contextWindow: 9, promptCache: { short: 150 } }
+						: { contextWindow: 9, promptCache: { short: 150 } },
+				),
+			);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+});
+
+test("adoptLegacyRecordLocked: aborts fail-closed on malformed written entries in cache-keeper-overrides.json", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pck-legacy-malformed-written-"));
+	try {
+		const modelsPath = join(dir, "models.json");
+		const legacyPath = legacyRecordPath(dir);
+		const recordPath = overridesStatePath(dir);
+		const modelsBefore = `${JSON.stringify(modelsDoc({ contextWindow: 9, promptCache: { short: 150 } }), null, 2)}\n`;
+		const legacyBefore = JSON.stringify({
+			version: 1,
+			written: writtenMap({ contextWindow: 9, promptCache: { short: 150 } }),
+		});
+
+		writeFileSync(modelsPath, modelsBefore);
+		writeFileSync(legacyPath, legacyBefore);
+
+		for (const [label, badWritten] of [
+			["provider is null", { p: null }],
+			["provider is string", { p: "x" }],
+			["provider is array", { p: [] }],
+			["model is null", { p: { m: null } }],
+			["model is string", { p: { m: "x" } }],
+			["model is array", { p: { m: [] } }],
+			["other provider is null", { other: null, p: { m: { maxTokens: 8 } } }],
+		] as const) {
+			const recordBefore = JSON.stringify({ version: 1, written: badWritten });
+			writeFileSync(recordPath, recordBefore);
+			assert.equal(adoptLegacyRecordLocked(dir), "failed", `${label}: locked call returns failed`);
+			assert.equal(adoptLegacyRecord(dir), "failed", `${label}: startup call returns failed`);
+			assert.equal(existsSync(legacyPath), true, `${label}: cache-keeper-models.json preserved`);
+			assert.equal(readFileSync(legacyPath, "utf8"), legacyBefore, `${label}: legacy bytes unchanged`);
+			assert.equal(readFileSync(recordPath, "utf8"), recordBefore, `${label}: current record bytes unchanged`);
+			assert.equal(readFileSync(modelsPath, "utf8"), modelsBefore, `${label}: models.json unchanged`);
+		}
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

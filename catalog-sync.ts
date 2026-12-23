@@ -15,6 +15,7 @@ import { azureBilling } from "./azure-billing.ts";
 import { describeBridgeBlock } from "./bridge-guard.ts";
 import { failureNotice, GatewayReadingsUnread, successNotice } from "./catalog-report.ts";
 import { settingsPath, withSettingsLock } from "./config.ts";
+import { adoptLegacyRecordLocked, hasLegacyRecord, legacyRecordLabel } from "./legacy-record.ts";
 import {
 	DATA_MAX_AGE_MS,
 	loadWrittenOverrides,
@@ -132,6 +133,10 @@ export class CatalogSync {
 	};
 
 	writeOverrides = (catalog: R.ReadingsCatalog, models: readonly CatalogModel[], at: string): number => {
+		const legacy = adoptLegacyRecordLocked(this.state.agentDir);
+		if (legacy !== "absent" && legacy !== "adopted") {
+			throw new Error(`${legacyRecordLabel(this.state.agentDir)} could not be adopted, so it is left as it is`);
+		}
 		let file: Record<string, unknown>;
 		try {
 			file = readModelsFile(this.state.agentDir);
@@ -163,9 +168,7 @@ export class CatalogSync {
 
 	removeOverrides = (): void => {
 		withSettingsLock(settingsPath(this.state.agentDir), () => {
-			if (!this.state.config.modelData) {
-				this.writeOverrides(EMPTY_CATALOG, [], new Date().toISOString());
-			}
+			if (!this.state.config.modelData) this.writeOverrides(EMPTY_CATALOG, [], new Date().toISOString());
 		});
 	};
 
@@ -420,9 +423,9 @@ export class CatalogSync {
 
 	refreshDataIfDue = (ctx: ExtensionContext): void => {
 		if (!this.state.config.modelData) {
-			if (Object.keys(loadWrittenOverrides(this.state.agentDir)).length > 0) {
-				ifSessionAlive(this.removeOverrides);
-			}
+			const hasOwned =
+				Object.keys(loadWrittenOverrides(this.state.agentDir)).length > 0 || hasLegacyRecord(this.state.agentDir);
+			if (hasOwned) ifSessionAlive(this.removeOverrides);
 			return;
 		}
 		if (!this.canRefreshData(ctx)) return;

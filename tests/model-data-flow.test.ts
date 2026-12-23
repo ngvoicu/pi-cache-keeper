@@ -3,7 +3,7 @@
 // uses shared host ReadingsClient when paired (zero cache-keeper-readings.json written), handles PI_OFFLINE,
 // comments in models.json, /cache-keeper-refresh, modelData:false removal, and /cache-keeper explanations.
 import assert from "node:assert/strict";
-import fs, { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,7 +18,7 @@ const overridesPath = join(dir, "cache-keeper-overrides.json");
 writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
 
 import { resetProfileRuntime, type ModelRouteView } from "../index.ts";
-import { legacyRecordPath } from "../legacy-record.ts";
+import { adoptLegacyRecord, legacyRecordPath } from "../legacy-record.ts";
 import * as R from "../readings/index.ts";
 const { createCacheKeeperExtension } = await import("../index.ts");
 const { createFakeProvimuxBridge, OPENAI_RETENTION, resetProcessModelData, summary } = await import(
@@ -869,4 +869,202 @@ test("0.12.4 upgrade adopts legacy record at startup, updates/removes adopted va
 	assert.deepEqual(off.overrides()["openai-codex"].modelOverrides["gpt-6.1-sol"], { contextWindow: 400_000 });
 	assert.deepEqual(JSON.parse(readFileSync(overridesPath, "utf8")).written, {});
 	off.handlers.get("session_shutdown")!({}, off.ctx);
+});
+
+test("CatalogSync lock-safe legacy retry preserves user manual 272000 and updates maxTokens across EIO orders, persistent EIO, and held startup lock", async (t) => {
+	const legacyPath = legacyRecordPath(dir);
+	const lockPath = `${realpathSync(dir)}/settings.json.lock`;
+	t.after(() => {
+		rmSync(legacyPath, { force: true });
+		rmSync(lockPath, { recursive: true, force: true });
+		writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
+	});
+
+	// Legacy had contextWindow 272000; current record updated contextWindow to 128000 and tracks maxTokens 16000;
+	// user manually reverted contextWindow in models.json back to 272000; published catalog has window 1M, maxTokens 128000.
+	const seedState = () => {
+		rmSync(cachePath, { force: true });
+		rmSync(lockPath, { recursive: true, force: true });
+		writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
+		const modelsBefore = `${JSON.stringify(
+			{
+				providers: {
+					anthropic: {
+						modelOverrides: { "claude-opus-5-5": { contextWindow: 272_000, maxTokens: 16_000 } },
+					},
+				},
+			},
+			null,
+			2,
+		)}\n`;
+		const legacyBefore = JSON.stringify({
+			version: 1,
+			reading: 7,
+			written: { anthropic: { "claude-opus-5-5": { contextWindow: 272_000 } } },
+		});
+		const recordBefore = `${JSON.stringify({
+			version: 1,
+			written: { anthropic: { "claude-opus-5-5": { contextWindow: 128_000, maxTokens: 16_000 } } },
+		})}\n`;
+		writeFileSync(modelsPath, modelsBefore);
+		writeFileSync(legacyPath, legacyBefore);
+		writeFileSync(overridesPath, recordBefore);
+		return { modelsBefore, legacyBefore, recordBefore, canonicalOverridesPath: realpathSync(overridesPath) };
+	};
+
+	const withOverridesEio = async (canonicalOverridesPath: string, fn: () => Promise<void> | void) => {
+		const realRead = fs.readFileSync;
+		const stub = mock.method(fs, "readFileSync", function (this: unknown, target: unknown, ...args: unknown[]) {
+			if (target === canonicalOverridesPath) throw Object.assign(new Error("simulated EIO"), { code: "EIO" });
+			return (realRead as (...a: unknown[]) => unknown).call(fs, target, ...args);
+		});
+		syncBuiltinESMExports();
+		try {
+			await fn();
+		} finally {
+			stub.mock.restore();
+			syncBuiltinESMExports();
+		}
+	};
+
+	const assertPreservedAndUpdated = (h: ReturnType<typeof harness>, label: string) => {
+		const opus = h.overrides().anthropic.modelOverrides["claude-opus-5-5"];
+		assert.equal(opus.contextWindow, 272_000, `${label}: user manual contextWindow 272000 preserved`);
+		assert.equal(opus.maxTokens, 128_000, `${label}: legitimate maxTokens 16000 updated to published 128000`);
+		const writtenOpus = JSON.parse(readFileSync(overridesPath, "utf8")).written.anthropic["claude-opus-5-5"];
+		assert.equal(writtenOpus.contextWindow, undefined, `${label}: manual contextWindow not tracked`);
+		assert.equal(writtenOpus.maxTokens, 128_000, `${label}: updated maxTokens tracked`);
+		assert.equal(existsSync(legacyPath), false, `${label}: legacy file removed`);
+	};
+
+	// Order 1: EIO at startup -> startup retry -> refresh through real CatalogSync + settings lock.
+	{
+		const s = seedState();
+		let h!: ReturnType<typeof harness>;
+		await withOverridesEio(s.canonicalOverridesPath, () => {
+			resetProfileRuntime(dir);
+			h = harness({ withBridge: false });
+		});
+		assert.equal(existsSync(legacyPath), true, "Order 1: legacy kept on EIO");
+		assert.equal(readFileSync(legacyPath, "utf8"), s.legacyBefore);
+		assert.equal(readFileSync(overridesPath, "utf8"), s.recordBefore);
+		assert.equal(readFileSync(modelsPath, "utf8"), s.modelsBefore);
+
+		assert.equal(adoptLegacyRecord(dir), "adopted", "Order 1: startup retry adopts cleanly");
+		assert.equal(existsSync(legacyPath), false);
+
+		const t0 = Date.now();
+		await h.commands.get("cache-keeper-refresh")!("", h.ctx);
+		assert.ok(Date.now() - t0 < 2_500, "Order 1: refresh did not deadlock on settings lock");
+		assertPreservedAndUpdated(h, "Order 1 (EIO -> retry -> refresh)");
+		h.handlers.get("session_shutdown")!({}, h.ctx);
+	}
+
+	// Order 2: EIO at startup -> persistent EIO during refresh (both files untouched) -> EIO clears ->
+	// first refresh adopts under existing settings lock without deadlocking -> retry -> refresh.
+	{
+		const s = seedState();
+		let h!: ReturnType<typeof harness>;
+		await withOverridesEio(s.canonicalOverridesPath, async () => {
+			resetProfileRuntime(dir);
+			h = harness({ withBridge: false });
+			assert.equal(existsSync(legacyPath), true);
+
+			h.notices.length = 0;
+			await h.commands.get("cache-keeper-refresh")!("", h.ctx);
+			assert.match(h.notices.at(-1)!, /cache-keeper-models\.json could not be adopted/);
+			assert.equal(existsSync(lockPath), false, "Order 2: settings lock released after failed refresh");
+		});
+		assert.equal(existsSync(legacyPath), true, "Order 2: persistent EIO leaves legacy file untouched");
+		assert.equal(readFileSync(legacyPath, "utf8"), s.legacyBefore);
+		assert.equal(
+			readFileSync(overridesPath, "utf8"),
+			s.recordBefore,
+			"Order 2: persistent EIO leaves overrides untouched",
+		);
+		assert.equal(
+			readFileSync(modelsPath, "utf8"),
+			s.modelsBefore,
+			"Order 2: persistent EIO leaves models.json untouched",
+		);
+
+		// EIO has cleared: first refresh runs BEFORE any startup retry, adopting via adoptLegacyRecordLocked without deadlock.
+		const t0 = Date.now();
+		await h.commands.get("cache-keeper-refresh")!("", h.ctx);
+		assert.ok(Date.now() - t0 < 2_500, "Order 2: refresh after EIO recovery did not self-deadlock");
+		assertPreservedAndUpdated(h, "Order 2 (EIO -> refresh)");
+
+		// Subsequent startup retry + refresh keep manual 272000 preserved and maxTokens updated.
+		assert.equal(adoptLegacyRecord(dir), "absent");
+		await h.commands.get("cache-keeper-refresh")!("", h.ctx);
+		assertPreservedAndUpdated(h, "Order 2 (EIO -> refresh -> retry -> refresh)");
+		h.handlers.get("session_shutdown")!({}, h.ctx);
+	}
+
+	// Order 2b: EIO at startup only -> EIO clears -> direct refresh -> retry -> refresh.
+	{
+		const s = seedState();
+		let h!: ReturnType<typeof harness>;
+		await withOverridesEio(s.canonicalOverridesPath, () => {
+			resetProfileRuntime(dir);
+			h = harness({ withBridge: false });
+		});
+		assert.equal(existsSync(legacyPath), true);
+		assert.equal(readFileSync(overridesPath, "utf8"), s.recordBefore);
+
+		const t0 = Date.now();
+		await h.commands.get("cache-keeper-refresh")!("", h.ctx);
+		assert.ok(Date.now() - t0 < 2_500, "Order 2b: direct refresh after startup EIO did not self-deadlock");
+		assertPreservedAndUpdated(h, "Order 2b (startup EIO -> refresh)");
+
+		assert.equal(adoptLegacyRecord(dir), "absent");
+		await h.commands.get("cache-keeper-refresh")!("", h.ctx);
+		assertPreservedAndUpdated(h, "Order 2b (startup EIO -> refresh -> retry -> refresh)");
+		h.handlers.get("session_shutdown")!({}, h.ctx);
+	}
+
+	// Order 3: Held settings lock at startup (adoptLegacyRecord aborts non-fatally) -> lock releases ->
+	// subsequent refresh runs adoptLegacyRecordLocked cleanly under its own lock before rewriting overrides.
+	{
+		const s = seedState();
+		mkdirSync(lockPath);
+		const startAt = Date.now();
+		resetProfileRuntime(dir);
+		const h = harness({ withBridge: false });
+		assert.ok(Date.now() - startAt >= 2_900, "Order 3: startup waited on held settings lock");
+		assert.equal(existsSync(lockPath), true, "Order 3: held lock preserved");
+		assert.equal(existsSync(legacyPath), true, "Order 3: legacy file preserved while lock held");
+		assert.equal(readFileSync(legacyPath, "utf8"), s.legacyBefore);
+		assert.equal(readFileSync(overridesPath, "utf8"), s.recordBefore);
+		assert.equal(readFileSync(modelsPath, "utf8"), s.modelsBefore);
+
+		rmSync(lockPath, { recursive: true, force: true });
+		const t0 = Date.now();
+		await h.commands.get("cache-keeper-refresh")!("", h.ctx);
+		assert.ok(Date.now() - t0 < 2_500, "Order 3: refresh after lock release adopted without self-deadlocking");
+		assertPreservedAndUpdated(h, "Order 3 (held lock -> release -> refresh)");
+
+		assert.equal(adoptLegacyRecord(dir), "absent");
+		await h.commands.get("cache-keeper-refresh")!("", h.ctx);
+		assertPreservedAndUpdated(h, "Order 3 (held lock -> release -> refresh -> retry -> refresh)");
+		h.handlers.get("session_shutdown")!({}, h.ctx);
+	}
+
+	// Malformed written entries in cache-keeper-overrides.json alongside a legacy file abort refresh with all files intact.
+	{
+		const s = seedState();
+		const malformed = JSON.stringify({ version: 1, written: { anthropic: null } });
+		writeFileSync(overridesPath, malformed);
+		resetProfileRuntime(dir);
+		const h = harness({ withBridge: false });
+		assert.equal(existsSync(legacyPath), true);
+		h.notices.length = 0;
+		await h.commands.get("cache-keeper-refresh")!("", h.ctx);
+		assert.match(h.notices.at(-1)!, /cache-keeper-models\.json could not be adopted/);
+		assert.equal(existsSync(legacyPath), true);
+		assert.equal(readFileSync(legacyPath, "utf8"), s.legacyBefore);
+		assert.equal(readFileSync(overridesPath, "utf8"), malformed);
+		assert.equal(readFileSync(modelsPath, "utf8"), s.modelsBefore);
+		h.handlers.get("session_shutdown")!({}, h.ctx);
+	}
 });
