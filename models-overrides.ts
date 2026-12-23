@@ -272,10 +272,13 @@ export type RecordRead =
 	| { readonly status: "missing" }
 	| { readonly status: "error"; readonly reason: string };
 
+/** True when `value` is a two-level plain-object map (`written[provider][model]`), allowing unknown fields inside entries. */
+const isValidWrittenMap = (value: Json): value is WrittenMap =>
+	Object.values(value).every((m) => isPlainObject(m) && Object.values(m).every(isPlainObject));
+
 /**
- * Read the `written` map of a version-1 record file.
- * Returns `missing` ONLY when the file does not exist (`ENOENT`); every other I/O, JSON, shape, or version error
- * returns `error` so write paths never mistake an unreadable file for an empty record.
+ * Read the `written` map of a version-1 record file. Returns `missing` ONLY on `ENOENT`; every other I/O, JSON,
+ * shape, malformed `written` entry, or version error returns `error` so write paths never mistake it for empty.
  */
 export function readRecord(path: string): RecordRead {
 	let text: string;
@@ -296,31 +299,25 @@ export function readRecord(path: string): RecordRead {
 		return { status: "error", reason: `its version is not 1 (${JSON.stringify(parsed.version) ?? "none"})` };
 	}
 	if (!isPlainObject(parsed.written)) return { status: "error", reason: "it has no written object" };
-	return { status: "ok", written: parsed.written as WrittenMap };
-}
-
-/** True when `value` is a two-level plain-object map (`written[provider][model]`), allowing unknown fields inside entries. */
-export function isValidWrittenMap(value: unknown): value is WrittenMap {
-	if (!isPlainObject(value)) return false;
-	return Object.values(value).every((m) => isPlainObject(m) && Object.values(m).every(isPlainObject));
+	if (!isValidWrittenMap(parsed.written)) return { status: "error", reason: "it has malformed written entries" };
+	return { status: "ok", written: parsed.written };
 }
 
 /**
- * Read ownership records for a write path: returns `{}` ONLY when `cache-keeper-overrides.json` does not exist
- * (`ENOENT`), and throws on any I/O, parse, shape, or version error so callers never overwrite valid tracking.
+ * Read ownership records for a write path: returns `{}` ONLY on `ENOENT`, and throws on any I/O, parse, shape,
+ * malformed `written` entry, or version error so callers never overwrite valid tracking.
  */
 export function readWrittenOverrides(agentDir: string): WrittenMap {
 	const result = readRecord(overridesStatePath(agentDir));
-	if (result.status === "ok" && isValidWrittenMap(result.written)) return result.written;
+	if (result.status === "ok") return result.written;
 	if (result.status === "missing") return {};
-	const reason = result.status === "error" ? result.reason : "it has malformed written entries";
-	throw new Error(`${overridesPathLabel(agentDir)} could not be read (${reason}), so it is left as it is`);
+	throw new Error(`${overridesPathLabel(agentDir)} could not be read (${result.reason}), so it is left as it is`);
 }
 
 /** Load ownership records of fields this extension wrote into `models.json` (read-only; `{}` when absent or unreadable). */
 export function loadWrittenOverrides(agentDir: string): WrittenMap {
 	const result = readRecord(overridesStatePath(agentDir));
-	return result.status === "ok" && isValidWrittenMap(result.written) ? result.written : {};
+	return result.status === "ok" ? result.written : {};
 }
 
 /** Save ownership records of fields this extension wrote into `models.json` (mode 0600, keeping `version: 1`). */

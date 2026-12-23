@@ -230,7 +230,7 @@ test("adoptLegacyRecord: edge cases for matching, user edits, merges, idempotenc
 		},
 	);
 
-	// 12. Junk inside legacy record: skipped, sound part adopted.
+	// 12. Junk inside models.json providers/overrides is skipped while sound legacy entries (with unknown fields) adopt.
 	runCase(
 		{
 			models: {
@@ -241,10 +241,9 @@ test("adoptLegacyRecord: edge cases for matching, user edits, merges, idempotenc
 				},
 			},
 			legacy: {
-				p: { m: { contextWindow: 9 }, x: null, y: "s" },
+				p: { m: { contextWindow: 9, unknownField: "ignored" } },
 				q: { m: { maxTokens: 1 } },
 				r: { m: {} },
-				z: null,
 			},
 		},
 		(r) => {
@@ -544,7 +543,7 @@ test("adoptLegacyRecordLocked: failing renameSync preserves cache-keeper-models.
 	}
 });
 
-test("adoptLegacyRecordLocked: aborts fail-closed on malformed written entries in cache-keeper-overrides.json", () => {
+test("adoptLegacyRecordLocked: aborts fail-closed on malformed written entries in cache-keeper-overrides.json or cache-keeper-models.json", () => {
 	const dir = mkdtempSync(join(tmpdir(), "pck-legacy-malformed-written-"));
 	try {
 		const modelsPath = join(dir, "models.json");
@@ -559,23 +558,64 @@ test("adoptLegacyRecordLocked: aborts fail-closed on malformed written entries i
 		writeFileSync(modelsPath, modelsBefore);
 		writeFileSync(legacyPath, legacyBefore);
 
-		for (const [label, badWritten] of [
+		const malformedCases = [
 			["provider is null", { p: null }],
 			["provider is string", { p: "x" }],
 			["provider is array", { p: [] }],
 			["model is null", { p: { m: null } }],
 			["model is string", { p: { m: "x" } }],
 			["model is array", { p: { m: [] } }],
-			["other provider is null", { other: null, p: { m: { maxTokens: 8 } } }],
-		] as const) {
+			["other provider is null", { other: null, p: { m: { contextWindow: 9 } } }],
+		] as const;
+
+		// Malformed written entries in cache-keeper-overrides.json fail closed and keep all files intact.
+		for (const [label, badWritten] of malformedCases) {
 			const recordBefore = JSON.stringify({ version: 1, written: badWritten });
 			writeFileSync(recordPath, recordBefore);
-			assert.equal(adoptLegacyRecordLocked(dir), "failed", `${label}: locked call returns failed`);
-			assert.equal(adoptLegacyRecord(dir), "failed", `${label}: startup call returns failed`);
-			assert.equal(existsSync(legacyPath), true, `${label}: cache-keeper-models.json preserved`);
-			assert.equal(readFileSync(legacyPath, "utf8"), legacyBefore, `${label}: legacy bytes unchanged`);
-			assert.equal(readFileSync(recordPath, "utf8"), recordBefore, `${label}: current record bytes unchanged`);
-			assert.equal(readFileSync(modelsPath, "utf8"), modelsBefore, `${label}: models.json unchanged`);
+			assert.equal(adoptLegacyRecordLocked(dir), "failed", `current (${label}): locked call returns failed`);
+			assert.equal(adoptLegacyRecord(dir), "failed", `current (${label}): startup call returns failed`);
+			assert.equal(existsSync(legacyPath), true, `current (${label}): cache-keeper-models.json preserved`);
+			assert.equal(readFileSync(legacyPath, "utf8"), legacyBefore, `current (${label}): legacy bytes unchanged`);
+			assert.equal(
+				readFileSync(recordPath, "utf8"),
+				recordBefore,
+				`current (${label}): current record bytes unchanged`,
+			);
+			assert.equal(readFileSync(modelsPath, "utf8"), modelsBefore, `current (${label}): models.json unchanged`);
+		}
+
+		// Malformed written entries in cache-keeper-models.json fail closed too (with or without an existing current record).
+		for (const withExistingRecord of [false, true]) {
+			const validRecord = `${JSON.stringify({ version: 1, written: writtenMap({ maxTokens: 8 }) })}\n`;
+			if (withExistingRecord) writeFileSync(recordPath, validRecord);
+			else rmSync(recordPath, { force: true });
+
+			for (const [label, badWritten] of malformedCases) {
+				const badLegacy = JSON.stringify({ version: 1, written: badWritten });
+				writeFileSync(legacyPath, badLegacy);
+				assert.equal(
+					adoptLegacyRecordLocked(dir),
+					"failed",
+					`legacy [record=${withExistingRecord}] (${label}): locked call returns failed`,
+				);
+				assert.equal(
+					adoptLegacyRecord(dir),
+					"failed",
+					`legacy [record=${withExistingRecord}] (${label}): startup call returns failed`,
+				);
+				assert.equal(existsSync(legacyPath), true, `legacy (${label}): cache-keeper-models.json preserved`);
+				assert.equal(readFileSync(legacyPath, "utf8"), badLegacy, `legacy (${label}): legacy bytes unchanged`);
+				assert.equal(readFileSync(modelsPath, "utf8"), modelsBefore, `legacy (${label}): models.json unchanged`);
+				if (withExistingRecord) {
+					assert.equal(
+						readFileSync(recordPath, "utf8"),
+						validRecord,
+						`legacy (${label}): current record unchanged`,
+					);
+				} else {
+					assert.equal(existsSync(recordPath), false, `legacy (${label}): current record not created`);
+				}
+			}
 		}
 	} finally {
 		rmSync(dir, { recursive: true, force: true });

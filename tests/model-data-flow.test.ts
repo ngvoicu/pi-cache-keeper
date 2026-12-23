@@ -972,7 +972,7 @@ test("CatalogSync lock-safe legacy retry preserves user manual 272000 and update
 
 			h.notices.length = 0;
 			await h.commands.get("cache-keeper-refresh")!("", h.ctx);
-			assert.match(h.notices.at(-1)!, /cache-keeper-models\.json could not be adopted/);
+			assert.match(h.notices.at(-1)!, /cache-keeper-overrides\.json could not be read \(simulated EIO\)/);
 			assert.equal(existsSync(lockPath), false, "Order 2: settings lock released after failed refresh");
 		});
 		assert.equal(existsSync(legacyPath), true, "Order 2: persistent EIO leaves legacy file untouched");
@@ -1060,11 +1060,236 @@ test("CatalogSync lock-safe legacy retry preserves user manual 272000 and update
 		assert.equal(existsSync(legacyPath), true);
 		h.notices.length = 0;
 		await h.commands.get("cache-keeper-refresh")!("", h.ctx);
-		assert.match(h.notices.at(-1)!, /cache-keeper-models\.json could not be adopted/);
+		assert.match(
+			h.notices.at(-1)!,
+			/cache-keeper-overrides\.json could not be read \(it has malformed written entries\)/,
+		);
 		assert.equal(existsSync(legacyPath), true);
 		assert.equal(readFileSync(legacyPath, "utf8"), s.legacyBefore);
 		assert.equal(readFileSync(overridesPath, "utf8"), malformed);
 		assert.equal(readFileSync(modelsPath, "utf8"), s.modelsBefore);
+		h.handlers.get("session_shutdown")!({}, h.ctx);
+	}
+});
+
+test("CatalogSync.writeOverrides reports the real failing file when leftover cache-keeper-models.json is present", async (t) => {
+	const legacyPath = legacyRecordPath(dir);
+	t.after(() => {
+		rmSync(legacyPath, { force: true });
+		writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
+	});
+	writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
+	rmSync(cachePath, { force: true });
+
+	const validModels = `${JSON.stringify(
+		{
+			providers: {
+				anthropic: { modelOverrides: { "claude-opus-5-5": { contextWindow: 272_000, maxTokens: 16_000 } } },
+			},
+		},
+		null,
+		2,
+	)}\n`;
+	const validLegacy = JSON.stringify({
+		version: 1,
+		written: { anthropic: { "claude-opus-5-5": { contextWindow: 272_000 } } },
+	});
+	const validOverrides = `${JSON.stringify({
+		version: 1,
+		written: { anthropic: { "claude-opus-5-5": { maxTokens: 16_000 } } },
+	})}\n`;
+
+	// (a) models.json with comments + leftover cache-keeper-models.json reports the models.json error.
+	{
+		const commentedModels = '{ // user comment\n  "providers": {}\n}\n';
+		writeFileSync(modelsPath, commentedModels);
+		writeFileSync(legacyPath, validLegacy);
+		writeFileSync(overridesPath, validOverrides);
+		resetProfileRuntime(dir);
+		const h = harness({ withBridge: false });
+		h.notices.length = 0;
+		await h.commands.get("cache-keeper-refresh")!("", h.ctx);
+		const notice = h.notices.at(-1)!;
+		assert.match(notice, /models\.json is not plain JSON .* so it is left as it is/);
+		assert.doesNotMatch(notice, /cache-keeper-models\.json could not be adopted/);
+		assert.equal(readFileSync(modelsPath, "utf8"), commentedModels);
+		assert.equal(readFileSync(legacyPath, "utf8"), validLegacy);
+		assert.equal(readFileSync(overridesPath, "utf8"), validOverrides);
+		h.handlers.get("session_shutdown")!({}, h.ctx);
+	}
+
+	// (b) unreadable/corrupt/unknown-version cache-keeper-overrides.json + leftover cache-keeper-models.json reports
+	// the cache-keeper-overrides.json error, not the legacy file.
+	for (const [label, badOverrides] of [
+		["truncated JSON", '{"version":1,"written":{'],
+		["unknown version", JSON.stringify({ version: 2, written: {} })],
+		["malformed written", JSON.stringify({ version: 1, written: { anthropic: null } })],
+	] as const) {
+		writeFileSync(modelsPath, validModels);
+		writeFileSync(legacyPath, validLegacy);
+		writeFileSync(overridesPath, badOverrides);
+		resetProfileRuntime(dir);
+		const h = harness({ withBridge: false });
+		h.notices.length = 0;
+		await h.commands.get("cache-keeper-refresh")!("", h.ctx);
+		const notice = h.notices.at(-1)!;
+		assert.match(notice, /cache-keeper-overrides\.json could not be read/, label);
+		assert.doesNotMatch(notice, /cache-keeper-models\.json could not be adopted/, label);
+		assert.equal(readFileSync(modelsPath, "utf8"), validModels, label);
+		assert.equal(readFileSync(legacyPath, "utf8"), validLegacy, label);
+		assert.equal(readFileSync(overridesPath, "utf8"), badOverrides, label);
+		h.handlers.get("session_shutdown")!({}, h.ctx);
+	}
+
+	// (c) valid models.json + valid cache-keeper-overrides.json + corrupt/malformed cache-keeper-models.json reports
+	// the legacy adoption error and leaves all 3 files intact.
+	for (const [label, badLegacy] of [
+		["truncated JSON", '{"version":1,"written":{'],
+		["malformed written", JSON.stringify({ version: 1, written: { anthropic: null } })],
+	] as const) {
+		writeFileSync(modelsPath, validModels);
+		writeFileSync(legacyPath, badLegacy);
+		writeFileSync(overridesPath, validOverrides);
+		resetProfileRuntime(dir);
+		const h = harness({ withBridge: false });
+		h.notices.length = 0;
+		await h.commands.get("cache-keeper-refresh")!("", h.ctx);
+		const notice = h.notices.at(-1)!;
+		assert.match(notice, /cache-keeper-models\.json could not be adopted, so it is left as it is/, label);
+		assert.doesNotMatch(notice, /cache-keeper-overrides\.json could not be read/, label);
+		assert.equal(readFileSync(modelsPath, "utf8"), validModels, label);
+		assert.equal(readFileSync(legacyPath, "utf8"), badLegacy, label);
+		assert.equal(readFileSync(overridesPath, "utf8"), validOverrides, label);
+		h.handlers.get("session_shutdown")!({}, h.ctx);
+	}
+});
+
+test("modelData:false removeOverrides handles leftover cache-keeper-models.json on disk (adopt+remove and fail-closed)", async (t) => {
+	const legacyPath = legacyRecordPath(dir);
+	const lockPath = `${realpathSync(dir)}/settings.json.lock`;
+	t.after(() => {
+		rmSync(legacyPath, { force: true });
+		rmSync(lockPath, { recursive: true, force: true });
+		writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
+	});
+	writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { modelData: false } }));
+	rmSync(cachePath, { force: true });
+
+	// 1. Successful adoption + removal inside removeOverrides when cache-keeper-models.json was still on disk after
+	// startup (both with cache-keeper-overrides.json absent so hasLegacyRecord is the sole trigger, and with it present).
+	for (const withCurrentRecord of [false, true]) {
+		const modelsBefore = `${JSON.stringify(
+			{
+				providers: {
+					anthropic: {
+						modelOverrides: {
+							"claude-opus-5-5": {
+								contextWindow: 400_000,
+								maxTokens: 16_000,
+								promptCache: { short: 150 },
+							},
+						},
+					},
+				},
+			},
+			null,
+			2,
+		)}\n`;
+		const legacyBefore = JSON.stringify({
+			version: 1,
+			written: {
+				anthropic: { "claude-opus-5-5": { contextWindow: 922_000, promptCache: { short: 150 } } },
+			},
+		});
+		writeFileSync(modelsPath, modelsBefore);
+		writeFileSync(legacyPath, legacyBefore);
+		if (withCurrentRecord) {
+			writeFileSync(
+				overridesPath,
+				JSON.stringify({ version: 1, written: { anthropic: { "claude-opus-5-5": { maxTokens: 16_000 } } } }),
+			);
+		} else {
+			rmSync(overridesPath, { force: true });
+		}
+
+		// Defer startup adoption with a transient EIO on legacyPath so cache-keeper-models.json is still on disk
+		// when session_start invokes removeOverrides.
+		const canonicalLegacyPath = realpathSync(legacyPath);
+		const realRead = fs.readFileSync;
+		const stub = mock.method(fs, "readFileSync", function (this: unknown, target: unknown, ...args: unknown[]) {
+			if (target === canonicalLegacyPath) throw Object.assign(new Error("simulated startup EIO"), { code: "EIO" });
+			return (realRead as (...a: unknown[]) => unknown).call(fs, target, ...args);
+		});
+		syncBuiltinESMExports();
+		let h!: ReturnType<typeof harness>;
+		try {
+			resetProfileRuntime(dir);
+			h = harness({ withBridge: false });
+		} finally {
+			stub.mock.restore();
+			syncBuiltinESMExports();
+		}
+		assert.equal(existsSync(legacyPath), true, `withCurrentRecord=${withCurrentRecord}: legacy still on disk`);
+
+		h.handlers.get("session_start")!({ reason: "startup" }, h.ctx);
+		await h.settle();
+
+		assert.equal(existsSync(legacyPath), false, `withCurrentRecord=${withCurrentRecord}: legacy adopted and removed`);
+		assert.equal(existsSync(lockPath), false, `withCurrentRecord=${withCurrentRecord}: settings lock released`);
+		assert.deepEqual(
+			h.overrides().anthropic.modelOverrides["claude-opus-5-5"],
+			withCurrentRecord ? { contextWindow: 400_000 } : { contextWindow: 400_000, maxTokens: 16_000 },
+			`withCurrentRecord=${withCurrentRecord}: owned fields removed, manual edits preserved`,
+		);
+		assert.deepEqual(JSON.parse(readFileSync(overridesPath, "utf8")), { version: 1, written: {} });
+		h.handlers.get("session_shutdown")!({}, h.ctx);
+	}
+
+	// 2. Failed adoption inside removeOverrides leaves all 3 files byte-identical (malformed legacy OR unreadable current).
+	const modelsBefore = `${JSON.stringify(
+		{
+			providers: {
+				anthropic: {
+					modelOverrides: { "claude-opus-5-5": { contextWindow: 400_000, maxTokens: 16_000 } },
+				},
+			},
+		},
+		null,
+		2,
+	)}\n`;
+	const validLegacy = JSON.stringify({
+		version: 1,
+		written: { anthropic: { "claude-opus-5-5": { contextWindow: 400_000 } } },
+	});
+	const validOverrides = `${JSON.stringify({
+		version: 1,
+		written: { anthropic: { "claude-opus-5-5": { maxTokens: 16_000 } } },
+	})}\n`;
+
+	for (const [label, legacyContent, overridesContent] of [
+		["malformed legacy written", JSON.stringify({ version: 1, written: { anthropic: null } }), validOverrides],
+		["truncated legacy JSON", '{"version":1,"written":{', validOverrides],
+		["unreadable current overrides", validLegacy, JSON.stringify({ version: 2, written: {} })],
+	] as const) {
+		writeFileSync(modelsPath, modelsBefore);
+		writeFileSync(legacyPath, legacyContent);
+		writeFileSync(overridesPath, overridesContent);
+		resetProfileRuntime(dir);
+		const h = harness({ withBridge: false });
+		h.handlers.get("session_start")!({ reason: "startup" }, h.ctx);
+		await h.settle();
+		assert.equal(existsSync(lockPath), false, `${label}: settings lock released`);
+		assert.equal(readFileSync(modelsPath, "utf8"), modelsBefore, `${label}: models.json byte-identical`);
+		assert.equal(
+			readFileSync(legacyPath, "utf8"),
+			legacyContent,
+			`${label}: cache-keeper-models.json byte-identical`,
+		);
+		assert.equal(
+			readFileSync(overridesPath, "utf8"),
+			overridesContent,
+			`${label}: cache-keeper-overrides.json byte-identical`,
+		);
 		h.handlers.get("session_shutdown")!({}, h.ctx);
 	}
 });

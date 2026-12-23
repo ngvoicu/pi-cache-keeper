@@ -13,7 +13,6 @@ import { join } from "node:path";
 import { isPlainObject } from "./cached-request.ts";
 import { settingsPath, withSettingsLock } from "./config.ts";
 import {
-	isValidWrittenMap,
 	overridesStatePath,
 	ownedIn,
 	readModelsFile,
@@ -40,8 +39,10 @@ export const legacyRecordLabel = (agentDir: string) => {
  *
  * - Returns `"absent"` when `cache-keeper-models.json` does not exist (`ENOENT`).
  * - Returns `"adopted"` once matching entries have been saved (when any) and `cache-keeper-models.json` removed.
- * - Returns `"failed"` on any I/O, parse, shape, malformed `written` entry, version, or write error, leaving both
- *   `cache-keeper-overrides.json` and `cache-keeper-models.json` untouched on disk.
+ * - Returns `"failed"` on any read, parse, shape, malformed `written` entry, version, or save error, leaving both
+ *   `cache-keeper-overrides.json` and `cache-keeper-models.json` untouched on disk; if removing
+ *   `cache-keeper-models.json` fails after the atomic save, the updated `cache-keeper-overrides.json` stays valid
+ *   and a retry converges identically.
  * - Never modifies `models.json`; adopts only values still present verbatim in `models.json` (`ownedIn`).
  * - Current `cache-keeper-overrides.json` wins for any slot it already names.
  * - Writes `cache-keeper-overrides.json` atomically (`0600`, `version: 1`) strictly before removing
@@ -56,13 +57,12 @@ export function adoptLegacyRecordLocked(agentDir: string): LegacyAdoptionStatus 
 		const { providers } = readModelsFile(agentDir);
 		const current = readRecord(overridesStatePath(agentDir));
 		if (current.status === "error") return "failed";
-		if (current.status === "ok" && !isValidWrittenMap(current.written)) return "failed";
 		const written: WrittenMap = current.status === "ok" ? current.written : {};
 		let adopted = false;
 		for (const [provider, models] of Object.entries(legacy.written)) {
 			const node = isPlainObject(providers) && Object.hasOwn(providers, provider) ? providers[provider] : undefined;
 			const overrides = isPlainObject(node) ? node.modelOverrides : undefined;
-			if (!isPlainObject(overrides) || !isPlainObject(models)) continue;
+			if (!isPlainObject(overrides)) continue;
 			const existingProvider = Object.hasOwn(written, provider) ? written[provider] : undefined;
 			for (const [id, theirs] of Object.entries(models)) {
 				if (!Object.hasOwn(overrides, id)) continue;

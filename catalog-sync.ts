@@ -133,10 +133,6 @@ export class CatalogSync {
 	};
 
 	writeOverrides = (catalog: R.ReadingsCatalog, models: readonly CatalogModel[], at: string): number => {
-		const legacy = adoptLegacyRecordLocked(this.state.agentDir);
-		if (legacy !== "absent" && legacy !== "adopted") {
-			throw new Error(`${legacyRecordLabel(this.state.agentDir)} could not be adopted, so it is left as it is`);
-		}
 		let file: Record<string, unknown>;
 		try {
 			file = readModelsFile(this.state.agentDir);
@@ -145,7 +141,11 @@ export class CatalogSync {
 				`${modelsPathLabel(this.state.agentDir)} is not plain JSON (${error instanceof Error ? error.message : String(error)}), so it is left as it is`,
 			);
 		}
+		const legacy = adoptLegacyRecordLocked(this.state.agentDir);
 		const prevWritten = readWrittenOverrides(this.state.agentDir);
+		if (legacy !== "absent" && legacy !== "adopted") {
+			throw new Error(`${legacyRecordLabel(this.state.agentDir)} could not be adopted, so it is left as it is`);
+		}
 		const byKey = new Map(models.map((one) => [`${one.model.provider}\n${one.model.id}`, one]));
 		const plan = planOverrides(
 			file,

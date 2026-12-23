@@ -232,9 +232,11 @@ test("readRecord and readWrittenOverrides treat missing as empty ONLY on ENOENT,
 		for (const [label, badWritten] of [
 			["written provider is null", { p: null }],
 			["written provider is string", { p: "x" }],
+			["written provider is array", { p: [] }],
 			["written model is null", { p: { m: null } }],
 		] as const) {
 			writeFileSync(path, JSON.stringify({ version: 1, written: badWritten }));
+			assert.deepEqual(readRecord(path), { status: "error", reason: "it has malformed written entries" }, label);
 			assert.throws(() => readWrittenOverrides(dir), /malformed written entries/, label);
 			assert.deepEqual(loadWrittenOverrides(dir), {}, `${label}: read-only loader stays non-throwing`);
 		}
