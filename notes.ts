@@ -35,7 +35,16 @@ import { piWarmMisfit } from "./pi-warm-fit.ts";
 import type * as R from "./readings/index.ts";
 import { profileFacts, writePrices } from "./request-retention.ts";
 import type { RouteReader } from "./route-reader.ts";
-import { addsUnknown, describeValues, lowerBounds, piRouteProviders, type Route, type ShownValues } from "./shown.ts";
+import {
+	addsUnknown,
+	describeValues,
+	lowerBounds,
+	mayTime,
+	piRouteProviders,
+	reached,
+	type Route,
+	type ShownValues,
+} from "./shown.ts";
 import { stopPathLabel } from "./stop-record.ts";
 import { spendingText } from "./warm-notice.ts";
 
@@ -297,12 +306,17 @@ export class StatusNotes {
 		const unconfirmed = model ? this.routes.gatewayUnconfirmedReason(model.provider, model.api) : undefined;
 		const gatewayStop =
 			unconfirmed ?? (configured !== undefined && addsUnknown(configured.route) ? GATEWAY_RULE_WARM : undefined);
+		const untimed =
+			configured && !reached(configured.catalog, configured.route).every(mayTime)
+				? REFUSED.openRouterTimed
+				: undefined;
 		const rule = keepWarmRule(
 			minutes,
 			priced,
 			p?.budget ? p.budget.readPriceUnknown === true : !priced && configured?.values.price.input !== null,
 			gatewayStop,
 			!this.state.running && declined,
+			untimed,
 		);
 		if (!p || this.state.running) return `${rule}${pi}`;
 		const fellBack = this.state.fallbackFor(model);

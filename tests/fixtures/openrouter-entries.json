@@ -1,5 +1,5 @@
 {
- "note": "Three entries of providers.dev's published OpenRouter readings (dataset 76f4592d661f1245, 2026-12-22), unedited: explicit writes at 5m and 1h, explicit writes at 30m and 12h, and an implicit cache with no write rate.",
+ "note": "Four entries of providers.dev's published OpenRouter readings (dataset 76f4592d661f1245, 2026-12-22), unedited: explicit writes at 5m and 1h, explicit writes at 30m and 12h, an implicit cache with no write rate, and a Google model with a write rate.",
  "readings": [
   {
    "provider": "openrouter",
@@ -583,6 +583,183 @@
       "checks": 10
      }
     }
+   }
+  },
+  {
+   "provider": "openrouter",
+   "model": "google/gemini-3.1-pro-preview",
+   "name": "Gemini 3.1 Pro Preview",
+   "access": "api",
+   "release_date": "2026-02-19",
+   "limits": {
+    "input_window": {
+     "value": 1048576,
+     "source": "models.dev",
+     "date": "2026-12-11"
+    },
+    "max_output": {
+     "value": 65536,
+     "source": "models.dev",
+     "date": "2026-12-11"
+    }
+   },
+   "modalities": {
+    "input": [
+     "text",
+     "image",
+     "video",
+     "audio",
+     "pdf"
+    ],
+    "output": [
+     "text"
+    ]
+   },
+   "effort_levels": [
+    "low",
+    "medium",
+    "high"
+   ],
+   "apis": [
+    "chat-completions",
+    "responses",
+    "messages"
+   ],
+   "price": {
+    "text": [
+     {
+      "when": {
+       "context_tokens_gt": 200000
+      },
+      "value": {
+       "input": 4,
+       "output": 18,
+       "cache_read": 0.4,
+       "cache_write": {
+        "*": 0.375
+       }
+      }
+     },
+     {
+      "when": {},
+      "value": {
+       "input": 2,
+       "output": 12,
+       "cache_read": 0.2,
+       "cache_write": {
+        "*": 0.375
+       }
+      }
+     }
+    ],
+    "other": [
+     {
+      "meter": "text.reasoning_output",
+      "currency": "USD",
+      "unit": "token",
+      "per": 1000000,
+      "rates": [
+       {
+        "when": {},
+        "value": 12
+       }
+      ]
+     },
+     {
+      "meter": "image.input",
+      "currency": "USD",
+      "unit": "token",
+      "per": 1000000,
+      "rates": [
+       {
+        "when": {},
+        "value": 2
+       }
+      ]
+     },
+     {
+      "meter": "audio.input",
+      "currency": "USD",
+      "unit": "token",
+      "per": 1000000,
+      "rates": [
+       {
+        "when": {
+         "context_tokens_gt": 200000
+        },
+        "value": 4
+       },
+       {
+        "when": {},
+        "value": 2
+       }
+      ]
+     },
+     {
+      "meter": "audio.cache_read",
+      "currency": "USD",
+      "unit": "token",
+      "per": 1000000,
+      "rates": [
+       {
+        "when": {
+         "context_tokens_gt": 200000
+        },
+        "value": 0.4
+       },
+       {
+        "when": {},
+        "value": 0.2
+       }
+      ]
+     },
+     {
+      "meter": "web_search",
+      "currency": "USD",
+      "unit": "search",
+      "per": 1000,
+      "rates": [
+       {
+        "when": {},
+        "value": 14
+       }
+      ]
+     }
+    ],
+    "source": "providers.dev",
+    "date": "2026-11-30",
+    "billing": [
+     {
+      "when": {},
+      "value": "per_use"
+     }
+    ]
+   },
+   "cache": {
+    "support": "yes",
+    "short_profile": "5m",
+    "profiles": {
+     "5m": {
+      "rely_on_s": 300,
+      "retention_s": 300,
+      "source": "models.dev",
+      "date": "2026-12-11"
+     }
+    },
+    "regimes": [
+     {
+      "when": {
+       "cache_hint": "5m"
+      },
+      "value": "5m"
+     },
+     {
+      "when": {
+       "cache_hint": "none"
+      },
+      "value": "5m"
+     }
+    ]
    }
   }
  ]

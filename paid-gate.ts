@@ -203,6 +203,7 @@ export class PaidGate {
 				: undefined;
 		return {
 			kind,
+			timed: ask.timed,
 			modelDataOn: peek ? !this.state.modelDataSeenOff && this.state.dataOnNow() : this.state.modelDataOn(),
 			data: held,
 			route,

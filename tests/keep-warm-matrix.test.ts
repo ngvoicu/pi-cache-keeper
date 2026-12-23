@@ -1040,6 +1040,7 @@ const reasonOf = (reason: string) =>
 const SHORT: [RegExp, string][] = [
 	[/^the cache lifetime is unknown$/, "no lifetime"],
 	[/^providers\.dev publishes no complete price for this request/, "no price"],
+	[/^on OpenRouter this extension refreshes a cache/, "OpenRouter model not timed"],
 	[/^no providers\.dev entry serves the request$/, "no entry"],
 	[
 		/^more than one (account|providers\.dev entry) can serve the request|^more than one providers\.dev entry may serve/,

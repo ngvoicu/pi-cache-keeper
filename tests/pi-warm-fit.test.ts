@@ -2,14 +2,15 @@
 // `cacheRetention`); this extension sets its tier after the warmer read the options. Where the two differ, Pi is told to
 // stop (pi-warm-fit.ts). Lifetimes imported from models.dev or pi.dev are not written into models.json, where Pi's
 // warmer would start on them (published-override.ts); the extension's own views still read them, marked imported. Nor
-// is any lifetime written for a route more than one entry may serve, where which one's applies is not known.
+// is any lifetime written for a route more than one entry may serve, where which one's applies is not known, or for an
+// OpenRouter model with no published cache-write price, or one of Google's.
 import assert from "node:assert/strict";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test, { mock } from "node:test";
 import { planOverrides } from "../models-overrides.ts";
 import { piWarmerTier, staleWriteMisfit, tierMisfit } from "../pi-warm-fit.ts";
-import { publishedOverride } from "../published-override.ts";
+import { publishedOverride, whyNoLifetime } from "../published-override.ts";
 import { tierStates } from "../tier-states.ts";
 import { piRoute, tierLifetimes } from "../shown.ts";
 import { describeTrace } from "../trace-log.ts";
@@ -109,8 +110,9 @@ test("stale write: only a lifetime this extension wrote, still Pi's, and no long
 });
 
 test("stale write: a route more than one entry may serve now, whatever the lifetime's source", () => {
+	const withheld = whyNoLifetime(twoOnLogin, ACME_LOGIN, AT);
 	for (const source of ["measured", "providers.dev", "pi.dev", null] as const) {
-		const stale = staleWriteMisfit("short", 300, 300, source, true);
+		const stale = staleWriteMisfit("short", 300, 300, source, withheld);
 		assert.match(
 			stale?.reason ?? "",
 			/^Pi times its refreshes by the short tier, 5 min .*, a lifetime this extension wrote into models\.json; more than one providers\.dev entry may serve this model now, and this extension writes no lifetime where it cannot tell which entry's applies, so a model data refresh takes it out and Pi drops it at its next start$/,
@@ -119,12 +121,12 @@ test("stale write: a route more than one entry may serve now, whatever the lifet
 		assert.equal(stale?.lifetimeSeconds, 300);
 	}
 	assert.equal(
-		staleWriteMisfit("short", 300, undefined, "measured", true),
+		staleWriteMisfit("short", 300, undefined, "measured", withheld),
 		undefined,
 		"not written by this extension",
 	);
-	assert.equal(staleWriteMisfit("short", 120, 300, "measured", true), undefined, "the user's value over it");
-	assert.equal(staleWriteMisfit("short", undefined, 300, "measured", true), undefined, "Pi has no lifetime");
+	assert.equal(staleWriteMisfit("short", 120, 300, "measured", withheld), undefined, "the user's value over it");
+	assert.equal(staleWriteMisfit("short", undefined, 300, "measured", withheld), undefined, "Pi has no lifetime");
 });
 
 // --------------------------------------------------------------------------------------- what models.json gets
@@ -545,49 +547,56 @@ function idleAfterWrite(o: {
 	piShort?: number;
 	providers?: string[];
 	legacy?: boolean;
+	model?: typeof CLAUDE;
+	/** No published cache-write price. */
+	implicit?: boolean;
 }) {
-	const { source = "measured", piShort = 300, providers = ["anthropic"], legacy = false } = o;
+	const { source = "measured", piShort = 300, model = CLAUDE, legacy = false } = o;
+	const { providers = [model.provider] } = o;
+	const implicit = { when: {}, value: { input: 3, output: 15, cache_read: 0.3, cache_write: {} } };
 	clock();
 	fresh({ keepWarmMinutes: 0, compactBeforeExpiry: false });
 	writeStore(
 		dir,
 		store(
 			providers.map((provider) =>
-				summary(`${provider}/${CLAUDE.id}`, {
+				summary(`${provider}/${model.id}`, {
 					window: 1_000_000,
 					maxOutput: 64_000,
 					short: 300,
 					long: 3600,
-					cost: WITH_WRITE,
+					...(o.implicit ? { textRates: [implicit] } : { cost: WITH_WRITE }),
 					source: { short: source, long: source },
 				}),
 			),
-			{ piProviders: { anthropic: { apiKey: providers, login: null } } },
+			{ piProviders: { [model.provider]: { apiKey: providers, login: null } } },
 		),
 	);
 	rmSync(LEGACY, { force: true });
 	rmSync(MODELS_FILE, { force: true });
 	if (legacy && o.owned) {
 		rmSync(OVERRIDES, { force: true });
-		writeFileSync(LEGACY, JSON.stringify({ version: 1, written: { anthropic: { [CLAUDE.id]: o.owned } } }));
+		writeFileSync(LEGACY, JSON.stringify({ version: 1, written: { [model.provider]: { [model.id]: o.owned } } }));
 		writeFileSync(
 			MODELS_FILE,
 			JSON.stringify({
 				providers: {
-					anthropic: { modelOverrides: { [CLAUDE.id]: { promptCache: { short: piShort, long: 3600 } } } },
+					[model.provider]: {
+						modelOverrides: { [model.id]: { promptCache: { short: piShort, long: 3600 } } },
+					},
 				},
 			}),
 		);
 	} else if (o.owned) {
-		writeFileSync(OVERRIDES, JSON.stringify({ version: 1, written: { anthropic: { [CLAUDE.id]: o.owned } } }));
+		writeFileSync(OVERRIDES, JSON.stringify({ version: 1, written: { [model.provider]: { [model.id]: o.owned } } }));
 	} else {
 		rmSync(OVERRIDES, { force: true });
 	}
 	const h = harness({
 		ui: true,
 		cost: WITH_WRITE,
-		model: { ...CLAUDE, promptCache: { short: piShort, long: 3600 } },
-		sent: asking("5m"),
+		model: { ...model, promptCache: { short: piShort, long: 3600 } },
+		sent: asking("5m", model.id),
 		answer: FIVE_MINUTE_WRITE,
 	});
 	h.emit("agent_settled");
@@ -649,6 +658,34 @@ test("a lifetime this extension wrote on a route two entries may serve now stops
 		undefined,
 		"the user's value over the written one",
 	);
+});
+
+test("a lifetime this extension wrote on an OpenRouter model it times nothing on stops Pi until Pi next starts", async (t) => {
+	t.after(() => mock.timers.reset());
+	t.after(() => rmSync(OVERRIDES, { force: true }));
+	noNetwork(t);
+	withRetention(t, undefined);
+	const on = (provider: string, id: string, implicit = false) =>
+		idleAfterWrite({ owned: WRITTEN, model: { ...CLAUDE, provider, id }, implicit });
+	const why =
+		/a lifetime this extension wrote into models\.json; on OpenRouter this extension writes one only for models with a published cache-write price, and never for Google's, so a model data refresh takes it out and Pi drops it at its next start/;
+	for (const [id, implicit] of [
+		["upstage/solar-mini-4-5", true],
+		["google/gemini-3.1-pro-preview", false],
+		["~google/gemini-pro-latest", false],
+	] as const) {
+		const stale = on("openrouter", id, implicit);
+		assert.deepEqual(stale.decide(), { action: "stop" }, id);
+		assert.match(await stale.command("cache-keeper"), why, id);
+	}
+	assert.equal(on("openrouter", "anthropic/claude-sonnet-5.5").decide(), undefined, "still written: Pi warms");
+	assert.equal(on("acme", "google/gemini-3.1-pro-preview", true).decide(), undefined, "another provider's");
+	const users = idleAfterWrite({
+		owned: undefined,
+		model: { ...CLAUDE, provider: "openrouter", id: "upstage/solar-mini-4-5" },
+		implicit: true,
+	});
+	assert.equal(users.decide(), undefined, "the user's own lifetime");
 });
 
 test("standalone, signed in since the data on disk was fetched: the entry fetched after Pi started is the second one, and Pi is told to stop", async (t) => {

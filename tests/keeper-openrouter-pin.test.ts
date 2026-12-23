@@ -1,6 +1,6 @@
 // OpenRouter through Provimux: the gateway translates a pinned Responses request to OpenRouter's Chat Completions.
 // Keep-warm, /compact and compact before expiry through the whole extension, on published OpenRouter readings (explicit
-// 5m and 30m writes, an implicit cache with no write rate). Pi's own Codex adapter, which pi-provimux's stream copies,
+// 5m and 30m writes; an implicit cache with no write rate and a Google model, on which only /compact is sent). Pi's own Codex adapter, which pi-provimux's stream copies,
 // builds every body. Gemini and Moonshot, translated too, run through the same session. Offline: the fake bridge.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -26,15 +26,17 @@ const published: FixtureReading[] = [
 const HAIKU = "openrouter/anthropic/claude-haiku-5.5";
 const SOL = "openrouter/openai/gpt-6.2-sol";
 const SOLAR = "openrouter/upstage/solar-mini-4-5";
+const GEMINI = "openrouter/google/gemini-3.1-pro-preview";
 const KIMI = "moonshotai/kimi-k3.1-pro";
 const FLASH = "google/gemini-3.8-flash";
 const SOL_DIRECT = "openai/gpt-6.2-sol";
-/** What each entry's default cache is relied on for. */
-const ROUTES = [
+/** What the default cache of each entry whose cache may time a request is relied on for. */
+const TIMED = [
 	{ entry: HAIKU, seconds: 300 },
 	{ entry: SOL, seconds: 600 },
-	{ entry: SOLAR, seconds: 150 },
 ] as const;
+/** No published write rate, and one of Google's: nothing is timed on their cache. */
+const UNTIMED = [SOLAR, GEMINI] as const;
 
 const api = PROVIMUX_STREAM_API;
 const marker = h.PMX_ACCOUNT;
@@ -55,6 +57,8 @@ type Feature = "warm" | "expiry" | "compact";
 interface Scenario {
 	entry?: Ref;
 	feature?: Feature;
+	/** Keep-warm and compact before expiry both on, whatever the feature exercised. */
+	allOn?: true;
 	account?: Partial<GatewayAccountView>;
 	forecast?: Partial<AccountForecast>;
 	pooled?: boolean;
@@ -102,8 +106,8 @@ async function session(t: TestContext, s: Scenario = {}) {
 	const reading = published.find((one) => `${one.provider}/${one.model}` === entry)!;
 	h.clock();
 	h.fresh({
-		keepWarmMinutes: feature === "warm" ? 60 : 0,
-		compactBeforeExpiry: feature === "expiry",
+		keepWarmMinutes: s.allOn || feature === "warm" ? 60 : 0,
+		compactBeforeExpiry: s.allOn ?? feature === "expiry",
 		minContextTokens: 40_000,
 		cacheRetention: s.long === "environment" ? undefined : s.long ? "long" : "short",
 	});
@@ -286,8 +290,8 @@ function assertPinned(out: Awaited<ReturnType<typeof session>>, entry: string) {
 	assert.ok(out.permits.every(([mode, active]) => mode === "guarded_responses" && active === false));
 }
 
-test("OpenRouter is kept warm on its default lifetime, with explicit and implicit writes alike", async (t) => {
-	for (const { entry, seconds } of ROUTES) {
+test("OpenRouter is kept warm on its default lifetime where its entry publishes a cache write rate", async (t) => {
+	for (const { entry, seconds } of TIMED) {
 		const out = await session(t, { entry });
 		const margin = Math.max(25, seconds * 0.05);
 		const refreshes = Math.floor(700 / (seconds - margin));
@@ -299,9 +303,28 @@ test("OpenRouter is kept warm on its default lifetime, with explicit and implici
 	}
 });
 
+test("without a published write rate, or on Google's models, OpenRouter is only compacted on request", async (t) => {
+	for (const entry of UNTIMED) {
+		for (const feature of ["warm", "expiry"] as const) {
+			const out = await session(t, { entry, feature });
+			assert.deepEqual([out.wire.length, out.permits.length, out.warms.length], [0, 0, 0], `${feature} ${entry}`);
+			const said =
+				feature === "warm"
+					? `sends none for this model and leaves keeping it warm to Pi (${REFUSED.openRouterTimed})`
+					: `but not on provimux/${entry.slice("openrouter/".length)}: ${REFUSED.openRouterTimed}, so`;
+			assert.ok(out.status.includes(said), `${feature} ${entry}: ${out.status}`);
+		}
+		// The refusal is not a halt: with both timed features on, `/compact` still leaves in the same idle period.
+		const out = await session(t, { entry, feature: "compact", allOn: true });
+		assert.equal(out.record?.outcome, "cached", `${entry}: ${JSON.stringify(out.record)}`);
+		assert.equal(out.wire.length, 1, entry);
+		assertPinned(out, entry);
+	}
+});
+
 test("an OpenRouter summary asks for tool_choice auto beside the tools and effort its cache was written with", async (t) => {
 	for (const feature of ["compact", "expiry"] as const) {
-		for (const { entry, seconds } of ROUTES) {
+		for (const { entry, seconds } of TIMED) {
 			const out = await session(t, { entry, feature });
 			const label = `${feature} ${entry}: ${JSON.stringify(out.record)}`;
 			assert.equal(out.record?.outcome, "cached", label);
@@ -376,7 +399,7 @@ test("long retention is lowered to the default lifetime on OpenRouter, and no re
 	});
 	for (const long of ["setting", "environment"] as const) {
 		process.env.PI_CACHE_RETENTION = long === "environment" ? "long" : "short";
-		for (const { entry, seconds } of ROUTES) {
+		for (const { entry, seconds } of TIMED) {
 			for (const feature of ["warm", "compact"] as const) {
 				const out = await session(t, { entry, long, feature });
 				assert.ok(OPENROUTER_PIN.pinnable(out.firstPayload), `${entry}: ${JSON.stringify(out.firstPayload)}`);

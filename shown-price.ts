@@ -1,7 +1,7 @@
 /**
  * The price helpers of a route's shown values: the card savings are shown at, Pi's own compaction at that card, whether
- * all four token prices are published, whether a cache is implicit, and the input sizes a published price tier starts
- * above. Pure.
+ * all four token prices are published, whether a cache is implicit, whether an entry's cache may time a paid request,
+ * and the input sizes a published price tier starts above. Pure.
  */
 import { calculateCost, type Api, type Model, type Usage } from "@earendil-works/pi-ai";
 import * as R from "./readings/index.ts";
@@ -52,6 +52,16 @@ export function implicitWrite(
 		!reading.price.text.some((rule) => published(rule.value?.cache_write))
 	);
 }
+
+/**
+ * Whether an entry's cache lifetime may time a paid request: a refresh or a compaction before expiry (dispatch.ts), or
+ * Pi's own refreshes, through `models.json` (published-override.ts). Every entry's may, except on OpenRouter, where any
+ * of several companies may serve a session: there the entry must publish a cache-write price and not be one of Google's
+ * (`~google/`: its aliases). Measured there with 100,000-token prompts, three of six models without that price missed
+ * their cache before its published lifetime ended, and a Gemini one billed each prompt twice.
+ */
+export const mayTime = (reading: Pick<R.Reading, "provider" | "model" | "price">): boolean =>
+	reading.provider !== "openrouter" || (!/^~?google\//.test(reading.model) && !implicitWrite(reading, []));
 
 /** Whether all four token prices are published (`input`, `output`, `cache_read`, `cache_write`). */
 export const fullyPriced = (price: PriceCard): boolean =>

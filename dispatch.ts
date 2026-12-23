@@ -12,6 +12,7 @@ import {
 	entrySupportsApi,
 	fullyPriced,
 	implicitWrite,
+	mayTime,
 	optionValue,
 	operationOf,
 	piApiToReadingsApi,
@@ -37,6 +38,8 @@ export type WriteEvidence = "five" | "hour" | "both" | "no breakdown" | "nothing
 
 export interface DispatchInput {
 	kind: PaidKind;
+	/** A compaction before expiry: timed by the cache's lifetime, as every refresh is. */
+	timed?: true;
 	modelDataOn: boolean;
 	data: R.ReadingsCatalog;
 	route: Route;
@@ -115,6 +118,8 @@ export const REFUSED = {
 	routeChanged: "the route changed since the answer this rests on",
 	gatewayUnconfirmed:
 		"the Provimux gateway is rebinding or has not confirmed protocol 3, so nothing paid is sent through it until it has",
+	openRouterTimed:
+		"on OpenRouter this extension refreshes a cache or compacts before it expires only for models with a published cache-write price, and never for Google's",
 	lifetime: "providers.dev publishes no cache lifetime for this request",
 	window: "the model's context window is unknown (providers.dev publishes none for it)",
 	output: "the model's output limit is unknown (providers.dev publishes none for it)",
@@ -298,6 +303,9 @@ export function mayDispatch(input: DispatchInput): Verdict {
 	const api = operation ?? piApiToReadingsApi(input.api);
 	if (reading && api && !entrySupportsApi(reading, api))
 		return refuse(`${REFUSED.operationMismatch} ${api} for ${entry}`);
+	// Not a halt: `/compact` and compacting a full context stay allowed on the same route.
+	if ((input.kind === "refresh" || input.timed) && reading && !mayTime(reading))
+		return refuse(REFUSED.openRouterTimed, false);
 	const seconds = values.lifetime_s;
 	if (input.kind === "refresh" && seconds === null) return refuse(REFUSED.lifetime);
 	if (input.kind === "refresh" && !((seconds as number) > 0)) return refuse(REFUSED.lifetimeZero);

@@ -26,7 +26,7 @@ import {
 } from "./shown-routes.ts";
 
 export * from "./shown-controls.ts";
-export { fullyPriced, implicitWrite, piEstimateOf, priceSizes, savingsPrice } from "./shown-price.ts";
+export { fullyPriced, implicitWrite, mayTime, piEstimateOf, priceSizes, savingsPrice } from "./shown-price.ts";
 export { describeValues, lowerBounds } from "./shown-text.ts";
 export { regionFromPayload, resolveRegion } from "./route-region.ts";
 export {

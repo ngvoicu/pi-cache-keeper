@@ -7,8 +7,9 @@
  * where Pi alone has none. Nor is any lifetime written for a route more than one entry may serve (a Pi provider whose
  * route providers.dev maps to two providers, as Pi's `openai` with Sign in with ChatGPT): which entry's lifetime applies
  * is not known, which is why the gate refuses such a route (dispatch.ts's `severalEntries`), and a lifetime written from
- * either would start Pi's warmer on a lifetime nobody can tell applies. Pi then keeps its own value for that tier, if it
- * has one (Pi merges `promptCache` per tier).
+ * either would start Pi's warmer on a lifetime nobody can tell applies. Nor for an OpenRouter model whose cache may not
+ * time this extension's own refreshes (`mayTime`): Pi's warmer never checks whether a refresh hit. Pi then keeps its own
+ * value for that tier, if it has one (Pi merges `promptCache` per tier).
  * The footer, the clock and `/cache-keeper` read every lifetime from the readings (shown.ts's `valuedModel`), imported
  * ones labelled, never from `models.json`.
  *
@@ -21,6 +22,7 @@ import * as R from "./readings/index.ts";
 import {
 	fullyPriced,
 	longGains,
+	mayTime,
 	priceSizes,
 	reached,
 	shownValues,
@@ -121,9 +123,14 @@ function cacheSwitches(catalog: R.ReadingsCatalog, route: Route, api?: string): 
 	};
 }
 
-/** Whether more than one providers.dev entry may serve a direct route, so that `models.json` gets no lifetime for it. */
-export const servedBySeveralEntries = (catalog: R.ReadingsCatalog, route: Route, at: string, api?: string): boolean =>
-	severalEntries(valuesAt(catalog, route, at, 0, api));
+/** Why `models.json` gets no lifetime at all for a direct route, whatever its source, or undefined where it may. */
+export function whyNoLifetime(catalog: R.ReadingsCatalog, route: Route, at: string, api?: string): string | undefined {
+	if (severalEntries(valuesAt(catalog, route, at, 0, api)))
+		return "more than one providers.dev entry may serve this model now, and this extension writes no lifetime where it cannot tell which entry's applies";
+	if (!reached(catalog, route).every(mayTime))
+		return "on OpenRouter this extension writes one only for models with a published cache-write price, and never for Google's";
+	return undefined;
+}
 
 /** Build the `models.json` override object for a direct Pi model from `providers.dev` readings. */
 export function publishedOverride(
@@ -138,13 +145,13 @@ export function publishedOverride(
 	const override: Written = {};
 	if (baseValues.window !== null) override.contextWindow = baseValues.window;
 	if (baseValues.max_output !== null) override.maxTokens = baseValues.max_output;
-	if (!severalEntries(baseValues)) {
+	if (!whyNoLifetime(catalog, route, at, api)) {
 		const lifetimes = writtenLifetimes(catalog, route, at, api);
 		if (lifetimes.short !== null) (override.promptCache ??= {}).short = lifetimes.short;
 		if (lifetimes.long !== null) (override.promptCache ??= {}).long = lifetimes.long;
-		const switches = cacheSwitches(catalog, route, api);
-		if (switches) override.compat = switches;
 	}
+	const switches = severalEntries(baseValues) ? undefined : cacheSwitches(catalog, route, api);
+	if (switches) override.compat = switches;
 	if ((api !== "azure-openai-responses" || region) && fullyPriced(baseValues.price)) {
 		const cost: Cost = piCostOf(baseValues.price);
 		const tiers: CostTier[] = priceSizes(catalog, route).flatMap((above) => {

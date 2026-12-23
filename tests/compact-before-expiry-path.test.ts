@@ -850,8 +850,8 @@ test("an explicit cache priced by lifetime on a format with no lifetime control,
 test("manual and expiry summaries enforce Pi's final limit after context clamping", async () => {
 	for (const [id, size, window, budget, expected] of [
 		["minimax/minimax-m2.5", 45_490, 65_536, 16_046, 15_943],
-		["google/gemini-3-pro-image", 50_000, 131_072, 32_768, 11_433],
-		["google/gemini-3-pro-image", 65_536, 131_072, 32_768, 1],
+		["minimax/minimax-m2.5", 50_000, 131_072, 32_768, 11_433],
+		["minimax/minimax-m2.5", 65_536, 131_072, 32_768, 1],
 		["minimax/minimax-m2.5", 45_433, 65_536, 16_103, 16_000],
 		["minimax/minimax-m2.5", 45_387, 65_536, 16_149, 16_046],
 	] as const) {

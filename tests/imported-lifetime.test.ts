@@ -35,10 +35,10 @@ const forms = (view: FooterView) =>
 const AT_REST = { input_tokens: 0, lifetime: null, service_tier: null, at: AT };
 const COST = { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 };
 
-// A catalog-only entry, shaped as openrouter/~google/gemini-neon-latest is published: one 5-minute tier, its cache
-// controls unstated, billed per use, its lifetime stamped with the source given.
-const NEON = "openrouter/~google/gemini-neon-latest";
-const NEON_ROUTE = piRoute({ provider: "openrouter", id: "~google/gemini-neon-latest" }, false);
+// A catalog-only entry: one 5-minute tier, its cache controls unstated, billed per use, its lifetime stamped with the
+// source given.
+const NEON = "neon/model-latest";
+const NEON_ROUTE = piRoute({ provider: "neon", id: "model-latest" }, false);
 const neon = (source: unknown, extra: EntryValues = {}): FixtureReading =>
 	summary(NEON, {
 		window: 1_048_576,
@@ -50,9 +50,9 @@ const neon = (source: unknown, extra: EntryValues = {}): FixtureReading =>
 		source: { short: source },
 		...extra,
 	});
-const OPENROUTER: PiProviderMatch = { openrouter: { apiKey: ["openrouter"], login: null } };
+const NEON_KEY: PiProviderMatch = { neon: { apiKey: ["neon"], login: null } };
 const neonData = (source: unknown, extra: EntryValues = {}) =>
-	catalogOf([neon(source, extra)], { piProviders: OPENROUTER });
+	catalogOf([neon(source, extra)], { piProviders: NEON_KEY });
 const neonInput = (source: unknown, change: Partial<DispatchInput> = {}): DispatchInput => ({
 	kind: "refresh",
 	modelDataOn: true,

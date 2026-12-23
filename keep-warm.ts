@@ -316,20 +316,29 @@ export function formatUsd(amount: number): string {
 export const WARM_LIMIT_RULE =
 	"at the idle period's start it counts how many refreshes one cache miss pays for (the miss's cost divided by a refresh's expected cost, at providers.dev's prices for the request) and sends at most that many; warming also ends once the period's refreshes have together written a tenth of the context, at a refresh that misses the cache, at an answer from a gateway's fallback account, and when the request's size moves to another price tier";
 
-/** The rule as the settings and /cache-keeper say it; `gatewayStop`: why the gateway serving the model stops warming. */
+/**
+ * The rule as the settings and /cache-keeper say it; `gatewayStop`: why the gateway serving the model stops warming;
+ * `untimed`: why no refresh is timed on the model.
+ */
 export function keepWarmRule(
 	minutes: number,
 	priced: boolean,
 	readPriceUnknown = false,
 	gatewayStop?: string,
 	stopped = false,
+	untimed?: string,
 ): string {
 	if (minutes <= 0) return "off";
-	const why = readPriceUnknown
-		? "providers.dev publishes no cache-read or cache-write price for this model, so what a refresh or a miss costs is unknown"
-		: "providers.dev publishes no price for this model, so the cost of a miss is unknown";
+	const why =
+		untimed ??
+		(readPriceUnknown
+			? "providers.dev publishes no cache-read or cache-write price for this model, so what a refresh or a miss costs is unknown"
+			: "providers.dev publishes no price for this model, so the cost of a miss is unknown");
 	const action = gatewayStop ? " and stops idle warming" : stopped ? "" : " and leaves keeping it warm to Pi";
-	const cap = priced && !gatewayStop ? WARM_LIMIT_RULE : `sends none for this model${action} (${gatewayStop ?? why})`;
+	const cap =
+		priced && !gatewayStop && !untimed
+			? WARM_LIMIT_RULE
+			: `sends none for this model${action} (${gatewayStop ?? why})`;
 	return `re-sends your last request with a one-token answer shortly before the cache expires, for up to ${keepWarmLabel(minutes)} after Pi goes idle; ${cap}`;
 }
 

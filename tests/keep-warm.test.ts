@@ -139,6 +139,11 @@ test("the rule as the settings say it", () => {
 		keepWarmRule(120, false, false, undefined, true),
 		"re-sends your last request with a one-token answer shortly before the cache expires, for up to 2 h after Pi goes idle; sends none for this model (providers.dev publishes no price for this model, so the cost of a miss is unknown)",
 	);
+	// A priced model no refresh is timed on: that reason, and Pi may keep it warm.
+	assert.equal(
+		keepWarmRule(120, true, false, undefined, false, REFUSED.openRouterTimed),
+		`re-sends your last request with a one-token answer shortly before the cache expires, for up to 2 h after Pi goes idle; sends none for this model and leaves keeping it warm to Pi (${REFUSED.openRouterTimed})`,
+	);
 	assert.deepEqual([0, 0.0031, 0.14, 2.0700069].map(formatUsd), ["$0", "$0.0031", "$0.14", "$2.07"]);
 });
 

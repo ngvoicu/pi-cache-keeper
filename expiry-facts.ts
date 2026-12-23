@@ -42,7 +42,12 @@ export interface CompactorParts {
  * Gate refusals that hold for the route whatever the next answer brings: the rule reads them first. An account the
  * gateway does not pin the format on is named in its refusal.
  */
-const FOR_GOOD: ReadonlySet<string> = new Set([REFUSED.registeredHandler, REFUSED.pool, REFUSED.addsUnknown]);
+const FOR_GOOD: ReadonlySet<string> = new Set([
+	REFUSED.registeredHandler,
+	REFUSED.pool,
+	REFUSED.addsUnknown,
+	REFUSED.openRouterTimed,
+]);
 const forGood = (refusal: string): boolean => FOR_GOOD.has(refusal) || refusal.startsWith(REFUSED.accountUnpinned);
 
 /** Why the cached request cannot be repeated now, read from the request captured and the clock's view. */

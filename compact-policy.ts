@@ -108,7 +108,7 @@ export interface ExpiryFacts {
 	readonly gatewayUnconfirmed?: string;
 	/**
 	 * The route keeps it off for good: a registered stream handler, a gateway pool, an unknown gateway rewrite, an account
-	 * the gateway does not pin the format on.
+	 * the gateway does not pin the format on, an OpenRouter model whose cache times no paid request (`mayTime`).
 	 */
 	readonly routeBlock?: string;
 	readonly lifetime: PublishedLifetime;
@@ -205,7 +205,7 @@ export function caveatsOf(facts: Pick<ExpiryFacts, "model" | "lifetime" | "inclu
  * The one rule: whether this extension compacts before the cache expires here, and else why not. Permanent blockers
  * (settings, then the route) come before what waits on the next answer, the request, the context or keep-warm:
  * 1. a send-time gate (a capability row, no registered handler; through Provimux, a confirmed gateway and a
- *    send-time pin for the format) and the route's binding (no pool, known rewrites);
+ *    send-time pin for the format) and the route's binding (no pool, known rewrites, OpenRouter's `mayTime`);
  * 2. a published lifetime above zero for the request, whatever its source (measured, documented or imported: the source
  *    is said, never a reason), then the evidence of reuse: the answer confirms the lifetime written (the "tier" rule);
  *    on "use" formats, whose answers show only the cache's use, an answer that used the cache with the lifetime it was

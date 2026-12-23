@@ -22,10 +22,10 @@ Each request is built by pi's own adapter for the model's API, with a system pro
 | Retention, model data | Combinations | Kept warm (lifetimes) | Stopped (Pi stopped) | Left to Pi |
 | --- | --- | --- | --- | --- |
 | short, no data | 3,303 | 0 (none) | 0 | 3,303 |
-| short, with lifetimes | 3,303 | 2,094 (5 min) | 0 | 1,209 |
+| short, with lifetimes | 3,303 | 2,034 (5 min) | 0 | 1,269 |
 | long, no data | 3,303 | 0 (none) | 0 | 3,303 |
 | long, with lifetimes | 3,303 | 1,099 (5 min, 1 h) | 1,353 | 851 |
-| all | 13,212 | 3,193 | 1,353 | 8,666 |
+| all | 13,212 | 3,133 | 1,353 | 8,726 |
 
 A period the extension keeps warm always sends its refresh: where the model's prices make one refresh cost at least as much as the cache miss it would avoid (a cached read priced like an uncached one, or no discount at all), the period is left to Pi (*refresh costs a miss*) unless a lifetime safety check stops warming first.
 
@@ -43,10 +43,11 @@ A period the extension keeps warm always sends its refresh: where the model's pr
 | this API's requests are not re-sent by the extension (*API not re-sent*) | 0 | 471 | 166 | 453 | 1,090 |
 | the request turns thinking on (thinking: { type: "enabled" }), which a refresh capped at one output token cannot re-send as it was (*thinking enabled*) | 0 | 307 | 266 | 283 | 856 |
 | no providers.dev entry serves the request (*no entry*) | 0 | 0 | 526 | 0 | 526 |
-| providers.dev publishes no complete price for this request (input, output, cache read and cache write), so what a refresh costs and the miss it avoids are unknown; keeping the cache warm is left to Pi (*no price*) | 0 | 257 | 0 | 48 | 305 |
-| at this model's prices a refresh costs as much as a miss (*refresh costs a miss*) | 0 | 121 | 0 | 24 | 145 |
+| providers.dev publishes no complete price for this request (input, output, cache read and cache write), so what a refresh costs and the miss it avoids are unknown; keeping the cache warm is left to Pi (*no price*) | 0 | 215 | 0 | 48 | 263 |
+| on OpenRouter this extension refreshes a cache or compacts before it expires only for models with a published cache-write price, and never for Google's (*OpenRouter model not timed*) | 0 | 130 | 0 | 0 | 130 |
+| at this model's prices a refresh costs as much as a miss (*refresh costs a miss*) | 0 | 105 | 0 | 24 | 129 |
 | Keeper could not verify that the built-in Codex provider is free of custom or native overrides (*Keeper could not verify that the built-in Codex provider is free of custom or native overrides*) | 22 | 22 | 22 | 22 | 88 |
-| providers.dev publishes a cache-write price for this request that makes a miss cost nothing more than a read, so there is nothing to keep warm (*a miss costs nothing*) | 0 | 31 | 0 | 3 | 34 |
+| providers.dev publishes a cache-write price for this request that makes a miss cost nothing more than a read, so there is nothing to keep warm (*a miss costs nothing*) | 0 | 19 | 0 | 3 | 22 |
 | this API's requests are not re-sent by the extension (pi-messages); Pi's own warming is told to stop when it asks: Pi times its refreshes by the long tier, 60 min (PI_CACHE_RETENTION is "long"), but this session's cache is the short tier, 5 min: Pi's refresh would come after the cache expired, so it would write the cache again (*API not re-sent*) | 0 | 0 | 0 | 18 | 18 |
 
 ## Per provider and API
@@ -96,7 +97,7 @@ Counted in model setups: each model once with thinking off, and once more with t
 | opencode | openai-completions | 28 | Pi 56 (no lifetime) | warm 40 (5 min) · Pi 16 (no price) | Pi 56 (no lifetime) | warm 6 (5 min) · stopped 50 (stated lifetime ≠ data) |
 | opencode | openai-responses | 37 | Pi 74 (no lifetime) | warm 66 (5 min) · Pi 8 (a miss costs nothing 4, no price 4) | Pi 74 (no lifetime) | stopped 74 (stated lifetime ≠ data) |
 | openrouter | anthropic-messages | 25 | Pi 50 (no lifetime) | warm 46 (5 min) · Pi 4 (thinking enabled) | Pi 50 (no entry 46, thinking enabled 4) | warm 46 (1 h) · Pi 4 (thinking enabled) |
-| openrouter | openai-completions | 407 | Pi 753 (no lifetime) | warm 631 (5 min) · Pi 122 (refresh costs a miss 65, no price 42, a miss costs nothing 15) | Pi 753 (no lifetime) | warm 30 (1 h) · stopped 723 (stated lifetime ≠ data) |
+| openrouter | openai-completions | 407 | Pi 753 (no lifetime) | warm 571 (5 min) · Pi 182 (OpenRouter model not timed 130, refresh costs a miss 49, a miss costs nothing 3) | Pi 753 (no lifetime) | warm 30 (1 h) · stopped 723 (stated lifetime ≠ data) |
 | qwen-token-plan-cn | openai-completions | 20 | Pi 40 (no lifetime) | Pi 40 (no price) | Pi 40 (no lifetime) | stopped 40 (stated lifetime ≠ data) |
 | qwen-token-plan-individual-cn | openai-completions | 13 | Pi 26 (no lifetime) | Pi 26 (no price) | Pi 26 (no lifetime) | stopped 26 (stated lifetime ≠ data) |
 | qwen-token-plan-individual | openai-completions | 13 | Pi 26 (no lifetime) | Pi 26 (no price) | Pi 26 (no lifetime) | stopped 26 (stated lifetime ≠ data) |
@@ -118,9 +119,9 @@ The 11,240 combinations across the 8 unconditional HTTP APIs the extension re-se
 
 | Retention, route | Combinations | Kept warm (lifetimes) | Stopped (Pi stopped) | Left to Pi |
 | --- | --- | --- | --- | --- |
-| short, short tier 1 h | 2,810 | 1,978 (1 h) | 126 | 706 |
+| short, short tier 1 h | 2,810 | 1,918 (1 h) | 126 | 766 |
 | long, short tier 1 h | 2,810 | 1,013 (1 h) | 1,449 | 348 |
-| short, long tier 30 min | 2,810 | 2,094 (5 min) | 0 | 716 |
+| short, long tier 30 min | 2,810 | 2,034 (5 min) | 0 | 776 |
 | long, long tier 30 min | 2,810 | 562 (5 min, 30 min) | 2,175 | 73 |
 
 | API | short, short tier 1 h | long, short tier 1 h | short, long tier 30 min | long, long tier 30 min |
@@ -131,5 +132,5 @@ The 11,240 combinations across the 8 unconditional HTTP APIs the extension re-se
 | google-interactions | Pi 10 (no price) | Pi 10 (no price) | Pi 10 (no price) | Pi 10 (no price) |
 | google-vertex | warm 28 (1 h) | warm 28 (1 h) | warm 28 (5 min) | warm 28 (5 min) |
 | mistral-conversations | warm 37 (1 h) | warm 37 (1 h) | warm 37 (5 min) | warm 37 (5 min) |
-| openai-completions | warm 1016 (1 h) · stopped 54 (route's lifetime unconfirmed 30, stated lifetime ≠ data 24) · Pi 389 (no price 231, refresh costs a miss 99, thinking enabled 33, a miss costs nothing 26) | warm 207 (1 h) · stopped 1209 (stated lifetime ≠ data) · Pi 43 (no price 28, thinking enabled 9, refresh costs a miss 4, a miss costs nothing 2) | warm 1064 (5 min) · Pi 395 (no price 231, refresh costs a miss 99, thinking enabled 39, a miss costs nothing 26) | warm 195 (5 min, 30 min) · stopped 1215 (stated lifetime ≠ data) · Pi 49 (no price 28, thinking enabled 15, refresh costs a miss 4, a miss costs nothing 2) |
+| openai-completions | warm 956 (1 h) · stopped 54 (route's lifetime unconfirmed 30, stated lifetime ≠ data 24) · Pi 449 (no price 189, OpenRouter model not timed 130, refresh costs a miss 83, thinking enabled 33, a miss costs nothing 14) | warm 207 (1 h) · stopped 1209 (stated lifetime ≠ data) · Pi 43 (no price 28, thinking enabled 9, refresh costs a miss 4, a miss costs nothing 2) | warm 1004 (5 min) · Pi 455 (no price 189, OpenRouter model not timed 130, refresh costs a miss 83, thinking enabled 39, a miss costs nothing 14) | warm 195 (5 min, 30 min) · stopped 1215 (stated lifetime ≠ data) · Pi 49 (no price 28, thinking enabled 15, refresh costs a miss 4, a miss costs nothing 2) |
 | openai-responses | warm 164 (1 h) · stopped 72 (stated lifetime ≠ data) · Pi 12 (no price 6, a miss costs nothing 4, refresh costs a miss 2) | warm 8 (1 h) · stopped 240 (stated lifetime ≠ data) | warm 232 (5 min) · Pi 16 (no price 6, refresh costs a miss 6, a miss costs nothing 4) | warm 76 (5 min, 30 min) · stopped 168 (stated lifetime ≠ data) · Pi 4 (refresh costs a miss) |
