@@ -23,7 +23,7 @@ import {
 	type Payload,
 	type PrefixMismatch,
 } from "./cached-request.ts";
-import { pinsOpenRouter } from "./chat-pin.ts";
+import { effortMismatch, pinsOpenRouter } from "./chat-pin.ts";
 import type { ClockView } from "./clock-view.ts";
 import { adapterOf, isDirectCodexSseApi, unsentApi } from "./adapters.ts";
 import { CODEX_REFUSED } from "./codex-sse.ts";
@@ -307,7 +307,9 @@ export class Compactor {
 						if ((guarded || codexGuard) && leftThroughSend)
 							throw new KeeperPinError("permit_reused", "guarded keeper summary already sent");
 						throwIfExpired();
-						const built = summaryPayload(params, prefix, cacheNeutral, isCodex);
+						let built = summaryPayload(params, prefix, cacheNeutral, isCodex);
+						if (keepsRequestFields && "payload" in built)
+							built = effortMismatch(prefix.payload, built.payload) ?? built;
 						if ("reason" in built) {
 							mismatch = built;
 							throw new Error(PREFIX_MISMATCH);

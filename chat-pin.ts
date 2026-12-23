@@ -1,8 +1,9 @@
 /**
  * The pinned Responses requests Provimux translates to an upstream's Chat Completions: which upstream an entry names,
- * and the requests the gateway can pin there. A request it would refuse is refused here, before it leaves.
+ * the requests the gateway can pin there, and the effort it sends there as a request field. A request it would refuse is
+ * refused here, before it leaves.
  */
-import { isPlainObject, type Payload } from "./cached-request.ts";
+import { isPlainObject, type Payload, type PrefixMismatch, valueAt } from "./cached-request.ts";
 import type { TranslatedOperation } from "./shown-routes.ts";
 
 export const CHAT_PIN_REFUSED = {
@@ -73,3 +74,23 @@ export const chatPinOf = (entry: string | null | undefined): ChatPin =>
 /** Whether an approved quote's request reaches OpenRouter through Provimux. */
 export const pinsOpenRouter = (quote: { operation?: TranslatedOperation; entry: string }): boolean =>
 	quote.operation === "chat-completions" && chatPinOf(quote.entry) === OPENROUTER_PIN;
+
+const EFFORT = ["reasoning", "effort"] as const;
+
+/** The effort Provimux translates a Responses request to: its last `configuration_update`'s, else its own. */
+function translatedEffort(body: Payload): unknown {
+	const update =
+		Array.isArray(body.input) &&
+		body.input.findLast(
+			(item) => isPlainObject(item) && item.type === "configuration_update" && valueAt(item, EFFORT),
+		);
+	return valueAt(update || body, EFFORT);
+}
+
+/** How a summary's translated effort differs from the cached request's, after the thinking level changed. */
+export function effortMismatch(cached: Payload, summary: Payload): PrefixMismatch | undefined {
+	const [was, now] = [translatedEffort(cached), translatedEffort(summary)];
+	return was === now
+		? undefined
+		: { reason: 'request field "reasoning.effort" differs', captured: String(was), rebuilt: String(now) };
+}

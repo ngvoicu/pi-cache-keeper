@@ -59,6 +59,9 @@ interface Scenario {
 	forecast?: Partial<AccountForecast>;
 	pooled?: boolean;
 	long?: "setting" | "environment";
+	/** The first answer's effort (medium unless given; the last one's is high), and the level set after the last. */
+	firstEffort?: string;
+	levelAfter?: string;
 	/** The ordinary answer's receipt, and the paid one's. */
 	ordinary?: { api?: string; billingMode?: string };
 	paid?: { api?: string; billingMode?: string; entry?: Ref; none?: true };
@@ -165,7 +168,7 @@ async function session(t: TestContext, s: Scenario = {}) {
 		timestamp: 0,
 	});
 	const system = { role: "system", content: "You are Pi.", toolsAdded: TOOLS, timestamp: 0 };
-	const turn = [system, said("hi"), answered("medium"), said("Go on.")];
+	const turn = [system, said("hi"), answered(s.firstEffort ?? "medium"), said("Go on.")];
 	const ordinary = {
 		...(await builtByPi(model, turn, { reasoning: "high", maxTokens: 32_000, sessionId: "s1" })),
 		...s.ordinaryBody,
@@ -185,7 +188,14 @@ async function session(t: TestContext, s: Scenario = {}) {
 			result: async () => {
 				const messages = options.maxTokens === 1 ? turn : [...turn, answered("high"), said("Summarize.")];
 				const built = await builtByPi(model, messages, options);
-				const payload = await options.onPayload(built);
+				let payload: unknown;
+				try {
+					payload = await options.onPayload(built);
+				} catch (error) {
+					// As Pi's adapters answer when their payload hook throws.
+					const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
+					return { stopReason: "error", errorMessage: String(error), content: [], usage };
+				}
 				s.beforeFetch?.(run, route);
 				await h.viaCaller(options.fetch as typeof fetch, async (url, init) => {
 					sentAt.push(Date.now());
@@ -232,6 +242,7 @@ async function session(t: TestContext, s: Scenario = {}) {
 	};
 	run.ctx.compact = compact;
 	run.emit("agent_settled");
+	if (s.levelAfter) run.thinkingLevel.value = s.levelAfter;
 	const status = await run.command("cache-keeper");
 	if (feature === "compact") compact();
 	else await run.idle(feature === "warm" ? 700_000 : h.HOUR);
@@ -308,6 +319,28 @@ test("an OpenRouter summary asks for tool_choice auto beside the tools and effor
 			if (feature === "expiry") assert.deepEqual(out.sentAt, [1_000 + (seconds - 20) * 1000], label);
 		}
 	}
+});
+
+test("an OpenRouter summary is not sent once the thinking level differs from the last answer's", async (t) => {
+	// The answered effort stands in `reasoning` alone, or in an update after a lower one.
+	for (const feature of ["compact", "expiry"] as const)
+		for (const firstEffort of ["high", "medium"])
+			for (const levelAfter of ["high", "medium", "low", "off"]) {
+				const out = await session(t, { feature, firstEffort, levelAfter });
+				const label = `${feature} ${firstEffort} ${levelAfter}: ${JSON.stringify(out.record)}`;
+				assert.deepEqual(out.permits, [["guarded_responses", false]], label);
+				if (levelAfter === "high") {
+					assert.equal(out.record?.outcome, "cached", label);
+					assert.equal(out.wire.length, 1, label);
+					continue;
+				}
+				assert.equal(out.wire.length, 0, label);
+				// `/compact` is left to Pi's own compaction; one Keeper started is cancelled.
+				assert.equal(out.record?.outcome, feature === "compact" ? "fallback" : "cancelled", label);
+				assert.equal(out.record.reason, 'request field "reasoning.effort" differs', label);
+				const rebuilt = levelAfter === "off" ? "none" : levelAfter;
+				assert.deepEqual(out.record.mismatch, { captured: "high", rebuilt }, label);
+			}
 });
 
 test("Gemini summaries keep tool_choice none, and Moonshot stays refresh-only", async (t) => {

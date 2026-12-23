@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- **OpenRouter through Provimux.** Keeper can refresh the cache, run `/compact` and summarize before expiry through Responses with a single pinned API key on `openrouter.ai`. It requires a matching Chat Completions receipt and works where providers.dev lists a cache write rate and where it lists none. Requests keep the model's default cache lifetime: `long` is sent as `short`. Summaries keep the session's tool choice and effort, because Provimux sends OpenRouter both as request fields that can change the cached prefix. It needs a Provimux gateway that pins Responses to OpenRouter.
+- **OpenRouter through Provimux.** Keeper can refresh the cache, run `/compact` and summarize before expiry through Responses with a single pinned API key on `openrouter.ai`. It requires a matching Chat Completions receipt and works where providers.dev lists a cache write rate and where it lists none. Requests keep the model's default cache lifetime: `long` is sent as `short`. Summaries keep the session's tool choice and effort, because Provimux sends OpenRouter both as request fields that can change the cached prefix; none is sent if the thinking level changed after the last answer. It needs a Provimux gateway that pins Responses to OpenRouter.
 
 ## [0.16.1] - 2026-12-23
 
