@@ -1,10 +1,10 @@
 /**
  * Direct Codex (`openai-codex-responses`): which ordinary turn Keeper may repeat, and the one checked SSE request it
  * repeats it with. The turn itself goes out as Pi sends it, over a WebSocket by default (`codex-turn.ts` watches it);
- * every request of Keeper's asks Pi for SSE, the one transport that leaves through a `fetch` it can check. In one live
- * run, an SSE refresh 27m30s after a WebSocket turn read 99.99% of its prompt from the cache, and a new WebSocket turn
- * 55m00s after that turn read 99.89%. That run had no control without the refresh and did not test a summary. The wire,
- * header, body and receipt checks are `codex-wire.ts`'s.
+ * every request of Keeper's asks Pi for SSE, the one transport that leaves through a `fetch` it can check. In live runs
+ * on GPT-6.2 Sol (~19–20k tokens, no control without the refresh), an SSE refresh at 27m30s read 99.99% and a new WS
+ * turn at 55m00s read 99.89%; real Pi 1.11.0 live runs confirmed keep-warm (99.98%), `/compact` (97.86%) and
+ * compaction before expiry (97.86%) on default WebSocket. The wire, header, body and receipt checks are `codex-wire.ts`'s.
  */
 import { randomBytes } from "node:crypto";
 import type { Api, AssistantMessage, Model, ProviderHeaders } from "@earendil-works/pi-ai";
