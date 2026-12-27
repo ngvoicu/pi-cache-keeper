@@ -6,7 +6,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { zstdDecompressSync } from "node:zlib";
 import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { isPlainObject, type Payload } from "./cached-request.ts";
+import { isPlainObject, type Payload, valueAt } from "./cached-request.ts";
 import * as R from "./readings/index.ts";
 
 export const CODEX_SSE_URL = "https://chatgpt.com/backend-api/codex/responses" as const;
@@ -67,19 +67,14 @@ export function clampCodexSessionKey(sessionId: string | undefined): string | un
 	return points.length <= 64 ? sessionId : points.slice(0, 64).join("");
 }
 
-/** Read Codex reasoning effort from the latest `configuration_update`, else `payload.reasoning.effort`. */
+/** The effort a Codex request asks for: its last `configuration_update`'s, else its own. */
 export function codexReasoningEffort(payload: Payload): string | undefined {
-	if (Array.isArray(payload.input)) {
-		for (let i = payload.input.length - 1; i >= 0; i--) {
-			const item = payload.input[i];
-			if (isPlainObject(item) && item.type === "configuration_update" && typeof item.effort === "string") {
-				return item.effort;
-			}
-		}
-	}
-	return isPlainObject(payload.reasoning) && typeof payload.reasoning.effort === "string"
-		? payload.reasoning.effort
-		: undefined;
+	const input: unknown[] = Array.isArray(payload.input) ? payload.input : [];
+	const efforts = [
+		payload,
+		...input.filter((item) => isPlainObject(item) && item.type === "configuration_update"),
+	].map((source) => valueAt(source, ["reasoning", "effort"]));
+	return efforts.findLast((effort) => typeof effort === "string") as string | undefined;
 }
 
 export function hasContinuationId(payload: Payload): boolean {

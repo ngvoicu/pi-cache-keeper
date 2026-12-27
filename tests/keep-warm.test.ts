@@ -303,6 +303,10 @@ test("the thinking level of a refresh is read from the captured payload", () => 
 	assert.equal(payloadThinking("openai-completions", { reasoning_effort: "low" }), "low");
 	assert.equal(payloadThinking("openai-completions", {}), "off");
 	assert.equal(payloadThinking("openai-responses", { reasoning: { effort: "medium" } }), "medium");
+	const raised = { type: "configuration_update", reasoning: { effort: "high" } };
+	const codex = (input: unknown[]) =>
+		payloadThinking("openai-codex-responses", { reasoning: { effort: "low" }, input });
+	assert.deepEqual([codex([]), codex([raised, { role: "user" }])], ["low", "high"], "the last effort the session set");
 });
 
 test("the cache a request asks for, from every marker wherever it sits (R8)", () => {
