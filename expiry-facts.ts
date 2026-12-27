@@ -9,6 +9,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { CacheView } from "./cache-clock.ts";
 import type { ClockView } from "./clock-view.ts";
 import { adapterOf, isDirectCodexSseApi } from "./adapters.ts";
+import { CODEX_REFUSED } from "./codex-wire.ts";
 import {
 	cacheUse,
 	evaluateCompactBeforeExpiry,
@@ -47,6 +48,8 @@ const FOR_GOOD: ReadonlySet<string> = new Set([
 	REFUSED.pool,
 	REFUSED.addsUnknown,
 	REFUSED.openRouterTimed,
+	CODEX_REFUSED.invalidEndpoint,
+	CODEX_REFUSED.unverifiedHandler,
 ]);
 const forGood = (refusal: string): boolean => FOR_GOOD.has(refusal) || refusal.startsWith(REFUSED.accountUnpinned);
 
@@ -178,6 +181,8 @@ export function expiryFacts(
 	const codexRefusal = isDirectCodexSseApi(model.api)
 		? state.codexSse.refusal(ctx, model, request, state.sessionId, routes.isGatewayProvider)
 		: undefined;
+	// What the next answer or its size may change is waited for, not a refusal of the route.
+	const waits = new Set([codexRefusal, REFUSED.summaryTier]);
 	const period = state.period;
 	const gatewayUnconfirmed = viaGateway ? routes.gatewayUnconfirmedReason(model.provider, model.api) : undefined;
 	return {
@@ -186,7 +191,7 @@ export function expiryFacts(
 		viaGateway,
 		gatewayPin,
 		...(gatewayUnconfirmed ? { gatewayUnconfirmed } : {}),
-		routeBlock: codexRefusal ?? (refusal !== undefined && forGood(refusal) ? refusal : undefined),
+		routeBlock: [codexRefusal, refusal].find((one) => one !== undefined && forGood(one)),
 		lifetime: {
 			seconds: read.values.lifetime_s,
 			source: read.values.rely_on_source,
@@ -196,8 +201,8 @@ export function expiryFacts(
 		cacheUse: cacheUse(branch, model),
 		...(cacheUnknown ? { cacheUnknown } : {}),
 		missed: expiryMissOf(state.expiryMisses, model),
-		gateRefusal: refusal !== undefined && !forGood(refusal) && refusal !== REFUSED.summaryTier ? refusal : undefined,
-		request: requestProblem(request !== undefined, view),
+		gateRefusal: refusal !== undefined && !waits.has(refusal) && !forGood(refusal) ? refusal : undefined,
+		request: requestProblem(request !== undefined, view) ?? codexRefusal,
 		tierSpan: refusal === REFUSED.summaryTier ? refusal : undefined,
 		keepWarm:
 			!state.running &&

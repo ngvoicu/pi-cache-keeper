@@ -335,7 +335,6 @@ export class WarmRunner {
 					{
 						reasoning: thinkingLevel === "off" ? undefined : thinkingLevel,
 						maxTokens: 1,
-						maxRetries: 0,
 						...({ disableContinuation: true } as object),
 						sessionId: ctx.sessionManager.getSessionId(),
 						signal: controller.signal,
@@ -376,10 +375,11 @@ export class WarmRunner {
 							return payload;
 						},
 						...(codexGuard
-							? { transport: "sse", onProviderStreamEvent: codexGuard.onProviderStreamEvent }
+							? codexGuard.options
 							: guarded
 								? { onProviderStreamEvent: guarded.onProviderStreamEvent }
 								: {}),
+						maxRetries: 0,
 						fetch: sendFetch,
 					},
 				).result();
@@ -389,7 +389,6 @@ export class WarmRunner {
 					this.state.paidHalted = CODEX_REFUSED.redirected;
 				}
 			} finally {
-				codexGuard?.release();
 				guarded?.release();
 				responsesGuard?.release();
 				decorated?.release();

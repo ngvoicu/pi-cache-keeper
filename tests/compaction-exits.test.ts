@@ -467,13 +467,13 @@ test("/compact with instructions of your own: Pi's own compaction writes the sum
 	assert.ok((await h.compaction("manual", { customInstructions: "  " })).compaction);
 });
 
-// Cut 2: Pi's Codex adapter tries a WebSocket first, so the checked fetch may never run: no summary request of the
-// extension's on it. pi-provimux's copy of it leaves only through a pinned permit pi-provimux took (keeper-pin), so
-// without one (no Provimux bridge here) its stream is never called.
-test("the Codex adapters: no summary request of the extension's on openai-codex-responses; none on provimux-codex-responses without a pinned permit pi-provimux took", async (t) => {
+// Cut 2: on Pi's Codex adapter a summary request leaves only for Codex's own address, and after a verified turn
+// (direct-codex-ws-hybrid.test.ts). pi-provimux's copy of it leaves only through a pinned permit pi-provimux took
+// (keeper-pin), so without one (no Provimux bridge here) its stream is never called.
+test("the Codex adapters: no summary request of the extension's on openai-codex-responses at another address; none on provimux-codex-responses without a pinned permit pi-provimux took", async (t) => {
 	const reasons: Record<string, string> = {
 		"openai-codex-responses":
-			"Keeper only replays direct Codex SSE at https://chatgpt.com/backend-api/codex/responses without custom origin, query, or redirect",
+			"Keeper only sends direct Codex requests to https://chatgpt.com/backend-api/codex/responses without custom origin, query, or redirect",
 		"provimux-codex-responses":
 			"pi-provimux is not connected on provimux:bridge:v5, so nothing paid is sent through the Provimux gateway until pi-provimux is loaded or updated and Pi is restarted",
 	};
@@ -483,7 +483,7 @@ test("the Codex adapters: no summary request of the extension's on openai-codex-
 			clock(t);
 			const h = harness({ api, settings: trigger === "full" ? { compactAtPercent: 50 } : {} });
 			if (trigger === "full") {
-				// Direct Codex (unverified endpoint) and disconnected gateway refuse early in compactWhenFull before ctx.compact.
+				// Direct Codex (another address) and disconnected gateway refuse early in compactWhenFull before ctx.compact.
 				assert.equal(h.calls.length, 0);
 				continue;
 			}

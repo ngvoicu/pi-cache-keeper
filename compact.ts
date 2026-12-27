@@ -291,7 +291,7 @@ export class Compactor {
 					reasoning: level,
 					maxTokens,
 					...(codexGuard
-						? { transport: "sse", maxRetries: 0, onProviderStreamEvent: codexGuard.onProviderStreamEvent }
+						? codexGuard.options
 						: guarded
 							? {
 									maxRetries: 0,

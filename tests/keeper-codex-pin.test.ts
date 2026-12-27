@@ -11,10 +11,10 @@ import test from "node:test";
 import { zstdCompressSync } from "node:zlib";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { adapterOf, unsentApi } from "../adapters.ts";
+import { adapterOf } from "../adapters.ts";
 import type { GatewayAccountView, KeeperPinFormat, ModelRouteView } from "../bridge-client.ts";
 import { ProvimuxBridgeClient } from "../bridge-client.ts";
-import { FETCH_APIS, REFUSED, registeredHandlerServes, WEBSOCKET_APIS } from "../dispatch.ts";
+import { FETCH_APIS, REFUSED, registeredHandlerServes } from "../dispatch.ts";
 import { resetProfileRuntime } from "../index.ts";
 import {
 	deriveResponsesPinCache,
@@ -235,7 +235,7 @@ const codexHeaders = (extra: Record<string, string> = {}) => ({
 	...extra,
 });
 
-test("pi-provimux's own stream: a row of its own (Responses, pinned), leaves only pinned; direct Codex stays a WebSocket left to Pi", () => {
+test("pi-provimux's own stream: a row of its own (Responses, pinned), leaves only pinned; direct Codex is sent only after a verified turn", () => {
 	assert.deepEqual(adapterOf(PROVIMUX_STREAM_API), {
 		prefixKey: "input",
 		wire: "use",
@@ -247,13 +247,10 @@ test("pi-provimux's own stream: a row of its own (Responses, pinned), leaves onl
 		pinFormat: "responses",
 	});
 	assert.ok(FETCH_APIS.has(PROVIMUX_STREAM_API));
-	assert.ok(!WEBSOCKET_APIS.has(PROVIMUX_STREAM_API));
 	assert.ok(onlyPinned(PROVIMUX_STREAM_API));
 	for (const api of ["openai-responses", "anthropic-messages", "openai-codex-responses"]) assert.ok(!onlyPinned(api));
-	assert.equal(adapterOf("openai-codex-responses")?.requiresProvenDirectSse, true);
+	assert.equal(adapterOf("openai-codex-responses")?.requiresProvenTurn, true);
 	assert.ok(!FETCH_APIS.has("openai-codex-responses"));
-	assert.ok(WEBSOCKET_APIS.has("openai-codex-responses"));
-	assert.match(unsentApi("openai-codex-responses"), /go over a WebSocket/);
 });
 
 test("the keeper route from Codex's own path: /backend-api/codex/responses becomes /v1/provimux/keeper/responses on the same origin, query kept", () => {
@@ -577,7 +574,7 @@ test("the route's account stops being pinned, or pi-provimux stops vouching for 
 	assert.equal(hits, 0, "nothing left");
 });
 
-test("direct Codex (openai-codex-responses) is never pinned or sent, through Provimux or not", (t) => {
+test("direct Codex (openai-codex-responses) is never pinned, through Provimux or not", (t) => {
 	const { controller } = connect(t, VOUCHED);
 	for (const provider of ["openai-codex", "provimux"]) {
 		const codex = model(SOL.id, "openai-codex-responses", provider);

@@ -7,6 +7,7 @@ import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-a
 import type { PeriodBilling } from "./billing-watch.ts";
 import type { CacheView, PeriodClock } from "./cache-clock.ts";
 import { isPlainObject, type CachedPrefix, type Payload } from "./cached-request.ts";
+import { CODEX_REFUSED } from "./codex-wire.ts";
 import { REFUSED, type DispatchInput, type Quote } from "./dispatch.ts";
 import { warmLeadMs, type requestCache, type WarmBudget, type WarmSpending } from "./keep-warm.ts";
 import type { Upstream } from "./models-overrides.ts";
@@ -268,44 +269,44 @@ export function latestAnswerIsOthers(entries: SessionEntry[], key: string): bool
 	return latest !== undefined && latest !== key;
 }
 
+const CODEX_REASONS: ReadonlySet<string> = new Set(Object.values(CODEX_REFUSED));
+
 export const refusalLabel = (reason: string): string =>
 	reason === REFUSED.modelDataOff
 		? "model data off"
-		: reason.includes("explicit Codex SSE")
-			? "codex SSE only"
-			: reason.includes("Codex HTTP request") || reason.includes("built-in Codex provider")
-				? "codex unverified"
-				: reason.includes("requires provimux:bridge:")
-					? "bridge mismatch"
-					: reason.includes("not connected on provimux:bridge:")
-						? "bridge not connected"
-						: reason === REFUSED.gatewayUnconfirmed
-							? "gateway unconfirmed"
-							: reason.startsWith(REFUSED.accountUnpinned) || reason === REFUSED.streamUnpinned
-								? "not pinned"
-								: reason === REFUSED.severalAccounts ||
-										reason === REFUSED.severalEntries ||
-										reason === REFUSED.pool ||
-										reason.includes("multi-model alias")
-									? "several accounts"
-									: reason.startsWith(REFUSED.routeChanged)
-										? "route changed"
-										: reason === REFUSED.budget
-											? "budget"
-											: reason.endsWith(REFUSED.fallback)
-												? "fallback account"
-												: reason === REFUSED.noMarker ||
-														reason === REFUSED.unlisted ||
-														reason === REFUSED.noRows ||
-														reason === REFUSED.priority ||
-														reason.includes("keeper pin") ||
-														reason.includes("keeper-pin")
-													? "account unknown"
-													: reason === REFUSED.noEntry
-														? "no entry"
-														: reason === REFUSED.openRouterTimed
-															? "OpenRouter model not timed"
-															: "price unknown";
+		: CODEX_REASONS.has(reason)
+			? "codex unverified"
+			: reason.includes("requires provimux:bridge:")
+				? "bridge mismatch"
+				: reason.includes("not connected on provimux:bridge:")
+					? "bridge not connected"
+					: reason === REFUSED.gatewayUnconfirmed
+						? "gateway unconfirmed"
+						: reason.startsWith(REFUSED.accountUnpinned) || reason === REFUSED.streamUnpinned
+							? "not pinned"
+							: reason === REFUSED.severalAccounts ||
+									reason === REFUSED.severalEntries ||
+									reason === REFUSED.pool ||
+									reason.includes("multi-model alias")
+								? "several accounts"
+								: reason.startsWith(REFUSED.routeChanged)
+									? "route changed"
+									: reason === REFUSED.budget
+										? "budget"
+										: reason.endsWith(REFUSED.fallback)
+											? "fallback account"
+											: reason === REFUSED.noMarker ||
+													reason === REFUSED.unlisted ||
+													reason === REFUSED.noRows ||
+													reason === REFUSED.priority ||
+													reason.includes("keeper pin") ||
+													reason.includes("keeper-pin")
+												? "account unknown"
+												: reason === REFUSED.noEntry
+													? "no entry"
+													: reason === REFUSED.openRouterTimed
+														? "OpenRouter model not timed"
+														: "price unknown";
 
 export function subscriptionReader(ctx: ExtensionContext): (model: Model<Api>) => boolean {
 	const registry = ctx.modelRegistry;

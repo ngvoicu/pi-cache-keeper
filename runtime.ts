@@ -87,7 +87,7 @@ export interface RetentionInstance {
 	readonly observeCall?: (
 		model: unknown,
 		options: Record<string, unknown>,
-	) => Partial<Record<"onPayload" | "fetch" | "onProviderStreamEvent", unknown>> | undefined;
+	) => Partial<Record<"transformHeaders" | "onPayload" | "fetch" | "onProviderStreamEvent", unknown>> | undefined;
 }
 
 /** Wrapped `ModelRuntime.streamSimple` hook stored in a `WeakMap` keyed by `ModelRuntime` object. */

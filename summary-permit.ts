@@ -29,7 +29,7 @@ export function prepareSummaryPermit(
 	if (prepareCodex) {
 		const codexGuard = prepareCodex();
 		if ("reason" in codexGuard) return codexGuard;
-		return { codexGuard, fetch: codexGuard.fetch, release: () => codexGuard.release() };
+		return { codexGuard, fetch: codexGuard.fetch, release: () => {} };
 	}
 	const eligibility = controller?.eligibility(options.model);
 	if (controller && isGuarded(eligibility)) {

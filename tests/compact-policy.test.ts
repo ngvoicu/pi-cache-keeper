@@ -104,7 +104,7 @@ test("the capability table: one row per format, naming no model; FETCH_APIS is d
 			limitPaths: [["max_output_tokens"]],
 			refreshCap: 16,
 			perRequestPaths: [],
-			requiresProvenDirectSse: true,
+			requiresProvenTurn: true,
 		},
 		"provimux-codex-responses": { ...responses, pinFormat: "responses" },
 		"azure-openai-responses": responses,
@@ -139,7 +139,7 @@ test("the capability table: one row per format, naming no model; FETCH_APIS is d
 	assert.deepEqual(
 		[...FETCH_APIS].sort(),
 		Object.keys(ADAPTERS)
-			.filter((api) => !ADAPTERS[api]!.requiresProvenDirectSse)
+			.filter((api) => !ADAPTERS[api]!.requiresProvenTurn)
 			.sort(),
 	);
 	for (const api of ["openai-codex-responses", "bedrock-converse-stream", "pi-messages", "claude-bridge", "toString"])

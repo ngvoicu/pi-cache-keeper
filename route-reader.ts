@@ -173,7 +173,7 @@ export class RouteReader {
 	gatewayUnconfirmed = (provider: string, api?: string): boolean =>
 		this.gatewayUnconfirmedReason(provider, api) !== undefined;
 
-	/** Pre-dispatch block for direct Codex SSE or unconfirmed Provimux gateway routes. */
+	/** Pre-dispatch block for a direct Codex turn that is not verified, or an unconfirmed Provimux gateway route. */
 	dispatchBlock = (ctx: ExtensionContext | undefined, ask: QuoteAsk): string | undefined => {
 		if (isDirectCodexSseApi(ask.model.api)) {
 			const why = this.state.codexSse.refusal(

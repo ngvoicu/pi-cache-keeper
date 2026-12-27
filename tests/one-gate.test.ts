@@ -17,7 +17,6 @@ import {
 	samePriceAt,
 	situationOf,
 	TIER_MARGIN,
-	WEBSOCKET_APIS,
 	writeLimitOf,
 	type DispatchInput,
 	type GatewayServing,
@@ -695,10 +694,15 @@ test("every send path re-quotes at fetch, or is not used for a paid action", () 
 		"openai-responses",
 		"provimux-codex-responses",
 	]);
-	for (const api of ["claude-bridge", "bedrock-converse-stream", "pi-virtual", "pi-messages"])
+	// Direct Codex has a row, and leaves only to repeat a verified turn (codex-sse.ts).
+	for (const api of [
+		"claude-bridge",
+		"bedrock-converse-stream",
+		"pi-virtual",
+		"pi-messages",
+		"openai-codex-responses",
+	])
 		assert.ok(!FETCH_APIS.has(api), api);
-	assert.deepEqual([...WEBSOCKET_APIS].sort(), ["openai-codex-responses"]);
-	for (const api of WEBSOCKET_APIS) assert.ok(!FETCH_APIS.has(api), api);
 	for (const name of sources) assert.doesNotMatch(source(name), /x-claude-bridge-fork|FORK_REQUEST_HEADER/, name);
 
 	// Single exit invariant for compaction handler: no bare `return undefined;` outside sendChecked callback.

@@ -30,8 +30,8 @@ export interface AdapterCapability {
 	readonly refreshCap: number;
 	/** Per-request values the adapter puts in the payload, part of no cache: a resend takes them from its own request. */
 	readonly perRequestPaths: readonly PayloadPath[];
-	/** Requires a proven direct explicit SSE ordinary turn (`codex-sse.ts`); excluded from unconditional `FETCH_APIS`. */
-	readonly requiresProvenDirectSse?: true;
+	/** Sent only to repeat a turn whose request and account were verified (`codex-sse.ts`); not in `FETCH_APIS`. */
+	readonly requiresProvenTurn?: true;
 }
 
 const OPENAI_RESPONSES = {
@@ -67,9 +67,9 @@ export const ADAPTERS: Readonly<Record<string, AdapterCapability>> = Object.free
 		perRequestPaths: [],
 	},
 	"openai-responses": { ...OPENAI_RESPONSES, pinFormat: "responses" },
-	// Direct Codex (Pi's ChatGPT OAuth adapter): uses WebSocket unless explicit `transport: "sse"`. Only an ordinary
-	// turn proven to have used explicit SSE may be replayed, forced to SSE with exact prefix/account/fetch checks
-	// (`codex-sse.ts`). Kept out of unconditional `FETCH_APIS` and inside `WEBSOCKET_APIS`.
+	// Direct Codex (Pi's ChatGPT OAuth adapter): Pi's turns go over a WebSocket unless `transport` is "sse", and stay so.
+	// A refresh or summary repeats a verified turn over SSE, asked for that one call, with exact prefix, account and
+	// fetch checks (`codex-sse.ts`).
 	"openai-codex-responses": {
 		prefixKey: "input",
 		wire: "use",
@@ -79,7 +79,7 @@ export const ADAPTERS: Readonly<Record<string, AdapterCapability>> = Object.free
 		limitPaths: [["max_output_tokens"]],
 		refreshCap: 16,
 		perRequestPaths: [],
-		requiresProvenDirectSse: true,
+		requiresProvenTurn: true,
 	},
 	// pi-provimux's copy of Pi's Codex adapter (`openai-codex-responses.js`): the Responses body, which pi-provimux sends
 	// over HTTP through `options.fetch` once it took Keeper's pinned permit. It leaves pinned or not at all
@@ -126,19 +126,17 @@ export const ADAPTERS: Readonly<Record<string, AdapterCapability>> = Object.free
 export const adapterOf = (api: string): AdapterCapability | undefined =>
 	Object.hasOwn(ADAPTERS, api) ? ADAPTERS[api] : undefined;
 
-/** Unconditional HTTP formats checked at send (excludes conditional `requiresProvenDirectSse` rows). */
+/** Formats sent whatever the turn before, checked at send (excludes `requiresProvenTurn` rows). */
 export const FETCH_APIS: ReadonlySet<string> = new Set(
-	Object.entries(ADAPTERS).flatMap(([api, row]) => (row.requiresProvenDirectSse ? [] : [api])),
+	Object.entries(ADAPTERS).flatMap(([api, row]) => (row.requiresProvenTurn ? [] : [api])),
 );
 
-/** True when `api` is the conditional direct Codex SSE format (`openai-codex-responses`). */
+/** Whether `api` is direct Codex, which this extension sends over SSE to repeat a verified turn. */
 export const isDirectCodexSseApi = (api: string | undefined): boolean =>
-	api !== undefined && adapterOf(api)?.requiresProvenDirectSse === true;
+	api !== undefined && adapterOf(api)?.requiresProvenTurn === true;
 
 /** Why a format without a capability row gets no summary or refresh of this extension's: what its requests do instead. */
 const UNSENT: Readonly<Record<string, string>> = Object.freeze({
-	"openai-codex-responses":
-		"go over a WebSocket, which the gate can't check at the moment they are sent, and whether a summary sent over HTTP reads the cache a WebSocket turn wrote is unmeasured",
 	"pi-messages": "carry no message array a summary could repeat exactly as it was sent",
 	"bedrock-converse-stream":
 		"leave through the AWS SDK, which takes no custom fetch: the gate can't check them at the moment they are sent",

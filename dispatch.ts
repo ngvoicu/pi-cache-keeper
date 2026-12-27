@@ -442,4 +442,3 @@ export const situationOf = (quote: Quote, at: string): Situation => ({
 });
 
 export { FETCH_APIS };
-export const WEBSOCKET_APIS: ReadonlySet<string> = new Set(["openai-codex-responses"]);

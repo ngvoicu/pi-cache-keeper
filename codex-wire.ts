@@ -1,5 +1,5 @@
 /**
- * Pure wire/header/body/receipt verification helpers for direct Codex (`openai-codex-responses`) explicit SSE.
+ * Pure wire/header/body/receipt verification helpers for direct Codex (`openai-codex-responses`).
  * Acyclic leaf module: zero network, zero disk I/O, zero secret retention.
  */
 import { createHmac, timingSafeEqual } from "node:crypto";
@@ -15,24 +15,20 @@ const EPHEMERAL_HEADERS = new Set(["authorization", "chatgpt-account-id", "conte
 const FORBIDDEN_HEADER_PREFIXES = ["x-forwarded-", "x-provimux-"];
 const FORBIDDEN_HEADERS = new Set(["cookie", "host", "proxy-authorization"]);
 
+/** The least output Codex accepts: Pi's adapter raises a smaller limit to it. */
+const MIN_CODEX_OUTPUT_TOKENS = 16;
+
 export const CODEX_REFUSED = {
-	notExplicitSse:
-		"Keeper needs an explicit Codex SSE turn. Pi can send WebSocket requests without Keeper's final check, and HTTP reuse of that cache is unverified",
-	unverified: "Keeper could not verify the last Codex HTTP request and account",
+	noTurn: "Keeper needs one complete direct Codex turn before it can refresh or summarize from the cache",
+	unverified: "Keeper could not verify the last Codex request and account",
 	invalidEndpoint:
-		"Keeper only replays direct Codex SSE at https://chatgpt.com/backend-api/codex/responses without custom origin, query, or redirect",
-	changedOrInvalid: "The Codex HTTP request or account changed or could not be verified safely",
+		"Keeper only sends direct Codex requests to https://chatgpt.com/backend-api/codex/responses without custom origin, query, or redirect",
+	changedOrInvalid: "The Codex request or account changed or could not be verified safely",
 	redirected: "The Codex SSE response redirected, so paid requests stop until your next message",
 	unverifiedHandler: "Keeper could not verify that the built-in Codex provider is free of custom or native overrides",
 } as const;
 
-export function notExplicitSseReason(observed: string | undefined): string {
-	if (!observed) return CODEX_REFUSED.notExplicitSse;
-	const label = observed === "omitted" ? "omitted transport (defaults to WebSocket)" : `transport "${observed}"`;
-	return `Observed ${label}: ${CODEX_REFUSED.notExplicitSse}`;
-}
-
-/** Validate the exact canonical direct Codex SSE endpoint (no query/hash/userinfo/custom origin). */
+/** Validate the exact canonical direct Codex endpoint (no query/hash/userinfo/custom origin). */
 export function isCanonicalCodexEndpoint(baseUrl: string | undefined): boolean {
 	const raw = baseUrl && baseUrl.trim().length > 0 ? baseUrl.trim() : "https://chatgpt.com/backend-api";
 	let url: URL;
@@ -83,11 +79,11 @@ export function hasContinuationId(payload: Payload): boolean {
 
 export interface HeaderProof {
 	readonly accountTag: Buffer;
-	readonly cacheKey: string;
 	readonly routingHeaders: ReadonlyMap<string, string>;
 }
 
-/** Ephemeral HMAC equality tag so raw `chatgpt-account-id` is never retained in memory or logs. */
+/** Ephemeral HMAC equality tag, so an account ID or a header value is never retained in memory or logs. */
+export const tagOf = (hmacKey: Buffer, value: string): Buffer => createHmac("sha256", hmacKey).update(value).digest();
 export const sameTag = (a: Buffer, b: Buffer): boolean => a.length === b.length && timingSafeEqual(a, b);
 
 export function sameRoutingHeaders(a: ReadonlyMap<string, string>, b: ReadonlyMap<string, string>): boolean {
@@ -129,10 +125,26 @@ export function verifyCodexHeaders(
 		if (!EPHEMERAL_HEADERS.has(name)) routingHeaders.set(name, value);
 	}
 	return {
-		accountTag: createHmac("sha256", hmacKey).update(accountId).digest(),
-		cacheKey: expectedKey,
+		accountTag: tagOf(hmacKey, accountId),
 		routingHeaders,
 	};
+}
+
+/** The ChatGPT account a Codex login's access token names, where Pi's adapter reads it from. */
+export function codexAccountId(accessToken: string): string | undefined {
+	try {
+		const claims: unknown = JSON.parse(Buffer.from(accessToken.split(".")[1] ?? "", "base64url").toString("utf8"));
+		const auth = isPlainObject(claims) ? claims["https://api.openai.com/auth"] : undefined;
+		const id = isPlainObject(auth) ? auth.chatgpt_account_id : undefined;
+		return (typeof id === "string" && id.trim()) || undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/** Whether a body asks for a limited answer Codex accepts; the caller holds the limit to its own cap. */
+export function hasCodexOutputLimit(body: Payload): boolean {
+	return Number.isInteger(body.max_output_tokens) && Number(body.max_output_tokens) >= MIN_CODEX_OUTPUT_TOKENS;
 }
 
 /** Decode plain UTF-8 JSON or bounded zstd body without logging payload contents. */
@@ -194,10 +206,12 @@ export interface TerminalProof {
 	readonly totalTokens?: number;
 }
 
+/** Whether an event ends an answer: the one that carries its receipt. */
+export const isTerminalEvent = (event: unknown): event is Record<string, unknown> =>
+	R.isObj(event) && (event.type === "response.completed" || event.type === "response.incomplete");
+
 export function extractTerminalProof(event: unknown): TerminalProof | undefined {
-	if (!R.isObj(event)) return undefined;
-	if (event.type !== "response.completed" && event.type !== "response.incomplete") return undefined;
-	if (!R.isObj(event.response)) return undefined;
+	if (!isTerminalEvent(event) || !R.isObj(event.response)) return undefined;
 	const { id, usage } = event.response;
 	if (typeof id !== "string" || id.trim().length === 0 || !R.isObj(usage)) return undefined;
 	const prompt = usage.input_tokens;

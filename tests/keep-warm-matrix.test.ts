@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { mock } from "node:test";
+import { loginToken } from "./codex-login.ts";
 
 // The keep-warm matrix: every model in pi's bundled catalog, through pi's real adapter for its API, with each cache
 // retention, with and without a cache lifetime as providers.dev would supply it, and with thinking off and (where the
@@ -23,7 +24,7 @@ const { default: cacheKeeper } = await import("../index.ts");
 const { resetProcessModelData, OPENAI_RETENTION, store, storeForModels, writeStore } = await import(
 	"./data-fixture.ts"
 );
-const { sentByRuntime } = await import("./runtime-seam.ts");
+const { sentByRuntime, watchedByRuntime } = await import("./runtime-seam.ts");
 
 // No request ever leaves this process.
 globalThis.fetch = (async () => {
@@ -59,17 +60,13 @@ for (const api of new Set(ALL.map((m) => m.api)))
 // What Pi's model registry adds to a request: a credential, and the settings an API cannot do without. Fixtures, not
 // credentials: Codex reads an account id out of a JWT, Google Interactions requires an OAuth Authorization header,
 // Azure needs a base URL (read from the environment, as in Pi).
-const FAKE_JWT = [
-	"e30",
-	Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acct-fixture" } })).toString(
-		"base64url",
-	),
-	"sig",
-].join(".");
+const FAKE_JWT = loginToken("acct-fixture");
+/** Direct Codex, which this extension re-sends only after a turn it verified: on the login, whatever the transport. */
+const isCodex = (model: CatalogModel) => model.api === "openai-codex-responses";
 const credentials = (model: CatalogModel) =>
 	model.api === "google-interactions"
 		? { headers: { authorization: "Bearer sk-fixture" } }
-		: { apiKey: model.api === "openai-codex-responses" ? FAKE_JWT : "sk-fixture" };
+		: { apiKey: isCodex(model) ? FAKE_JWT : "sk-fixture" };
 process.env.AZURE_OPENAI_BASE_URL = "https://fixture.openai.azure.com/openai/v1";
 delete process.env.AZURE_OPENAI_DEPLOYMENT_NAME_MAP;
 writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheKeeper: SETTINGS }));
@@ -84,6 +81,7 @@ const API_CAPS: Record<string, { keys: string[]; max: number; perRequest?: strin
 	"anthropic-messages": { keys: ["max_tokens"], max: 1 },
 	"openai-completions": { keys: ["max_tokens", "max_completion_tokens"], max: 1 },
 	"openai-responses": { keys: ["max_output_tokens"], max: 16 },
+	"openai-codex-responses": { keys: ["max_output_tokens"], max: 16 },
 	"azure-openai-responses": { keys: ["max_output_tokens"], max: 16 },
 	"mistral-conversations": { keys: ["maxTokens"], max: 1 },
 	"google-interactions": { keys: ["generation_config.max_output_tokens"], max: 1 },
@@ -223,10 +221,10 @@ const ROUTES = {
 
 type Retention = "short" | "long";
 // Independent test capability table (never derived from production `ADAPTERS` / `FETCH_APIS`).
-// All 8 unconditional bundled HTTP formats are swept on the two extra routes below.
-// Conditional Direct Codex (`openai-codex-responses`) requires a proven explicit `transport: "sse"` turn and is
-// verified separately with real mock fetch / zstd / redirect / account-swap checks in `tests/direct-codex-sse.test.ts`.
-const UNCONDITIONAL_RESENT = (api: string): boolean => Object.hasOwn(API_CAPS, api);
+// Each format the extension re-sends is swept on the two extra routes below. Direct Codex (`openai-codex-responses`)
+// needs a verified turn: here one over Pi's default WebSocket. Its transports, its one SSE request and every refusal run
+// through Pi's real session in `tests/direct-codex-ws-hybrid.test.ts`.
+const RESENT = (api: string): boolean => Object.hasOwn(API_CAPS, api);
 const dataOf = (data: Exclude<Data, "catalog">) => (data === "providers.dev" ? DATA : ROUTES[data]);
 type Data = "catalog" | "providers.dev" | keyof typeof ROUTES;
 type Thinking = "off" | "high";
@@ -422,8 +420,11 @@ async function runCombo(combo: Combo, variant: Variant = {}): Promise<Outcome> {
 		},
 		// Pi's registry hands every call to its runtime (model-registry.js).
 		modelRegistry: {
-			isUsingOAuth: () => false,
-			getProvider: () => undefined,
+			isUsingOAuth: () => isCodex(model),
+			getProvider: () => (isCodex(model) ? { auth: { oauth: { isSubscription: true } } } : undefined),
+			getRegisteredProviderConfig: () => undefined,
+			getRegisteredNativeProvider: () => undefined,
+			getApiKeyForProvider: async () => FAKE_JWT,
 			runtime,
 			streamSimple: (...args: unknown[]) => (runtime.streamSimple as (...a: unknown[]) => unknown)(...args),
 		},
@@ -461,20 +462,23 @@ async function runCombo(combo: Combo, variant: Variant = {}): Promise<Outcome> {
 		await emit("session_start", { type: "session_start", reason: "startup" });
 		emit("context_with_system", { type: "context_with_system", messages: runTranscript });
 		let sent: Record<string, unknown> | undefined;
+		const turn: Record<string, any> = watchedByRuntime(runtime, model as never, {
+			...credentials(model),
+			sessionId: "s1",
+			maxRetries: 0,
+			...(combo.thinking === "off" ? {} : { reasoning: combo.thinking }),
+			onPayload: async (payload: Record<string, unknown>) => {
+				const replaced = await emit("before_provider_request", { type: "before_provider_request", payload });
+				return (sent = (replaced as Record<string, unknown> | undefined) ?? payload);
+			},
+		});
+		await turn.transformHeaders?.({});
 		await adapter
 			.streamSimple(model, runContext, {
-				...credentials(model),
-				sessionId: "s1",
-				maxRetries: 0,
-				...(combo.thinking === "off" ? {} : { reasoning: combo.thinking }),
-				onPayload: async (payload: Record<string, unknown>) => {
+				...turn,
+				onPayload: async (payload: Record<string, unknown>, sentTo: unknown) => {
 					variant.edit?.(payload);
-					const written = sentByRuntime(runtime, model as never, payload) as Record<string, unknown>;
-					const replaced = await emit("before_provider_request", {
-						type: "before_provider_request",
-						payload: written,
-					});
-					sent = (replaced as Record<string, unknown> | undefined) ?? written;
+					await turn.onPayload(sentByRuntime(runtime, model as never, payload), sentTo);
 					throw new Error(NO_TRANSPORT);
 				},
 			})
@@ -514,10 +518,28 @@ async function runCombo(combo: Combo, variant: Variant = {}): Promise<Outcome> {
 			api: model.api,
 			provider: model.provider,
 			model: model.id,
+			...(isCodex(model) ? { responseId: "resp_1" } : {}),
 			usage,
 			stopReason: "stop",
 			timestamp: ANSWER_AT,
 		};
+		// The answer's last event, which Codex reports its usage in.
+		await turn.onProviderStreamEvent?.(
+			{
+				type: "response.completed",
+				response: {
+					id: "resp_1",
+					status: "completed",
+					usage: {
+						input_tokens: PROMPT,
+						output_tokens: usage.output,
+						total_tokens: usage.totalTokens,
+						input_tokens_details: { cached_tokens: usage.cacheRead, cache_write_tokens: write },
+					},
+				},
+			},
+			model,
+		);
 		emit("message_end", { type: "message_end", message: answer });
 		branch.push(
 			{ type: "message", id: "u", parentId: null, timestamp: new Date(500).toISOString(), message: user },
@@ -698,7 +720,7 @@ function combos(models: CatalogModel[]): Combo[] {
 				[
 					"catalog",
 					"providers.dev",
-					...(UNCONDITIONAL_RESENT(model.api) ? (Object.keys(ROUTES) as (keyof typeof ROUTES)[]) : []),
+					...(RESENT(model.api) ? (Object.keys(ROUTES) as (keyof typeof ROUTES)[]) : []),
 				] as const
 			).flatMap((data) =>
 				(model.reasoning ? (["off", "high"] as const) : (["off"] as const)).map((thinking) => ({
@@ -1133,12 +1155,12 @@ function coverageDocument(): string {
 		"",
 		"Prices come from Pi's catalog; where it has no cache-write price the sweep uses the input price, except on OpenRouter. The OpenRouter rows are not the list of models Keeper times there: that follows the cache-write prices providers.dev publishes.",
 		"",
-		"Each request is built by pi's own adapter for the model's API, with a system prompt, one tool and one user message, and passes through the extension as Pi sends it. Its answer reads the cached prompt and writes a little, reporting the 1-hour share of the write where pi's adapter reports one (Anthropic Messages, Bedrock). Keep-warm is on for 2 hours. \"Kept warm\" means the extension owns the idle period (Pi's own idle warming is told to stop) and builds one capped refresh checked at the `onPayload`/transport boundary (this synthetic sweep throws at the transport without issuing HTTP; real mock-fetch send checks including zstd decode, `redirect: \"error\"`, and account-tag verification live in `tests/direct-codex-sse.test.ts` and `tests/adapter-replay.test.ts`); \"Stopped\" means the extension declined the period for lifetime safety and told Pi's own idle warmer to stop too (neither warms, and no unproven countdown is shown); \"Pi\" means it is left to Pi's own warming and the extension sends nothing; where Pi would time its refreshes by another tier's lifetime than the cache in use (`PI_CACHE_RETENTION` names the tier Pi times by, the extension may ask for the other), the reason ends in what `/cache-keeper` says of it, and Pi's own warming is told to stop too.",
+		"Each request is built by pi's own adapter for the model's API, with a system prompt, one tool and one user message, and passes through the extension as Pi sends it. Its answer reads the cached prompt and writes a little, reporting the 1-hour share of the write where pi's adapter reports one (Anthropic Messages, Bedrock). Keep-warm is on for 2 hours. \"Kept warm\" means the extension owns the idle period (Pi's own idle warming is told to stop) and builds one capped refresh checked at the `onPayload`/transport boundary (this synthetic sweep throws at the transport without issuing HTTP; real mock-fetch send checks including zstd decode, `redirect: \"error\"`, and account-tag verification live in `tests/direct-codex-ws-hybrid.test.ts`, `tests/direct-codex-sse.test.ts` and `tests/adapter-replay.test.ts`); \"Stopped\" means the extension declined the period for lifetime safety and told Pi's own idle warmer to stop too (neither warms, and no unproven countdown is shown); \"Pi\" means it is left to Pi's own warming and the extension sends nothing; where Pi would time its refreshes by another tier's lifetime than the cache in use (`PI_CACHE_RETENTION` names the tier Pi times by, the extension may ask for the other), the reason ends in what `/cache-keeper` says of it, and Pi's own warming is told to stop too.",
 		"",
 		"## Transport & conditional coverage notes (V3 vs Pi)",
 		"",
 		"- **Bedrock Converse (`bedrock-converse-stream`):** disabled across Keep-warm, Cached compaction, and Compact before expiry — Pi 1.11.0 rejects custom `options.fetch` before `onPayload` on all 215/215 models, and the SDK exposes no per-attempt veto before signed dispatch. `piApiToReadingsApi` maps it to V3 `converse` and `mayDispatch` enforces explicit `reading.apis` membership so non-Converse or omitted-`apis` entries never falsely approve.",
-		'- **Direct Codex (`openai-codex-responses`):** conditional across Keep-warm, Cached compaction, and Compact before expiry **strictly** for an ordinary turn proven to have used explicit `transport: "sse"` against canonical `https://chatgpt.com/backend-api/codex/responses` with single POST, no redirect, matching terminal SSE receipt, and unchanged ephemeral account tag (`codex-sse.ts`). WebSocket, `websocket-cached`, `auto`, and omitted transport (defaults to WebSocket) are strictly refused at the send gate with zero Keeper sends. The synthetic sweep below omits explicit SSE proof so all direct Codex rows stay left to Pi; explicit SSE positive and negative witnesses run in `tests/direct-codex-sse.test.ts`.',
+		"- **Direct Codex (`openai-codex-responses`):** Pi's turns stay on the transport Pi chooses, a WebSocket by default. Keep-warm, Cached compaction, and Compact before expiry each send one SSE `POST` to `https://chatgpt.com/backend-api/codex/responses`, and only after an ordinary turn whose whole request, account and terminal receipt Keeper verified (`codex-turn.ts`, `codex-sse.ts`). Nothing is sent with another address, an overridden provider, a `previous_response_id`, a changed account or request, or after a redirect or a missing receipt. The sweep verifies each turn over the default WebSocket; real sessions on every transport, and each refusal, run in `tests/direct-codex-ws-hybrid.test.ts`.",
 		"- **Radius (`pi-messages`):** disabled — Pi posts a relay envelope with no mapped V3 provider.",
 		"- **Provimux Codex (`provimux-codex-responses`):** gateway-only pinned path (`keeper-pin` over `provimux:bridge:v5`) when the gateway vouches for it and pins Responses on the answering account.",
 		"",
@@ -1223,7 +1245,7 @@ function routesSection(push: (...l: string[]) => number) {
 	push(
 		"## Routes whose tiers last otherwise",
 		"",
-		`The ${n(extra.length)} combinations across the ${routeApis.length} unconditional HTTP APIs the extension re-sends (${routeApis.map((a) => `\`${a}\``).join(", ")}; conditional direct Codex SSE is tested separately in \`tests/direct-codex-sse.test.ts\`, and on every other API a period is Pi's whatever the data) on two more routes, with the lifetimes providers.dev would publish for them (the only ones counted with): *short tier 1 h* (${ROUTES["short tier 1 h"].short} s and ${n(ROUTES["short tier 1 h"].long)} s, as a subscription login serves Claude; its answers report the 1-hour write for any marker) and *long tier 30 min* (${ROUTES["long tier 30 min"].short} s and ${n(ROUTES["long tier 30 min"].long)} s; its answers report the bucket the markers name). A request's lifetime is the one a marker states, else the route's for the tier asked; a write bucket an answer reports is evidence of a lifetime, and a period is kept warm only where it agrees (otherwise warming is stopped and Pi's idle warmer is told to stop too, even when thinking is enabled or prices are missing).`,
+		`The ${n(extra.length)} combinations across the ${routeApis.length} APIs the extension re-sends (${routeApis.map((a) => `\`${a}\``).join(", ")}; on every other API a period is Pi's whatever the data) on two more routes, with the lifetimes providers.dev would publish for them (the only ones counted with): *short tier 1 h* (${ROUTES["short tier 1 h"].short} s and ${n(ROUTES["short tier 1 h"].long)} s, as a subscription login serves Claude; its answers report the 1-hour write for any marker) and *long tier 30 min* (${ROUTES["long tier 30 min"].short} s and ${n(ROUTES["long tier 30 min"].long)} s; its answers report the bucket the markers name). A request's lifetime is the one a marker states, else the route's for the tier asked; a write bucket an answer reports is evidence of a lifetime, and a period is kept warm only where it agrees (otherwise warming is stopped and Pi's idle warmer is told to stop too, even when thinking is enabled or prices are missing).`,
 		"",
 		"| Retention, route | Combinations | Kept warm (lifetimes) | Stopped (Pi stopped) | Left to Pi |",
 		"| --- | --- | --- | --- | --- |",
@@ -1316,9 +1338,15 @@ test("the table of who keeps a session warm (docs/keep-warm.md) holds for the mo
 		if (o.owned) assert.equal(o.lifetime, 300, o.key);
 	}
 	assert.ok(main.some((x) => added.includes(x.api) && x.owned));
-	// Codex (without explicit SSE proof), Amazon Bedrock, pi-messages and every other API without a proven cap: Pi.
+	// Amazon Bedrock, pi-messages and every other API without a proven cap: Pi.
 	for (const o of where((x) => !Object.hasOwn(API_CAPS, x.api))) assert.ok(!o.owned, o.key);
-	// Every unconditional API has a positive witness in the matrix; Bedrock and pi-messages have zero owned rows.
+	// Direct Codex after a verified turn on Pi's default WebSocket: kept warm with data, else Pi. Its requests state no
+	// longer cache, so the default lifetime counts under both settings.
+	for (const o of where((x) => x.api === "openai-codex-responses")) {
+		assert.equal(o.owned, withData(o), o.key);
+		if (o.owned) assert.equal(o.lifetime, 300, o.key);
+	}
+	// Every API re-sent has a positive witness in the matrix; Bedrock and pi-messages have zero owned rows.
 	for (const api of Object.keys(API_CAPS)) {
 		assert.ok(
 			main.some((x) => x.api === api && x.owned) || api === "google-interactions",

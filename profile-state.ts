@@ -89,7 +89,7 @@ export class KeeperState {
 	paidHalted?: string;
 	/** Routes whose timed summary read nothing from the cache in this session (expiry-miss.ts). */
 	readonly expiryMisses = new Set<string>();
-	/** Direct Codex explicit SSE ordinary-turn proof tracker (cleared on switch/reload/tree/compact/shutdown). */
+	/** Which direct Codex turn may be repeated (cleared on switch/reload/tree/compact/shutdown). */
 	readonly codexSse = new CodexSseTracker();
 	lastBooked?: number | null;
 	dataRefresh?: Promise<DataSummary>;

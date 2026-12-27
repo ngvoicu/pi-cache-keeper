@@ -253,8 +253,8 @@ export function warmPayload(
 	if (!isPlainObject(params)) return { reason: "the provider payload is not an object" };
 	const row = adapterOf(api);
 	if (!row) return { reason: `this API's requests are not re-sent by the extension (${api})` };
-	if (row.requiresProvenDirectSse && (hasContinuationId(captured) || hasContinuationId(params)))
-		return { reason: "continuation previous_response_id is not allowed for direct Codex SSE replay" };
+	if (row.requiresProvenTurn && (hasContinuationId(captured) || hasContinuationId(params)))
+		return { reason: "continuation previous_response_id is not allowed in a direct Codex refresh" };
 	let payload: Payload = { ...captured };
 	for (const path of [...row.limitPaths, ...row.perRequestPaths])
 		payload = withValueAt(payload, path, valueAt(params, path));

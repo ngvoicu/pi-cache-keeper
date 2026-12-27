@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+- **Direct Codex on Pi's default WebSocket.** Keep-warm, `/compact` and compaction before expiry now work on a ChatGPT login without `transport: "sse"`. Your turns stay on the transport Pi uses, and Keeper changes no setting. Each refresh or summary is one SSE request of its own, which reads and extends the cache your WebSocket turns wrote. In a live test on GPT-6.2 Sol, an SSE refresh 27 minutes after a WebSocket turn read 99.99% of a 20,000-token prompt from the cache, and the next WebSocket turn, 55 minutes after that turn, read 99.89%.
+- **The same checks on every transport.** Keeper repeats only a turn it verified: Pi's built-in provider without overrides, the address `https://chatgpt.com/backend-api/codex/responses`, the whole request without `previous_response_id`, the signed-in account, and one final usage event that matches the answer. Its request must keep that account, the turn's headers and the cached prefix. It follows no redirect and is never retried. If a check fails, nothing is sent and compaction is left to Pi. Explicit `transport: "sse"` works as before.
+- **Before the first Codex turn, compaction before expiry shows as waiting.** `/cache-keeper` no longer calls the model blocked while it waits for a turn to verify.
+
 ## [0.17.0] - 2026-12-23
 
 - **OpenRouter through Provimux.** Keeper can refresh the cache, run `/compact` and summarize before expiry through Responses with a single pinned API key on `openrouter.ai`. It requires a matching Chat Completions receipt. Requests keep the model's default cache lifetime: `long` is sent as `short`. Summaries keep the session's tool choice and effort, because Provimux sends OpenRouter both as request fields that can change the cached prefix; none is sent if the thinking level changed after the last answer. It needs Provimux `>= 8.1.36-pmx.2`, which pins Responses to OpenRouter.
