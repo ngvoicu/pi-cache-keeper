@@ -225,14 +225,21 @@ test("a turn an earlier extension rewrote is refreshed as it was sent, and no su
 	});
 });
 
-/** Answers to this extension's one POST after which it sends nothing more until the user's next message. */
-const badAnswers: Record<string, (w: CodexWindow) => Response> = {
-	"a refused redirect": () => {
-		throw new TypeError("fetch failed: unexpected redirect");
+/** How a redirect of this extension's POST shows: `fetch` refuses it, in Node's words or Bun's, or its answer tells. */
+const redirects: Record<string, (w: CodexWindow) => Response> = {
+	"a redirect Node refused": () => {
+		throw new TypeError("fetch failed", { cause: new Error("unexpected redirect") });
+	},
+	"a redirect Bun refused": () => {
+		throw new TypeError(`UnexpectedRedirect fetching "${CODEX_SSE_URL}"`);
 	},
 	"a followed redirect": (w) => Object.defineProperty(w.codex.sse(), "redirected", { value: true }),
 	"an answer from another address": (w) =>
 		Object.defineProperty(w.codex.sse(), "url", { value: "https://other.example/codex/responses" }),
+};
+/** Answers to this extension's one POST that it neither retries nor uses. */
+const badAnswers: Record<string, (w: CodexWindow) => Response> = {
+	...redirects,
 	"an answer without its receipt": (w) => w.codex.sse("response.done"),
 	"a server error": () => new Response("busy", { status: 503 }),
 };
@@ -251,3 +258,78 @@ for (const [what, answer] of Object.entries(badAnswers)) {
 		}
 	});
 }
+
+/** Answers this extension's first POST with `answer`, as Pi is idle. Whatever left later would be answered well. */
+const answerFirstPost = async (w: CodexWindow, answer: (w: CodexWindow) => Response) => {
+	w.codex.onPost = () => answer(w);
+	for (let passed = 0; w.codex.posts.length === 0 && passed < LIFETIME_S; passed += 5) await w.idle(5);
+	assert.equal(w.codex.posts.length, 1, "the first POST left before the cache expired");
+	w.codex.onPost = undefined;
+};
+const HALTED = /^next compaction: Pi's own compaction, because .* redirected/m;
+/** With both timed features on, a failed refresh is followed by a compaction before expiry unless Keeper halts. */
+const BOTH = { keepWarmMinutes: 120, compactBeforeExpiry: true };
+
+for (const [what, answer] of Object.entries(redirects)) {
+	test(`${what}: neither the compaction before expiry nor /compact leaves until the user's next message`, async () => {
+		for (const [first, keeper] of [
+			["keep-warm refresh", BOTH],
+			["compaction before expiry", BEFORE_EXPIRY],
+		] as const) {
+			for (const then of ["past expiry", "/compact at once"] as const) {
+				const label = `${first}, ${then}`;
+				await withCodexSession({ keeper }, async (w) => {
+					await twoTurns(w);
+					await answerFirstPost(w, answer);
+					assert.match(await w.status(), HALTED, label);
+					if (then === "past expiry") await w.idle(LIFETIME_S);
+					await w.session.compact();
+					assert.equal(w.codex.posts.length, 1, label);
+					assert.ok(!w.compaction()?.fromHook, `${label}: Pi's own summary`);
+
+					await w.turn("And now?");
+					assert.match(await w.status(), /^next compaction: from the cache/m, label);
+					await idleToExpiry(w);
+					assert.equal(w.codex.posts.length, 2, `${label}: Keeper sends again after the user's message`);
+				});
+			}
+		}
+	});
+}
+
+test("a redirect thrown from the stream, not answered as Pi's adapter does, stops them as well", async () => {
+	for (const keeper of [BOTH, BEFORE_EXPIRY]) {
+		await withCodexSession({ keeper }, async (w) => {
+			await twoTurns(w);
+			const registry = w.session.extensionRunner.modelRegistry;
+			const send = registry.streamSimple.bind(registry);
+			registry.streamSimple = (...args: unknown[]) => {
+				const stream = send(...args);
+				const result = stream.result.bind(stream);
+				stream.result = async () => {
+					const answer = await result();
+					if (answer.stopReason === "error") throw new Error(answer.errorMessage);
+					return answer;
+				};
+				return stream;
+			};
+			await answerFirstPost(w, redirects["a redirect Node refused"]!);
+			assert.match(await w.status(), HALTED);
+			await w.idle(LIFETIME_S);
+			await w.session.compact();
+			assert.equal(w.codex.posts.length, 1);
+		});
+	}
+});
+
+test("a refresh that failed without a redirect leaves the compaction before expiry to run", async () => {
+	await withCodexSession({ keeper: BOTH }, async (w) => {
+		await twoTurns(w);
+		await answerFirstPost(w, () => {
+			throw new TypeError("fetch failed", { cause: new Error("connect ECONNREFUSED") });
+		});
+		await idleToExpiry(w);
+		assert.equal(w.codex.posts.length, 2);
+		assert.equal(w.compaction()?.fromHook, true);
+	});
+});

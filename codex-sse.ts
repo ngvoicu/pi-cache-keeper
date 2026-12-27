@@ -1,9 +1,10 @@
 /**
  * Direct Codex (`openai-codex-responses`): which ordinary turn Keeper may repeat, and the one checked SSE request it
  * repeats it with. The turn itself goes out as Pi sends it, over a WebSocket by default (`codex-turn.ts` watches it);
- * every request of Keeper's asks Pi for SSE, the one transport that leaves through a `fetch` it can check. Measured
- * live, an SSE request reads the cache a WebSocket turn wrote and extends it for the next one. The wire, header, body
- * and receipt checks are `codex-wire.ts`'s.
+ * every request of Keeper's asks Pi for SSE, the one transport that leaves through a `fetch` it can check. In one live
+ * run, an SSE refresh 27m30s after a WebSocket turn read 99.99% of its prompt from the cache, and a new WebSocket turn
+ * 55m00s after that turn read 99.89%. That run had no control without the refresh and did not test a summary. The wire,
+ * header, body and receipt checks are `codex-wire.ts`'s.
  */
 import { randomBytes } from "node:crypto";
 import type { Api, AssistantMessage, Model, ProviderHeaders } from "@earendil-works/pi-ai";
@@ -28,6 +29,7 @@ import {
 	verifyCodexHeaders,
 	type TerminalProof,
 } from "./codex-wire.ts";
+import { isRedirectRejection } from "./keeper-pin-wire.ts";
 import type { CapturedRequest } from "./state-types.ts";
 
 export {
@@ -58,8 +60,11 @@ export interface KeeperCodexHandle {
 		readonly onProviderStreamEvent: (event: unknown) => void;
 	};
 	readonly fetch: typeof fetch;
-	readonly verifyTerminal: (message: AssistantMessage) => string | undefined;
-	readonly wasRedirected: () => boolean;
+	/**
+	 * Why nothing more may be sent until the user's next message: the send was redirected, or its finished answer lacks
+	 * its receipt. Asked however the send ended, as Pi's adapter turns an error thrown at `fetch` into an answer.
+	 */
+	readonly haltReason: (answer?: AssistantMessage) => string | undefined;
 }
 
 /** Per-instance tracker of the direct Codex turn Keeper may repeat. */
@@ -195,7 +200,13 @@ export class CodexSseTracker {
 			if (!body) throw new Error(CODEX_REFUSED.changedOrInvalid);
 			const why = beforeSend(body);
 			if (why) throw new Error(why);
-			const res = await baseFetch(input, { ...init, redirect: "error" });
+			let res: Response;
+			try {
+				res = await baseFetch(input, { ...init, redirect: "error" });
+			} catch (error) {
+				redirected = isRedirectRejection(error);
+				throw error;
+			}
 			if (res.redirected || (res.url !== "" && res.url !== CODEX_SSE_URL)) {
 				redirected = true;
 				throw new Error(CODEX_REFUSED.redirected);
@@ -220,14 +231,16 @@ export class CodexSseTracker {
 				},
 			},
 			fetch: keeperFetch,
-			verifyTerminal: (message) =>
-				invalidTerminal ||
-				!terminal ||
-				terminal.responseId !== message.responseId ||
-				!usageMatches(terminal, message.usage)
+			haltReason: (answer) => {
+				if (redirected) return CODEX_REFUSED.redirected;
+				if (!answer || answer.stopReason === "error" || answer.stopReason === "aborted") return undefined;
+				return invalidTerminal ||
+					!terminal ||
+					terminal.responseId !== answer.responseId ||
+					!usageMatches(terminal, answer.usage)
 					? "the Codex SSE send completed without one matching terminal usage event"
-					: undefined,
-			wasRedirected: () => redirected,
+					: undefined;
+			},
 		};
 	}
 

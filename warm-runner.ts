@@ -13,7 +13,7 @@ import { isDirectCodexSseApi } from "./adapters.ts";
 import { isBillingChange } from "./billing-watch.ts";
 import type { Payload } from "./cached-request.ts";
 import type { ClockView } from "./clock-view.ts";
-import { CODEX_REFUSED, type KeeperCodexHandle } from "./codex-sse.ts";
+import type { KeeperCodexHandle } from "./codex-sse.ts";
 import { REFUSED, type Quote } from "./dispatch.ts";
 import { gateAllows, payloadThinking, wantsWarm, warmLeadMs, warmPayload } from "./keep-warm.ts";
 import type { KeeperTurnOutcome } from "./bridge-client.ts";
@@ -385,21 +385,17 @@ export class WarmRunner {
 				).result();
 			} catch (caught) {
 				error = caught instanceof Error ? caught.message : String(caught);
-				if (codexGuard?.wasRedirected() && this.state.sessionId === originSessionId) {
-					this.state.paidHalted = CODEX_REFUSED.redirected;
-				}
 			} finally {
 				guarded?.release();
 				responsesGuard?.release();
 				decorated?.release();
 			}
-			if (codexGuard && response && response.stopReason !== "error" && response.stopReason !== "aborted") {
-				const codexErr = codexGuard.verifyTerminal(response);
-				if (codexErr) {
-					error = codexErr;
-					response = undefined;
-					if (this.state.sessionId === originSessionId) this.state.paidHalted = codexErr;
-				}
+			// Asked after a thrown error and an answer alike: Pi's adapter answers a failed send with an error message.
+			const codexHalt = codexGuard?.haltReason(response);
+			if (codexHalt) {
+				error = codexHalt;
+				response = undefined;
+				if (this.state.sessionId === originSessionId) this.state.paidHalted = codexHalt;
 			}
 			settleRefresh(this.parts, ctx, run, attempt, { response, error, orderBefore, guarded, responsesGuard });
 		})();

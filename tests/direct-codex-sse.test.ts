@@ -149,7 +149,7 @@ test("Direct Codex stays out of unconditional FETCH_APIS, validates canonical en
 		);
 		assert.equal(sentOnSwap, 0);
 
-		// Redirected response triggers wasRedirected().
+		// A redirected send halts Keeper, whether Pi reports it as an answer or as a thrown error.
 		const redirHandle = tracker.prepareKeeperSend(
 			async () =>
 				({
@@ -170,7 +170,11 @@ test("Direct Codex stays out of unconditional FETCH_APIS, validates canonical en
 				body: refreshZstd,
 			}),
 		);
-		assert.equal(redirHandle.wasRedirected(), true);
+		assert.equal(redirHandle.haltReason(), CODEX_REFUSED.redirected);
+		assert.equal(
+			redirHandle.haltReason({ ...assistantMsg("resp-2"), stopReason: "error" }),
+			CODEX_REFUSED.redirected,
+		);
 
 		// Native provider override refuses.
 		assert.equal(
@@ -184,7 +188,7 @@ test("Direct Codex stays out of unconditional FETCH_APIS, validates canonical en
 			CODEX_REFUSED.unverifiedHandler,
 		);
 
-		// Missing / duplicate terminal event fails verifyTerminal().
+		// So does a finished answer with a duplicate terminal event.
 		const dupHandle = tracker.prepareKeeperSend(
 			async () => new Response("ok", { status: 200 }),
 			() => undefined,
@@ -195,7 +199,7 @@ test("Direct Codex stays out of unconditional FETCH_APIS, validates canonical en
 		assert.ok(!("reason" in dupHandle));
 		dupHandle.options.onProviderStreamEvent(terminalEvent("resp-2"));
 		dupHandle.options.onProviderStreamEvent(terminalEvent("resp-2"));
-		assert.ok(dupHandle.verifyTerminal(assistantMsg("resp-2")));
+		assert.match(dupHandle.haltReason(assistantMsg("resp-2")) ?? "", /without one matching terminal usage event/);
 	} finally {
 		globalThis.fetch = realFetch;
 	}

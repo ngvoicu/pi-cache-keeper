@@ -26,7 +26,6 @@ import {
 import { effortMismatch, pinsOpenRouter } from "./chat-pin.ts";
 import type { ClockView } from "./clock-view.ts";
 import { adapterOf, isDirectCodexSseApi, unsentApi } from "./adapters.ts";
-import { CODEX_REFUSED } from "./codex-sse.ts";
 import { effortAfterPrefix, summaryEffort } from "./compact-policy.ts";
 import * as triggers from "./compact-triggers.ts";
 import { MIN_SUMMARY_TOKENS, summaryBudget } from "./config.ts";
@@ -272,10 +271,13 @@ export class Compactor {
 		);
 		if ("reason" in permit) return refused(permit.reason);
 		const { codexGuard, guarded, responsesGuard, fetch: sendFetch } = permit;
-		const exitOnPinFailure = (failure: NonNullable<ReturnType<typeof describeGuardedFailure>>) => {
-			if (failure.kind === "redirect" && this.state.sessionId === originSessionId)
-				this.state.paidHalted = failure.reason;
-			return failure.kind === "zero_cost" ? refused(failure.reason) : fallBack(failure.reason);
+		const halted = (reason: string) => {
+			if (this.state.sessionId === originSessionId) this.state.paidHalted = reason;
+			return fallBack(reason);
+		};
+		const exitOnPinFailure = ({ kind, reason }: NonNullable<ReturnType<typeof describeGuardedFailure>>) => {
+			if (kind === "redirect") return halted(reason);
+			return kind === "zero_cost" ? refused(reason) : fallBack(reason);
 		};
 		const started = Date.now();
 		const beforeSeq = this.routes.answers.order;
@@ -321,10 +323,8 @@ export class Compactor {
 				},
 			).result();
 		} catch (error) {
-			if (codexGuard?.wasRedirected()) {
-				if (this.state.sessionId === originSessionId) this.state.paidHalted = CODEX_REFUSED.redirected;
-				return fallBack(CODEX_REFUSED.redirected);
-			}
+			const codexHalt = codexGuard?.haltReason();
+			if (codexHalt) return halted(codexHalt);
 			if (expiredAtGate) return fallBack(expiredAtGate);
 			if (refusedAtSend) return refused(refusedAtSend);
 			const failure = describeGuardedFailure(guarded?.outcome(), "summary");
@@ -395,21 +395,11 @@ export class Compactor {
 		}
 		if (mismatch) return fallBack(mismatch.reason, mismatch);
 		if (pinFailure) return exitOnPinFailure(pinFailure);
+		const codexHalt = codexGuard?.haltReason(response);
+		if (codexHalt) return halted(codexHalt);
 		if (response.stopReason === "error") return fallBack(response.errorMessage ?? "the summary request failed");
-		if (codexGuard) {
-			const codexErr = codexGuard.verifyTerminal(response);
-			if (codexErr) {
-				if (sameSession) this.state.paidHalted = codexErr;
-				return fallBack(codexErr);
-			}
-		}
-		if (guarded) {
-			const receipt = guarded.verifyReceipt(response, false);
-			if (!receipt.ok) {
-				if (this.state.sessionId === originSessionId) this.state.paidHalted = receipt.reason;
-				return fallBack(receipt.reason);
-			}
-		}
+		const receipt = guarded?.verifyReceipt(response, false);
+		if (receipt && !receipt.ok) return halted(receipt.reason);
 		if (response.stopReason === "length") return fallBack("the summary hit the output limit");
 		if (response.stopReason === "toolUse") return fallBack("the model called a tool instead of writing the summary");
 		if (!summary) return fallBack("the model returned no summary text");

@@ -2,8 +2,9 @@
 
 ## [0.18.0] - 2026-12-27
 
-- **Direct Codex on Pi's default WebSocket.** Keep-warm, `/compact` and compaction before expiry now work on a ChatGPT login without `transport: "sse"`. Your turns stay on the transport Pi uses, and Keeper changes no setting. Each refresh or summary is one SSE request of its own, which reads and extends the cache your WebSocket turns wrote. In a live test on GPT-6.2 Sol, an SSE refresh 27 minutes after a WebSocket turn read 99.99% of a 20,000-token prompt from the cache, and the next WebSocket turn, 55 minutes after that turn, read 99.89%.
+- **Direct Codex on Pi's default WebSocket.** Keep-warm, `/compact` and compaction before expiry now work on a ChatGPT login without `transport: "sse"`. Your turns stay on the transport Pi uses, and Keeper changes no setting. Each refresh or summary is one SSE request of its own that repeats the turn's cached prefix. In one live run on GPT-6.2 Sol with a prompt of about 20,000 tokens, an SSE refresh 27m30s after a WebSocket turn read 99.99% of its prompt from the cache, and a new WebSocket turn 55m00s after that turn read 99.89%. That run had no control without the refresh and did not test a summary.
 - **The same checks on every transport.** Keeper repeats only a turn it verified: Pi's built-in provider without overrides, the address `https://chatgpt.com/backend-api/codex/responses`, the whole request without `previous_response_id`, the signed-in account, and one final usage event that matches the answer. Its request must keep that account, the turn's headers and the cached prefix. It follows no redirect and is never retried. If a check fails, nothing is sent and compaction is left to Pi. Explicit `transport: "sse"` works as before.
+- **A redirected Codex request stops Keeper until your next message.** Until now, a compaction before expiry or `/compact` could still send its request after a redirected refresh. No redirect was followed then either.
 - **Before the first Codex turn, compaction before expiry shows as waiting.** `/cache-keeper` no longer calls the model blocked while it waits for a turn to verify.
 
 ## [0.17.0] - 2026-12-23
