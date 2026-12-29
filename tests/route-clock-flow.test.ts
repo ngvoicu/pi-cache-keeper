@@ -267,7 +267,8 @@ function storeFor(
 								),
 						],
 			};
-			(upstreams[provider] ??= {})[id] = fixed;
+			upstreams[provider] ??= {};
+			upstreams[provider][id] = fixed;
 			for (const one of [...fixed.upstreams, ...(fixed.fallbacks ?? [])]) {
 				if (one.entry && one.subscription === true) logins.add(one.entry);
 			}
@@ -748,7 +749,11 @@ async function session(s: Setup) {
 		streamSimple,
 		continueAt,
 		compaction: () => compaction,
-		done: () => (warmer?.cancel(), emit("session_shutdown"), mock.timers.reset()),
+		done: () => {
+			warmer?.cancel();
+			emit("session_shutdown");
+			mock.timers.reset();
+		},
 	};
 }
 
@@ -1618,7 +1623,12 @@ const helperSession = (o: Partial<Setup>) => {
 };
 
 test("the answer's own route unreported, a helper's request on the API key reported after the answer and before Pi goes idle: the period is Pi's, no refresh at 3,420 s", async (t) => {
-	const s = await helperSession({ afterAnswer: async ({ announce, until }) => (await until(2), announce([KEY])) });
+	const s = await helperSession({
+		afterAnswer: async ({ announce, until }) => {
+			await until(2);
+			announce([KEY]);
+		},
+	});
 	t.after(() => s.done());
 	await s.until(270);
 	assert.equal(s.decide(), undefined, "not taken");

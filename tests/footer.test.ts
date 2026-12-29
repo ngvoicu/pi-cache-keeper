@@ -1,8 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
 import test, { mock } from "node:test";
-import { fileURLToPath } from "node:url";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { clockText, footerParts, formatFooter } from "../footer.ts";
 import { fitParts, type Tone } from "../footer-fit.ts";

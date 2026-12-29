@@ -48,10 +48,11 @@
     "LICENSE"
   ],
   "scripts": {
-    "format:check": "biome format .",
+    "lint": "biome check --error-on-warnings .",
+    "format": "biome check --write .",
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
-    "check": "npm run format:check && npm run typecheck && npm test"
+    "check": "npm run lint && npm run typecheck && npm test"
   },
   "pi": {
     "extensions": [
@@ -72,6 +73,6 @@
     "@earendil-works/pi-coding-agent": "1.11.0",
     "@earendil-works/pi-tui": "1.11.0",
     "@types/node": "^24.0.0",
-    "typescript": "^5.9.0"
+    "typescript": "6.0.3"
   }
 }

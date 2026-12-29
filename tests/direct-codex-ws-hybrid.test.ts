@@ -203,7 +203,9 @@ test("another account signed in while the turn was being sent: the turn belongs 
 
 test("a header only Pi's turns carry: nothing is sent without it", async () => {
 	const after = (pi: Parameters<NonNullable<Parameters<typeof withCodexSession>[0]["after"]>>[0]) =>
-		pi.on("before_provider_headers", (event) => void (event.headers["x-workspace"] = "one"));
+		pi.on("before_provider_headers", (event) => {
+			event.headers["x-workspace"] = "one";
+		});
 	await withCodexSession({ keeper: KEEP_WARM, after }, async (w) => {
 		await w.turn("Read the change.");
 		assert.equal(w.codex.sockets[0]!.headers["x-workspace"], "one");

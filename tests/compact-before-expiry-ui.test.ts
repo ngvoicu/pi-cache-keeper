@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import type { ExtensionCommandContext, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
+import type { ExtensionCommandContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { ProvimuxBridgeClient } from "../bridge-client.ts";
 import { CatalogSync } from "../catalog-sync.ts";
 import { ClockView } from "../clock-view.ts";

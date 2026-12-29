@@ -160,7 +160,9 @@ export const SLOTS: Slot[] = [
 		valid: key === "cost" ? validCost : positiveNumber,
 		get: (o: Written) => o[key],
 		read: (o: Json) => o[key],
-		set: (o: Json, value: unknown) => void (o[key] = value),
+		set: (o: Json, value: unknown) => {
+			o[key] = value;
+		},
 		remove: (o: Json) => void delete o[key],
 	})),
 	nestedSlot("promptCache", "short", positiveNumber),
@@ -251,7 +253,10 @@ export function planOverrides(
 			if (Object.keys(all).length === 0) delete node.modelOverrides;
 			if (Object.keys(node).length === 0) delete providers[provider];
 		}
-		if (Object.keys(kept).length > 0) (nextWritten[provider] ??= {})[id] = kept as Written;
+		if (Object.keys(kept).length > 0) {
+			nextWritten[provider] ??= {};
+			nextWritten[provider][id] = kept as Written;
+		}
 	};
 	const seen = new Set<string>();
 	for (const { provider, id } of models) {

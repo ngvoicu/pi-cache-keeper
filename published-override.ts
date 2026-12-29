@@ -147,8 +147,14 @@ export function publishedOverride(
 	if (baseValues.max_output !== null) override.maxTokens = baseValues.max_output;
 	if (!whyNoLifetime(catalog, route, at, api)) {
 		const lifetimes = writtenLifetimes(catalog, route, at, api);
-		if (lifetimes.short !== null) (override.promptCache ??= {}).short = lifetimes.short;
-		if (lifetimes.long !== null) (override.promptCache ??= {}).long = lifetimes.long;
+		if (lifetimes.short !== null) {
+			override.promptCache ??= {};
+			override.promptCache.short = lifetimes.short;
+		}
+		if (lifetimes.long !== null) {
+			override.promptCache ??= {};
+			override.promptCache.long = lifetimes.long;
+		}
 	}
 	const switches = severalEntries(baseValues) ? undefined : cacheSwitches(catalog, route, api);
 	if (switches) override.compat = switches;

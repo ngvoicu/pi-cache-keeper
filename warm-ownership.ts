@@ -327,7 +327,7 @@ export function startIdlePeriod(
 					request: asked,
 					size: facts?.answerPrompt ?? 0,
 				});
-			return verdict && verdict.ok ? verdict.quote : undefined;
+			return verdict?.ok ? verdict.quote : undefined;
 		} catch {
 			return undefined;
 		}

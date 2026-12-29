@@ -354,8 +354,6 @@ const DISAGREE = /an answer of this model reports a \d+ min cache write; the req
 
 const STATED = /the request's cache lifetime does not match the model data/;
 
-const UNKNOWN = /the cache lifetime is unknown/;
-
 const STATED_UNCONFIRMED =
 	/the request states a \d+ min cache lifetime, and no answer on this branch reported a confirmed 1-hour cache write/;
 const NO_LIFETIME_PUBLISHED = /(the cache lifetime is unknown|providers\.dev publishes no cache lifetime)/;

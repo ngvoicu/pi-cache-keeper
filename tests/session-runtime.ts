@@ -251,7 +251,10 @@ export async function withSessionRuntime(
 		await session.bindExtensions({ mode: o.mode ?? "tui", uiContext, onError: () => {} });
 		// The in-memory provider. Where the extension passes its own transport (it checks, then hands the request to the
 		// global fetch), the request goes through it to this one, as it would to the network.
-		const transport = async () => (refreshes++, closed([messageStart(120_000, 0), ...end]));
+		const transport = async () => {
+			refreshes++;
+			return closed([messageStart(120_000, 0), ...end]);
+		};
 		const through = (own: Any) => (input: unknown, init: unknown) => {
 			const real = globalThis.fetch;
 			globalThis.fetch = transport as typeof fetch;

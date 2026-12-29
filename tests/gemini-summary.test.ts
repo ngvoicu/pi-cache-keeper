@@ -191,7 +191,7 @@ test("no Gemini transformation on an unproved account, operation, provider, brid
 		const out = await manual(t, s);
 		assert.equal(out.wire.length, 0, JSON.stringify(s));
 		assert.equal(out.registered.length, 0);
-		if (s.reading) assert.match(out.record.reason, new RegExp(REFUSED.operationMismatch + " generate-content"));
+		if (s.reading) assert.match(out.record.reason, new RegExp(`${REFUSED.operationMismatch} generate-content`));
 	}
 });
 

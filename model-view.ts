@@ -11,7 +11,7 @@ import {
 	sentView,
 	servedView,
 	tierInUse,
-	type DataView,
+	type DataView as FooterDataView,
 	type FooterView,
 	type KeepWarmView,
 	type PriceView,
@@ -174,7 +174,7 @@ export function modelViewOf(
 			? { rates: { input: shownCard.input, output: shownCard.output, ...(above !== undefined ? { above } : {}) } }
 			: {}),
 	};
-	const dataView: DataView = {};
+	const dataView: FooterDataView = {};
 	if (clock.state.config.modelData) {
 		const mismatch = clock.routes.bridgeMismatch(model.provider, model.api);
 		const gateway = clock.routes.isGatewayProvider(model.provider, model.api);

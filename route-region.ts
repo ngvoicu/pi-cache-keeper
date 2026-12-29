@@ -26,7 +26,7 @@ const HOST_REGIONS: Readonly<Record<string, string>> = Object.freeze({
 });
 
 const hasRegionGuard = (rows: R.Table<R.Card | null> | undefined): boolean =>
-	rows !== undefined && rows.some((row) => Object.hasOwn(row.when, "region") && row.when.region !== undefined);
+	rows?.some((row) => Object.hasOwn(row.when, "region") && row.when.region !== undefined) ?? false;
 
 function normalizeRegion(raw: unknown): string | undefined {
 	if (typeof raw !== "string") return undefined;

@@ -25,7 +25,7 @@ import test, { mock } from "node:test";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { streamSimple as anthropicStreamSimple } from "@earendil-works/pi-ai/api/anthropic-messages";
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
-import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { ProvimuxBridgeClient, type ModelRouteView } from "../bridge-client.ts";
 import { createCacheKeeperExtension, resetProfileRuntime } from "../index.ts";
 import {
@@ -43,7 +43,7 @@ import {
 	rewriteGuardedUrl,
 	summaryAttemptKey,
 } from "../keeper-pin.ts";
-import * as R from "../readings/index.ts";
+import type * as R from "../readings/index.ts";
 import { getProfileRuntime } from "../runtime.ts";
 import { describeTrace } from "../trace-log.ts";
 import type { ProvenAnswer } from "../state-types.ts";
@@ -2106,7 +2106,7 @@ async function guardedIdle(t: { after: (fn: () => unknown) => void }, o: Guarded
 		? (
 				renderers
 					.get("cache-keeper")({ data: cards.at(-1) }, { expanded: false }, theme)
-					?.render(400) as string[]
+					.render(400) as string[]
 			)
 				.map((line) => line.replace(/\x1b\[[0-9;]*m/g, "").trim())
 				.filter(Boolean)

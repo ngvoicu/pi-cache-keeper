@@ -103,17 +103,6 @@ const preparation = (over: Record<string, unknown> = {}) => ({
 	settings: { enabled: true, reserveTokens: 16_384, keepRecentTokens: 20_000 },
 	...over,
 });
-// A compaction Pi wrote earlier, whose file lists Pi would not carry forward into an extension's summary.
-const earlier = {
-	type: "compaction",
-	id: "c0",
-	parentId: null,
-	timestamp: new Date(0).toISOString(),
-	summary: "Earlier work.",
-	firstKeptEntryId: "u",
-	tokensBefore: 300_000,
-	details: { readFiles: ["src/old.ts"], modifiedFiles: ["src/older.ts"] },
-};
 
 interface Call {
 	model: Any;
@@ -395,7 +384,10 @@ test("one exit: the cache cold, a model change, the session's model refusing or 
 		[
 			"the model changed",
 			{},
-			(h) => (h.models.push(small), (h.ctx.model = small)),
+			(h) => {
+				h.models.push(small);
+				h.ctx.model = small;
+			},
 			"the model changed since the last request",
 		],
 		[

@@ -74,8 +74,10 @@ export function adoptLegacyRecordLocked(agentDir: string): LegacyAdoptionStatus 
 					if (value === undefined || (existingModel !== undefined && slot.get(existingModel) !== undefined)) {
 						continue;
 					}
-					const providerBucket = Object.hasOwn(written, provider) ? written[provider]! : (written[provider] = {});
-					const modelBucket = Object.hasOwn(providerBucket, id) ? providerBucket[id]! : (providerBucket[id] = {});
+					if (!Object.hasOwn(written, provider)) written[provider] = {};
+					const providerBucket = written[provider]!;
+					if (!Object.hasOwn(providerBucket, id)) providerBucket[id] = {};
+					const modelBucket = providerBucket[id]!;
 					slot.set(modelBucket as Json, value);
 					adopted = true;
 				}

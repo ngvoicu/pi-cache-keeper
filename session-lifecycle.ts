@@ -159,7 +159,10 @@ export function registerSessionLifecycle(deps: LifecycleDeps): void {
 					: ctx.model
 						? `${ctx.model.provider}/${ctx.model.id}`
 						: undefined;
-			if (startKey) turnSentSeq.set(startKey, (startSeq = ++routes.answers.order));
+			if (startKey) {
+				startSeq = ++routes.answers.order;
+				turnSentSeq.set(startKey, startSeq);
+			}
 		}
 		if (transcript && event.message.role === "assistant" && ctx.model?.api === BRIDGE_API) {
 			state.captured = {

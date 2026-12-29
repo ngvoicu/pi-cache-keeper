@@ -10,7 +10,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { mayDispatch } from "../dispatch.ts";
-import * as R from "../readings/index.ts";
+import type * as R from "../readings/index.ts";
 import { publishedOverride } from "../published-override.ts";
 import {
 	describeValues,

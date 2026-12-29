@@ -469,7 +469,8 @@ async function runCombo(combo: Combo, variant: Variant = {}): Promise<Outcome> {
 			...(combo.thinking === "off" ? {} : { reasoning: combo.thinking }),
 			onPayload: async (payload: Record<string, unknown>) => {
 				const replaced = await emit("before_provider_request", { type: "before_provider_request", payload });
-				return (sent = (replaced as Record<string, unknown> | undefined) ?? payload);
+				sent = (replaced as Record<string, unknown> | undefined) ?? payload;
+				return sent;
 			},
 		});
 		await turn.transformHeaders?.({});

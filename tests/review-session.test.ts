@@ -2,7 +2,7 @@
 // values providers.dev publishes, and books it at providers.dev's prices. The harness is the review's (route-clock-flow's,
 // every request built by Pi's real adapter and answered from an in-memory transport): what reaches the provider, and when.
 import assert from "node:assert/strict";
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { mock } from "node:test";
@@ -750,7 +750,12 @@ async function session(s: Setup) {
 		streamSimple,
 		continueAt,
 		compaction: () => compaction,
-		done: () => (warmer?.cancel(), emit("session_shutdown"), bridge?.dispose(), mock.timers.reset()),
+		done: () => {
+			warmer?.cancel();
+			emit("session_shutdown");
+			bridge?.dispose();
+			mock.timers.reset();
+		},
 	};
 }
 

@@ -128,26 +128,44 @@ const STATES: {
 	settings?: Record<string, unknown>;
 	reach: (r: Run) => Promise<{ anchor: number; pi?: number; out?: boolean; plain?: boolean; ownEvidence?: boolean }>;
 }[] = [
-	{ state: "waiting", reach: async (r) => (await r.h.idle(99_000), { anchor: 1_000, ownEvidence: true }) },
+	{
+		state: "waiting",
+		reach: async (r) => {
+			await r.h.idle(99_000);
+			return { anchor: 1_000, ownEvidence: true };
+		},
+	},
 	{
 		state: "out",
 		options: { holdFirst: true },
-		reach: async (r) => (await r.h.idle(1_719_000), { anchor: 1_000, out: true, ownEvidence: true }),
+		reach: async (r) => {
+			await r.h.idle(1_719_000);
+			return { anchor: 1_000, out: true, ownEvidence: true };
+		},
 	},
 	{
 		state: "ended on its budget",
 		settings: { keepWarmMinutes: 1440 },
-		reach: async (r) => (await r.h.idle(3_429_000), { anchor: 1_711_000 }),
+		reach: async (r) => {
+			await r.h.idle(3_429_000);
+			return { anchor: 1_711_000 };
+		},
 	},
 	{
 		state: "ended on a miss",
 		options: { respond: () => ({ usage: { cacheRead: 300_000, cacheWrite: 300_000 } }) },
-		reach: async (r) => (await r.h.idle(1_719_000), { anchor: 1_000 }),
+		reach: async (r) => {
+			await r.h.idle(1_719_000);
+			return { anchor: 1_000 };
+		},
 	},
 	{
 		state: "ended on an unreported refresh",
 		options: { respond: () => ({ usage: { input: 0, output: 1, cacheRead: 0, cacheWrite: 0 } }) },
-		reach: async (r) => (await r.h.idle(1_719_000), { anchor: 1_000 }),
+		reach: async (r) => {
+			await r.h.idle(1_719_000);
+			return { anchor: 1_000 };
+		},
 	},
 	{
 		state: "ended on a failed refresh",
@@ -158,17 +176,26 @@ const STATES: {
 				usage: { input: 0, output: 0, cacheRead: 0 },
 			}),
 		},
-		reach: async (r) => (await r.h.idle(1_719_000), { anchor: 1_000 }),
+		reach: async (r) => {
+			await r.h.idle(1_719_000);
+			return { anchor: 1_000 };
+		},
 	},
 	{
 		state: "ended on its time limit",
 		settings: { keepWarmMinutes: 10 },
-		reach: async (r) => (await r.h.idle(99_000), { anchor: 1_000 }),
+		reach: async (r) => {
+			await r.h.idle(99_000);
+			return { anchor: 1_000 };
+		},
 	},
 	{
 		state: "ended as unable",
 		options: { params: { model: "rebuilt", max_tokens: 2, messages: [] } },
-		reach: async (r) => (await r.h.idle(1_719_000), { anchor: 1_000 }),
+		reach: async (r) => {
+			await r.h.idle(1_719_000);
+			return { anchor: 1_000 };
+		},
 	},
 	{
 		state: "handed over on evidence",
@@ -188,7 +215,12 @@ const STATES: {
 	},
 	{
 		state: "let go",
-		reach: async (r) => (await r.h.idle(49_000), r.h.emit("session_tree"), await r.h.idle(50_000), { anchor: 1_000 }),
+		reach: async (r) => {
+			await r.h.idle(49_000);
+			r.h.emit("session_tree");
+			await r.h.idle(50_000);
+			return { anchor: 1_000 };
+		},
 	},
 	{
 		state: "two misses on the model",
@@ -203,12 +235,12 @@ const STATES: {
 	},
 	{
 		state: "keep-warm switched off",
-		reach: async (r) => (
-			await r.h.idle(49_000),
-			settings({ keepWarmMinutes: 0, minContextTokens: 100_000 }),
-			await r.h.idle(50_000),
-			{ anchor: 1_000, plain: true }
-		),
+		reach: async (r) => {
+			await r.h.idle(49_000);
+			settings({ keepWarmMinutes: 0, minContextTokens: 100_000 });
+			await r.h.idle(50_000);
+			return { anchor: 1_000, plain: true };
+		},
 	},
 ];
 
@@ -246,7 +278,10 @@ const EVIDENCE: {
 	{
 		evidence: "another route is announced, then the first one again",
 		unknown: "the route changed",
-		apply: (r) => (r.keyRoute(), r.loginRoute()),
+		apply: (r) => {
+			r.keyRoute();
+			r.loginRoute();
+		},
 	},
 ];
 
@@ -443,9 +478,10 @@ test("/tree to an independent branch whose cache is an hour old: the footer and 
 test("/tree back to a branch whose answer reported no tier: its own tier counts, not the tier of the period on the branch left", async (t) => {
 	t.after(() => mock.timers.reset());
 	const saved = process.env.PI_CACHE_RETENTION;
-	t.after(() =>
-		saved === undefined ? delete process.env.PI_CACHE_RETENTION : (process.env.PI_CACHE_RETENTION = saved),
-	);
+	t.after(() => {
+		if (saved === undefined) delete process.env.PI_CACHE_RETENTION;
+		else process.env.PI_CACHE_RETENTION = saved;
+	});
 	for (const keepWarmMinutes of [0, 120]) {
 		clock();
 		fresh({ keepWarmMinutes, compactBeforeExpiry: false });

@@ -935,7 +935,7 @@ test("a published lifetime and an answer that used the cache: OpenAI Responses (
 		assert.equal(c.trigger().view.sendBy, c.answeredAt + seconds * 1000, `${label}: send by`);
 		assert.match(
 			c.statusLine(),
-			/armed on openai\/gpt-6\.2-sol;[^]*relies on the cache lifetime providers\.dev publishes/,
+			/armed on openai\/gpt-6\.2-sol;[\s\S]*relies on the cache lifetime providers\.dev publishes/,
 			label,
 		);
 	}

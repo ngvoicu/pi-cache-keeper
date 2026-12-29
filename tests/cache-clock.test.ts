@@ -478,7 +478,10 @@ test("the start: a lifetime the start facts do not count with, or none at all, i
 // -------------------------------------------------------------------------------------------------------- properties
 
 // A small deterministic generator, so a failure names its seed.
-const random = (seed: number) => () => (seed = (seed * 1_103_515_245 + 12_345) % 2 ** 31) / 2 ** 31;
+const random = (seed: number) => () => {
+	seed = (seed * 1_103_515_245 + 12_345) % 2 ** 31;
+	return seed / 2 ** 31;
+};
 
 test("over random sequences of facts: the sending edge moves later only in the read after a hit, never once the route changed; the lifetime never rises", () => {
 	const writes = [

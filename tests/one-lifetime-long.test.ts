@@ -164,7 +164,9 @@ test("a healthcare turn with an implicit write keeps one 30-minute lifetime for 
 		assert.ok(shown.includes(`waiting on openai/${id}: keep-warm is still keeping this cache warm`), shown);
 		assert.equal(refreshes.length, 1, id);
 		assert.equal(refreshes[0]?.at, 1_711_000, id);
-		assert.deepEqual((refreshes[0]?.payload as Record<string, unknown>).prompt_cache_options, { ttl: "30m" });
+		assert.deepEqual((refreshes[0]?.payload as Record<string, unknown> | undefined)?.prompt_cache_options, {
+			ttl: "30m",
+		});
 		// The real adapter stops at payload capture, so the original expiry still applies.
 		assert.equal(compacts, 1, `${id}: compacted 20 s before the 30 minutes ran out`);
 	}

@@ -84,13 +84,13 @@ export function tierStates(
 	const readings = reached(catalog, bare);
 	const every = (holds: (reading: R.Reading) => boolean) => readings.length > 0 && readings.every(holds);
 	if (every((reading) => reading.cache.support === "no")) return { short: { kind: "none" }, long: { kind: "none" } };
-	const valueOf = (tier: "short" | "long"): string | null => {
+	const tierValue = (tier: "short" | "long"): string | null => {
 		const carriedValue = carried?.tier === tier ? carried.value : null;
 		return carriedValue !== null ? carriedValue : profileValue(catalog, bare, tier, options.api);
 	};
 	const stateAt = (value: string | null) => stateOf(relyOnEvidence(catalog, bare, tierSituation(at, value, options)));
-	const short = stateAt(valueOf("short"));
-	const longValue = valueOf("long");
+	const short = stateAt(tierValue("short"));
+	const longValue = tierValue("long");
 	let long: TierState = { kind: "unknown" };
 	if (longValue !== null) long = stateAt(longValue);
 	else if (every((reading) => reading.cache.long_profile === null)) long = { kind: "absent" };

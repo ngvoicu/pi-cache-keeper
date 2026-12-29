@@ -721,7 +721,7 @@ test("Azure quotes, displays, writes and settles each configured region and refu
 			cache_write / 1000,
 		);
 		assert.ok(!("ok" in current));
-		for (const changed of [{ region: region === "eu" ? "apac" : "eu" }, { azureBindingKey: azureKey + "2" }]) {
+		for (const changed of [{ region: region === "eu" ? "apac" : "eu" }, { azureBindingKey: `${azureKey}2` }]) {
 			const drift: DispatchInput = { ...current, ...changed, expected: quote };
 			assert.deepEqual(mayDispatch(drift), { ok: false, halt: false, reason: REFUSED.regionChanged });
 			assert.equal(samePriceAt(drift, quote, ask.size), false);

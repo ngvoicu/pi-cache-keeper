@@ -119,7 +119,10 @@ test("R9: two misses in a row: left to Pi from the next period's start, warned o
 	// Every notification, also those a command's output would clear from the harness's notes.
 	const said: string[] = [];
 	const notify = h.ctx.ui.notify;
-	h.ctx.ui.notify = (text: string) => (said.push(text), notify(text));
+	h.ctx.ui.notify = (text: string) => {
+		said.push(text);
+		notify(text);
+	};
 	await nextPeriod(h, true);
 	assert.equal(countOf(), 1);
 	assert.deepEqual(
@@ -226,7 +229,7 @@ test("R9: the count is of refreshes in a row without a hit: unreported ones coun
 	t.after(() => mock.timers.reset());
 	const UNREPORTED = { usage: { input: 0, output: 1, cacheRead: 0, cacheWrite: 0 } };
 	const run = async (
-		label: string,
+		_label: string,
 		respond: (n: number) => Record<string, unknown>,
 		periods: number,
 		options: Partial<Options> = {},
@@ -236,7 +239,10 @@ test("R9: the count is of refreshes in a row without a hit: unreported ones coun
 		const h = harness({ lifetime: 300, cost: WITH_WRITE, ui: true, respond: respond as never, ...options });
 		const said: string[] = [];
 		const notify = h.ctx.ui.notify;
-		h.ctx.ui.notify = (text: string) => (said.push(text), notify(text));
+		h.ctx.ui.notify = (text: string) => {
+			said.push(text);
+			notify(text);
+		};
 		for (let i = 0; i < periods; i++) await nextPeriod(h, i === 0);
 		mock.timers.tick(1000);
 		h.run(true);

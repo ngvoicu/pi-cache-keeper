@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import test, { mock } from "node:test";
 import type { AssistantMessage, Model, Api } from "@earendil-works/pi-ai";
 import { correctWriteCost, directWriteRequest, writeEvidence } from "../direct-write-cost.ts";
-import { createReadingsCatalog, type ReadingsCatalog } from "../readings/index.ts";
+import { createReadingsCatalog } from "../readings/index.ts";
 import { piRoute } from "../shown.ts";
 import { catalogOf, OPENAI_RETENTION, summary, store, writeStore, type EntryValues } from "./data-fixture.ts";
 import { clock, dir, fresh, harness, near, PMX_ACCOUNT, useGateway, type Options } from "./keep-warm-harness.ts";
@@ -130,7 +130,7 @@ test("served tier and full prompt including reads and writes pick the published 
 });
 
 const reading = (name = id, extra: EntryValues = {}) =>
-	summary("openai/" + name, {
+	summary(`openai/${name}`, {
 		short: 1800,
 		long: 43200,
 		cost: model.cost,
@@ -275,7 +275,7 @@ test("only the native direct key route, one per-use entry, and compatible reques
 		assert.equal(capture(examples, model, { ...body, ...change }), undefined);
 	assert.equal(capture(catalogOf([reading(id, { retention: null })])), undefined);
 	const piProviders = { openai: { apiKey: ["openai", "proxy"], login: null } };
-	for (const rows of [[reading()], [reading(), summary("proxy/" + id, { piRef: "openai/" + id })]])
+	for (const rows of [[reading()], [reading(), summary(`proxy/${id}`, { piRef: `openai/${id}` })]])
 		assert.equal(capture(catalogOf(rows, { piProviders })), undefined);
 	for (const billing of ["reference", "unknown"] as const) {
 		const req = capture(catalogOf([reading(id, { billing, priceFrom: "other/model" })]));
@@ -417,7 +417,7 @@ test("pi-provimux alone settles gateway attempts before or after Keeper, includi
 		if (bridge !== "disconnected")
 			useGateway(t, { readings: [reading()], routes: {}, report: undefined, rebindPending: bridge === "rebinding" });
 		const h = harness({ model: { ...model, provider: "provimux" }, started: true });
-		for (const entry of ["openai/" + id, null, undefined]) {
+		for (const entry of [`openai/${id}`, null, undefined]) {
 			for (const keeperFirst of [true, false]) {
 				begin(h);
 				observe(h, { ...raw(), provider: "provimux" });

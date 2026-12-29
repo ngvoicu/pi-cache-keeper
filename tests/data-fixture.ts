@@ -421,7 +421,8 @@ export function store(
 	}
 	const piProviders: PiProviderMatch = {};
 	const route = (piProvider: string, signIn: "api_key" | "login", provider: string) => {
-		const held = (piProviders[piProvider] ??= { apiKey: [], login: [] });
+		piProviders[piProvider] ??= { apiKey: [], login: [] };
+		const held = piProviders[piProvider];
 		const way = signIn === "login" ? held.login : held.apiKey;
 		if (way && !way.includes(provider)) way.push(provider);
 	};

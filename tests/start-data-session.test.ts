@@ -18,7 +18,6 @@ import {
 import { defaultModel, dir, inWindow, until, withSessionRuntime, writeDefaults, type Any } from "./session-runtime.ts";
 
 process.env.ANTHROPIC_API_KEY = "sk-fixture";
-const model = "anthropic/claude-sonnet-4-6";
 const savedCatalog = (agentDir: string) => R.readingsCachePath(agentDir);
 const savedFile = savedCatalog(dir);
 const saved = () => JSON.parse(readFileSync(savedFile, "utf8")) as R.ReadingsDiskCache;

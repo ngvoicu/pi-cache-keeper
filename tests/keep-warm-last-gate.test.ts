@@ -47,9 +47,10 @@ test("R7/1: at the last moment, a refresh whose payload would not carry the prov
 test("another window saving a changed, unknown, or shorter lifetime on disk stops warming and keeps Pi stopped", async (t) => {
 	t.after(() => mock.timers.reset());
 	const retention = process.env.PI_CACHE_RETENTION;
-	t.after(() =>
-		retention === undefined ? delete process.env.PI_CACHE_RETENTION : (process.env.PI_CACHE_RETENTION = retention),
-	);
+	t.after(() => {
+		if (retention === undefined) delete process.env.PI_CACHE_RETENTION;
+		else process.env.PI_CACHE_RETENTION = retention;
+	});
 	delete process.env.PI_CACHE_RETENTION;
 	for (const seconds of [3600, undefined, 30, 0]) {
 		clock();
@@ -360,9 +361,10 @@ test("R7b/2: retention switched to long while the answer streamed: the request w
 	clock();
 	t.after(() => mock.timers.reset());
 	const saved = process.env.PI_CACHE_RETENTION;
-	t.after(() =>
-		saved === undefined ? delete process.env.PI_CACHE_RETENTION : (process.env.PI_CACHE_RETENTION = saved),
-	);
+	t.after(() => {
+		if (saved === undefined) delete process.env.PI_CACHE_RETENTION;
+		else process.env.PI_CACHE_RETENTION = saved;
+	});
 	delete process.env.PI_CACHE_RETENTION;
 	fresh({ compactBeforeExpiry: false });
 	// The harness sends the request (retention short) and its answer lands; the switch comes before the run settles.
@@ -385,9 +387,10 @@ test("R7b/2: an Anthropic payload shows its tier: a 1-hour cache_control is refr
 	clock();
 	t.after(() => mock.timers.reset());
 	const saved = process.env.PI_CACHE_RETENTION;
-	t.after(() =>
-		saved === undefined ? delete process.env.PI_CACHE_RETENTION : (process.env.PI_CACHE_RETENTION = saved),
-	);
+	t.after(() => {
+		if (saved === undefined) delete process.env.PI_CACHE_RETENTION;
+		else process.env.PI_CACHE_RETENTION = saved;
+	});
 	delete process.env.PI_CACHE_RETENTION;
 	fresh({ compactBeforeExpiry: false });
 	const sent = {
@@ -442,9 +445,10 @@ test("R7b/3: retention switched while the refresh was being prepared changes not
 	clock();
 	t.after(() => mock.timers.reset());
 	const saved = process.env.PI_CACHE_RETENTION;
-	t.after(() =>
-		saved === undefined ? delete process.env.PI_CACHE_RETENTION : (process.env.PI_CACHE_RETENTION = saved),
-	);
+	t.after(() => {
+		if (saved === undefined) delete process.env.PI_CACHE_RETENTION;
+		else process.env.PI_CACHE_RETENTION = saved;
+	});
 	delete process.env.PI_CACHE_RETENTION;
 	fresh({ compactBeforeExpiry: false });
 	const h = harness({ lifetime: 300, cost: WITH_WRITE, model: { promptCache: { short: 300, long: 3600 } } });

@@ -27,7 +27,10 @@ export function createTimerStarter(
 		if (first.regime === "period" && first.lifetime?.ms !== state.shownLifetimeMs) {
 			state.modelView = ctx.hasUI && ctx.model ? clock.modelViewOf(ctx, ctx.model) : state.modelView;
 		}
-		if (first.regime !== "period" && first.sendBy === undefined) return clock.renderFooter(ctx);
+		if (first.regime !== "period" && first.sendBy === undefined) {
+			clock.renderFooter(ctx);
+			return;
+		}
 		let view = first;
 		let expiresAt: number | undefined = first.sendBy;
 		let warmLead = first.lifetime ? warmLeadMs(first.lifetime.ms, EXPIRY_LEAD_MS) : 0;

@@ -148,9 +148,10 @@ export const noNetwork = (t: { after: (fn: () => void) => void }) => {
 
 export const withRetention = (t: { after: (fn: () => void) => void }, value: string | undefined) => {
 	const saved = process.env.PI_CACHE_RETENTION;
-	t.after(() =>
-		saved === undefined ? delete process.env.PI_CACHE_RETENTION : (process.env.PI_CACHE_RETENTION = saved),
-	);
+	t.after(() => {
+		if (saved === undefined) delete process.env.PI_CACHE_RETENTION;
+		else process.env.PI_CACHE_RETENTION = saved;
+	});
 	if (value === undefined) delete process.env.PI_CACHE_RETENTION;
 	else process.env.PI_CACHE_RETENTION = value;
 };
@@ -388,8 +389,14 @@ export function withCompaction(
 		)
 			.then(landed)
 			.then(
-				(result) => (callbacks?.onComplete?.(result), result),
-				(error: Error) => (callbacks?.onError?.(error), undefined),
+				(result) => {
+					callbacks?.onComplete?.(result);
+					return result;
+				},
+				(error: Error) => {
+					callbacks?.onError?.(error);
+					return undefined;
+				},
 			);
 	};
 	return { h, summaries, compaction: () => compaction };

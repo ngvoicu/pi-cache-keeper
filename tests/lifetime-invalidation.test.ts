@@ -12,7 +12,7 @@ import { cacheView, PeriodClock, startFacts } from "../cache-clock.ts";
 import { mayDispatch, REFUSED } from "../dispatch.ts";
 import { FIVE_MINUTES_MS, ONE_HOUR_MS, written } from "../lifetime-evidence.ts";
 import { PaidGate } from "../paid-gate.ts";
-import * as R from "../readings/index.ts";
+import type * as R from "../readings/index.ts";
 import { diskStampOf, readDirectLiveCatalog } from "../runtime.ts";
 import { claudeBlockFromPayload, EMPTY_CATALOG, piRoute } from "../shown.ts";
 import { describeTrace } from "../trace-log.ts";

@@ -91,7 +91,8 @@ export function noteToldBilling(
 	told: string | null | undefined,
 ): void {
 	if (!told) return;
-	const billing = (period.billing ??= {});
+	if (!period.billing) period.billing = {};
+	const billing = period.billing;
 	const before = billing.seen ?? answered;
 	billing.seen = told;
 	if (!before || before === told) return;

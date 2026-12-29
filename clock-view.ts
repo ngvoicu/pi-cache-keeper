@@ -149,7 +149,10 @@ export class ClockView {
 		const changed = this.changeHands(period, against, why);
 		if (!("handedOver" in changed) && !("stop" in changed)) return;
 		const handed = changed as Handed;
-		if (taken) return taken(handed);
+		if (taken) {
+			taken(handed);
+			return;
+		}
 		this.state.trace(ctx, {
 			...this.warmBase(ctx, period, view?.sendBy ?? Date.now(), period.logged ?? {}),
 			action: "skip",
@@ -337,7 +340,7 @@ export class ClockView {
 
 	noteSwitchOff = (ctx: ExtensionContext, expiresAt: number, timer: TimerContext): void => {
 		const period = this.state.period;
-		if (!period || !period.taken || period.handedOver || !period.budget || period.ended || this.state.running) return;
+		if (!period?.taken || period.handedOver || !period.budget || period.ended || this.state.running) return;
 		const budget = period.budget;
 		const reason = this.state.keepWarmSetting() ? SWITCHED_OFF : "the settings could not be read";
 		this.state.trace(ctx, {

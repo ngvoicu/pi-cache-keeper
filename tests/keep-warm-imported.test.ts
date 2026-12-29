@@ -7,12 +7,9 @@ import {
 	allTraces,
 	clock,
 	clockText,
-	dir,
 	fresh,
 	harness,
 	online,
-	storeForModels,
-	writeStore,
 } from "./keep-warm-harness.ts";
 import { lastFooter, refreshesOf, saveStamped, STATED_HOUR, withCompaction, withRetention } from "./keep-warm-cases.ts";
 

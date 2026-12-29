@@ -60,7 +60,11 @@ function walk(payload: Payload): { sites: CacheSite[]; instructions: CacheInstru
 		}
 	};
 	const list = (value: unknown, at: string, scope: CacheSiteScope) => {
-		if (Array.isArray(value)) value.forEach((item, i) => isPlainObject(item) && site(item, `${at}[${i}]`, scope));
+		if (Array.isArray(value)) {
+			value.forEach((item, i) => {
+				if (isPlainObject(item)) site(item, `${at}[${i}]`, scope);
+			});
+		}
 	};
 	site(payload, "", "request");
 	return { sites, instructions };

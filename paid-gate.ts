@@ -30,7 +30,7 @@ import { azureBilling } from "./azure-billing.ts";
 import { estimate, type Estimate } from "./ledger.ts";
 import { written } from "./lifetime-evidence.ts";
 import type { KeeperState, QuoteAsk } from "./profile-state.ts";
-import * as R from "./readings/index.ts";
+import type * as R from "./readings/index.ts";
 import type { RouteReader } from "./route-reader.ts";
 import { carriedLifetime, claudeBlockFromPayload, reached, regionFromPayload, shownValues } from "./shown.ts";
 

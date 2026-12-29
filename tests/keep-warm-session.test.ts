@@ -493,9 +493,10 @@ for (const tier of ["short", "long"] as const) {
 	test(`direct Anthropic, ${tier} tier: after two misses in a row the third period is Pi's`, async (t) => {
 		// Pi times its refreshes by the tier asked for (PI_CACHE_RETENTION), else it is told to stop for its timing.
 		const saved = process.env.PI_CACHE_RETENTION;
-		t.after(() =>
-			saved === undefined ? delete process.env.PI_CACHE_RETENTION : (process.env.PI_CACHE_RETENTION = saved),
-		);
+		t.after(() => {
+			if (saved === undefined) delete process.env.PI_CACHE_RETENTION;
+			else process.env.PI_CACHE_RETENTION = saved;
+		});
 		if (tier === "long") process.env.PI_CACHE_RETENTION = "long";
 		const decisions: unknown[] = [];
 		const { sent, result } = await run(
@@ -598,7 +599,7 @@ test("a stop through Pi's real runtime: Pi's warming is told to stop; an input f
 	assert.equal(result.refreshes, 0, "the extension sent nothing");
 });
 
-test("Pi starts its own warming in one place, for a request that carries the session's own id: the extension's refreshes and summaries never start it", (t) => {
+test("Pi starts its own warming in one place, for a request that carries the session's own id: the extension's refreshes and summaries never start it", () => {
 	const sdk = new URL("../node_modules/@earendil-works/pi-coding-agent/dist/core/sdk.js", import.meta.url);
 	const text = readFileSync(sdk, "utf8");
 	assert.equal(text.split("cacheWarmer.start(").length - 1, 1, "one call");

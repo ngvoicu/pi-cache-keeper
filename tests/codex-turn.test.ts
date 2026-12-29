@@ -150,7 +150,10 @@ interface Sent {
 /** A refresh as Pi's adapter posts it, through the handle's `fetch`. */
 async function post(tracker: CodexSseTracker, sent: Sent = {}) {
 	let left = 0;
-	const base = (async () => (left++, new Response("ok"))) as typeof fetch;
+	const base = (async () => {
+		left++;
+		return new Response("ok");
+	}) as typeof fetch;
 	const handle = tracker.prepareKeeperSend(
 		base,
 		() => sent.refusedBy,

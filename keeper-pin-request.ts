@@ -197,7 +197,11 @@ export function buildGuardedHeaders(
 		}
 	}
 	const headers = new Headers(input instanceof Request ? input.headers : undefined);
-	if (init?.headers) new Headers(init.headers).forEach((value, key) => headers.set(key, value));
+	if (init?.headers) {
+		new Headers(init.headers).forEach((value, key) => {
+			headers.set(key, value);
+		});
+	}
 	if ((headers.get("anthropic-service-tier") ?? "").length > 0) {
 		return { error: "Anthropic-Service-Tier header is unsupported on guarded keeper requests" };
 	}

@@ -114,7 +114,7 @@ function resolveReferenceCard(
 	unknownRewrite: boolean,
 ): PriceCard | null {
 	const reference = reading.price.reference;
-	if (!reference || reference.status !== "known") return null;
+	if (reference?.status !== "known") return null;
 	const rates = R.referenceText(catalog, reference);
 	if (!rates || rates.length === 0) return null;
 	const profileId = unknownRewrite ? null : R.select(reading.cache.regimes, facts);

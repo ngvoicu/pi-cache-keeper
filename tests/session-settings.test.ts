@@ -5,11 +5,9 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import { test } from "node:test";
-import { getSelectListTheme } from "@earendil-works/pi-coding-agent";
 import { fileURLToPath } from "node:url";
 import {
 	dir,
-	FALLBACK,
 	EXPIRY,
 	flush,
 	FULL,
@@ -20,13 +18,11 @@ import {
 	OWN,
 	ownEntries,
 	ownOf,
-	saveModelData,
 	settingsFile,
 	settingsText,
 	writeDefaults,
 	type Any,
 } from "./session-runtime.ts";
-import { store, summary, valuesOfModel, writeStore } from "./data-fixture.ts";
 
 const {
 	GLOBAL_ONLY_KEYS,
@@ -235,7 +231,7 @@ test("the menu opens on this session; values set there are saved in the session 
 			// A branch switch to before the entry: the defaults; back to the leaf: the session's own again.
 			const leaf = w.manager().getLeafId();
 			await w.runtime.session.navigateTree(a1.id, { summarize: false });
-			let status2 = await w.status();
+			const status2 = await w.status();
 			assert.equal(lineOf(status2, "settings:"), NO_OWN, "on a branch without the entry");
 			assert.match(
 				status2,

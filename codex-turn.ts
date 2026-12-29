@@ -127,8 +127,9 @@ export class CodexTurnProbe {
 		}
 		// Pi also falls back to SSE where no WebSocket opens: a request that left through `fetch` is the turn.
 		if (this.fetches > 0) return this.sentOverSse;
-		const { accountTag, givenHeadersTag } = this;
-		return accountTag && givenHeadersTag ? { accountTag, givenHeadersTag } : undefined;
+		return this.accountTag && this.givenHeadersTag
+			? { accountTag: this.accountTag, givenHeadersTag: this.givenHeadersTag }
+			: undefined;
 	}
 
 	/** Runs one check; one that fails or throws leaves the turn unproven and never disturbs it. */
