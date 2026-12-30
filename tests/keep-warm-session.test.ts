@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { mock, test } from "node:test";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import type { ModelRouteView } from "../bridge-client.ts";
+import type { ModelRouteView } from "../src/bridge-client.ts";
 import { createCacheKeeperExtension } from "../index.ts";
 import type * as R from "../readings/index.ts";
 
@@ -46,7 +46,7 @@ const tools = [
 		parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
 	},
 ];
-const { getProfileRuntime, resetProfileRuntime } = await import("../runtime.ts");
+const { getProfileRuntime, resetProfileRuntime } = await import("../src/runtime.ts");
 const store = () => getProfileRuntime(dir).warmMisses;
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 const encoder = new TextEncoder();
@@ -542,7 +542,7 @@ for (const tier of ["short", "long"] as const) {
 
 // ------------------------------------------------------------------------------------------------- /cache-keeper-stop
 
-const { writeStop: writeStopAt } = await import("../stop-record.ts");
+const { writeStop: writeStopAt } = await import("../src/stop-record.ts");
 const writeStop = (at: number, target = dir) => writeStopAt(at, target);
 
 // What the stop relies on in Pi: its `input` event is raised for the user's messages from every source, idle and into a

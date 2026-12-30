@@ -4,10 +4,10 @@
 // not refresh what the gate refuses. `/compact` and every other provider are as without the rule.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mayDispatch, REFUSED, type DispatchInput } from "../dispatch.ts";
-import { planOverrides } from "../models-overrides.ts";
-import { publishedOverride } from "../published-override.ts";
-import { piRoute } from "../shown.ts";
+import { mayDispatch, REFUSED, type DispatchInput } from "../src/dispatch.ts";
+import { planOverrides } from "../src/models-overrides.ts";
+import { publishedOverride } from "../src/published-override.ts";
+import { piRoute } from "../src/shown.ts";
 import { ANTHROPIC_RETENTION, catalogOf, summary } from "./data-fixture.ts";
 
 const AT = "2026-12-23T12:00:00.000Z";

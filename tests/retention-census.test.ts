@@ -9,13 +9,13 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import test from "node:test";
 import { adapterPayload, systemAndUser } from "./keep-warm-cases.ts";
-import { valueAt, withRetentionSettings, type Payload, type RetentionWire } from "../cached-request.ts";
-import { cacheSites } from "../cache-sites.ts";
-import { deriveResponsesPinCache } from "../keeper-pin.ts";
-import { requestCache } from "../keep-warm.ts";
+import { valueAt, withRetentionSettings, type Payload, type RetentionWire } from "../src/cached-request.ts";
+import { cacheSites } from "../src/cache-sites.ts";
+import { deriveResponsesPinCache } from "../src/keeper-pin.ts";
+import { requestCache } from "../src/keep-warm.ts";
 import * as R from "../readings/index.ts";
-import { withOneLifetime } from "../request-retention.ts";
-import { carriedLifetime, gatewayRoute, retentionWire } from "../shown.ts";
+import { withOneLifetime } from "../src/request-retention.ts";
+import { carriedLifetime, gatewayRoute, retentionWire } from "../src/shown.ts";
 
 /** Pi's adapter for each API a reading names, and the compat switches that change what it builds there. */
 const PI_SHAPES: Record<string, { api: string; compat: Record<string, unknown> }[]> = {

@@ -7,9 +7,9 @@ import { join } from "node:path";
 import test from "node:test";
 import { ModelConfig } from "../node_modules/@earendil-works/pi-coding-agent/dist/core/model-config.js";
 import { composeModelProvider } from "../node_modules/@earendil-works/pi-coding-agent/dist/core/provider-composer.js";
-import { planOverrides } from "../models-overrides.ts";
+import { planOverrides } from "../src/models-overrides.ts";
 import * as R from "../readings/index.ts";
-import { publishedOverride } from "../published-override.ts";
+import { publishedOverride } from "../src/published-override.ts";
 import {
 	accountsRoute,
 	describeValues,
@@ -18,7 +18,7 @@ import {
 	shownValues,
 	tierLifetimes,
 	valuedModel,
-} from "../shown.ts";
+} from "../src/shown.ts";
 import { catalogOf, summary } from "./data-fixture.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "pck-review-"));

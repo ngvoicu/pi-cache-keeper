@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cacheInstructions } from "../cache-sites.ts";
-import { requestCache } from "../keep-warm.ts";
+import { cacheInstructions } from "../src/cache-sites.ts";
+import { requestCache } from "../src/keep-warm.ts";
 
 const ephemeral = (ttl?: string) => ({ type: "ephemeral", ...(ttl ? { ttl } : {}) });
 const lookalikes = {

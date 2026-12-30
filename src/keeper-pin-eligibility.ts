@@ -15,7 +15,7 @@ import { adapterOf } from "./adapters.ts";
 import { chatPinOf, OPENROUTER_PIN } from "./chat-pin.ts";
 import { REFUSED } from "./dispatch.ts";
 import { isValidKeeperMarker } from "./keeper-pin-request.ts";
-import * as R from "./readings/index.ts";
+import * as R from "../readings/index.ts";
 import type { TranslatedOperation } from "./shown-routes.ts";
 import type { ProvenAnswer } from "./state-types.ts";
 

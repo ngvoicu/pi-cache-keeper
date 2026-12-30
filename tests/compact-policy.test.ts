@@ -11,11 +11,11 @@ import test from "node:test";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { streamSimple as streamSimpleOpenAIResponses } from "@earendil-works/pi-ai/api/openai-responses";
 import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
-import { BILLING_CHANGED, noteToldBilling } from "../billing-watch.ts";
-import { ProvimuxBridgeClient, type ModelRouteView } from "../bridge-client.ts";
-import { CatalogSync } from "../catalog-sync.ts";
-import { ClockView } from "../clock-view.ts";
-import { ADAPTERS } from "../adapters.ts";
+import { BILLING_CHANGED, noteToldBilling } from "../src/billing-watch.ts";
+import { ProvimuxBridgeClient, type ModelRouteView } from "../src/bridge-client.ts";
+import { CatalogSync } from "../src/catalog-sync.ts";
+import { ClockView } from "../src/clock-view.ts";
+import { ADAPTERS } from "../src/adapters.ts";
 import {
 	effortAfterPrefix,
 	evaluateCompactBeforeExpiry,
@@ -27,23 +27,23 @@ import {
 	summaryEffort,
 	unpinnedGateway,
 	type ExpiryFacts,
-} from "../compact-policy.ts";
-import { compactBeforeExpiry } from "../compact-triggers.ts";
-import { readSessionSettings } from "../config.ts";
-import { publishedLifetime } from "../expiry-facts.ts";
-import { FETCH_APIS, mayDispatch, REFUSED, type DispatchInput, type ListedAccount } from "../dispatch.ts";
-import { KeeperPinController } from "../keeper-pin.ts";
-import { requestCache } from "../keep-warm.ts";
-import { StatusNotes } from "../notes.ts";
-import { PaidGate } from "../paid-gate.ts";
-import { KeeperState } from "../profile-state.ts";
+} from "../src/compact-policy.ts";
+import { compactBeforeExpiry } from "../src/compact-triggers.ts";
+import { readSessionSettings } from "../src/config.ts";
+import { publishedLifetime } from "../src/expiry-facts.ts";
+import { FETCH_APIS, mayDispatch, REFUSED, type DispatchInput, type ListedAccount } from "../src/dispatch.ts";
+import { KeeperPinController } from "../src/keeper-pin.ts";
+import { requestCache } from "../src/keep-warm.ts";
+import { StatusNotes } from "../src/notes.ts";
+import { PaidGate } from "../src/paid-gate.ts";
+import { KeeperState } from "../src/profile-state.ts";
 import type * as R from "../readings/index.ts";
-import { RouteReader } from "../route-reader.ts";
-import { routedRequestCache } from "../stated-lifetime.ts";
-import { getProfileRuntime, resetProfileRuntime } from "../runtime.ts";
-import { openSettingsMenu } from "../settings-ui.ts";
-import { piRoute } from "../shown.ts";
-import { startIdlePeriod } from "../warm-ownership.ts";
+import { RouteReader } from "../src/route-reader.ts";
+import { routedRequestCache } from "../src/stated-lifetime.ts";
+import { getProfileRuntime, resetProfileRuntime } from "../src/runtime.ts";
+import { openSettingsMenu } from "../src/settings-ui.ts";
+import { piRoute } from "../src/shown.ts";
+import { startIdlePeriod } from "../src/warm-ownership.ts";
 import {
 	catalogOf,
 	createFakeProvimuxBridge,

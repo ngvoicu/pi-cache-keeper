@@ -7,7 +7,7 @@ import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { adapterOf, unsentApi } from "./adapters.ts";
-import { isImportedSource, type ProfileSource } from "./readings/index.ts";
+import { isImportedSource, type ProfileSource } from "../readings/index.ts";
 
 export const NO_ANSWER = "no answer of this model since the last compaction";
 export const OTHER_ANSWER = "the latest answer on this branch is another model's";

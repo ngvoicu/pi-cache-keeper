@@ -1,7 +1,7 @@
 /**
  * What the short and long tiers of a route offer, read from the catalog: each tier's lifetime state with its evidence.
  */
-import * as R from "./readings/index.ts";
+import * as R from "../readings/index.ts";
 import {
 	addsUnknown,
 	APPROX_BELOW,

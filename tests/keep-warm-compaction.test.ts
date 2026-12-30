@@ -109,7 +109,7 @@ test("compaction before expiry, the launch reviews' cases: it dispatches only wh
 			280,
 		],
 		[
-			"Claude's 1-hour write, then GPT's answer that only read (review T-1098)",
+			"Claude's 1-hour write, then GPT's answer that only read",
 			{
 				model: gpt,
 				before: [claudeHour],
@@ -128,13 +128,13 @@ test("compaction before expiry, the launch reviews' cases: it dispatches only wh
 			1780,
 		],
 		[
-			"an omitted split (Pi's 0: not told) on a route declaring an hour for the tier asked (review T-1098)",
+			"an omitted split (Pi's 0: not told) on a route declaring an hour for the tier asked",
 			{ model: { promptCache: { short: 3600, long: 3600 } }, sent: plainMarker, answer: FIVE_WRITE_ALL },
 			undefined,
 			"the last answer did not report which cache it wrote, and the short tier the request asked for is declared 3600 s, which only a write all in that cache confirms: compacting is left to Pi",
 		],
 		[
-			"a whole 1-hour write on a model declaring 2 hours (review T-1071)",
+			"a whole 1-hour write on a model declaring 2 hours",
 			{ model: { promptCache: { short: 300, long: 7200 } }, sent: STATED_HOUR, answer: HOUR_WRITE_ALL },
 			undefined,
 			"the last answer wrote a 1-hour cache, and the long tier the request asked for is declared 7200 s: compacting is left to Pi",

@@ -1141,9 +1141,9 @@ test("an unknown price: no refresh at 275 s and no summary at 280 s", async () =
 	}
 });
 
-// ---- The second review (T-1124): one gate, read fresh at the moment of sending (dispatch.ts).
-const { saveConfig } = await import("../config.ts");
-const { noticeOf } = await import("../warm-notice.ts");
+// ---- The second review: one gate, read fresh at the moment of sending (dispatch.ts).
+const { saveConfig } = await import("../src/config.ts");
+const { noticeOf } = await import("../src/warm-notice.ts");
 const A = "a.aaaaaaaaaaaaaaaaaaaa";
 const B = "a.bbbbbbbbbbbbbbbbbbbb";
 const restore = () =>
@@ -1435,7 +1435,7 @@ test("the owner's shape (login at priority 5 adding the hour, a key at priority 
 
 // ------------------------------------------------------------------------------- the review of 2026-12-01
 
-const { REFUSED } = await import("../dispatch.ts");
+const { REFUSED } = await import("../src/dispatch.ts");
 
 // A1. pi-provimux's answers can come before its listing of the model's accounts (and a resumed session reads the last
 // answer's record before any listing): a gateway's route without its listing is refused in the gate itself, with or
@@ -1917,7 +1917,7 @@ test("the retention switched between the answer and /compact: the summary as bui
 // from the model's latest answer only, which wrote nothing: none is carried across it, so the summary is quoted on the
 // lifetime its request carries (5 minutes), the one it is sent with.
 test("a tool loop whose latest call only read: no evidence carried across it; the summary is quoted and sent on its own lifetime", async () => {
-	const { latestWrite } = await import("../cache-state.ts");
+	const { latestWrite } = await import("../src/cache-state.ts");
 	const model = { provider: "anthropic", id: "claude-opus-5-5" };
 	const answer = (usage: Any) => ({
 		type: "message",

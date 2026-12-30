@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { KEEP_WARM_CHOICES } from "../config.ts";
+import { KEEP_WARM_CHOICES } from "../src/config.ts";
 import { catalogOf, summary } from "./data-fixture.ts";
-import { piRoute } from "../shown.ts";
-import { REFUSED, mayDispatch, missCostOf, refreshLimitOf, writeLimitOf } from "../dispatch.ts";
+import { piRoute } from "../src/shown.ts";
+import { REFUSED, mayDispatch, missCostOf, refreshLimitOf, writeLimitOf } from "../src/dispatch.ts";
 import {
 	budgetReached,
 	cachedShare,
@@ -24,8 +24,8 @@ import {
 	wantsWarm,
 	warmLeadMs,
 	warmPayload,
-} from "../keep-warm.ts";
-import { spendingText } from "../warm-notice.ts";
+} from "../src/keep-warm.ts";
+import { spendingText } from "../src/warm-notice.ts";
 
 test("the extension refreshes after Pi's own warming would (10% of the lifetime) and before compacting before expiry", () => {
 	assert.equal(warmLeadMs(3_600_000, 20_000), 180_000, "1-hour cache: 3 min before expiry; Pi refreshes at 6 min");

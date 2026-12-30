@@ -28,7 +28,7 @@ LABEL=${PUBLISH_LABEL:-publish-bot}
 BOT_LOGINS=${PUBLISH_BOT_LOGINS:-github-actions[bot]}
 # A plain version: at most six digits a part, so that every number stays far inside Bash's and npm's range.
 PLAIN_RE='^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$'
-# What the tarball may hold: these four files and the extension's own modules, top-level .ts and readings/*.ts files.
+# The tarball may hold these four files plus index.ts, src/*.ts, and readings/*.ts.
 PACK_FILES='CHANGELOG.md LICENSE README.md package.json'
 LIFECYCLE='preinstall install postinstall prepublish prepare prepublishOnly prepack postpack publish postpublish'
 
@@ -263,7 +263,7 @@ cmd_plan() {
 		while IFS= read -r p; do
 			grep -Fxq -- "$p" "$TMP/tracked" || refuse "tarball: \`$(qpath "$p")\` is not a tracked file"
 			case " $PACK_FILES " in *" $p "*) continue ;; esac
-			[[ $p =~ ^(readings/)?[A-Za-z0-9._-]+\.ts$ ]] || refuse "tarball: \`$(qpath "$p")\` is neither a top-level .ts / readings/*.ts module nor one of the four files"
+			[[ $p =~ ^(index\.ts|(src|readings)/[A-Za-z0-9._-]+\.ts)$ ]] || refuse "tarball: \`$(qpath "$p")\` is outside index.ts, src/*.ts, readings/*.ts and the four allowed package files"
 		done <"$TMP/packed"
 		# What pi loads is checked by loading it, in the test job (load.mjs); here only that each registered entry
 		# point is in the tarball.

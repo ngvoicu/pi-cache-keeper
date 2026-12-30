@@ -9,9 +9,9 @@ import { join } from "node:path";
 import test from "node:test";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { planOverrides, type Written } from "../models-overrides.ts";
-import { publishedOverride } from "../published-override.ts";
-import { piRoute } from "../shown.ts";
+import { planOverrides, type Written } from "../src/models-overrides.ts";
+import { publishedOverride } from "../src/published-override.ts";
+import { piRoute } from "../src/shown.ts";
 import { ANTHROPIC_RETENTION, catalogOf, type Retention, summary } from "./data-fixture.ts";
 import { adapterPayload, noNetwork } from "./keep-warm-cases.ts";
 

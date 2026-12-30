@@ -17,9 +17,9 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { mock } from "node:test";
-import { settingsPath } from "../config.ts";
-import { adoptLegacyRecord, adoptLegacyRecordLocked, legacyRecordPath } from "../legacy-record.ts";
-import { loadWrittenOverrides, overridesStatePath, planOverrides, type Written } from "../models-overrides.ts";
+import { settingsPath } from "../src/config.ts";
+import { adoptLegacyRecord, adoptLegacyRecordLocked, legacyRecordPath } from "../src/legacy-record.ts";
+import { loadWrittenOverrides, overridesStatePath, planOverrides, type Written } from "../src/models-overrides.ts";
 
 const COST = { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 };
 const modelsDoc = (override: Record<string, unknown>) => ({ providers: { p: { modelOverrides: { m: override } } } });

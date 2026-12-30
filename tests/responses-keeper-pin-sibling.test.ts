@@ -11,7 +11,7 @@ import { mock, test } from "node:test";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { streamSimple as streamResponses } from "@earendil-works/pi-ai/api/openai-responses";
 import { convertToLlm, type SessionEntry } from "@earendil-works/pi-coding-agent";
-import { unpinnedGateway } from "../compact-policy.ts";
+import { unpinnedGateway } from "../src/compact-policy.ts";
 import { createCacheKeeperExtension } from "../index.ts";
 import type * as R from "../readings/index.ts";
 import { catalogOf, resetProcessModelData, summary } from "./data-fixture.ts";

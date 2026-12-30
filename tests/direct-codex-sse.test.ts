@@ -4,16 +4,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { zstdCompressSync } from "node:zlib";
-import { isDirectCodexSseApi } from "../adapters.ts";
-import type { Payload } from "../cached-request.ts";
+import { isDirectCodexSseApi } from "../src/adapters.ts";
+import type { Payload } from "../src/cached-request.ts";
 import {
 	CODEX_REFUSED,
 	CODEX_SSE_URL,
 	CodexSseTracker,
 	decodeCodexBody,
 	isCanonicalCodexEndpoint,
-} from "../codex-sse.ts";
-import { FETCH_APIS } from "../dispatch.ts";
+} from "../src/codex-sse.ts";
+import { FETCH_APIS } from "../src/dispatch.ts";
 import { assistantMsg, codexHeaders, codexModel, loginToken, terminalEvent } from "./codex-login.ts";
 
 const mockCtx = (overrides: Record<string, unknown> = {}) =>

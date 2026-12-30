@@ -3,12 +3,12 @@
 // use: a timed summary that read nothing from the cache blocks compacting before expiry on its route for the session.
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
-import { EXPIRY_MISSED } from "../expiry-miss.ts";
-import { cachedPercent } from "../format.ts";
-import { comparison, describeTrace } from "../trace-log.ts";
-import type { CompactTrace, TraceRecord, WarmTrace } from "../trace.ts";
-import { noticeOf } from "../warm-notice.ts";
-import { CARD_TYPE } from "../state-types.ts";
+import { EXPIRY_MISSED } from "../src/expiry-miss.ts";
+import { cachedPercent } from "../src/format.ts";
+import { comparison, describeTrace } from "../src/trace-log.ts";
+import type { CompactTrace, TraceRecord, WarmTrace } from "../src/trace.ts";
+import { noticeOf } from "../src/warm-notice.ts";
+import { CARD_TYPE } from "../src/state-types.ts";
 import {
 	FIVE_MINUTE_SLICE,
 	NO_BREAKDOWN,

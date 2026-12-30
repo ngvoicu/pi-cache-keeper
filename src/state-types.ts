@@ -11,7 +11,7 @@ import { CODEX_REFUSED } from "./codex-wire.ts";
 import { REFUSED, type DispatchInput, type Quote } from "./dispatch.ts";
 import { warmLeadMs, type requestCache, type WarmBudget, type WarmSpending } from "./keep-warm.ts";
 import type { Upstream } from "./models-overrides.ts";
-import type * as R from "./readings/index.ts";
+import type * as R from "../readings/index.ts";
 import type { WithoutHit } from "./runtime.ts";
 import type { DataSource, TimerContext, TraceUsage, WarmStop } from "./trace.ts";
 import type { WarmPhase } from "./warm-period.ts";

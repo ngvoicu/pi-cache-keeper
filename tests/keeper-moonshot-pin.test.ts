@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test, { mock, type TestContext } from "node:test";
-import type { GatewayAccountView, ModelRouteView } from "../bridge-contract.ts";
-import { checkGuardedEligibility, PROVIMUX_STREAM_API } from "../keeper-pin.ts";
+import type { GatewayAccountView, ModelRouteView } from "../src/bridge-contract.ts";
+import { checkGuardedEligibility, PROVIMUX_STREAM_API } from "../src/keeper-pin.ts";
 import type { AccountForecast, Ref } from "../readings/index.ts";
 import type { FixtureReading } from "./data-fixture.ts";
 import * as h from "./keep-warm-harness.ts";

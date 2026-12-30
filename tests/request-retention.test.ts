@@ -1,6 +1,6 @@
 // The retention option each request states (retention.ts, request-retention.ts): the option providers.dev publishes
 // for the tier, written at Pi's model runtime over what Pi's adapter built, `short` by default.
-import { sourceWords } from "../compact-policy.ts";
+import { sourceWords } from "../src/compact-policy.ts";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -17,13 +17,13 @@ import {
 } from "./keep-warm-cases.ts";
 import { clock, clockText, dir, fresh, harness, HOUR, PMX_ACCOUNT, useGateway } from "./keep-warm-harness.ts";
 import { catalogOf, store, summary, writeStore, type EntryValues } from "./data-fixture.ts";
-import { publishedOverride } from "../published-override.ts";
+import { publishedOverride } from "../src/published-override.ts";
 import * as R from "../readings/index.ts";
-import { type RetentionWire, summaryLimitFailure, withRetentionSettings } from "../cached-request.ts";
-import { sendChecked } from "../paid-gate.ts";
-import { RouteReader } from "../route-reader.ts";
-import { bindRequestRetention, withOneLifetime } from "../request-retention.ts";
-import { gatewayRoute, piRoute, retentionWire, shownValues } from "../shown.ts";
+import { type RetentionWire, summaryLimitFailure, withRetentionSettings } from "../src/cached-request.ts";
+import { sendChecked } from "../src/paid-gate.ts";
+import { RouteReader } from "../src/route-reader.ts";
+import { bindRequestRetention, withOneLifetime } from "../src/request-retention.ts";
+import { gatewayRoute, piRoute, retentionWire, shownValues } from "../src/shown.ts";
 
 /** The pinned v3 examples (tests/fixtures/examples.json) as a catalog. */
 function examples(): {

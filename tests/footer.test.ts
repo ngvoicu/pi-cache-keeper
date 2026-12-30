@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { clockText, footerParts, formatFooter } from "../footer.ts";
-import { fitParts, type Tone } from "../footer-fit.ts";
+import { clockText, footerParts, formatFooter } from "../src/footer.ts";
+import { fitParts, type Tone } from "../src/footer-fit.ts";
 import {
 	lifetimesView,
 	outsideText,
@@ -12,9 +12,9 @@ import {
 	servedView,
 	tierInUse,
 	type FooterView,
-} from "../footer-view.ts";
-import { requestCache } from "../keep-warm.ts";
-import type { TierState, TierStates } from "../shown.ts";
+} from "../src/footer-view.ts";
+import { requestCache } from "../src/keep-warm.ts";
+import type { TierState, TierStates } from "../src/shown.ts";
 
 const MIN = 60_000;
 const HOUR = 3_600_000;

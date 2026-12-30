@@ -6,11 +6,11 @@
 // does not vouch for) the stream is never called, and the refusal is said by name. Offline: a stand-in for pi-provimux's stream, the fake bridge, no gateway.
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
-import type { KeeperPinFormat } from "../bridge-contract.ts";
-import { unpinnedGateway } from "../compact-policy.ts";
-import { REFUSED } from "../dispatch.ts";
-import { EXPIRY_MISSED } from "../expiry-miss.ts";
-import { PERMIT_NOT_TAKEN, PROVIMUX_STREAM_API } from "../keeper-pin.ts";
+import type { KeeperPinFormat } from "../src/bridge-contract.ts";
+import { unpinnedGateway } from "../src/compact-policy.ts";
+import { REFUSED } from "../src/dispatch.ts";
+import { EXPIRY_MISSED } from "../src/expiry-miss.ts";
+import { PERMIT_NOT_TAKEN, PROVIMUX_STREAM_API } from "../src/keeper-pin.ts";
 import { type EntryValues, OPENAI_RETENTION } from "./data-fixture.ts";
 import * as h from "./keep-warm-harness.ts";
 

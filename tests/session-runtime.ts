@@ -18,7 +18,7 @@ process.on("exit", () => {
 	rmSync(dir, { recursive: true, force: true });
 });
 
-const { SESSION_SETTINGS_TYPE } = await import("../config.ts");
+const { SESSION_SETTINGS_TYPE } = await import("../src/config.ts");
 const { resetProcessModelData, storeForModels, writeStore } = await import("./data-fixture.ts");
 const { ModelRuntime } = await import("@earendil-works/pi-coding-agent");
 

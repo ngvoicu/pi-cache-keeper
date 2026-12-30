@@ -8,14 +8,14 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { mock } from "node:test";
-import { cacheView, PeriodClock, startFacts } from "../cache-clock.ts";
-import { mayDispatch, REFUSED } from "../dispatch.ts";
-import { FIVE_MINUTES_MS, ONE_HOUR_MS, written } from "../lifetime-evidence.ts";
-import { PaidGate } from "../paid-gate.ts";
+import { cacheView, PeriodClock, startFacts } from "../src/cache-clock.ts";
+import { mayDispatch, REFUSED } from "../src/dispatch.ts";
+import { FIVE_MINUTES_MS, ONE_HOUR_MS, written } from "../src/lifetime-evidence.ts";
+import { PaidGate } from "../src/paid-gate.ts";
 import type * as R from "../readings/index.ts";
-import { diskStampOf, readDirectLiveCatalog } from "../runtime.ts";
-import { claudeBlockFromPayload, EMPTY_CATALOG, piRoute } from "../shown.ts";
-import { describeTrace } from "../trace-log.ts";
+import { diskStampOf, readDirectLiveCatalog } from "../src/runtime.ts";
+import { claudeBlockFromPayload, EMPTY_CATALOG, piRoute } from "../src/shown.ts";
+import { describeTrace } from "../src/trace-log.ts";
 import {
 	GPT_DATA,
 	MODELS,

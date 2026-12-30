@@ -2,7 +2,7 @@
  * The words `/cache-keeper` and `/cache-keeper-refresh` use for a route's shown values: which limits are published
  * as lower bounds, and one line describing the entry, its limits, cache lifetime and price.
  */
-import * as R from "./readings/index.ts";
+import * as R from "../readings/index.ts";
 import { savingsPrice } from "./shown-price.ts";
 import { reached, type LowerBounds, type PriceCard, type Route, type ShownValues } from "./shown-routes.ts";
 

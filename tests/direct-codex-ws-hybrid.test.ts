@@ -5,10 +5,10 @@
 // account, a redirect, a second POST, and an answer without its receipt. The checks one by one: codex-turn.test.ts.
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { Payload } from "../cached-request.ts";
+import type { Payload } from "../src/cached-request.ts";
 import { type CodexWindow, LIFETIME_S, withCodexSession } from "./codex-session.ts";
 
-const { CODEX_REFUSED, CODEX_SSE_URL } = await import("../codex-sse.ts");
+const { CODEX_REFUSED, CODEX_SSE_URL } = await import("../src/codex-sse.ts");
 
 const KEEP_WARM = { keepWarmMinutes: 120, compactBeforeExpiry: false };
 const BEFORE_EXPIRY = { keepWarmMinutes: 0, compactBeforeExpiry: true };

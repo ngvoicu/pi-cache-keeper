@@ -15,7 +15,7 @@
  */
 import type { Quote } from "./dispatch.ts";
 import type { Upstream } from "./models-overrides.ts";
-import type * as R from "./readings/index.ts";
+import type * as R from "../readings/index.ts";
 
 export const BILLING_CHANGED = "the billing changed since the answer this rests on";
 

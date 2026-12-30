@@ -4,7 +4,7 @@
 // the outgoing block has an explicit preserved TTL resolved via `forecastClaudeBlock`).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { toGatewayRouteSnapshot, type ModelRouteView } from "../bridge-client.ts";
+import { toGatewayRouteSnapshot, type ModelRouteView } from "../src/bridge-client.ts";
 import {
 	bodyLifetime,
 	mayDispatch,
@@ -12,8 +12,8 @@ import {
 	samePriceAt,
 	type DispatchInput,
 	type ListedAccount,
-} from "../dispatch.ts";
-import { estimate } from "../ledger.ts";
+} from "../src/dispatch.ts";
+import { estimate } from "../src/ledger.ts";
 import type * as R from "../readings/index.ts";
 import {
 	accountsRoute,
@@ -23,7 +23,7 @@ import {
 	profileOf,
 	shownValues,
 	tierLifetimes,
-} from "../shown.ts";
+} from "../src/shown.ts";
 import { catalogOf, decoded, OPENAI_RETENTION, summary } from "./data-fixture.ts";
 
 type Adds = Record<string, string> | null;

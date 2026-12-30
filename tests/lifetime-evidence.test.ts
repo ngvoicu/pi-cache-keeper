@@ -10,7 +10,7 @@ import {
 	written,
 	writtenMs,
 	type Report,
-} from "../lifetime-evidence.ts";
+} from "../src/lifetime-evidence.ts";
 
 const HOUR = ONE_HOUR_MS;
 const FIVE = FIVE_MINUTES_MS;

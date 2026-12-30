@@ -4,12 +4,12 @@
 // provider's docs' (Tier 2), or an unknown source. Only models.json keeps it out (pi-warm-fit.test.ts).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mayDispatch, REFUSED, type DispatchInput, type ListedAccount } from "../dispatch.ts";
-import { footerParts, formatFooter } from "../footer.ts";
-import { lifetimesView, type FooterView } from "../footer-view.ts";
+import { mayDispatch, REFUSED, type DispatchInput, type ListedAccount } from "../src/dispatch.ts";
+import { footerParts, formatFooter } from "../src/footer.ts";
+import { lifetimesView, type FooterView } from "../src/footer-view.ts";
 import type * as R from "../readings/index.ts";
-import { tierStates } from "../tier-states.ts";
-import { CLIENT_PATH } from "../shown-routes.ts";
+import { tierStates } from "../src/tier-states.ts";
+import { CLIENT_PATH } from "../src/shown-routes.ts";
 import {
 	accountsRoute,
 	describeValues,
@@ -18,7 +18,7 @@ import {
 	shownValues,
 	type Route,
 	type TierState,
-} from "../shown.ts";
+} from "../src/shown.ts";
 import { catalogOf, summary, type EntryValues, type FixtureReading, type PiProviderMatch } from "./data-fixture.ts";
 
 const AT = "2026-12-11T12:00:00.000Z";

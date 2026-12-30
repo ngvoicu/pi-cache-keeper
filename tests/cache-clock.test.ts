@@ -2,7 +2,7 @@
 // start's verdicts, and two properties over random sequences.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cacheView, PeriodClock, startFacts, type CacheView, type RequestCache } from "../cache-clock.ts";
+import { cacheView, PeriodClock, startFacts, type CacheView, type RequestCache } from "../src/cache-clock.ts";
 import {
 	agrees,
 	FIVE_MINUTES_MS,
@@ -10,7 +10,7 @@ import {
 	periodLifetime,
 	requestLifetime,
 	type Report,
-} from "../lifetime-evidence.ts";
+} from "../src/lifetime-evidence.ts";
 
 const S = 1000;
 const HOUR = ONE_HOUR_MS;

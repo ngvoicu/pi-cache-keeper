@@ -22,8 +22,8 @@ const {
 	viaCaller,
 	writeStore,
 } = await import("./data-fixture.ts");
-const { formatRemaining } = await import("../format.ts");
-const { unpinnedGateway } = await import("../compact-policy.ts");
+const { formatRemaining } = await import("../src/format.ts");
+const { unpinnedGateway } = await import("../src/compact-policy.ts");
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async () => {
 	throw new Error("no network in tests");

@@ -2,7 +2,7 @@
  * The billing region a route is read at: stated, carried by the request (Anthropic's `inference_geo`), served by the
  * provider's own API host, or the one region a provider's readings state for its own API.
  */
-import * as R from "./readings/index.ts";
+import * as R from "../readings/index.ts";
 import type { Route } from "./shown-routes.ts";
 
 const DEFAULT_GLOBAL_REGION_PROVIDERS: ReadonlySet<string> = new Set(["anthropic", "openai", "google"]);

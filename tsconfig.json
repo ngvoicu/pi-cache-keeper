@@ -10,5 +10,5 @@
     "allowImportingTsExtensions": true,
     "erasableSyntaxOnly": true
   },
-  "include": ["*.ts", "readings/*.ts", "tests/*.ts"]
+  "include": ["*.ts", "src/*.ts", "readings/*.ts", "tests/*.ts"]
 }

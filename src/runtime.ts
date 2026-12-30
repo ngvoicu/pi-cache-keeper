@@ -12,7 +12,7 @@ import {
 	ReadingsClient,
 	readingsCachePath,
 	type ReadingsCatalog,
-} from "./readings/index.ts";
+} from "../readings/index.ts";
 
 /** The single process-wide global registry key owned by `pi-cache-keeper`. */
 export const RUNTIME_KEY = Symbol.for("pi-cache-keeper.runtime.v3");

@@ -26,17 +26,17 @@ settings({ keepWarmMinutes: 120, minContextTokens: 100_000 });
 
 export const { default: cacheKeeper } = await import("../index.ts");
 
-export const { clockText } = await import("../footer.ts");
+export const { clockText } = await import("../src/footer.ts");
 
-export const { formatRemaining } = await import("../format.ts");
+export const { formatRemaining } = await import("../src/format.ts");
 
-export const { noticeOf } = await import("../warm-notice.ts");
+export const { noticeOf } = await import("../src/warm-notice.ts");
 
-const { writeStop: writeStopAt } = await import("../stop-record.ts");
+const { writeStop: writeStopAt } = await import("../src/stop-record.ts");
 
 export const writeStop = (at: number, target = dir) => writeStopAt(at, target);
 
-export const { getProfileRuntime, resetProfileRuntime } = await import("../runtime.ts");
+export const { getProfileRuntime, resetProfileRuntime } = await import("../src/runtime.ts");
 
 const { sentByRuntime } = await import("./runtime-seam.ts");
 

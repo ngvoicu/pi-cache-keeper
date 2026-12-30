@@ -33,7 +33,7 @@ const {
 	settingsInEffect,
 	saveConfig: saveConfigAt,
 	withSessionValue,
-} = await import("../config.ts");
+} = await import("../src/config.ts");
 const saveConfig = (patch: Parameters<typeof saveConfigAt>[0], target = dir) => saveConfigAt(patch, target);
 // ------------------------------------------------------------------------------------------------- the two layers
 

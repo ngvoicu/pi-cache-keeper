@@ -41,7 +41,8 @@
     "node": ">=22.19.0"
   },
   "files": [
-    "*.ts",
+    "index.ts",
+    "src/*.ts",
     "readings/*.ts",
     "README.md",
     "CHANGELOG.md",

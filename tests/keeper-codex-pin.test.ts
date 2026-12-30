@@ -11,10 +11,10 @@ import test from "node:test";
 import { zstdCompressSync } from "node:zlib";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { adapterOf } from "../adapters.ts";
-import type { GatewayAccountView, KeeperPinFormat, ModelRouteView } from "../bridge-client.ts";
-import { ProvimuxBridgeClient } from "../bridge-client.ts";
-import { FETCH_APIS, REFUSED, registeredHandlerServes } from "../dispatch.ts";
+import { adapterOf } from "../src/adapters.ts";
+import type { GatewayAccountView, KeeperPinFormat, ModelRouteView } from "../src/bridge-client.ts";
+import { ProvimuxBridgeClient } from "../src/bridge-client.ts";
+import { FETCH_APIS, REFUSED, registeredHandlerServes } from "../src/dispatch.ts";
 import { resetProfileRuntime } from "../index.ts";
 import {
 	deriveResponsesPinCache,
@@ -24,11 +24,11 @@ import {
 	onlyPinned,
 	PROVIMUX_STREAM_API,
 	rewriteGuardedUrl,
-} from "../keeper-pin.ts";
-import { verifyKeeperOutcome } from "../keeper-pin-receipt.ts";
+} from "../src/keeper-pin.ts";
+import { verifyKeeperOutcome } from "../src/keeper-pin-receipt.ts";
 import type * as R from "../readings/index.ts";
-import { getProfileRuntime } from "../runtime.ts";
-import type { ProvenAnswer } from "../state-types.ts";
+import { getProfileRuntime } from "../src/runtime.ts";
+import type { ProvenAnswer } from "../src/state-types.ts";
 import { createFakeProvimuxBridge, type FakeBridgeOptions } from "./data-fixture.ts";
 
 const ORIGIN = "http://127.0.0.1:9996";

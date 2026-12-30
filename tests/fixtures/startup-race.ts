@@ -6,7 +6,7 @@ import { syncBuiltinESMExports } from "node:module";
 
 const kind = process.argv[2] === "full" ? "full" : "expiry";
 const h = await import("../session-runtime.ts");
-const { saveConfig } = await import("../../config.ts");
+const { saveConfig } = await import("../../src/config.ts");
 h.writeDefaults({ compactAtTokens: kind === "full" ? 100_000 : 0, compactBeforeExpiry: kind === "expiry", keepWarmMinutes: 0, minContextTokens: 100_000 });
 const settingsFile = `${h.dir}/settings.json`;
 const canonicalSettingsFile = `${fs.realpathSync.native(h.dir)}/settings.json`;

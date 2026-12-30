@@ -4,7 +4,7 @@
  */
 import { cacheSites } from "./cache-sites.ts";
 import type { AccountRow, Upstream } from "./models-overrides.ts";
-import * as R from "./readings/index.ts";
+import * as R from "../readings/index.ts";
 
 /** Proxy client identifier used for measured lifetimes through Pi + `pi-provimux` + Provimux. */
 export const CLIENT_PATH = "agent+cliproxyapi" as const;

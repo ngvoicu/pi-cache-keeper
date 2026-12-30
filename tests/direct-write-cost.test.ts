@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import test, { mock } from "node:test";
 import type { AssistantMessage, Model, Api } from "@earendil-works/pi-ai";
-import { correctWriteCost, directWriteRequest, writeEvidence } from "../direct-write-cost.ts";
+import { correctWriteCost, directWriteRequest, writeEvidence } from "../src/direct-write-cost.ts";
 import { createReadingsCatalog } from "../readings/index.ts";
-import { piRoute } from "../shown.ts";
+import { piRoute } from "../src/shown.ts";
 import { catalogOf, OPENAI_RETENTION, summary, store, writeStore, type EntryValues } from "./data-fixture.ts";
 import { clock, dir, fresh, harness, near, PMX_ACCOUNT, useGateway, type Options } from "./keep-warm-harness.ts";
 

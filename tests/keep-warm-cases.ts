@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { mock } from "node:test";
-import { adapterOf } from "../adapters.ts";
+import { adapterOf } from "../src/adapters.ts";
 import {
 	HOUR,
 	cacheKeeper,

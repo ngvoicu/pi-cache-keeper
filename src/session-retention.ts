@@ -2,7 +2,7 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { RetentionWire } from "./cached-request.ts";
 import type { KeeperState } from "./profile-state.ts";
-import type { ReadingsCatalog } from "./readings/index.ts";
+import type { ReadingsCatalog } from "../readings/index.ts";
 import type { RetentionTier } from "./retention.ts";
 import { endpointOf, longGains, longOption, reached, retentionWire, tierLifetimes, type Route } from "./shown.ts";
 

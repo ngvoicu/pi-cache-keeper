@@ -21,7 +21,7 @@ type Body = Record<string, Any>;
 const { resetProcessModelData } = await import("./data-fixture.ts");
 const { ModelRuntime } = await import("@earendil-works/pi-coding-agent");
 const { InMemoryCredentialStore } = await import("@earendil-works/pi-ai");
-const { decodeCodexBody } = await import("../codex-sse.ts");
+const { decodeCodexBody } = await import("../src/codex-sse.ts");
 const base = new URL("../node_modules/@earendil-works/pi-coding-agent/dist/core/", import.meta.url);
 const load = async (path: string): Promise<Any> => import(new URL(path, base).href);
 const services = await load("agent-session-services.js");

@@ -14,7 +14,7 @@ import { chatPinOf, MOONSHOT_PIN } from "./chat-pin.ts";
 import type { Quote } from "./dispatch.ts";
 import type { GuardedMode } from "./keeper-pin-eligibility.ts";
 import { isPinToken, isValidKeeperMarker, KEEPER_PIN_HEADER } from "./keeper-pin-request.ts";
-import * as R from "./readings/index.ts";
+import * as R from "../readings/index.ts";
 import { canonical, type ProvenAnswer } from "./state-types.ts";
 
 export const KEEPER_PIN_REFUSAL_TYPE = "provimux_keeper_pin_refused" as const;

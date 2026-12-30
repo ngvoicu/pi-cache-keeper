@@ -2,12 +2,9 @@
 // who warms a period, and what Pi's warming is told, is warm-period.ts's alone. The extension reads the cache in one
 // place (`ClockView.look` in clock-view.ts) and names no lifetime or expiry of its own making.
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
+import { source, sources } from "./extension-sources.ts";
 
-const root = new URL("..", import.meta.url);
-const source = (name: string) => readFileSync(new URL(name, root), "utf8");
-const sources = readdirSync(root).filter((name) => name.endsWith(".ts"));
 const imports = (text: string) =>
 	[...text.matchAll(/^\s*import\s([^;]*?)\sfrom\s"([^"]+)";/gms)].map((m) => ({ names: m[1]!, from: m[2]! }));
 const count = (text: string, piece: string) => text.split(piece).length - 1;
@@ -23,7 +20,7 @@ const fnBody = (text: string, name: string) => {
 };
 
 test("no extension module names a lifetime or expiry of its own making outside the clock layer", () => {
-	const clockLayer = new Set(["cache-clock.ts", "cache-state.ts", "lifetime-evidence.ts"]);
+	const clockLayer = new Set(["src/cache-clock.ts", "src/cache-state.ts", "src/lifetime-evidence.ts"]);
 	for (const name of sources.filter((n) => !clockLayer.has(n))) {
 		const text = source(name);
 		for (const { names, from } of imports(text)) {
@@ -39,40 +36,40 @@ test("no extension module names a lifetime or expiry of its own making outside t
 
 test("the two owners do not see each other: the clock imports no warmer, the warmer no clock, no evidence and no cache state", () => {
 	const from = (name: string) => imports(source(name)).map((i) => i.from);
-	for (const module of ["./warm-period.ts", "./index.ts"])
-		assert.ok(!from("cache-clock.ts").includes(module), `cache-clock.ts imports ${module}`);
+	for (const module of ["./warm-period.ts", "./index.ts", "../index.ts"])
+		assert.ok(!from("src/cache-clock.ts").includes(module), `cache-clock.ts imports ${module}`);
 	for (const module of ["./cache-clock.ts", "./lifetime-evidence.ts", "./cache-state.ts"])
-		assert.ok(!from("warm-period.ts").includes(module), `warm-period.ts imports ${module}`);
+		assert.ok(!from("src/warm-period.ts").includes(module), `warm-period.ts imports ${module}`);
 });
 
 test("one door per paid request, one read: dispatchStream in two places, cacheView in look, startFacts in startIdlePeriod", () => {
 	const total = (piece: string) => sources.reduce((sum, name) => sum + count(source(name), piece), 0);
 	assert.equal(total("registry.streamSimple("), 1, "the one call, inside paid-gate.ts dispatchStream");
-	assert.equal(count(source("paid-gate.ts"), "registry.streamSimple("), 1);
-	assert.equal(count(source("warm-runner.ts"), "dispatchStream("), 1, "the refresh");
-	assert.equal(count(source("compact.ts"), "dispatchStream("), 1, "the cached summary");
+	assert.equal(count(source("src/paid-gate.ts"), "registry.streamSimple("), 1);
+	assert.equal(count(source("src/warm-runner.ts"), "dispatchStream("), 1, "the refresh");
+	assert.equal(count(source("src/compact.ts"), "dispatchStream("), 1, "the cached summary");
 	assert.equal(total("dispatchStream("), 2, "only the refresh and cached summary call dispatchStream");
 
-	const nonClock = sources.filter((n) => n !== "cache-clock.ts");
+	const nonClock = sources.filter((n) => n !== "src/cache-clock.ts");
 	assert.equal(
 		nonClock.reduce((s, n) => s + count(source(n), "cacheView("), 0),
 		1,
 	);
-	assert.equal(count(methodBody(source("clock-view.ts"), "look"), "cacheView("), 1, "inside ClockView.look");
+	assert.equal(count(methodBody(source("src/clock-view.ts"), "look"), "cacheView("), 1, "inside ClockView.look");
 
 	assert.equal(
 		nonClock.reduce((s, n) => s + count(source(n), "startFacts("), 0),
 		1,
 	);
 	assert.equal(
-		count(fnBody(source("warm-ownership.ts"), "startIdlePeriod"), "startFacts("),
+		count(fnBody(source("src/warm-ownership.ts"), "startIdlePeriod"), "startFacts("),
 		1,
 		"inside startIdlePeriod",
 	);
 });
 
 test("only the clock asks the evidence: no other source file calls agrees or shortestMs", () => {
-	for (const name of sources.filter((n) => n !== "cache-clock.ts")) {
+	for (const name of sources.filter((n) => n !== "src/cache-clock.ts")) {
 		const text = source(name).replace(/function (agrees|shortestMs)\(/g, "");
 		assert.doesNotMatch(text, /\b(agrees|shortestMs)\(/, `${name} calls the evidence`);
 	}
@@ -87,9 +84,9 @@ test("extension modules take from cache-state.ts only what is not the cache's re
 		"lifetimeFor",
 		"lifetimeSourceText",
 	]);
-	for (const name of sources.filter((n) => n !== "cache-clock.ts" && n !== "cache-state.ts")) {
+	for (const name of sources.filter((n) => n !== "src/cache-clock.ts" && n !== "src/cache-state.ts")) {
 		const names = imports(source(name))
-			.filter((i) => i.from === "./cache-state.ts")
+			.filter((i) => i.from === "./cache-state.ts" || i.from === "./src/cache-state.ts")
 			.flatMap((i) =>
 				i.names
 					.replace(/[{}]/g, "")
@@ -108,19 +105,19 @@ test("no source file takes the cache state, the evidence or the clock as a whole
 		const text = source(name);
 		assert.doesNotMatch(
 			text,
-			/import\s*\*\s*as\s+\w+\s+from\s+"\.\/(cache-state|lifetime-evidence|cache-clock)\.ts"/,
+			/import\s*\*\s*as\s+\w+\s+from\s+"\.\/(?:src\/)?(cache-state|lifetime-evidence|cache-clock)\.ts"/,
 			`${name}: namespace import`,
 		);
 		assert.doesNotMatch(
 			text,
-			/import\(\s*["'`]\.\/(cache-state|lifetime-evidence|cache-clock)\.ts/,
+			/import\(\s*["'`]\.\/(?:src\/)?(cache-state|lifetime-evidence|cache-clock)\.ts/,
 			`${name}: dynamic import`,
 		);
 	}
 });
 
 test("only the clock reads the cache state: no other source file calls cacheState", () => {
-	for (const name of sources.filter((n) => n !== "cache-clock.ts")) {
+	for (const name of sources.filter((n) => n !== "src/cache-clock.ts")) {
 		assert.doesNotMatch(
 			source(name).replace(/function cacheState\(/g, ""),
 			/\bcacheState\(/,
@@ -130,37 +127,37 @@ test("only the clock reads the cache state: no other source file calls cacheStat
 });
 
 test("the period's starting lifetime, kept for the log, is read in one place only: the record of a hand-over", () => {
-	const nonType = sources.filter((n) => n !== "state-types.ts");
+	const nonType = sources.filter((n) => n !== "src/state-types.ts");
 	assert.equal(
 		nonType.reduce((s, n) => s + count(source(n), ".logged"), 0),
 		1,
 	);
-	assert.equal(count(methodBody(source("clock-view.ts"), "handTo"), ".logged"), 1);
+	assert.equal(count(methodBody(source("src/clock-view.ts"), "handTo"), ".logged"), 1);
 });
 
 test("a stop has one place each: only stop-record.ts names the record; covers and .stopped = live only in obeyStop; noteMessage and writeStop once", () => {
-	for (const name of sources.filter((n) => n !== "stop-record.ts")) {
+	for (const name of sources.filter((n) => n !== "src/stop-record.ts")) {
 		assert.equal(count(source(name), "cache-keeper-stop.json"), 0, `${name} names the record`);
 	}
-	const nonStop = sources.filter((n) => n !== "stop-record.ts");
+	const nonStop = sources.filter((n) => n !== "src/stop-record.ts");
 	assert.equal(
 		nonStop.reduce((s, n) => s + count(source(n), "covers("), 0),
 		1,
 	);
-	assert.equal(count(methodBody(source("clock-view.ts"), "obeyStop"), "covers("), 1, "inside obeyStop");
+	assert.equal(count(methodBody(source("src/clock-view.ts"), "obeyStop"), "covers("), 1, "inside obeyStop");
 	assert.equal(
 		nonStop.reduce((s, n) => s + count(source(n), ".stopped ="), 0),
 		1,
 	);
-	assert.equal(count(methodBody(source("clock-view.ts"), "obeyStop"), ".stopped ="), 1, "inside obeyStop");
+	assert.equal(count(methodBody(source("src/clock-view.ts"), "obeyStop"), ".stopped ="), 1, "inside obeyStop");
 	assert.equal(
 		nonStop.reduce((s, n) => s + count(source(n), "noteMessage("), 0),
 		1,
 	);
-	assert.equal(count(source("session-lifecycle.ts"), "noteMessage("), 1);
+	assert.equal(count(source("src/session-lifecycle.ts"), "noteMessage("), 1);
 	assert.equal(
 		nonStop.reduce((s, n) => s + count(source(n), "writeStop("), 0),
 		1,
 	);
-	assert.equal(count(source("commands.ts"), "writeStop("), 1, "the command");
+	assert.equal(count(source("src/commands.ts"), "writeStop("), 1, "the command");
 });

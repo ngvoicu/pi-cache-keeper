@@ -5,19 +5,19 @@ import { join } from "node:path";
 import { mock, test } from "node:test";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { BILLING_CHANGED } from "../billing-watch.ts";
+import { BILLING_CHANGED } from "../src/billing-watch.ts";
 import {
 	type ModelRouteView,
 	PROVIMUX_BRIDGE_VERSION,
 	ProvimuxBridgeClient,
 	type UnattributedReason,
-} from "../bridge-client.ts";
+} from "../src/bridge-client.ts";
 import { createCacheKeeperExtension } from "../index.ts";
-import { ANSWER_ROUTE_TYPE, KeeperState } from "../profile-state.ts";
+import { ANSWER_ROUTE_TYPE, KeeperState } from "../src/profile-state.ts";
 import * as R from "../readings/index.ts";
-import { RouteReader } from "../route-reader.ts";
-import { getProfileRuntime } from "../runtime.ts";
-import { noticeOf } from "../warm-notice.ts";
+import { RouteReader } from "../src/route-reader.ts";
+import { getProfileRuntime } from "../src/runtime.ts";
+import { noticeOf } from "../src/warm-notice.ts";
 import { catalogOf, createFakeProvimuxBridge, resetProcessModelData, summary } from "./data-fixture.ts";
 
 const AT = "2026-12-01T12:00:00.000Z";

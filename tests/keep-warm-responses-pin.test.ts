@@ -3,9 +3,9 @@
 // back.
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
-import { REFUSED } from "../dispatch.ts";
+import { REFUSED } from "../src/dispatch.ts";
 import type { EntryValues } from "./data-fixture.ts";
-import { WARM_LIMIT_RULE } from "../keep-warm.ts";
+import { WARM_LIMIT_RULE } from "../src/keep-warm.ts";
 import * as h from "./keep-warm-harness.ts";
 
 const MEASURED: EntryValues = {

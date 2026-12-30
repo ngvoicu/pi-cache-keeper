@@ -3,7 +3,7 @@
  * reported. Display only; the gate (`dispatch.ts`) decides what is sent.
  */
 import { buildSituation, PER_MILLION, requestLifetime, servingOf, type DispatchInput } from "./dispatch.ts";
-import * as R from "./readings/index.ts";
+import * as R from "../readings/index.ts";
 import {
 	optionValue,
 	piApiToReadingsApi,

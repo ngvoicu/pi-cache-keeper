@@ -9,10 +9,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { formatFooter } from "../footer.ts";
-import { lifetimesView } from "../footer-view.ts";
+import { formatFooter } from "../src/footer.ts";
+import { lifetimesView } from "../src/footer-view.ts";
 import type * as R from "../readings/index.ts";
-import { tierStates } from "../tier-states.ts";
+import { tierStates } from "../src/tier-states.ts";
 import {
 	APPROX_BELOW,
 	CLIENT_PATH,
@@ -22,7 +22,7 @@ import {
 	valuedModel,
 	type Route,
 	type TierState,
-} from "../shown.ts";
+} from "../src/shown.ts";
 import {
 	catalogOf,
 	OPENAI_RETENTION,

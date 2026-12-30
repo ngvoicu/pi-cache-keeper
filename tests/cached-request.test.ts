@@ -10,7 +10,7 @@ import {
 	trailingMessages,
 	type RetentionWire,
 	withRetentionSettings,
-} from "../cached-request.ts";
+} from "../src/cached-request.ts";
 
 const user = (text: string, timestamp: number) => ({ role: "user", content: text, timestamp }) as AgentMessage;
 const entry = (id: string, message: AgentMessage) =>

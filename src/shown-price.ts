@@ -4,7 +4,7 @@
  * and the input sizes a published price tier starts above. Pure.
  */
 import { calculateCost, type Api, type Model, type Usage } from "@earendil-works/pi-ai";
-import * as R from "./readings/index.ts";
+import * as R from "../readings/index.ts";
 import { operationOf, reached, type PriceCard, type Route, type ShownValues } from "./shown-routes.ts";
 
 /** Price card used for compaction/warming savings display (falls back to inherited subscription reference rates). */

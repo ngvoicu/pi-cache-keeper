@@ -4,9 +4,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { inspect } from "node:util";
 import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
-import { type Payload, summaryLimitFailure } from "../cached-request.ts";
-import { CODEX_REFUSED, CODEX_SSE_URL, CodexSseTracker } from "../codex-sse.ts";
-import { limitWithinCap } from "../keep-warm.ts";
+import { type Payload, summaryLimitFailure } from "../src/cached-request.ts";
+import { CODEX_REFUSED, CODEX_SSE_URL, CodexSseTracker } from "../src/codex-sse.ts";
+import { limitWithinCap } from "../src/keep-warm.ts";
 import { loginToken } from "./codex-login.ts";
 
 const SESSION = "session-1";

@@ -8,9 +8,9 @@ import { join } from "node:path";
 import test from "node:test";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { type GatewayCapabilities, type KeeperTurnOutcome, ProvimuxBridgeClient } from "../bridge-client.ts";
+import { type GatewayCapabilities, type KeeperTurnOutcome, ProvimuxBridgeClient } from "../src/bridge-client.ts";
 import { resetProfileRuntime } from "../index.ts";
-import { verifyKeeperOutcome } from "../keeper-pin-receipt.ts";
+import { verifyKeeperOutcome } from "../src/keeper-pin-receipt.ts";
 import {
 	deriveResponsesPinCache,
 	describeGuardedFailure,
@@ -19,10 +19,10 @@ import {
 	KeeperPinError,
 	keeperPinUrl,
 	rewriteGuardedUrl,
-} from "../keeper-pin.ts";
+} from "../src/keeper-pin.ts";
 import type * as R from "../readings/index.ts";
-import { getProfileRuntime } from "../runtime.ts";
-import type { ProvenAnswer } from "../state-types.ts";
+import { getProfileRuntime } from "../src/runtime.ts";
+import type { ProvenAnswer } from "../src/state-types.ts";
 import { createFakeProvimuxBridge, type FakeBridgeOptions } from "./data-fixture.ts";
 
 const ORIGIN = "http://127.0.0.1:9997";

@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import * as R from "../readings/index.ts";
-import { piRoute, piRouteProviders, shownValues } from "../shown.ts";
+import { piRoute, piRouteProviders, shownValues } from "../src/shown.ts";
 import { catalogOf, summary, type PiProviderMatch } from "./data-fixture.ts";
 
 // Convert the committed Pi provider mapping snapshot into `PiProviderMatch` (`meta.directory.pi_routes`).

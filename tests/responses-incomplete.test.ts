@@ -7,7 +7,7 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import { streamSimple as streamSimpleOpenAIResponses } from "@earendil-works/pi-ai/api/openai-responses";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { createCacheKeeperExtension } from "../index.ts";
-import { ANSWER_ROUTE_TYPE } from "../profile-state.ts";
+import { ANSWER_ROUTE_TYPE } from "../src/profile-state.ts";
 import type * as R from "../readings/index.ts";
 import { catalogOf, createFakeProvimuxBridge, resetProcessModelData, summary } from "./data-fixture.ts";
 

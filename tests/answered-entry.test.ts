@@ -22,7 +22,7 @@ writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry:
 import type { ModelRouteView } from "../index.ts";
 import type * as R from "../readings/index.ts";
 const { createCacheKeeperExtension } = await import("../index.ts");
-const { CLIENT_PATH, gatewayRoute, shownValues } = await import("../shown.ts");
+const { CLIENT_PATH, gatewayRoute, shownValues } = await import("../src/shown.ts");
 const { catalogOf, createFakeProvimuxBridge, OPENAI_RETENTION, resetProcessModelData, summary } = await import(
 	"./data-fixture.ts"
 );

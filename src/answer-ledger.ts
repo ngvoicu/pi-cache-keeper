@@ -21,7 +21,7 @@ import {
 	type ProvenAnswer,
 	type RouteReport,
 } from "./profile-state.ts";
-import * as R from "./readings/index.ts";
+import * as R from "../readings/index.ts";
 
 type ModelId = { provider: string; id: string };
 type PaidOutcome = { seq: number; receipt: R.AnsweredAttempt; upstreams: Upstream[] };

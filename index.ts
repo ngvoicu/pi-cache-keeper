@@ -4,22 +4,22 @@
  * Pure wiring only — zero business logic and zero module-level mutable state.
  */
 import { type ExtensionAPI, type ExtensionFactory, getAgentDir } from "@earendil-works/pi-coding-agent";
-import { ProvimuxBridgeClient } from "./bridge-client.ts";
-import { CatalogSync } from "./catalog-sync.ts";
-import { ClockView } from "./clock-view.ts";
-import { registerCommands } from "./commands.ts";
-import { Compactor } from "./compact.ts";
-import { KeeperPinController } from "./keeper-pin.ts";
-import { adoptLegacyRecord } from "./legacy-record.ts";
-import { loadWrittenOverrides } from "./models-overrides.ts";
-import { PaidGate } from "./paid-gate.ts";
-import { KeeperState } from "./profile-state.ts";
-import { RouteReader } from "./route-reader.ts";
-import { getProfileRuntime, resolveCanonicalAgentDir } from "./runtime.ts";
-import { registerSessionLifecycle } from "./session-lifecycle.ts";
-import { rememberLoad } from "./stop-record.ts";
-import { createTimerStarter } from "./timer.ts";
-import { WarmRunner } from "./warm-runner.ts";
+import { ProvimuxBridgeClient } from "./src/bridge-client.ts";
+import { CatalogSync } from "./src/catalog-sync.ts";
+import { ClockView } from "./src/clock-view.ts";
+import { registerCommands } from "./src/commands.ts";
+import { Compactor } from "./src/compact.ts";
+import { KeeperPinController } from "./src/keeper-pin.ts";
+import { adoptLegacyRecord } from "./src/legacy-record.ts";
+import { loadWrittenOverrides } from "./src/models-overrides.ts";
+import { PaidGate } from "./src/paid-gate.ts";
+import { KeeperState } from "./src/profile-state.ts";
+import { RouteReader } from "./src/route-reader.ts";
+import { getProfileRuntime, resolveCanonicalAgentDir } from "./src/runtime.ts";
+import { registerSessionLifecycle } from "./src/session-lifecycle.ts";
+import { rememberLoad } from "./src/stop-record.ts";
+import { createTimerStarter } from "./src/timer.ts";
+import { WarmRunner } from "./src/warm-runner.ts";
 
 export type {
 	BridgeMismatch,
@@ -30,8 +30,8 @@ export type {
 	ModelRouteView,
 	ProvimuxBridgeMessage,
 	ProvimuxBridgeV5,
-} from "./bridge-client.ts";
-export { PROVIMUX_BRIDGE_CHANNEL, PROVIMUX_BRIDGE_VERSION, ProvimuxBridgeClient } from "./bridge-client.ts";
+} from "./src/bridge-client.ts";
+export { PROVIMUX_BRIDGE_CHANNEL, PROVIMUX_BRIDGE_VERSION, ProvimuxBridgeClient } from "./src/bridge-client.ts";
 export {
 	KEEPER_MARKER_RE,
 	KEEPER_PIN_HEADER,
@@ -40,8 +40,8 @@ export {
 	KEEPER_RECEIPT_FIELD,
 	KeeperPinController,
 	KeeperPinError,
-} from "./keeper-pin.ts";
-export { resetProfileRuntime, resolveCanonicalAgentDir, RUNTIME_KEY } from "./runtime.ts";
+} from "./src/keeper-pin.ts";
+export { resetProfileRuntime, resolveCanonicalAgentDir, RUNTIME_KEY } from "./src/runtime.ts";
 
 export interface CacheKeeperExtensionOptions {
 	/** Explicit per-instance agent directory for same-process multi-folder SDK hosts. */

@@ -8,12 +8,12 @@ import assert from "node:assert/strict";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test, { mock } from "node:test";
-import { planOverrides } from "../models-overrides.ts";
-import { piWarmerTier, staleWriteMisfit, tierMisfit } from "../pi-warm-fit.ts";
-import { publishedOverride, whyNoLifetime } from "../published-override.ts";
-import { tierStates } from "../tier-states.ts";
-import { piRoute, tierLifetimes } from "../shown.ts";
-import { describeTrace } from "../trace-log.ts";
+import { planOverrides } from "../src/models-overrides.ts";
+import { piWarmerTier, staleWriteMisfit, tierMisfit } from "../src/pi-warm-fit.ts";
+import { publishedOverride, whyNoLifetime } from "../src/published-override.ts";
+import { tierStates } from "../src/tier-states.ts";
+import { piRoute, tierLifetimes } from "../src/shown.ts";
+import { describeTrace } from "../src/trace-log.ts";
 import { catalogOf, store, summary, writeStore } from "./data-fixture.ts";
 import {
 	adapterPayload,

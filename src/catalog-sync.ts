@@ -35,7 +35,7 @@ import {
 	type DataSummary,
 	type KeeperState,
 } from "./profile-state.ts";
-import * as R from "./readings/index.ts";
+import * as R from "../readings/index.ts";
 import type { RouteReader } from "./route-reader.ts";
 import { diskStampOf, getDirectClient } from "./runtime.ts";
 import { publishedOverride } from "./published-override.ts";

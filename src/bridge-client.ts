@@ -31,7 +31,7 @@ import {
 	sanitizeModelRouteView,
 	type BridgeMismatch,
 } from "./bridge-guard.ts";
-import * as R from "./readings/index.ts";
+import * as R from "../readings/index.ts";
 import type { ProfileRuntime } from "./runtime.ts";
 import { EMPTY_CATALOG } from "./shown-routes.ts";
 

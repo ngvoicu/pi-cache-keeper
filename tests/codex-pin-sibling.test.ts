@@ -16,13 +16,13 @@ import { mock, test } from "node:test";
 import { zstdDecompressSync } from "node:zlib";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, SessionEntry } from "@earendil-works/pi-coding-agent";
-import { ProvimuxBridgeClient } from "../bridge-client.ts";
-import { REFUSED } from "../dispatch.ts";
+import { ProvimuxBridgeClient } from "../src/bridge-client.ts";
+import { REFUSED } from "../src/dispatch.ts";
 import { createCacheKeeperExtension, resetProfileRuntime } from "../index.ts";
-import { KEEPER_PIN_HEADER, KeeperPinController, PROVIMUX_STREAM_API } from "../keeper-pin.ts";
+import { KEEPER_PIN_HEADER, KeeperPinController, PROVIMUX_STREAM_API } from "../src/keeper-pin.ts";
 import type * as R from "../readings/index.ts";
-import { getProfileRuntime } from "../runtime.ts";
-import type { ProvenAnswer } from "../state-types.ts";
+import { getProfileRuntime } from "../src/runtime.ts";
+import type { ProvenAnswer } from "../src/state-types.ts";
 import { catalogOf, resetProcessModelData, summary } from "./data-fixture.ts";
 
 const sibling = (path: string) => new URL(`../../pi-provimux/${path}`, import.meta.url);

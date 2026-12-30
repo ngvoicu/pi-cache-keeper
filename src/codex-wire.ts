@@ -7,7 +7,7 @@ import { zstdDecompressSync } from "node:zlib";
 import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isPlainObject, type Payload, valueAt } from "./cached-request.ts";
-import * as R from "./readings/index.ts";
+import * as R from "../readings/index.ts";
 
 export const CODEX_SSE_URL = "https://chatgpt.com/backend-api/codex/responses" as const;
 const MAX_CODEX_BODY_BYTES = 64 * 1024 * 1024;

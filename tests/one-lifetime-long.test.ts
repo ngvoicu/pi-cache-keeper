@@ -6,9 +6,9 @@
 // `supportsMidConvoSystemMessages` off (the dataset does not state `system_updates` for it).
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
-import { REFUSED } from "../dispatch.ts";
-import { publishedOverride } from "../published-override.ts";
-import { piRoute } from "../shown.ts";
+import { REFUSED } from "../src/dispatch.ts";
+import { publishedOverride } from "../src/published-override.ts";
+import { piRoute } from "../src/shown.ts";
 import { catalogOf, type FixtureReading, OPENAI_RETENTION, store, summary, writeStore } from "./data-fixture.ts";
 import {
 	MODELS,

@@ -22,7 +22,7 @@ import {
 	type KeeperState,
 	type QuoteAsk,
 } from "./profile-state.ts";
-import * as R from "./readings/index.ts";
+import * as R from "../readings/index.ts";
 import { SessionRetention } from "./session-retention.ts";
 import { diskStampOf, getDirectClient, readDirectLiveCatalog } from "./runtime.ts";
 import {

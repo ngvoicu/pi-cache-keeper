@@ -13,7 +13,7 @@ import {
 	saveConfig as saveConfigAt,
 	summaryBudget,
 	type CacheKeeperConfig,
-} from "../config.ts";
+} from "../src/config.ts";
 const currentDir = () => {
 	const d = process.env.PI_CODING_AGENT_DIR;
 	if (!d) throw new Error("test missing PI_CODING_AGENT_DIR");
@@ -298,7 +298,7 @@ test("settings saves in two windows: one made while another is between its read 
 	const other = join(dir, "window-b.mjs");
 	writeFileSync(
 		other,
-		`import { saveConfig } from ${JSON.stringify(new URL("../config.ts", import.meta.url).href)};\nsaveConfig({ keepWarmMinutes: 0 }, ${JSON.stringify(dir)});\n`,
+		`import { saveConfig } from ${JSON.stringify(new URL("../src/config.ts", import.meta.url).href)};\nsaveConfig({ keepWarmMinutes: 0 }, ${JSON.stringify(dir)});\n`,
 	);
 	writeFileSync(
 		settings,

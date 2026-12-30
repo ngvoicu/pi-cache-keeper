@@ -1,6 +1,6 @@
 /**
  * Pure structural validation and mismatch descriptors for `provimux:bridge:v5`.
- * Acyclic leaf module importing only `./bridge-contract.ts` and `./readings/index.ts`.
+ * Acyclic leaf module importing only `./bridge-contract.ts` and `../readings/index.ts`.
  */
 import {
 	PROVIMUX_BRIDGE_CHANNEL,
@@ -20,7 +20,7 @@ import {
 	type GatewayRouteSnapshot,
 	type Upstream,
 } from "./models-overrides.ts";
-import * as R from "./readings/index.ts";
+import * as R from "../readings/index.ts";
 
 export const PROVIMUX_PROVIDER_ID = "provimux" as const;
 

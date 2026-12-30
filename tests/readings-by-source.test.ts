@@ -14,8 +14,8 @@ import test from "node:test";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { createCacheKeeperExtension, resetProfileRuntime } from "../index.ts";
 import * as R from "../readings/index.ts";
-import { readTraces } from "../trace.ts";
-import { getProfileRuntime } from "../runtime.ts";
+import { readTraces } from "../src/trace.ts";
+import { getProfileRuntime } from "../src/runtime.ts";
 import { createFakeProvimuxBridge, type FixtureRoute, store, summary } from "./data-fixture.ts";
 
 const GATEWAY = "http://127.0.0.1:9";

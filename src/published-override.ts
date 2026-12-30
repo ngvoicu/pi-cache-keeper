@@ -18,7 +18,7 @@
  * shape requests this extension only observes on a direct route, and stay Pi's.
  */
 import type { CacheSwitches, Cost, CostTier, Written } from "./models-overrides.ts";
-import * as R from "./readings/index.ts";
+import * as R from "../readings/index.ts";
 import {
 	fullyPriced,
 	longGains,

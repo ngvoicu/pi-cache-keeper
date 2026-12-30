@@ -1,12 +1,12 @@
 // The one gate of every paid action (dispatch.ts): a table over its inputs, and a check of the source that no request
 // leaves any other way.
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import type { ModelRouteView } from "../bridge-client.ts";
+import type { ModelRouteView } from "../src/bridge-client.ts";
 import {
 	FETCH_APIS,
 	mayDispatch,
@@ -21,12 +21,12 @@ import {
 	type DispatchInput,
 	type GatewayServing,
 	type ListedAccount,
-} from "../dispatch.ts";
+} from "../src/dispatch.ts";
 import { createCacheKeeperExtension } from "../index.ts";
-import { estimate } from "../ledger.ts";
-import { withEstimate } from "../paid-gate.ts";
+import { estimate } from "../src/ledger.ts";
+import { withEstimate } from "../src/paid-gate.ts";
 import type * as R from "../readings/index.ts";
-import { accountsRoute, piRoute, shownValues } from "../shown.ts";
+import { accountsRoute, piRoute, shownValues } from "../src/shown.ts";
 import {
 	ANTHROPIC_RETENTION,
 	catalogOf,
@@ -36,6 +36,7 @@ import {
 	summary,
 	type PiProviderMatch,
 } from "./data-fixture.ts";
+import { source, sources } from "./extension-sources.ts";
 
 const REF = "acme/model";
 // providers.dev reading: 1,000,000 window, 128,000 out, 5 min and 1 h, $4/$20, read $0.2, write $5 (5m) and $8 (1h),
@@ -602,8 +603,6 @@ test("the ledger: its own tier, its writes by bucket, the answering entry's pric
 	);
 });
 
-const sources = readdirSync(new URL("..", import.meta.url)).filter((name) => name.endsWith(".ts"));
-const source = (name: string) => readFileSync(new URL(`../${name}`, import.meta.url), "utf8");
 const calls = (text: string, pattern: RegExp) => [...text.matchAll(pattern)].length;
 
 test("no streamSimple or ctx.compact call outside paid-gate.ts's two wrappers, and each wrapper takes an approved quote", () => {
@@ -613,7 +612,7 @@ test("no streamSimple or ctx.compact call outside paid-gate.ts's two wrappers, a
 		const text = source(name);
 		const stream = calls(text, /\.streamSimple\(/g);
 		const compact = calls(text, /\bctx\.compact\(/g);
-		if (name !== "paid-gate.ts") {
+		if (name !== "src/paid-gate.ts") {
 			assert.equal(stream, 0, `${name} calls streamSimple`);
 			assert.equal(compact, 0, `${name} calls ctx.compact`);
 		} else {
@@ -633,9 +632,9 @@ test("no streamSimple or ctx.compact call outside paid-gate.ts's two wrappers, a
 	}
 	assert.equal(totalDispatchStream, 2, "the refresh (warm-runner.ts) and the cached summary (compact.ts)");
 	assert.equal(totalDispatchCompact, 2, "compacting before expiry and compacting when full (compact-triggers.ts)");
-	const gate = source("dispatch.ts");
+	const gate = source("src/dispatch.ts");
 	assert.equal(calls(gate, /as Approved/g), 1);
-	for (const name of sources.filter((one) => one !== "dispatch.ts")) {
+	for (const name of sources.filter((one) => one !== "src/dispatch.ts")) {
 		assert.doesNotMatch(source(name), /as Approved|\[APPROVED\]/, name);
 	}
 });
@@ -651,15 +650,15 @@ test("a request the fallback answered: the gate never approves the fallback", ()
 });
 
 test("every send path re-quotes at fetch, or is not used for a paid action", () => {
-	const warmText = source("warm-runner.ts");
-	const compactText = source("compact.ts");
-	const paidGateText = source("paid-gate.ts");
+	const warmText = source("src/warm-runner.ts");
+	const compactText = source("src/compact.ts");
+	const paidGateText = source("src/paid-gate.ts");
 
 	assert.match(warmText, /quoteFor\("refresh", ctx, ask\(/, "warm refresh re-quotes inside fetch transport");
 	assert.match(warmText, /sentLifetimeDiffers\(\s*"refresh"/, "warm refresh re-checks lifetime at send");
 	assert.match(warmText, /fetch: sendFetch/, "warm dispatchStream passes checked fetch");
 	assert.match(
-		source("warm-ownership.ts"),
+		source("src/warm-ownership.ts"),
 		/if \(!FETCH_APIS\.has\(request\.model\.api\) && !isDirectCodexSseApi\(request\.model\.api\)\) \{/,
 	);
 
@@ -943,7 +942,7 @@ test("piCost returns null for unpriced card and records costUnknown on fallback 
 });
 
 test("Pi's compaction cost is unknown where a cache meter it used has no price, and a known zero or an unused meter keeps it", async (t) => {
-	const { describeTrace } = await import("../trace-log.ts");
+	const { describeTrace } = await import("../src/trace-log.ts");
 	// An API key's own card per row; and a Claude login with no table of its own, valued at its key's $10 5m write and
 	// $16 1h write, through a gateway adding 1h (the reference write is unknown where the sent marker is unreadable).
 	const key = (card: [number | null, number | null, number | null, number | null]) =>

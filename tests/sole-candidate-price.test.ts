@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import * as R from "../readings/index.ts";
-import { piRoute, type Route, type Situation, shownValues, tierLifetimes, valuedModel } from "../shown.ts";
+import { piRoute, type Route, type Situation, shownValues, tierLifetimes, valuedModel } from "../src/shown.ts";
 import { catalogOf, summary } from "./data-fixture.ts";
 
 type Price = readonly [number | null, number | null, number | null, number | null];

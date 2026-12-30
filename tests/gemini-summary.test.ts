@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test, { mock, type TestContext } from "node:test";
 import type { Model, Api } from "@earendil-works/pi-ai";
-import type { GatewayAccountView, ModelRouteView } from "../bridge-contract.ts";
-import { REFUSED } from "../dispatch.ts";
-import { PROVIMUX_STREAM_API } from "../keeper-pin.ts";
-import { checkGuardedEligibility } from "../keeper-pin-eligibility.ts";
-import { RouteReader } from "../route-reader.ts";
-import { operationOf } from "../shown.ts";
+import type { GatewayAccountView, ModelRouteView } from "../src/bridge-contract.ts";
+import { REFUSED } from "../src/dispatch.ts";
+import { PROVIMUX_STREAM_API } from "../src/keeper-pin.ts";
+import { checkGuardedEligibility } from "../src/keeper-pin-eligibility.ts";
+import { RouteReader } from "../src/route-reader.ts";
+import { operationOf } from "../src/shown.ts";
 import { catalogOf, type FixtureReading } from "./data-fixture.ts";
 import * as h from "./keep-warm-harness.ts";
 

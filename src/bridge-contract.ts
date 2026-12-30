@@ -3,7 +3,7 @@
  * `extensions/bridge-contract.ts`): the channel, its version, and the types of the bridge a Provimux host
  * announces over `pi.events`.
  */
-import type * as R from "./readings/index.ts";
+import type * as R from "../readings/index.ts";
 
 export const PROVIMUX_BRIDGE_CHANNEL = "provimux:bridge:v5" as const;
 export const PROVIMUX_BRIDGE_VERSION = 5 as const;

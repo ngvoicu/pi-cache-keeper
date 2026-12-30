@@ -12,7 +12,7 @@ import {
 	warmer,
 	type Warmer,
 	type WarmPhase,
-} from "../warm-period.ts";
+} from "../src/warm-period.ts";
 
 const out = (id = 1, sentAt = 275_000): WarmPhase => leave(WAITING, id, sentAt);
 const ENDED: WarmPhase = {

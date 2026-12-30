@@ -5,10 +5,10 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { ADAPTERS } from "../adapters.ts";
-import { messageArrayKey, summaryLimitFailure, summaryPayload, type Payload } from "../cached-request.ts";
-import { decodeSyncBody } from "../keeper-pin-request.ts";
-import { limitWithinCap, outputLimitPath, warmPayload } from "../keep-warm.ts";
+import { ADAPTERS } from "../src/adapters.ts";
+import { messageArrayKey, summaryLimitFailure, summaryPayload, type Payload } from "../src/cached-request.ts";
+import { decodeSyncBody } from "../src/keeper-pin-request.ts";
+import { limitWithinCap, outputLimitPath, warmPayload } from "../src/keep-warm.ts";
 
 const STOPPED = "stopped at the transport: nothing is sent in tests";
 globalThis.fetch = (async () => {

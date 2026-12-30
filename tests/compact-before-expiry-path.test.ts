@@ -2,9 +2,9 @@
 // timer's trigger, the summary request through the payload hook and the checked fetch, and what the log records.
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
-import { LIFETIME_CHANGED, NO_CACHED_ANSWER, unpinnedGateway } from "../compact-policy.ts";
-import { REFUSED } from "../dispatch.ts";
-import { comparison, describeTrace } from "../trace-log.ts";
+import { LIFETIME_CHANGED, NO_CACHED_ANSWER, unpinnedGateway } from "../src/compact-policy.ts";
+import { REFUSED } from "../src/dispatch.ts";
+import { comparison, describeTrace } from "../src/trace-log.ts";
 import type { EntryValues, FixtureReading } from "./data-fixture.ts";
 import * as h from "./keep-warm-harness.ts";
 import { adapterPayload, MODELS } from "./keep-warm-cases.ts";

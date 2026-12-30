@@ -4,7 +4,7 @@
  */
 import { cacheSites } from "./cache-sites.ts";
 import { type RetentionWire, valueAt } from "./cached-request.ts";
-import * as R from "./readings/index.ts";
+import * as R from "../readings/index.ts";
 import {
 	CLIENT_PATH,
 	defaultApiFor,

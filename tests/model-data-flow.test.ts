@@ -18,7 +18,7 @@ const overridesPath = join(dir, "cache-keeper-overrides.json");
 writeFileSync(settingsPath, JSON.stringify({ cacheKeeper: { compactBeforeExpiry: false } }));
 
 import { resetProfileRuntime, type ModelRouteView } from "../index.ts";
-import { adoptLegacyRecord, legacyRecordPath } from "../legacy-record.ts";
+import { adoptLegacyRecord, legacyRecordPath } from "../src/legacy-record.ts";
 import * as R from "../readings/index.ts";
 const { createCacheKeeperExtension } = await import("../index.ts");
 const { createFakeProvimuxBridge, OPENAI_RETENTION, resetProcessModelData, summary } = await import(

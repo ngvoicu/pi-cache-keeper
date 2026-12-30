@@ -7,7 +7,7 @@ import test from "node:test";
 // The record lives in the agent directory, so it is set before the module loads.
 const dir = mkdtempSync(join(tmpdir(), "pcc-stop-"));
 process.env.PI_CODING_AGENT_DIR = dir;
-const stop = await import("../stop-record.ts");
+const stop = await import("../src/stop-record.ts");
 const { covers } = stop;
 const activeDir = () => process.env.PI_CODING_AGENT_DIR ?? dir;
 const firstSaid = (s: string, id: string, d = activeDir(), scope?: string) => stop.firstSaid(s, id, d, scope);
@@ -19,7 +19,7 @@ const seenFor = (s: string, d = activeDir(), scope?: string) => stop.seenFor(s, 
 const stopPathLabel = (d = activeDir()) => stop.stopPathLabel(d);
 const writeStop = (at: number, d = activeDir()) => stop.writeStop(at, d);
 
-const { resetProfileRuntime } = await import("../runtime.ts");
+const { resetProfileRuntime } = await import("../src/runtime.ts");
 const path = join(dir, "cache-keeper-stop.json");
 const newProcess = () => resetProfileRuntime();
 const clear = () => rmSync(path, { force: true });
@@ -121,7 +121,7 @@ test("the memory is the process's: a second copy of the module finds it", async 
 	const record = writeStop(3);
 	rememberLoad();
 	noteMessage("s9", record.id);
-	const again = await import(`../stop-record.ts?copy=${Date.now()}`);
+	const again = await import(`../src/stop-record.ts?copy=${Date.now()}`);
 	assert.equal(again.seenFor("s9", dir), record.id);
 	again.rememberLoad(dir);
 	assert.equal(again.seenFor("s9", dir), record.id, "a later load samples nothing");

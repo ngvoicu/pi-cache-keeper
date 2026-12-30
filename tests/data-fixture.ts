@@ -19,10 +19,10 @@ import {
 	type ProvimuxBridgeV5,
 	type TurnOperationKind,
 	type UnattributedReason,
-} from "../bridge-client.ts";
-import { saveWrittenOverrides, type Written } from "../models-overrides.ts";
+} from "../src/bridge-client.ts";
+import { saveWrittenOverrides, type Written } from "../src/models-overrides.ts";
 import * as R from "../readings/index.ts";
-import { getProfileRuntime, resetProfileRuntime } from "../runtime.ts";
+import { getProfileRuntime, resetProfileRuntime } from "../src/runtime.ts";
 
 export type Rates = { input: number; output: number; cacheRead: number; cacheWrite: number };
 export type TieredCost = Rates & { tiers?: Array<Rates & { inputTokensAbove: number }> };

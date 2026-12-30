@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { formatCacheStatus, formatRemaining } from "../format.ts";
-import type { DataTrace, CompactTrace, TraceRecord, TraceUsage, WarmTrace } from "../trace.ts";
-import { comparison, describeTrace, traceDetails } from "../trace-log.ts";
-import { noticeOf, stopLabel, SWITCHED_OFF } from "../warm-notice.ts";
+import { formatCacheStatus, formatRemaining } from "../src/format.ts";
+import type { DataTrace, CompactTrace, TraceRecord, TraceUsage, WarmTrace } from "../src/trace.ts";
+import { comparison, describeTrace, traceDetails } from "../src/trace-log.ts";
+import { noticeOf, stopLabel, SWITCHED_OFF } from "../src/warm-notice.ts";
 
 const cached = (
 	usage: Partial<TraceUsage>,

@@ -4,7 +4,7 @@ import type { Payload } from "./cached-request.ts";
 import { CHAT_PIN_REFUSED, chatPinOf, MOONSHOT_PIN } from "./chat-pin.ts";
 import { ACCOUNT_REFUSED, servingOf, type GatewayServing } from "./dispatch-account.ts";
 import { sameAdds } from "./lifetime-evidence.ts";
-import * as R from "./readings/index.ts";
+import * as R from "../readings/index.ts";
 import { isAzureRegion, parseAzureBindingKey } from "./route-region.ts";
 import {
 	addsUnknown,

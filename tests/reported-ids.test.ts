@@ -3,17 +3,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { toGatewayRouteSnapshot, upstreamFromReceipt, type ModelRouteView } from "../bridge-client.ts";
-import { formatFooter } from "../footer.ts";
-import { servedText, servedView, type FooterView } from "../footer-view.ts";
+import { toGatewayRouteSnapshot, upstreamFromReceipt, type ModelRouteView } from "../src/bridge-client.ts";
+import { formatFooter } from "../src/footer.ts";
+import { servedText, servedView, type FooterView } from "../src/footer-view.ts";
 import {
 	cleanReportedId,
 	parseStoredUpstreams,
 	REPORTED_ID_CLUSTERS,
 	REPORTED_ID_CODE_UNITS,
-} from "../models-overrides.ts";
+} from "../src/models-overrides.ts";
 import type * as R from "../readings/index.ts";
-import { describeValues, gatewayRoute, shownValues } from "../shown.ts";
+import { describeValues, gatewayRoute, shownValues } from "../src/shown.ts";
 import { catalogOf, summary } from "./data-fixture.ts";
 
 const DATA = catalogOf([summary("anthropic/claude-opus-5-5", { window: 1_000_000, short: 300, long: 3600 })]);

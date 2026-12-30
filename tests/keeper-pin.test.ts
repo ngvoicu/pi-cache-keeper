@@ -26,7 +26,7 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import { streamSimple as anthropicStreamSimple } from "@earendil-works/pi-ai/api/anthropic-messages";
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import type { ExtensionAPI, SessionEntry } from "@earendil-works/pi-coding-agent";
-import { ProvimuxBridgeClient, type ModelRouteView } from "../bridge-client.ts";
+import { ProvimuxBridgeClient, type ModelRouteView } from "../src/bridge-client.ts";
 import { createCacheKeeperExtension, resetProfileRuntime } from "../index.ts";
 import {
 	classifyKeeperHttpError,
@@ -42,11 +42,11 @@ import {
 	parseKeeperPinHeader,
 	rewriteGuardedUrl,
 	summaryAttemptKey,
-} from "../keeper-pin.ts";
+} from "../src/keeper-pin.ts";
 import type * as R from "../readings/index.ts";
-import { getProfileRuntime } from "../runtime.ts";
-import { describeTrace } from "../trace-log.ts";
-import type { ProvenAnswer } from "../state-types.ts";
+import { getProfileRuntime } from "../src/runtime.ts";
+import { describeTrace } from "../src/trace-log.ts";
+import type { ProvenAnswer } from "../src/state-types.ts";
 import {
 	ANTHROPIC_RETENTION,
 	catalogOf,

@@ -7,11 +7,11 @@
 // - Non-strict prefix comparison also preserves `cache_control` keys inside tool schemas (`parameters`/`input_schema`).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { adapterOf } from "../adapters.ts";
-import { summaryPayload, type Payload } from "../cached-request.ts";
-import { FETCH_APIS, mayDispatch, REFUSED } from "../dispatch.ts";
-import { warmPayload } from "../keep-warm.ts";
-import { entrySupportsApi, piApiToReadingsApi, piRoute } from "../shown.ts";
+import { adapterOf } from "../src/adapters.ts";
+import { summaryPayload, type Payload } from "../src/cached-request.ts";
+import { FETCH_APIS, mayDispatch, REFUSED } from "../src/dispatch.ts";
+import { warmPayload } from "../src/keep-warm.ts";
+import { entrySupportsApi, piApiToReadingsApi, piRoute } from "../src/shown.ts";
 import { catalogOf, summary } from "./data-fixture.ts";
 
 // --------------------------------------------------------------------------------------- Bedrock quote-mismatch fix

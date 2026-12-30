@@ -11,7 +11,7 @@ import {
 	quotedBillingChange,
 	responseBilling,
 	toldBilling,
-} from "../billing-watch.ts";
+} from "../src/billing-watch.ts";
 import type * as R from "../readings/index.ts";
 
 const A = "a.aaaaaaaaaaaaaaaaaaaa";

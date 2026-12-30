@@ -2,7 +2,7 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ProviderStreamEvent } from "@earendil-works/pi-coding-agent";
 import { cacheInstructions } from "./cache-sites.ts";
-import { isNonNegInt, isObj, type ReadingsCatalog } from "./readings/index.ts";
+import { isNonNegInt, isObj, type ReadingsCatalog } from "../readings/index.ts";
 import { resolvePiReadings } from "./shown-routes.ts";
 import { retentionWire, shownValues, type Route } from "./shown.ts";
 import type { CapturedRequest } from "./state-types.ts";

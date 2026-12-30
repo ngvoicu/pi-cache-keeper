@@ -6,7 +6,7 @@
  * and multi-account route combining to `readings/select.ts`.
  */
 import type { Api, Model } from "@earendil-works/pi-ai";
-import * as R from "./readings/index.ts";
+import * as R from "../readings/index.ts";
 import { resolveRegion } from "./route-region.ts";
 import { longOption, profileValue } from "./shown-controls.ts";
 import {

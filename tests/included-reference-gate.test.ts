@@ -8,9 +8,9 @@
 // output limit, so the price is the only thing missing.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { mayDispatch, REFUSED, type DispatchInput, type PaidKind } from "../dispatch.ts";
+import { mayDispatch, REFUSED, type DispatchInput, type PaidKind } from "../src/dispatch.ts";
 import type * as R from "../readings/index.ts";
-import { piRoute, savingsPrice, shownValues, type Route, type Situation } from "../shown.ts";
+import { piRoute, savingsPrice, shownValues, type Route, type Situation } from "../src/shown.ts";
 import { catalogOf, type FixtureReading, summary } from "./data-fixture.ts";
 
 const AT = "2026-12-13T12:00:00.000Z";

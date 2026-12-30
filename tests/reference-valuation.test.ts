@@ -9,9 +9,9 @@
 // like the published Gemini key and login rows.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { mayDispatch } from "../dispatch.ts";
+import { mayDispatch } from "../src/dispatch.ts";
 import type * as R from "../readings/index.ts";
-import { publishedOverride } from "../published-override.ts";
+import { publishedOverride } from "../src/published-override.ts";
 import {
 	describeValues,
 	type GatewayRouteAccount,
@@ -22,7 +22,7 @@ import {
 	savingsPrice,
 	shownValues,
 	valuedModel,
-} from "../shown.ts";
+} from "../src/shown.ts";
 import { catalogOf, type FixtureReading, summary } from "./data-fixture.ts";
 
 type Price = readonly [number | null, number | null, number | null, number | null];

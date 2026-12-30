@@ -28,7 +28,7 @@ import { cacheTier } from "./cache-state.ts";
 import { formatDuration } from "./format.ts";
 import type { KeeperState } from "./profile-state.ts";
 import { whyNoLifetime } from "./published-override.ts";
-import * as R from "./readings/index.ts";
+import * as R from "../readings/index.ts";
 import type { RouteReader } from "./route-reader.ts";
 import { reached, tierEvidence } from "./shown.ts";
 

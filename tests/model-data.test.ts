@@ -6,7 +6,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import test, { mock } from "node:test";
-import { toGatewayRouteSnapshot, type ModelRouteView } from "../bridge-client.ts";
+import { toGatewayRouteSnapshot, type ModelRouteView } from "../src/bridge-client.ts";
 import {
 	loadWrittenOverrides,
 	overridesStatePath,
@@ -17,8 +17,8 @@ import {
 	saveWrittenOverrides,
 	writeModelsFile,
 	type Written,
-} from "../models-overrides.ts";
-import { publishedOverride } from "../published-override.ts";
+} from "../src/models-overrides.ts";
+import { publishedOverride } from "../src/published-override.ts";
 import * as R from "../readings/index.ts";
 import {
 	carriedLifetime,
@@ -30,7 +30,7 @@ import {
 	profileOf,
 	shownValues,
 	tierLifetimes,
-} from "../shown.ts";
+} from "../src/shown.ts";
 import { catalogOf, MOONSHOT_RETENTION, OPENAI_RETENTION, summary, wireOf } from "./data-fixture.ts";
 
 const AT = "2027-01-10T06:00:00.000Z";
