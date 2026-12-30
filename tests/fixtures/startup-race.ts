@@ -3,17 +3,23 @@
 // Prints what /cache-keeper said and how many compactions the extension started.
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
+import type { Any } from "../session-runtime.ts";
 
 const kind = process.argv[2] === "full" ? "full" : "expiry";
 const h = await import("../session-runtime.ts");
 const { saveConfig } = await import("../../src/config.ts");
-h.writeDefaults({ compactAtTokens: kind === "full" ? 100_000 : 0, compactBeforeExpiry: kind === "expiry", keepWarmMinutes: 0, minContextTokens: 100_000 });
+h.writeDefaults({
+	compactAtTokens: kind === "full" ? 100_000 : 0,
+	compactBeforeExpiry: kind === "expiry",
+	keepWarmMinutes: 0,
+	minContextTokens: 100_000,
+});
 const settingsFile = `${h.dir}/settings.json`;
 const canonicalSettingsFile = `${fs.realpathSync.native(h.dir)}/settings.json`;
 const realRead = fs.readFileSync;
 let saved = false;
-(fs as h.Any).readFileSync = (...args: h.Any[]) => {
-	const read = (realRead as h.Any)(...args);
+(fs as Any).readFileSync = (...args: Any[]) => {
+	const read = (realRead as Any)(...args);
 	if (
 		!saved &&
 		(args[0] === settingsFile || args[0] === canonicalSettingsFile) &&

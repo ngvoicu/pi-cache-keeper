@@ -19,7 +19,7 @@
 	},
 	"overrides": [
 		{
-			"includes": ["tests/*.ts"],
+			"includes": ["tests/**/*.ts"],
 			"linter": {
 				"rules": {
 					"suspicious": {
@@ -36,6 +36,6 @@
 		"lineWidth": 120
 	},
 	"files": {
-		"includes": ["*.ts", "src/*.ts", "readings/*.ts", "tests/*.ts", "!node_modules"]
+		"includes": ["*.ts", "src/*.ts", "readings/*.ts", "tests/**/*.ts", "!node_modules"]
 	}
 }
