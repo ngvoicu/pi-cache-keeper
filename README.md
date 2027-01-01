@@ -7,7 +7,7 @@
 | Compacting the session | $0.796 (Pi's compaction) | **$0.224** (72% less, 99.7% cache read) |
 | Next message after an idle hour | $3.21 (plain Pi, 5m cache, computed) / $5.14 (1h cache) | **$0.53** (compacted 19 s before expiry + message; 84% / 90% less) |
 
-In a 9-hour scripted working day on GPT-6.2 Astra (`keepWarmMinutes: 240`, `compactAtTokens: 136000`), total cost was **$7.39 vs $12.74** for plain Pi (42% less). Nico Bailon's upstream `pi-cached-compaction` benchmark (`claude-opus-5-5`, 667k tokens, API rates) likewise measured **$0.19 vs ~$1.40** estimated for Pi (99% cache read; small or read-heavy chats can still be cheaper with Pi's own compaction). See [Reference: measured costs](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/reference.md#measured-costs) and the raw records in [docs/working-day-2026-12-01](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/working-day-2026-12-01/README.md).
+In a 9-hour scripted working day on GPT-6.2 Astra (`keepWarmMinutes: 240`, `compactAtTokens: 136000`), total cost was **$7.39 vs $12.74** for plain Pi (42% less). Nico Bailon's upstream `pi-cached-compaction` benchmark (`claude-opus-5-5`, 667k tokens, API rates) likewise measured **$0.19 vs ~$1.40** estimated for Pi (99% cache read; small or read-heavy chats can still be cheaper with Pi's own compaction). See [the working-day benchmark on providers.dev](https://providers.dev/benchmarks/working-day/) for full-day scripted runs across models and setups, [Reference: measured costs](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/reference.md#measured-costs), and the raw records in [docs/working-day-2026-12-01](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/working-day-2026-12-01/README.md).
 
 Based on Nico Bailon's [pi-cached-compaction](https://github.com/nicobailon/pi-cached-compaction) (MIT, from 0.2.0): cached compaction, the compaction card, the countdown, pre-expiry compaction, and longer cache retention are his work.
 
@@ -271,6 +271,7 @@ Each factory resolves a canonical `(agentDir, instanceScope)` profile under a si
 - [docs/keep-warm-coverage.md](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/keep-warm-coverage.md) — generated coverage sweep for every model in Pi's catalog
 - [docs/reference.md](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/reference.md) — commands, settings, footer, compaction, providers, Provimux bridge v5, v3 readings, measured costs, and limitations
 - [docs/maintainers.md](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/maintainers.md) — module map, architecture invariants, checks, and npm trusted publishing
+- [Working-day benchmark](https://providers.dev/benchmarks/working-day/) — full-day scripted runs across models and setups on providers.dev
 - [docs/working-day-2026-12-01](https://github.com/ngvoicu/pi-cache-keeper/blob/main/docs/working-day-2026-12-01/README.md) — raw records from the 9-hour GPT-6.2 Astra benchmark
 - [CHANGELOG.md](https://github.com/ngvoicu/pi-cache-keeper/blob/main/CHANGELOG.md) — version history
 
